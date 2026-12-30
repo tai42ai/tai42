@@ -83,25 +83,13 @@ async def _hook_detach_referee(state: str, template: str) -> list[ReferenceHolde
 
 
 async def _schedule_detach_referee(state: str, template: str) -> list[ReferenceHolder]:
-    # Read each schedule's exported door binding — the JSON the recurring fire applies — from the
-    # same export surface the rename schedule referee reads. Feature-off holds none; an unreadable
-    # holder store fails loudly (never a silent stranding).
     from tai42_contract.states import StateBinding
     from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
     from tai42_skeleton.operations.schedules import stored_schedules
-    from tai42_skeleton.tools.binding import UnknownToolError
-
-    try:
-        records = await stored_schedules()
-    except UnknownToolError as exc:
-        raise RuntimeError(
-            f"schedule detach referee: scheduling backend registers no {exc.tool_name!r}; schedule holders "
-            "cannot be verified, detach blocked"
-        ) from exc
 
     holders: list[ReferenceHolder] = []
-    for record in records:
+    for record in await stored_schedules():
         # A stored schedule carries its door binding under the kit's reserved key — the create
         # door's ``state_binding`` is re-stamped to ``backend_schedule_state_binding`` and the
         # plain key popped, so that reserved key is where a live binding actually lives.

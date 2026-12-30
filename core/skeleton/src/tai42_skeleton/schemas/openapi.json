@@ -1275,7 +1275,7 @@
               "returns": "null (cancel nothing), a parked interaction id, or a list of ids to cancel",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -1321,7 +1321,7 @@
               "returns": "the extras mapping handed to the started target; null for no extras",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -1500,7 +1500,7 @@
                   ]
                 },
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -1544,10 +1544,10 @@
               "blurb": "the door's input document",
               "label": "resume expression",
               "language": "jq",
-              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to take a waiting outcome, or a list of these",
+              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, or a list of these for the asks of one run; one bare id to take a waiting outcome",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -1676,7 +1676,7 @@
               "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -1805,7 +1805,7 @@
               "returns": "null (cancel nothing), a parked interaction id, or a list of ids to cancel",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -1867,7 +1867,7 @@
               "returns": "the extras mapping handed to the started target; null for no extras",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -2051,7 +2051,7 @@
                   ]
                 },
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -2095,10 +2095,10 @@
               "blurb": "the door's input document",
               "label": "resume expression",
               "language": "jq",
-              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to take a waiting outcome, or a list of these",
+              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, or a list of these for the asks of one run; one bare id to take a waiting outcome",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -2260,7 +2260,7 @@
               "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -2701,7 +2701,7 @@
       },
       "ApplyResult": {
         "additionalProperties": false,
-        "description": "The outcome of an ``apply``.\n\n``applied`` reports whether it took (a replayed op-id or an empty batch is ``False``; a batch\nwhose every op guard-skips still reports ``applied=True`` with the ops in ``skipped``); the\nresulting ``data`` and ``seq`` are set when it did, and ``skipped`` lists the ops (each a reason\nrecord) a guard held back.",
+        "description": "The outcome of an ``apply``.\n\n``applied`` reports whether it took (a replayed op-id or an empty batch is ``False``; a batch\nwhose every op guard-skips still reports ``applied=True`` with the ops in ``skipped``); the\nresulting ``data`` and ``seq`` are set when it did, and ``skipped`` lists the ops a guard\nheld back, each as ``{index, op, path, reason}``, ``index`` its place in the batch, counted from 0.",
         "properties": {
           "applied": {
             "title": "Applied",
@@ -3534,7 +3534,7 @@
               "returns": "null (cancel nothing), a parked interaction id, or a list of ids to cancel",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -3588,7 +3588,7 @@
               "returns": "the extras mapping handed to the started target; null for no extras",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -3775,7 +3775,7 @@
                   ]
                 },
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -3819,10 +3819,10 @@
               "blurb": "the door's input document",
               "label": "resume expression",
               "language": "jq",
-              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to take a waiting outcome, or a list of these",
+              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, or a list of these for the asks of one run; one bare id to take a waiting outcome",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -3951,7 +3951,7 @@
               "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -4072,7 +4072,7 @@
               "returns": "null (cancel nothing), a parked interaction id, or a list of ids to cancel",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -4142,7 +4142,7 @@
               "returns": "the extras mapping handed to the started target; null for no extras",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -4326,7 +4326,7 @@
                   ]
                 },
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -4370,10 +4370,10 @@
               "blurb": "the door's input document",
               "label": "resume expression",
               "language": "jq",
-              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to take a waiting outcome, or a list of these",
+              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, or a list of these for the asks of one run; one bare id to take a waiting outcome",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -4535,7 +4535,7 @@
               "returns": "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; an agent or a session target: the whole input {text, attachments, unseen}, null building none",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -10929,7 +10929,7 @@
               "returns": "null (cancel nothing), a parked interaction id, or a list of ids to cancel",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -10987,7 +10987,7 @@
               "returns": "the extras mapping handed to the started target; null for no extras",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -11041,10 +11041,10 @@
               "blurb": "the door's input document",
               "label": "resume expression",
               "language": "jq",
-              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to take a waiting outcome, or a list of these",
+              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, or a list of these for the asks of one run; one bare id to take a waiting outcome",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -11143,7 +11143,7 @@
               "returns": "the object dispatched as the started target's kwargs; null starts nothing",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -11275,7 +11275,7 @@
               "returns": "null (cancel nothing), a parked interaction id, or a list of ids to cancel",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -11328,7 +11328,7 @@
               "returns": "the extras mapping handed to the started target; null for no extras",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -11377,10 +11377,10 @@
               "blurb": "the door's input document",
               "label": "resume expression",
               "language": "jq",
-              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to take a waiting outcome, or a list of these",
+              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, or a list of these for the asks of one run; one bare id to take a waiting outcome",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -11444,7 +11444,7 @@
               "returns": "the object dispatched as the started target's kwargs; null starts nothing",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -19948,8 +19948,13 @@
         "type": "object"
       },
       "PublicRoutePin": {
-        "description": "Pin a URL public (optionally with a dynamic match ``pattern``).",
+        "description": "Pin a URL public (optionally with a dynamic match ``pattern``).\n\n``keep_pattern`` keeps the dynamic pattern the url holds today (a url with none gets none); it is\nrefused beside a ``pattern``.",
         "properties": {
+          "keep_pattern": {
+            "default": false,
+            "title": "Keep Pattern",
+            "type": "boolean"
+          },
           "pattern": {
             "anyOf": [
               {
@@ -22455,7 +22460,7 @@
               "returns": "null (cancel nothing), a parked interaction id, or a list of ids to cancel",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -22491,7 +22496,7 @@
               "returns": "the extras mapping handed to the started target; null for no extras",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -22536,10 +22541,10 @@
               "blurb": "the door's input document",
               "label": "resume expression",
               "language": "jq",
-              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to take a waiting outcome, or a list of these",
+              "returns": "null (resume nothing), {id, payload} to resume an ask with an answer, or a list of these for the asks of one run; one bare id to take a waiting outcome",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -22602,7 +22607,7 @@
               "returns": "the object dispatched as the started target's kwargs; null starts nothing",
               "variables": [
                 {
-                  "blurb": "the run's currently parked interactions on the door's subject — the full entries list_parked() carries, each with its id, status, to, asked_by, question and answer-format fields",
+                  "blurb": "the run's currently parked interactions on the door's subject, the entries list_parked() carries — each with its id and status; an asking one also with its to, asked_by, question and answer-format fields, a finished one with its result, a failed one with its error; a running one may carry its id and status alone",
                   "name": "parked",
                   "sample": [
                     {
@@ -22941,8 +22946,13 @@
         "type": "object"
       },
       "ScopeUrlAdd": {
-        "description": "Add a URL (optionally a match ``pattern``) to a scope.",
+        "description": "Add a URL (optionally a match ``pattern``) to a scope.\n\n``keep_pattern`` keeps the dynamic pattern the url holds today (a url with none gets none); it is\nrefused beside a ``pattern``.",
         "properties": {
+          "keep_pattern": {
+            "default": false,
+            "title": "Keep Pattern",
+            "type": "boolean"
+          },
           "pattern": {
             "anyOf": [
               {
@@ -23050,7 +23060,7 @@
         "type": "object"
       },
       "ServedStateView": {
-        "description": "The full served declaration read of ``get_state``.\n\nThe base ``schema`` and the\ncomposed ``effective_schema`` (both open JSON-Schema objects), the ``subject_kinds``\nthe state serves and its ``default_subject_kind``, an optional ``retention_days``\n(``null`` to keep records forever), the state's ``attachments``, the absolute write-regime\nrules ``regimes`` (each ``{path, regime}``), ``updated_at`` (the ISO timestamp of\nthe last write, ``null`` before any), and whose the state is and whom it is shared with.\nThe Python attribute for the wire ``schema`` key\nis suffixed to avoid shadowing a ``BaseModel`` member; the wire key stays ``schema``\nvia the alias.",
+        "description": "The full served declaration read of ``get_state``.\n\nThe base ``schema`` and the\ncomposed ``effective_schema`` (both open JSON-Schema objects), the ``subject_kinds``\nthe state serves and its ``default_subject_kind``, an optional ``retention_days``\n(``null`` for the deployment's default retention; with no default, records are kept\nforever), the state's ``attachments``, the absolute write-regime\nrules ``regimes`` (each ``{path, regime}``), ``updated_at`` (the ISO timestamp of\nthe last write, ``null`` before any), and whose the state is and whom it is shared with.\nThe Python attribute for the wire ``schema`` key\nis suffixed to avoid shadowing a ``BaseModel`` member; the wire key stays ``schema``\nvia the alias.",
         "properties": {
           "attachments": {
             "items": {
@@ -30667,7 +30677,7 @@
         "type": "object"
       },
       "TranscriptEnvelope": {
-        "description": "A page of a thread's records (whole records for the route's owner, else the caller_view subset).\n\n``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``examined`` counts the\nrecords this page looked at; ``truncated`` is ``true`` when a search spent its budget before the page\nfilled, so more matches may lie past ``next_cursor``; ``unreadable`` counts the members whose row was\ngone or unparseable, omitted from the page. ``person_id`` names the linked person a person thread\nbelongs to now and ``person_addresses`` their addresses on the routes the caller reads, each with those\nof its routes (both ``null`` for a route-keyed thread).",
+        "description": "A page of a thread's records (whole records for the route's owner, else the caller_view subset).\n\n``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``examined`` counts the\nrecords this page looked at; ``truncated`` is ``true`` when a filtered read — a search, or a linked\nprogram's read of a person thread — spent its budget before the page filled, so more matches may lie\npast ``next_cursor``; ``total`` counts the matches this page found on a filtered read, the thread's\nindexed records otherwise; ``unreadable`` counts the members whose row was gone or unparseable, omitted\nfrom the page. ``person_id`` names the linked person a person thread belongs to now and\n``person_addresses`` their addresses on the routes the caller reads, each with those of its routes,\nempty for a reader of none (both ``null`` for a route-keyed thread).",
         "properties": {
           "examined": {
             "title": "Examined",
@@ -34902,6 +34912,16 @@
             },
             "description": "Request failed validation."
           },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error."
+          },
           "503": {
             "content": {
               "application/json": {
@@ -35590,7 +35610,7 @@
         ]
       },
       "post": {
-        "description": "Pin ``url`` public (optionally with a dynamic match ``pattern``).\n\nA url pinned public leaves its scope; a scope left with no url is removed from every key that\nholds it.",
+        "description": "Pin ``url`` public (optionally with a dynamic match ``pattern``).\n\nA url pinned public leaves its scope and keeps no pattern it had unless the request gives one or\nsays ``keep_pattern``; a scope left with no url is removed from every key that holds it.",
         "operationId": "post_api_auth_public_routes",
         "requestBody": {
           "content": {
@@ -36387,7 +36407,7 @@
         ]
       },
       "post": {
-        "description": "Map ``url`` to ``scope_id`` (optionally with a dynamic match ``pattern``).\n\nA url mapped again leaves its old scope; a scope left with no url is removed from every key that\nholds it.",
+        "description": "Map ``url`` to ``scope_id`` (optionally with a dynamic match ``pattern``).\n\nA url mapped again leaves its old scope and keeps no pattern it had unless the request gives one or\nsays ``keep_pattern``; a scope left with no url is removed from every key that holds it.",
         "operationId": "post_api_auth_scopes",
         "requestBody": {
           "content": {
@@ -42989,7 +43009,7 @@
     },
     "/api/conversations/{route_name}/transcript": {
       "get": {
-        "description": "One thread's records under ``route_name``, one page at a time after ``cursor``.\n\n``order`` picks the direction: ``asc`` (the default) reads the transcript oldest first,\n``desc`` reads it newest first, which is the order a live tail wants because the first page\nthen always holds the latest messages. Each page continues after the cursor's place in that\norder, so a message written between two reads moves no later page.\n\n``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED\nscan (the searched text lives inside the record content blob), so a page that spent its\nscan budget answers ``truncated: true`` LOUDLY and its ``next_cursor`` goes on to the\nrecords not looked at yet. A ``q`` read never answers the unknown-thread\n404: that 404 below is gated on an UNFILTERED read, so under ``q`` an unknown thread and one\nthat matched nothing alike read as an EMPTY page.\n\nThe thread is read by the route's readers, decided by the one check as the route's own read\nis (its owner, and its sharees while it is enabled), and on an api-door route by the\nprincipal a route-keyed thread's address names. The route's owner reads whole records;\nevery other reader the caller-safe projection, which withholds the internal detail of the\nroute key's run. Anyone else, the route unknown or not, meets the one check's 404, and a\nsharee reading a disabled route its 409. A thread that is absent or keyed to another route answers the uniform\nthread not-found. A ``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses\n(a missing or blank ``thread_id``, a ``page_size`` that is no integer or below 1, an unknown\n``order``) is a 422 naming its members; as a tool call, a blank ``thread_id``, a ``page_size``\nbelow 1 or an unknown ``order`` is a 400.\n\nA thread the index still holds but whose rows have expired under the retention TTL is\nNOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune\npass reclaims the members and the thread becomes unknown.\n\nA person thread opens on every route it is listed on, whoever the person has become: after an\nunlink, and after a link that merged the person into another.\n\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"order\", \"examined\", \"truncated\",\n\"unreadable\", \"person_id\", \"person_addresses\"}``, where ``total`` counts the thread's indexed\nrecords for an unfiltered read, or the matches this page of a bounded ``q`` scan found,\n``next_cursor`` is ``None`` on the last page, ``examined`` counts the records this page looked\nat, ``unreadable`` the members whose row was gone or unparseable, ``person_id`` names who the\nperson of a person thread is now, and ``person_addresses`` holds that person's addresses on\nthe routes the caller reads (both ``None`` for a route-keyed thread).",
+        "description": "One thread's records under ``route_name``, one page at a time after ``cursor``.\n\n``order`` picks the direction: ``asc`` (the default) reads the transcript oldest first,\n``desc`` reads it newest first, which is the order a live tail wants because the first page\nthen always holds the latest messages. Each page continues after the cursor's place in that\norder, so a message written between two reads moves no later page.\n\n``q`` filters to records whose inbound text or answer contains that substring — a BOUNDED\nscan (the searched text lives inside the record content blob), so a page that spent its\nscan budget answers ``truncated: true`` LOUDLY and its ``next_cursor`` goes on to the\nrecords not looked at yet. A filtered read — by ``q``, or a linked program's read of a person\nthread, below — that matched nothing is an EMPTY page, never the unknown-thread 404: that 404\nis gated on an UNFILTERED read, so under ``q`` an unknown route-keyed thread reads as an EMPTY\npage too.\n\nThe thread is read by the route's readers, decided by the one check as the route's own read\nis (its owner, and its sharees while it is enabled), and on an api-door route by the\nprincipal a route-keyed thread's address names. The route's owner reads whole records;\nevery other reader the caller-safe projection, which withholds the internal detail of the\nroute key's run. A linked person's thread is read under an api-door route also by a linked\nprogram: the principal one of the person's addresses on that route names. It reads, of that\nroute's records, those addressed to it — its messages and the replies to them — as the\ncaller-safe projection, through the same BOUNDED scan as ``q``. Anyone else, the route\nunknown or not, meets the one check's 404, and a sharee reading a disabled route its 409.\n\nA thread that is absent or keyed to another route answers the uniform thread not-found. A\n``cursor`` no page returned is a 400. Over HTTP, a query the door's model refuses (a missing\nor blank ``thread_id``, a ``page_size`` that is no integer or below 1, an unknown ``order``)\nis a 422 naming its members; as a tool call, a blank ``thread_id``, a ``page_size`` below 1 or\nan unknown ``order`` is a 400.\n\nA thread the index still holds but whose rows have expired under the retention TTL is\nNOT that 404: it reads as an empty page carrying the indexed ``total``, until the prune\npass reclaims the members and the thread becomes unknown.\n\nA person thread opens on every route it is listed on, whoever the person has become: after an\nunlink, and after a link that merged the person into another.\n\nReturns ``{\"items\", \"total\", \"page_size\", \"next_cursor\", \"order\", \"examined\", \"truncated\",\n\"unreadable\", \"person_id\", \"person_addresses\"}``, where ``total`` counts the thread's indexed\nrecords for an unfiltered read, or the matches this page of a filtered read found,\n``next_cursor`` is ``None`` on the last page, ``examined`` counts the records this page looked\nat (on a linked program's page, those of its own it found), ``truncated`` is set when a\nfiltered read spent its scan budget before the page filled, ``unreadable`` counts the members\nmet whose row was gone or unparseable, ``person_id`` names who the person of a person thread\nis now, and ``person_addresses`` holds that person's addresses on the routes the caller reads,\nempty for a reader of none (both ``None`` for a route-keyed thread).",
         "operationId": "get_api_conversations_route_name_transcript",
         "parameters": [
           {
@@ -45826,7 +45846,7 @@
     },
     "/api/interactions/{interaction_id}/cancel": {
       "post": {
-        "description": "Cancel a pending interaction — WITHDRAW one specific ask without answering or deleting its thread.\n\nThe mirror of ``answer_interaction`` for the terminal-without-an-answer case: it\ntakes the pending question's whole run down through the status-gated kill seam\n(``kill_park``) — every open ask of the run, nested runs and the callers waiting on it —\nso NO continuation fires — nothing of the run is resumed — and the removed event\nrides tagged ``reason=\"cancelled\"`` so a live operator surface tells a deliberate\nwithdrawal apart from a timeout/expiry removal. A door that started the run is delivered\nthe ``withdrawn`` terminal: nothing is said to the person.\n\nA session's ask is no run chain: its cancel withdraws it — the ask leaves every inbox — and\nfires its stored continuation with the cancel provenance, so its session hands the withdrawal\non; a later answer, and a cancel of an ask already withdrawn, meet ``409 ask <id> was withdrawn\n(<cause>)``.\n\nStatus-gated exactly like the answer door, by what the store still holds for the id: a\nPENDING (or parked) question cancels; a held ``answered`` question is a loud ``409``\nconflict, naming the expiry where its deadline closed it; an id with no state whose\nwithdrawn mark stands, until the ask's expiry, meets the withdrawal's ``409`` above — a\nre-cancel among them: a session's ask withdrawn, and a question of a paused run that a\nlater call on its thread took down. Any other id with no state is a ``404``,\nwhatever ended it, as at the answer door; so the teardown re-run on a cancelled run\nchain's ask is a clean no-op, and its re-cancel reports the question gone rather than\ndouble-tearing anything down. It is a TEARDOWN door, so unlike the user-facing answer door it\naccepts a CALLER ask (``to=\"caller\"``) as well as a user ask, and unlike the answer door it is\nanswer-format-AGNOSTIC: an EXTERNAL ask is a pending ask an operator may withdraw, so it is\ncancellable too.\n\nThe teardown ends the question and, for a question delivered over a channel before its\ndeadline, owes that channel one settle, completed as this door returns where the channel is\nreachable and behind the door otherwise; the rest of the run's takedown is durable and\nfinishes behind the door. The question already sent stays on the medium: a\nparticipant's later reply to it is bridged as a fresh turn.\n\nThe gate is ``answer_interaction``'s (after the existence/status guards): only a caller who\nreads the ask cancels it; every other caller is a loud ``403``.",
+        "description": "Cancel a pending interaction — WITHDRAW one specific ask without answering or deleting its thread.\n\nThe mirror of ``answer_interaction`` for the terminal-without-an-answer case. A run\nparked on the question is taken down whole through the status-gated kill seam\n(``kill_park``) — every open ask of the run, nested runs and the callers waiting on it —\nso NO continuation fires — nothing of the run is resumed — and a door that started it is\ndelivered the ``withdrawn`` terminal: nothing is said to the person. An asker that waits\nfor the answer in its call is told at once that the question was cancelled, and goes on.\nThe removed event rides tagged ``reason=\"cancelled\"`` so a live operator surface tells a\ndeliberate withdrawal apart from a timeout/expiry removal.\n\nA session's ask is no run chain: its cancel withdraws it — the ask leaves every inbox — and\nfires its stored continuation with the cancel provenance, so its session hands the withdrawal\non; a later answer, and a cancel of an ask already withdrawn, meet ``409 ask <id> was withdrawn\n(<cause>)``.\n\nStatus-gated exactly like the answer door, by what the store still holds for the id: a\nPENDING (or parked) question cancels; a held ``answered`` question is a loud ``409``\nconflict, naming the expiry where its deadline closed it; an id with no state whose\nwithdrawn mark stands, until the ask's expiry, meets the withdrawal's ``409`` above — a\nre-cancel among them: a session's ask withdrawn, and a question of a paused run that a\nlater call on its thread took down. Any other id with no state is a ``404``,\nwhatever ended it, as at the answer door; so the teardown re-run on a cancelled run\nchain's ask is a clean no-op, and its re-cancel reports the question gone rather than\ndouble-tearing anything down. It is a TEARDOWN door, so unlike the user-facing answer door it\naccepts a CALLER ask (``to=\"caller\"``) as well as a user ask, and unlike the answer door it is\nanswer-format-AGNOSTIC: an EXTERNAL ask is a pending ask an operator may withdraw, so it is\ncancellable too.\n\nThe teardown ends the question and, for a question delivered over a channel before its\ndeadline, owes that channel one settle, completed as this door returns where the channel is\nreachable and behind the door otherwise; the rest of the run's takedown is durable and\nfinishes behind the door. The question already sent stays on the medium: a\nparticipant's later reply to it is bridged as a fresh turn.\n\nThe gate is ``answer_interaction``'s (after the existence/status guards): only a caller who\nreads the ask cancels it; every other caller is a loud ``403``.",
         "operationId": "post_api_interactions_interaction_id_cancel",
         "parameters": [
           {
@@ -53686,6 +53706,16 @@
               }
             },
             "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
           }
         },
         "security": [
@@ -53958,6 +53988,16 @@
               }
             },
             "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "The server cannot serve this request right now; retry shortly."
           }
         },
         "security": [
@@ -56546,7 +56586,7 @@
     },
     "/api/state-retention/prune": {
       "post": {
-        "description": "Delete every record past its state's ``retention_days`` horizon.\n\nA record that a save not yet applied writes is kept; a parked save keeps none. Returns\nthe per-state deleted counts and the saves found held by a failed save or by a reply's\noutcome before the delete, except one the asking turn itself holds.",
+        "description": "Delete every record past its state's retention.\n\nA state's retention is its ``retention_days``, else the deployment's default; with neither, its\nrecords are kept forever. A record that a save not yet applied writes is kept; a parked save keeps none. Returns\nthe per-state deleted counts and the saves found held by a failed save or by a reply's\noutcome before the delete, except one the asking turn itself holds.",
         "operationId": "post_api_state_retention_prune",
         "responses": {
           "200": {

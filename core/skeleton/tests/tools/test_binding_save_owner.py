@@ -287,6 +287,7 @@ async def test_a_binding_s_programs_compose_in_the_view_of_the_owner_its_runs_ac
         await save(svc, _scoped("other"))
 
 
+@pytest.mark.usefixtures("schedule_store")
 async def test_a_restored_schedule_s_programs_compose_in_the_archived_owner_s_view(
     svc: StatesService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -301,8 +302,6 @@ async def test_a_restored_schedule_s_programs_compose_in_the_archived_owner_s_vi
 
     class _Tools:
         async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
-            if key == schedules_section.SCHEDULE_EXPORT_TOOL:
-                return []
             imported.extend(row["name"] for row in arguments["schedules"])
             return {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 

@@ -48,8 +48,7 @@ async def _forked_after_a_lost_holder(
     source = await opened(
         api, await template(api, uniq, kind_settings={"record_engine_acts": True, "lose_worker_at": lose_at})
     )
-    await api.post(f"/api/sessions/{source}/input", json={"text": "hello"})
-    await state(api, source, "idle")
+    await input_reply(api, source, "hello")
     forked = (await api.post(f"/api/sessions/{source}/fork", json={"turn": 1}))["id"]
     respawn_after_the_engine_ended_it(stack)
     await event(api, forked, "session.opened", deadline=TAKE_OVER_DEADLINE)

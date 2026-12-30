@@ -39,7 +39,7 @@ async def run_sandbox_reap_loop() -> None:
         for cache_key in await _run_act("retention", sandbox.remove_expired_prepared_environments):
             logger.info("sandbox reaper: removed prepared environment %s", cache_key)
         # The reach's build logs each entry and each session it ends itself.
-        await _run_act("reach", functools.partial(apply_reach, sandbox, installed_engine_hosts, tick=True))
+        await _run_act("reach", functools.partial(apply_reach, sandbox, installed_engine_hosts))
 
 
 async def _run_act(name: str, act: Callable[[], Awaitable[list[str]]]) -> list[str]:

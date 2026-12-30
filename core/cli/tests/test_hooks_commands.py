@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 
 import httpx
 import pytest
+from tai42_contract.hooks import HookRegister
 
 from .ascii_locale import run_cli_under_ascii_locale
 from .remote_harness import data_response, error_response, printed_examples, run_cli, table_cell, visible
@@ -45,6 +47,18 @@ def test_hooks_register_s_printed_example_runs_as_pasted(monkeypatch: pytest.Mon
 
     assert result.exit_code == 0, result.output
     assert body == {"name": "h1", "topic": "gh", "target_kind": "tool", "target_name": "notify", "runs_as": "svc"}
+
+
+def test_hooks_register_s_printed_start_expr_is_one_a_hook_takes(monkeypatch: pytest.MonkeyPatch) -> None:
+    printed = run_cli(monkeypatch, _capture_hook_register({}), ["hooks", "register", "--help"])
+    assert printed.exit_code == 0, printed.output
+    [field] = re.findall(r'``("start_expr":.+?)``', visible(printed.output))
+
+    body = {"name": "h1", "topic": "gh", "target_kind": "tool", "target_name": "notify", **json.loads(f"{{{field}}}")}
+    hook = HookRegister.model_validate(body)
+
+    assert hook.start_expr is not None
+    assert hook.start_expr.content == ".body"
 
 
 def test_hooks_verifiers_lists_names(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,6 +275,21 @@ def test_hooks_set_verifier_body(monkeypatch: pytest.MonkeyPatch) -> None:
         ["hooks", "set-verifier", "github", "--verifier", "github_hmac", "--config", '{"secret_env":"GH"}'],
     )
     assert result.exit_code == 0, result.output
+
+
+def test_hooks_set_verifier_s_printed_example_binds_a_verifier_with_its_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("PUT", "/api/hooks/topics/github/verifier")
+        bodies.append(json.loads(request.content))
+        return data_response({"bound": True})
+
+    [example] = printed_examples(monkeypatch, "hooks", "set-verifier")
+    result = run_cli(monkeypatch, handler, example)
+
+    assert result.exit_code == 0, result.output
+    assert bodies == [{"verifier": "github", "config": {"secret_env": "GITHUB_WEBHOOK_SECRET"}}]
 
 
 def test_hooks_delete_verifier(monkeypatch: pytest.MonkeyPatch) -> None:

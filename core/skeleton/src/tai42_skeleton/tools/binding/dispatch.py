@@ -4,12 +4,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from fastmcp.tools.base import Tool
+from tai42_contract.errors import FailedCallResultError
 from tai42_contract.interactions import ParkSignal
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.tools.binding.call_connection import call_connection_of
-from tai42_skeleton.tools.binding.door_call import DoorCall, InProcessCall
+from tai42_skeleton.tools.binding.door_call import DoorCall, FailureNotingCall, InProcessCall
 from tai42_skeleton.tools.binding.in_process_run import offloading_plain_functions
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
 from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
@@ -33,6 +34,7 @@ class _DispatchMixin(_ResolutionMixin):
         continues_chain: Sequence[str] | None = None,
         extras: Mapping[str, Any] | None = None,
         door_call: DoorCall | None = None,
+        raise_failed_result: bool = False,
     ) -> Any:
         """Validate ``arguments`` against ``key``'s signature and invoke it.
 
@@ -41,7 +43,8 @@ class _DispatchMixin(_ResolutionMixin):
         fence); the dispatch scope
         (:func:`dispatch_scope`: the door admission and the runs-index row of an outermost
         dispatch, attribution, the turn budget); the bound execution identity's authorization on
-        the arguments about to be fired; the resolution of the acting principal's connection of the
+        the arguments about to be fired (a preset called by name is authorized in its body, on the
+        arguments it makes); the resolution of the acting principal's connection of the
         connector the tool's item or MCP server uses, bound to the call (a preset that chooses the connection
         itself has it resolved in its body); the retry policy around the
         invocation; the recording of the result, each attempt and the connection on the run's row. A
@@ -64,6 +67,10 @@ class _DispatchMixin(_ResolutionMixin):
         ``continues_chain`` SETS the call chain rather than pushing ``key`` (a continuation runner
         restores a parked run's chain); ``extras`` is set on the ``tool_call_frame`` this dispatch
         opens, ambient and read-only for that frame.
+
+        ``raise_failed_result`` raises the failure a failed call's result stands for
+        (:class:`~tai42_contract.errors.FailedCallResultError`) once the call has settled, its row recorded.
+        A door that gives its own ``door_call`` reads the failure there instead.
         """
         # A synthesized signature (a mounted MCP tool's, a branch runner's) defaults its
         # optionals to ``UNSET``, and a re-dispatch through it by name (e.g. a chain
@@ -71,15 +78,20 @@ class _DispatchMixin(_ResolutionMixin):
         # first so only supplied arguments reach the authorization, the tool and its own defaults.
         arguments = without_unset(arguments)
 
+        noting = FailureNotingCall(key, self._app.fastmcp) if door_call is None and raise_failed_result else None
+
         async def dispatch() -> Any:
-            return await self._dispatch(
+            result = await self._dispatch(
                 key,
                 arguments,
                 offload_sync=offload_sync,
                 continues_chain=continues_chain,
                 extras=extras,
-                door_call=InProcessCall(key, self._app.fastmcp) if door_call is None else door_call,
+                door_call=door_call or noting or InProcessCall(key, self._app.fastmcp),
             )
+            if noting is not None and noting.failure is not None:
+                raise FailedCallResultError(key, noting.failure.text, noting.failure.kind)
+            return result
 
         return await recording_a_nested_call(key, lambda: self.recorded_arguments(key, arguments), dispatch)
 
@@ -94,6 +106,9 @@ class _DispatchMixin(_ResolutionMixin):
         door_call: DoorCall,
     ) -> Any:
         """Gate, scope, authorize and run one dispatch of ``key`` on ``arguments`` (:meth:`run_tool`)."""
+        # Imported here: ``authz`` reaches back into this package.
+        from tai42_skeleton.authz.execution import authorize_bound_dispatch
+
         # The dispatch gate is enforced before the scope and the invoked-tool deposit, so a
         # refused run has no visible effect — no run opens, no row; a detached fire resolves its
         # bound execution identity inside the scope, so its refusal is a recorded failed run.
@@ -107,12 +122,10 @@ class _DispatchMixin(_ResolutionMixin):
             continues_chain=continues_chain,
             extras=extras,
         ) as scope:
-            # Execution-identity seam: decided at INVOCATION, before the tool is resolved, on
-            # the exact arguments this call fires. With no identity bound it is a contextvar
-            # read and the path below is untouched.
-            execution_identity = self._bound_execution_identity()
-            if execution_identity is not None:
-                await self._authorize_execution_dispatch(execution_identity, key, arguments)
+            # Execution-identity seam: decided at INVOCATION, before the tool is resolved, on the
+            # arguments at hand; a preset's by name in its body, on those it makes. With no identity
+            # bound it is a contextvar read and the path below is untouched.
+            await authorize_bound_dispatch(key, arguments)
             tool = await self.resolve_door_target(key)
             # Resolved after the gate, on every door.
             connection = await call_connection_of(

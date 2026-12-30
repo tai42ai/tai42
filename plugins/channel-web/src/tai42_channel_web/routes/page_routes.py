@@ -13,6 +13,7 @@ from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
+from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.page import (
     HTML_CONTENT_TYPE,
     PAGE_CSP,
@@ -175,15 +176,16 @@ async def web_chat_page(request: Request) -> Response:
     to it, so a JSON body would be rendered as text in the visitor's window. Past the
     store check the route's own words are read once: each refusal page draws its heading
     and sentence from them where set, and the served page hands the widget the route's
-    refusal sentences on ``#root``'s ``data-words``.
+    refusal sentences on ``#root``'s ``data-words``. The chat's settings are read once beside them.
     """
-    settings = web_settings()
     if not _store_configured():
+        settings = web_settings()
         return _refusal_page(_store_off_page(settings.store_off_title, settings.store_off_text), 501)
     raw_identity = request.path_params["identity"]
     identity = _clean_identity(raw_identity) or raw_identity
     # The route's own words, read once: every refusal below and the page itself draw them.
     words = await get_words(identity)
+    settings = await chat_settings(identity)
 
     # Door order (README): parse + strip reserved -> params bounds -> navigation guard
     # -> gate check for mint-needing callers -> mint/refresh with params.
@@ -194,7 +196,7 @@ async def web_chat_page(request: Request) -> Response:
 
     token = session_token(request, settings, identity)
     try:
-        registration = await resolve_session(token) if token is not None else None
+        registration = await resolve_session(token, identity, settings) if token is not None else None
     except SessionRecordError:
         # The dead record fails loud in the decoder; the door re-mints. Value-free.
         logger.warning("web chat page ignored a session for identity %s: its stored record was refused", identity)
@@ -226,6 +228,7 @@ async def web_chat_page(request: Request) -> Response:
             build,
             mount_base,
             _deployment_root(mount_base, _SERVED_MOUNT_BASE),
+            settings.max_attachments_per_message,
             words.transport_payload() if words else None,
         ),
         media_type=HTML_CONTENT_TYPE,
@@ -237,7 +240,7 @@ async def web_chat_page(request: Request) -> Response:
         # the stored ones untouched.
         if params and navigation:
             assert registration is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
-            await update_session_params(existing, registration, params)
+            await update_session_params(existing, registration, params, settings)
         set_session_cookie(response, existing, settings, mount_base, identity)
     else:
         await _mint_session(response, identity, settings, params, mount_base)

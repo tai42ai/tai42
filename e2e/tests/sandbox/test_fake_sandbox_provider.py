@@ -636,7 +636,7 @@ async def test_a_none_spec_is_taken(fake_sandbox: Any) -> None:
 
 async def test_an_egress_session_under_an_allow_list_records_the_list_s_reach_alone(fake_sandbox: Any) -> None:
     with overridden_settings(fake_sandbox, egress_allow=["203.0.113.0/24"]):
-        await apply_reach(fake_sandbox, dict, tick=False)
+        await apply_reach(fake_sandbox, dict)
         session = await fake_sandbox.create_session(fake_spec("allow-list"))
     try:
         (record,) = compute_records(fake_sandbox.root, "allow-list")
@@ -663,7 +663,7 @@ async def test_an_apply_during_a_create_s_holder_start_rewrites_the_create_s_lis
     creating = asyncio.create_task(fake_sandbox.create_session(fake_spec("raced")))
     await holding.wait()
     with overridden_settings(fake_sandbox, egress_allow=["203.0.113.0/24"]):
-        applying = asyncio.create_task(apply_reach(fake_sandbox, dict, tick=False))
+        applying = asyncio.create_task(apply_reach(fake_sandbox, dict))
         released.set()
         session = await creating
         try:
@@ -682,7 +682,7 @@ async def test_an_apply_rewrites_every_running_session_s_list_and_keeps_its_way_
         (before,) = compute_records(fake_sandbox.root, "applied")
         assert verdict(rules_of_field(before.fields[RULES_FIELD]), "8.8.8.8", 443, "tcp") == "ACCEPT"
         with overridden_settings(fake_sandbox, egress_allow=["203.0.113.0/24"]):
-            assert await apply_reach(fake_sandbox, dict, tick=False) == []
+            assert await apply_reach(fake_sandbox, dict) == []
         (after,) = compute_records(fake_sandbox.root, "applied")
         assert verdict(rules_of_field(after.fields[RULES_FIELD]), "8.8.8.8", 443, "tcp") == "DROP"
         assert (after.markers, after.holder) == (before.markers, before.holder)

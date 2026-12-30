@@ -82,9 +82,10 @@ class BusSettings(TaiBaseSettings):
     namespace: str = Field(
         default="tai",
         description=(
-            "Prefixes every worker-bus key, followed by the running skeleton's major version: workers of "
-            "different majors on one Redis and namespace are separate fleets. Set it in the deployment's "
-            "environment: a config change or settings profile that changes it is refused."
+            "Prefixes every worker-bus key and the two locks by which one worker per interval cleans up the sessions "
+            "and finishes ownership transfers and account removals, followed by the running skeleton's major "
+            "version: workers of different majors on one Redis and namespace are separate fleets. Set it in the "
+            "deployment's environment: a config change or settings profile that changes it is refused."
         ),
     )
 

@@ -153,8 +153,8 @@ async def test_a_route_s_name_is_a_slug(channel_accounts_stack: TaiStack, uniq: 
 
     status, error, _field = await _refused(person.api, "Not_A_Slug", _line_body(person, connection_id))
 
-    assert status == 400
-    assert "route_name must be a slug" in error
+    not_a_slug = "invalid conversation route: route_name: String should match pattern '^[a-z0-9-]+$'"
+    assert (status, error) == (400, not_a_slug)
 
 
 async def test_a_line_out_of_use_is_named_by_a_route_and_its_refusal_read_there(
@@ -323,9 +323,10 @@ async def test_the_owner_of_a_route_is_told_when_its_line_goes_with_the_account_
     reading = await admin.api.get(f"{PRINCIPALS_PATH}/{ending.principal}/end")
 
     holders = {used["name"]: [held["summary"] for held in used["holders"]] for used in reading["used_by_others"]}
+    everyone = "everyone without another line, and whoever names it"
     assert holders == {
-        read: [f"conversation route '{name}' answers from connection {read}"],
-        unread: ["conversation route: 1 you may not read"],
+        read: [everyone, f"conversation route '{name}' answers from connection {read}"],
+        unread: [everyone, "conversation route: 1 you may not read"],
     }
 
     await _remove(admin, ending, "delete")

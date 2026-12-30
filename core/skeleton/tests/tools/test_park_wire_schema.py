@@ -82,7 +82,15 @@ def _compose(declared: dict[str, Any]) -> dict[str, Any]:
     return park_admitting_output_schema(declared)
 
 
-_PARK_SCHEMAS = [SUSPENDED_INTERACTION_MARKER_SCHEMA, RESUME_BUFFERED_MARKER_SCHEMA, RESUME_HANDED_OFF_MARKER_SCHEMA]
+# A pause's schema is its marker's, with the questions of a call that names no subject beside it.
+_PAUSE_SCHEMA = {
+    **SUSPENDED_INTERACTION_MARKER_SCHEMA,
+    "properties": {
+        **SUSPENDED_INTERACTION_MARKER_SCHEMA["properties"],
+        "asks": {"type": "array", "items": {"type": "object"}},
+    },
+}
+_PARK_SCHEMAS = [_PAUSE_SCHEMA, RESUME_BUFFERED_MARKER_SCHEMA, RESUME_HANDED_OFF_MARKER_SCHEMA]
 
 # -- the composition -------------------------------------------------------------------------
 
@@ -104,6 +112,18 @@ def test_a_closed_object_schema_still_admits_a_park_and_refuses_another_member()
     validate_against_json_schema(_PARK, composed)
     with pytest.raises(JsonSchemaValidationError):
         validate_against_json_schema({"v": 1, "more": "m"}, composed)
+
+
+def test_a_closed_object_schema_admits_a_park_with_its_questions() -> None:
+    composed = _compose({**_STRICT, "additionalProperties": False})
+    validate_against_json_schema({**_PARK, "asks": [{"id": "p-1", "question": "which?"}]}, composed)
+    with pytest.raises(JsonSchemaValidationError):
+        validate_against_json_schema({"asks": [{"id": "p-1"}]}, composed)
+
+
+def test_a_declared_member_named_as_the_questions_keeps_its_declaration_at_the_root() -> None:
+    declared = {"type": "object", "properties": {"asks": {"type": "integer"}}, "required": ["asks"]}
+    assert _compose(declared)["properties"]["asks"] == {"type": "integer"}
 
 
 def test_an_object_schema_that_names_no_property_composes_to_one_that_names_none() -> None:

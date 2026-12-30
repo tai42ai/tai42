@@ -42,15 +42,16 @@ class WorkerBus(
 ):
     """The one app-owned internal fan-out primitive over Redis pub/sub.
 
-    Bound to this process's kind + pid at construction; its slot ``name`` and
-    ``generation`` are minted on the first successful claim at subscribe time and
-    then IMMUTABLE for the life of the held claim (a lost claim ends that life and
-    re-mints a new one). :meth:`publish` reads the one identity to echo-skip the
-    publisher's own broadcast and synthesize the self entry; the subscriber, presence
-    writer, and echo-skip all read the SAME attribute, so the two-holder drift is
-    structurally impossible. Constructed once per process by the lifecycle.
+    Bound to this process's kind + pid at construction; its slot ``name`` and ``generation`` are
+    minted when the life begins (:meth:`begin_life`, before the process's first startup write, or
+    the subscription's first connect where the bus did not answer then; the busless variant at
+    construction) and are then IMMUTABLE for the life of the held claim (a lost claim ends that life
+    and re-mints a new one). :meth:`publish` reads the one identity to echo-skip the publisher's own
+    broadcast and synthesize the self entry; the subscriber, presence writer, and echo-skip all read
+    the SAME attribute, so the two-holder drift is structurally impossible. Constructed once per
+    process by the lifecycle.
 
-    The census life the subscription claims (:mod:`~tai42_skeleton.app.bus.life`) lasts as long
+    The census life (:mod:`~tai42_skeleton.app.bus.life`) lasts as long
     as the process: the subscription's deliberate end leaves the heartbeat, the claim and the
     presence row in place, and :meth:`leave_census`, the lifespan's last shutdown step before
     its resource teardown, ends it.
@@ -87,14 +88,14 @@ class WorkerBus(
         # A per-process claim token minted once at construction; the claim key is won
         # by ``SET <token> NX`` and only this token may renew or release it.
         self._claim_token = uuid.uuid4().hex
-        # Minted on the first successful claim (subscribe time); ``None`` until then
+        # Minted on the first successful claim; ``None`` until then
         # for a real bus. The busless variant self-mints below.
         self._identity: WorkerIdentity | None = None
         # The bus member a forked child acts for, kept by the at-fork hook; ``None`` in a member
         # (which acts for itself).
         self._member_identity: WorkerIdentity | None = None
         self._joined_at: str | None = None
-        # The in-memory presence-state object, alive from the first claim until the life ends
+        # The in-memory presence-state object, alive from the first subscription until the life ends
         # (:meth:`leave_census`), and dropped on a transport or lost-slot exit until the next connect.
         self._presence: _PresenceValue | None = None
         # The last op this process applied, the row's ``last_op`` on every connection: a new
@@ -115,8 +116,8 @@ class WorkerBus(
         # The census announce of this life's leaving (:meth:`mark_recycling`), started in the same
         # step as the latch's first pull (:meth:`_begin_leaving`); ``None`` while the life is not leaving.
         self._leaving_announce: asyncio.Task[None] | None = None
-        # This life's heartbeat: started on each connect, kept through a deliberate end of
-        # the subscription, stopped on a transport or lost-slot exit and by :meth:`leave_census`.
+        # This life's heartbeat: started with the claim and on each reconnect, kept through a deliberate
+        # end of the subscription, stopped on a transport or lost-slot exit and by :meth:`leave_census`.
         self._heartbeat: _Heartbeat | None = None
         if local:
             # The busless variant self-mints a full member identity at construction —
@@ -202,7 +203,7 @@ class WorkerBus(
     def identity(self) -> WorkerIdentity:
         """This process's bus identity.
 
-        Raises before the slot is claimed (a real bus pre-subscribe), or in a
+        Raises before the slot is claimed (a real bus before its life begins), or in a
         fork child of an unclaimed member parent (a poisoned identity) — never a
         silent ``None``/placeholder name on the wire.
         """

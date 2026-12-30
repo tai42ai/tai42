@@ -9,12 +9,13 @@ from typing import Any
 import pytest
 from arq.jobs import Job, JobStatus
 from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
+from tai42_contract.interactions import RunTerminalFailed
 
 from tai42_backend_arq import task_door
 from tai42_backend_arq.settings import TaskFailedError
 from tai42_backend_arq.task_door import ArqJobRef, ArqTaskDoor
 
-from .conftest import SETTINGS_QUEUE, submit_job
+from .conftest import SETTINGS_QUEUE, StubApp, backend_tools, built_worker, submit_job
 
 
 class _RecordingArq:
@@ -49,7 +50,29 @@ async def test_submit_enqueues_tool_execution_with_the_tool_kwargs(arq: _Recordi
     ref = await ArqTaskDoor().submit(("a",), {"text": "hi"}, {}, None)
 
     assert ref == ArqJobRef(job_id="job-1", queue_name="arq:queue")
-    assert arq.calls == [(("tool_execution", "a"), {"_queue_name": "arq:queue", "text": "hi"})]
+    assert arq.calls == [(("tool_execution", {"text": "hi"}, "a"), {"_queue_name": "arq:queue"})]
+
+
+async def _tool_with_arqs_names(function: str, ctx: str) -> str:
+    raise NotImplementedError
+
+
+# arq's own ``Worker.close`` closes its pool through redis-py's deprecated ``close``.
+@pytest.mark.filterwarnings("ignore:Call to deprecated close:DeprecationWarning")
+async def test_a_background_tool_gets_its_inputs_named_as_arqs_own_arguments(
+    stub_app: StubApp, queue: Any, bind_pool: Any
+) -> None:
+    bind_pool(queue)
+    stub_app.tools.reply.return_value = "done"
+    _kind, async_task = stub_app.extensions.registered["async_task"]
+    branch = async_task(_tool_with_arqs_names, "named", "doc")
+
+    job_id = (await branch(function="f", ctx="c"))["task_id"]
+    async with built_worker("--burst") as runtime:
+        await asyncio.wait_for(runtime.run_on_loop(), 5)
+
+    stub_app.tools.reply.assert_awaited_once_with("named", {"function": "f", "ctx": "c"})
+    assert await backend_tools().backend_task_result(job_id) == "done"
 
 
 async def test_countdown_becomes_defer_by(arq: _RecordingArq) -> None:
@@ -110,9 +133,9 @@ async def test_a_callback_rides_as_the_jobs_callback_kwargs(arq: _RecordingArq) 
     callback = CallbackSchema(tool="next")
     await ArqTaskDoor().submit((), {"text": "hi"}, {}, callback)
 
-    [(_args, kwargs)] = arq.calls
-    assert kwargs["callback_kwargs"] is callback
-    assert kwargs["text"] == "hi"
+    [((_function, job_kwargs), _opts)] = arq.calls
+    assert job_kwargs["callback_kwargs"] is callback
+    assert job_kwargs["text"] == "hi"
 
 
 async def test_an_enqueue_arq_did_not_confirm_raises(bind_pool: Any) -> None:
@@ -173,3 +196,29 @@ async def test_wait_raises_an_aborted_job_as_a_failure_not_a_cancellation(
 
     with pytest.raises(TaskFailedError, match=r"CancelledError\(\)"):
         await ArqTaskDoor().wait(ArqJobRef("job-1", "arq:queue"), 5)
+
+
+# arq's own ``Worker.close`` closes its pool through redis-py's deprecated ``close``.
+@pytest.mark.filterwarnings("ignore:Call to deprecated close:DeprecationWarning")
+async def test_a_failed_run_is_read_back_with_its_outcome_and_its_reply(
+    stub_app: StubApp, queue: Any, bind_pool: Any
+) -> None:
+    bind_pool(queue)
+    stub_app.tools.reply.side_effect = RunTerminalFailed(
+        {"status": "error", "code": 7}, reply="Try again tomorrow.", run_delivery_id="run-1"
+    )
+    ref = await submit_job()
+    async with built_worker("--burst") as runtime:
+        await asyncio.wait_for(runtime.run_on_loop(), 5)
+
+    for read in (ArqTaskDoor().wait(ref, 5), backend_tools().backend_task_result(ref.job_id)):
+        with pytest.raises(RunTerminalFailed) as raised:
+            await read
+        assert raised.value.outcome == {"status": "error", "code": 7}
+        assert raised.value.reply == "Try again tomorrow."
+        assert raised.value.run_delivery_id == "run-1"
+        assert isinstance(raised.value.__cause__, TaskFailedError)
+    # The job is failed, and listed with the error it raised.
+    assert await backend_tools().backend_list_failed_tasks() == [
+        {"task_id": ref.job_id, "error": "RunTerminalFailed('run reached a terminal to deliver FAILED')"}
+    ]

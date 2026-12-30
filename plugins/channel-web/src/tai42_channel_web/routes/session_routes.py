@@ -8,6 +8,7 @@ from starlette.responses import Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
+from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.routes.dtos import RotateBody, SessionRotatedResponse
 from tai42_channel_web.routes.entry_admission import _ENTRY_REFUSED_CODE, _ENTRY_REFUSED_MESSAGE, _entry_gate_outcome
 from tai42_channel_web.routes.envelope import _body_refusal, _error, _json_body, _ok
@@ -60,8 +61,7 @@ async def web_session_rotate(request: Request) -> Response:
     off = _store_off()
     if off is not None:
         return off
-    settings = web_settings()
-    raw, refusal = await _json_body(request, settings)
+    raw, refusal = await _json_body(request, web_settings())
     if refusal is not None:
         return refusal
     try:
@@ -72,6 +72,7 @@ async def web_session_rotate(request: Request) -> Response:
     # code check as the page refusal. An ungated identity ignores the code.
     if await _entry_gate_outcome(request, body.identity, body.entry_code) is not None:
         return _error(_ENTRY_REFUSED_MESSAGE, 403, _ENTRY_REFUSED_CODE)
+    settings = await chat_settings(body.identity)
     token = session_token(request, settings, body.identity)
     if token is not None:
         await drop_session(token)

@@ -1,11 +1,12 @@
-"""A router module carrying one probe operation per authorization CLASS, so the
-execution-seam matrix can drive each end to end.
+"""A router module carrying the probe operations the execution-seam matrix drives end to end,
+one per authorization CLASS and one more.
 
 ``exec_probe_fenced`` sits at a ``fenced`` route (admin-only, enforced by the per-tag LEVEL
 pass alone); ``exec_probe_read`` at a grantable ``read`` route decided by the caller's
-scope. Real fenced operations either mutate the process or are blocked from projection, so
-these echo instead, letting the ALLOW half of each pair assert a real result. The fenced
-probe's path parameter is what a concrete resource path is synthesized from.
+scope; ``exec_probe_item`` at a grantable ``read`` route holding a path parameter. Real
+fenced operations either mutate the process or are blocked from projection, so these echo
+instead, letting the ALLOW half of each pair assert a real result. The path parameter of
+the fenced and the item probe is what a concrete resource path is synthesized from.
 """
 
 from __future__ import annotations
@@ -46,6 +47,17 @@ async def exec_probe_read(mark: str = "") -> str:
     return f"read:{mark}"
 
 
+@operation(
+    summary="Echo a mark through a grantable read route naming a target",
+    tags=["tools"],
+    no_body_reason="test fixture: response body not under test",
+)
+async def exec_probe_item(target: str, mark: str = "") -> str:
+    """Echo ``target``/``mark``; reached only on an allow."""
+    calls.append(("item", mark))
+    return f"item:{target}:{mark}"
+
+
 fenced_route = register_operation_route(
     tai42_app,
     operation_metadata_of(exec_probe_fenced),
@@ -59,6 +71,15 @@ read_route = register_operation_route(
     tai42_app,
     operation_metadata_of(exec_probe_read),
     path="/api/exec-probe/read",
+    method="GET",
+    action="read",
+    door=TEST_ROUTES_DOOR.name,
+)
+
+item_route = register_operation_route(
+    tai42_app,
+    operation_metadata_of(exec_probe_item),
+    path="/api/exec-probe/{target}/item",
     method="GET",
     action="read",
     door=TEST_ROUTES_DOOR.name,

@@ -12,10 +12,10 @@ from tai42_contract.locale import normalize_optional_locale
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
-from tai42_skeleton.conversations.caps import AddressAdmission, AddressRateLimitedError, get_turn_caps
+from tai42_skeleton.conversations.caps import get_turn_caps
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.reply_to import resolve_api_reply_to
-from tai42_skeleton.conversations.turn.admission import refuse_turn_while_reloading
+from tai42_skeleton.conversations.turn.admission import admit_caller, refuse_turn_while_reloading
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult, _api_wait_or_callback
 from tai42_skeleton.conversations.turn.errors import ConversationRouteResolutionError, UnauthenticatedApiCallerError
 from tai42_skeleton.conversations.turn.inbound_checks import (
@@ -25,7 +25,7 @@ from tai42_skeleton.conversations.turn.inbound_checks import (
     _checked_location,
     _checked_params,
 )
-from tai42_skeleton.conversations.turn.keys import _api_bucket_key, _api_client_address
+from tai42_skeleton.conversations.turn.keys import _api_client_address
 from tai42_skeleton.conversations.turn.message_media import claimed_message_media, message_media_ids
 from tai42_skeleton.conversations.turn.record import _new_record
 from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread
@@ -68,7 +68,8 @@ async def submit_api_message(
 
     ``caller_principal`` is MANDATORY: it qualifies the thread (so no caller can reach
     another's conversation memory by naming its ``external_user_id``) and it alone keys the
-    rate bucket (so the cap bounds the accountable party, not a value the caller picks).
+    rate bucket (so the cap bounds the accountable party, not a value the caller picks) outside a
+    deferred call of a pending save, which is counted on the conversation it enters.
 
     Non-empty ``params`` are kept on the record and reach the turn's payload under ``params``; ``None``/empty
     leave the turn without a ``params`` block. The door validates their bounds before submit;
@@ -125,16 +126,7 @@ async def submit_api_message(
 
     caps = get_turn_caps()
     async with claimed_message_media(media_ids, message_id=message_id, principal=caller_principal):
-        admission = caps.admit_address(
-            _api_bucket_key(route.route_name, caller_principal), route.turns_per_hour_override
-        )
-        if admission is not AddressAdmission.ADMIT:
-            effective_rate = caps.effective_rate(route.turns_per_hour_override)
-            raise AddressRateLimitedError(
-                f"caller {caller_principal!r} is over its rate cap of "
-                f"{effective_rate}/hour on route {route.route_name!r}; "
-                "retry after a short wait"
-            )
+        admit_caller(caps, route, caller_principal, thread_id)
         caps.reserve_thread_slot(thread_id)
         intake_token = uuid4().hex
         intake = _new_record(

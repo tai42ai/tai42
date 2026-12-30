@@ -113,8 +113,8 @@ from tai42_skeleton.operations.presets import (
 API_PRESETS_DOOR = DoorDeclaration(
     name="api:presets",
     identity="caller",
-    thread="one-shot",
-    may_start=("tool-run",),
+    thread="none",
+    may_start=(),
     studio_page="presets",
     owner=__name__,
 )

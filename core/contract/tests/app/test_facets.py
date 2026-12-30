@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
 _PROTOCOL_SCAFFOLDING = {
     "_is_protocol",
@@ -327,6 +327,7 @@ def test_declared_route_metadata_body_and_family_default_none():
 
     meta = DeclaredRouteMetadata(reload_gated=False, reads_body=False, error_statuses=(), success_status=200)
     assert meta.max_body_bytes is None
+    assert meta.resolve_max_body_bytes is None
     assert meta.max_body_refusal is None
     assert meta.request_media_types is None
     assert meta.rate_limit_family is None
@@ -352,6 +353,23 @@ def test_declared_route_metadata_carries_body_and_family_overrides():
     assert meta.request_media_types == ("multipart/form-data",)
     assert meta.rate_limit_family == "synthetic_uploads"
     assert meta.rate_limit_budget == RateLimitBudget(limit=20, burst=5)
+
+
+def test_declared_route_metadata_carries_a_body_bound_resolved_per_request():
+    from tai42_contract.app import DeclaredRouteMetadata
+
+    async def bound_of(path_params: Mapping[str, str]) -> int:
+        return len(path_params["name"])
+
+    meta = DeclaredRouteMetadata(
+        reload_gated=False,
+        reads_body=True,
+        error_statuses=(),
+        success_status=200,
+        resolve_max_body_bytes=bound_of,
+    )
+    assert meta.resolve_max_body_bytes is bound_of
+    assert meta.max_body_bytes is None
 
 
 def test_rate_limit_budget_is_a_frozen_value_reexported():

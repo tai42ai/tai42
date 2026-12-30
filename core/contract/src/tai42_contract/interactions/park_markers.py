@@ -1,8 +1,8 @@
 """The reserved park markers' vocabulary: the wire form of a park signal where the object cannot travel.
 
 A ``SuspendedInteraction``, a ``ResumeBuffered`` and a ``ResumeHandedOff`` are kept by TYPE in process.
-Where a tool result is serialized — a resuming driver reading a serialized tool output, an MCP ``tools/call`` result —
-each travels as a reserved marker dict instead. This module holds each marker's reserved key, its
+Where a tool result is serialized, as an MCP ``tools/call`` result is, each travels as a reserved marker
+dict instead. This module holds each marker's reserved key, its
 JSON Schema (what an MCP edge advertises beside a pausing tool's declared output) and the error a
 malformed marker raises. Each marker's builder and strict reader are ``tai42_kit.interactions.park_marker``.
 """
@@ -22,12 +22,9 @@ __all__ = [
 ]
 
 
-# The reserved key a platform-produced async-park RESULT carries in place of an answer,
-# so a resuming driver recognizes the park by the RESULT shape (never a tool name). The
-# in-process client-tool seam stamps it onto the tool result when an async ``ask``
-# returns its ``SuspendedInteraction`` sentinel; a resuming driver reads it back off the
-# serialized tool output. Generic: it carries the parked interaction id, its deadline, and
-# the park's resume OWNER — no driver or engine state.
+# The reserved key a platform-produced async-park RESULT carries in place of an answer.
+# Generic: it carries the parked interaction id, its deadline, and the park's resume
+# OWNER — no driver or engine state.
 SUSPENDED_INTERACTION_MARKER_KEY: Final[str] = "tai42:suspended_interaction"
 
 

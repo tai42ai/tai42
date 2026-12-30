@@ -190,27 +190,14 @@ async def test_each_sibling_resume_is_heard_around_its_claim(store, fake_redis, 
     ]
 
 
-async def test_each_take_is_heard_around_its_claim(store, fake_redis, log) -> None:
+async def test_a_take_is_heard_around_its_claim(store, fake_redis, log) -> None:
     await _seed_outcome(store, fake_redis, "c1")
-    await _seed_outcome(store, fake_redis, "c2")
     with state_context(visit_state_context()):
         outcome = await visit_module.visit(
-            target_name="t",
-            cancel=[],
-            resume=[TakeItem(id="c1"), TakeItem(id="c2")],
-            start=None,
-            extras={},
-            on_act=log.on_act,
+            target_name="t", cancel=[], resume=[TakeItem(id="c1")], start=None, extras={}, on_act=log.on_act
         )
     assert outcome.action == "taken"
-    assert log.events == [
-        ("take", "before", "c1"),
-        ("claim", "c1"),
-        ("take", "committed", "c1"),
-        ("take", "before", "c2"),
-        ("claim", "c2"),
-        ("take", "committed", "c2"),
-    ]
+    assert log.events == [("take", "before", "c1"), ("claim", "c1"), ("take", "committed", "c1")]
 
 
 async def test_a_failed_outcome_take_is_heard_committed_before_it_raises(store, fake_redis, log) -> None:
@@ -234,12 +221,14 @@ async def test_a_failed_outcome_take_is_heard_committed_before_it_raises(store, 
         ({"cancel": [], "resume": [ResumeItem(id="i1", payload="x"), TakeItem(id="c1")]}, VisitRequestError),
         ({"cancel": [], "resume": [ResumeItem(id="t1", payload=7)]}, AnswerMismatchError),
         ({"cancel": [], "resume": [TakeItem(id="i1")]}, VisitRequestError),
+        ({"cancel": ["i1"], "resume": [TakeItem(id="c1"), TakeItem(id="c2")]}, VisitRequestError),
     ],
 )
 async def test_a_pre_check_refusal_hears_nothing(kwargs, error, store, fake_redis, log) -> None:
     await _seed(store, fake_redis, "i1")
     await _seed(store, fake_redis, "t1", gid="g2", fmt=AnswerFormat.TEXT)
     await _seed_outcome(store, fake_redis, "c1")
+    await _seed_outcome(store, fake_redis, "c2")
     with state_context(visit_state_context()), pytest.raises(error):
         await visit_module.visit(target_name="t", start=_started, on_act=log.on_act, **{"extras": {}, **kwargs})
     assert log.events == []

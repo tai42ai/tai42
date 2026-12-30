@@ -20,7 +20,6 @@ from typing import Any, Final, TypeVar
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.scheduling import (
     SCHEDULE_DELETE_TOOL,
-    SCHEDULE_EXPORT_TOOL,
     SCHEDULE_GET_TOOL,
     SCHEDULE_IMPORT_TOOL,
     SCHEDULE_INPUT_WRITE_TOOL,
@@ -45,7 +44,6 @@ SCHEDULE_TOOLS: Final = (
     SCHEDULE_DELETE_TOOL,
     SCHEDULE_SHARE_TOOL,
     SCHEDULE_UNSHARE_TOOL,
-    SCHEDULE_EXPORT_TOOL,
     SCHEDULE_IMPORT_TOOL,
     SCHEDULE_INPUT_WRITE_TOOL,
 )

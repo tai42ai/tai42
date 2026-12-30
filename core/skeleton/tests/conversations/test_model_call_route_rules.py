@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from tai42_contract.conversations import ApiConversationRouteCreate
 from tai42_contract.presets import PresetBody
+from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import target_validators
@@ -74,18 +75,23 @@ async def test_a_model_call_target_declares_the_routes_landing_and_a_plain_tool_
     assert caller_ask_landing_for_tool_route(plain, model_call=await runs_model_call(plain.target_name)) is None
 
 
-async def test_a_targets_thread_is_on_the_store_its_preset_bakes(wired: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("target_name", ["call-preset", "call-preset_exta"], ids=["a preset", "a branch of it"])
+async def test_a_targets_thread_is_on_the_store_its_preset_bakes(
+    wired: Any, monkeypatch: pytest.MonkeyPatch, target_name: str
+) -> None:
     class _Presets:
         class store:
             @staticmethod
             async def get_active_body(name: str) -> PresetBody:
+                if name != "call-preset":
+                    raise PresetNotFoundError(name)
                 return PresetBody(
                     base_tool=MODEL_CALL_BASE, description="d", fixed_kwargs={"checkpoint_provider": "kept"}
                 )
 
     monkeypatch.setattr(threads_delete.instance.app, "presets", _Presets, raising=False)
     monkeypatch.setattr(target_validators, "component_store_configured", lambda _component: True)
-    thread = await thread_store.target_thread("call-preset", "alice", "t1")
+    thread = await thread_store.target_thread(target_name, "alice", "t1")
     assert (thread.provider, thread.stored_name) == ("kept", stored_thread_name("alice", "t1"))
 
 

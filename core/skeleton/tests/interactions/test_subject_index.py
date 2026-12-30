@@ -821,3 +821,41 @@ async def test_asked_by_survives_the_store_round_trip_to_the_due_record(fake_red
     due = await store.claim_continuation_retry(fake_redis, "i1", datetime.now(UTC), 1000, 60000)
     assert isinstance(due, ContinuationDue)
     assert due.asked_by == ["main", "sub"]
+
+
+# -- the caller asks parked on no subject, read by id ------------------------
+
+
+async def test_caller_asks_without_subject_reads_the_named_ones_alone(fake_redis):
+    store = InteractionStore("t:")
+    now = datetime.now(UTC)
+    for iid, asked_at in (("newer", now), ("older", now - timedelta(hours=1)), ("unnamed", now)):
+        ask = _park(store, iid, gid=iid).model_copy(update={"created_at": asked_at})
+        await store.add(fake_redis, ask, idle_ttl=86400, to="caller")
+    no_subject = _park(store, "no-candidates").model_copy(
+        update={"continuation_state_context": StateContext(door="api:tools", candidates=None, thread=None)}
+    )
+    await store.add(fake_redis, no_subject, idle_ttl=86400, to="caller")
+    await store.add(fake_redis, _park(store, "person"), idle_ttl=86400, to="user")
+    on_subject = _candidates(person="pA")
+    await store.add(fake_redis, _park(store, "on-subject", candidates=on_subject), idle_ttl=86400, to="caller")
+    [listed] = await store.list_parked_for(fake_redis, on_subject)
+
+    named = ["newer", "person", "older", "gone", "on-subject", "older", "no-candidates"]
+    entries = await store.caller_asks_without_subject(fake_redis, named)
+
+    assert [entry["id"] for entry in entries] == ["older", "newer", "no-candidates"]
+    assert all(entry.keys() == listed.keys() for entry in entries)
+    assert {(entry["status"], entry["to"], entry["question"]) for entry in entries} == {
+        ("asking", "caller", "proceed?")
+    }
+
+
+async def test_caller_asks_without_subject_leaves_an_unreadable_one_out_and_logs_it(fake_redis, caplog):
+    store = InteractionStore("t:")
+    for iid in ("good", "bad"):
+        await store.add(fake_redis, _park(store, iid), idle_ttl=86400, to="caller")
+    await fake_redis.hset(store.state_key("bad"), mapping={"request": "{}"})
+    entries = await store.caller_asks_without_subject(fake_redis, ["bad", "good"])
+    assert [entry["id"] for entry in entries] == ["good"]
+    assert "bad" in caplog.text

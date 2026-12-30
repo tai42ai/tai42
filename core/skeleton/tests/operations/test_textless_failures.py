@@ -6,10 +6,8 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from langchain_core.messages import ToolMessage
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
-from tai42_contract.interactions import MalformedParkMarkerError
 from tai42_contract.manifest.errors import McpListingUnavailableError
 
 from tai42_skeleton.app import instance
@@ -21,7 +19,6 @@ from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.listing_failure import listing_failure
 from tai42_skeleton.operations.model_call import run
 from tai42_skeleton.operations.model_call.errors import ProviderRefusalError
-from tai42_skeleton.operations.model_call.pause import middleware
 from tai42_skeleton.operations.presets import authoring, rename
 from tai42_skeleton.operations.tool_runs import supervisor
 from tai42_skeleton.routers import model_call
@@ -76,27 +73,6 @@ async def test_a_question_s_delivery_that_raises_states_its_type(
         recipient=None,
     )
     assert stated == [type(error).__name__]
-
-
-def test_a_parked_result_the_run_may_not_claim_is_answered_by_its_refusal_s_type(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    malformed, foreign = textless(MalformedParkMarkerError), textless(middleware.NestedParkOwnershipError)
-
-    def refuses(error: Exception) -> Any:
-        def raises(*args: Any, **kwargs: Any) -> Any:
-            raise error
-
-        return raises
-
-    monkeypatch.setattr(middleware, "_trailing_tool_messages", lambda messages: messages)
-    monkeypatch.setattr(middleware, "read_suspended_interaction_marker", refuses(malformed))
-    _, refusals = middleware._scan_parks([ToolMessage(id="m-1", tool_call_id="c-1", name="ask", content="{}")])
-    assert [message.content for message in refusals] == [type(malformed).__name__]
-    monkeypatch.setattr(middleware, "assert_park_adoptable", refuses(foreign))
-    park = {"message_id": "m-1", "tool_call_id": "c-1", "name": "ask", "interaction_id": "i", "resume_owner": None}
-    _, refusals = middleware._partition_claimable([park])
-    assert [message.content for message in refusals] == [type(foreign).__name__]
 
 
 @textless_errors

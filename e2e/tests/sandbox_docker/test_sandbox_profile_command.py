@@ -1,8 +1,10 @@
 """A command sandbox is made from the sandbox profile its connector names, on the real docker provider with the
 published command image:
 
-- a sharee's sandbox is made with the values of the maker's profile, one for all their calls on every replica;
-- an edited profile reaches a sandbox at its next wake, its disks kept, and one that is awake keeps its limits;
+- a sharee's sandbox is made on the network tier of the maker's profile, one for all their calls on every replica;
+- an edited profile reaches a sandbox at its next wake, its disks kept, and one that is awake keeps its tier;
+- a CPU or memory limit, which the engine here cannot hold, is refused as a profile naming it is saved, and as a sandbox
+  opens under a profile that carries one;
 - a connector naming another profile runs from its next call in that profile's sandbox, the files saved under the
   first staying there;
 - a profile unshared from the maker or deleted refuses the next wake and no call before it, and the connector pointed
@@ -25,7 +27,7 @@ from tai42_contract.sandbox_profiles import DEFAULT_SANDBOX_PROFILE
 from tai42_e2e.connections import start_connect
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.principals import PRINCIPALS_PATH
-from tai42_e2e.sandbox_profiles import create_sandbox_profile, sandbox_profile_path
+from tai42_e2e.sandbox_profiles import SANDBOX_PROFILES_PATH, create_sandbox_profile, sandbox_profile_path
 from tai42_e2e.seeded_records import seed_sandbox_profile
 from tai42_e2e.seeding import ROOT_OWNER_ID, SeededKey
 from tai42_e2e.session_setup import person_key
@@ -88,14 +90,14 @@ async def _connected(
 
 async def _host(stack: TaiStack, name: str, key: SeededKey, *, port: int | None = None) -> str:
     """The host the server of the connector ``name`` runs on for ``key``'s principal."""
-    return str((await ask(stack, f"{name}__where", key.token, port=port))["host"])
+    return str((await ask(stack, f"{name}__where", key.token, replica_port=port))["host"])
 
 
-async def _limits(person: str, profile: str) -> tuple[int, int]:
-    """The CPU, in billionths of a core, and the memory, in bytes, the engine holds the sandbox to."""
+async def _tier(person: str, profile: str) -> str:
+    """The engine network, one per tier, the sandbox is on."""
     container = await sandbox_of(person, profile)
     assert container is not None, f"{person} has no sandbox under {profile}"
-    return container["HostConfig"]["NanoCpus"], container["HostConfig"]["Memory"]
+    return container["HostConfig"]["NetworkMode"]
 
 
 async def _keep(stack: TaiStack, name: str, key: SeededKey) -> None:
@@ -116,7 +118,7 @@ async def test_a_sharee_s_sandbox_is_made_from_the_maker_s_profile_and_serves_ev
 ) -> None:
     maker, sharee = person_key(stack, uniq), person_key(stack, uniq)
     profile = await create_sandbox_profile(
-        stack.api(), uniq, shared_with=[maker.owner_id], cpu=0.5, memory_mb=256, idle_seconds=600
+        stack.api(), uniq, shared_with=[maker.owner_id], network="none", idle_seconds=600
     )
     connector, name = await _connected(stack, uniq, maker, profile)
     await api_of(stack, maker).post(f"/api/connectors/{connector}/share", json={"with": [sharee.owner_id]})
@@ -128,7 +130,7 @@ async def test_a_sharee_s_sandbox_is_made_from_the_maker_s_profile_and_serves_ev
     await _connect(stack, sharee, connector, name)
     await served(stack, f"{name}__where", sharee.token, port=stack.port_b)
 
-    assert await _limits(sharee.owner_id, profile) == (500_000_000, 256 * 1024 * 1024)
+    assert await _tier(sharee.owner_id, profile) == "tai-sbx-none"
     host = await sandbox_host(sharee.owner_id, profile)
     assert host != await sandbox_host(maker.owner_id, profile)
     for port in (stack.port_a, stack.port_b, stack.port_a, stack.port_b):
@@ -141,19 +143,19 @@ async def test_an_edited_profile_reaches_a_sandbox_at_its_next_wake_with_its_dis
 ) -> None:
     root, maker = stack.api(), person_key(stack, uniq)
     profile = await create_sandbox_profile(
-        root, uniq, shared_with=[maker.owner_id], cpu=0.5, memory_mb=256, idle_seconds=SHORT_IDLE_SECONDS
+        root, uniq, shared_with=[maker.owner_id], network="none", idle_seconds=SHORT_IDLE_SECONDS
     )
     _connector, name = await _connected(stack, uniq, maker, profile)
     await _keep(stack, name, maker)
     before = await _host(stack, name, maker)
 
-    await root.put(sandbox_profile_path(profile), json={"cpu": 1, "memory_mb": 384})
+    await root.put(sandbox_profile_path(profile), json={"network": "egress"})
 
     assert await _host(stack, name, maker) == before
-    assert await _limits(maker.owner_id, profile) == (500_000_000, 256 * 1024 * 1024)
+    assert await _tier(maker.owner_id, profile) == "tai-sbx-none"
     await asleep(maker.owner_id, profile)
     assert await _host(stack, name, maker) != before
-    assert await _limits(maker.owner_id, profile) == (1_000_000_000, 384 * 1024 * 1024)
+    assert await _tier(maker.owner_id, profile) == "tai-sbx-egress"
     assert await _kept(stack, name, maker) == ["kept", "kept"]
 
 
@@ -181,6 +183,34 @@ async def test_a_connector_naming_another_profile_runs_from_its_next_call_in_tha
     await point_at(first)
     assert await _host(stack, name, maker) == await sandbox_host(maker.owner_id, first)
     assert await _kept(stack, name, maker) == ["kept", "kept"]
+
+
+# -- a limit the engine cannot hold ----------------------------------------------------------------
+
+
+async def test_a_cap_the_engine_cannot_hold_is_refused_at_the_save_and_at_the_open(
+    stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    root, maker = stack.api(), person_key(stack, uniq)
+    both = "the Docker engine cannot enforce cpu 0.5 (CpuCfsQuota false), memory_mb 256 (MemoryLimit false)"
+    body = {"name": uniq("capped"), "idle_seconds": 600, "cpu": 0.5, "memory_mb": 256}
+    assert await root.post(SANDBOX_PROFILES_PATH, json=body, expect=400) == {"error": both}
+    capless = await create_sandbox_profile(root, uniq, shared_with=[maker.owner_id], idle_seconds=600)
+    assert await root.put(sandbox_profile_path(capless), json={"memory_mb": 256}, expect=400) == {
+        "error": "the Docker engine cannot enforce memory_mb 256 (MemoryLimit false)"
+    }
+
+    # Written past the save, as a restored backup writes one.
+    capped = uniq("restored")
+    seed_sandbox_profile(stack, capped, owner=maker.owner_id, idle_seconds=600, cpu=0.5, memory_mb=256)
+    connector, name = await _connected(stack, uniq, maker, capless)
+    await api_of(stack, maker).put(f"/api/connectors/{connector}", json={"sandbox_profile": capped})
+    await served(stack, f"{name}__where", maker.token)
+    assert both in await call_refusal(stack, f"{name}__where", maker.token)
+    assert await sandbox_of(maker.owner_id, capped) is None
+
+    await root.put(sandbox_profile_path(capped), json={"cpu": None, "memory_mb": None})
+    assert await _host(stack, name, maker) == await sandbox_host(maker.owner_id, capped)
 
 
 # -- a profile out of the maker's use --------------------------------------------------------------

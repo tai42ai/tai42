@@ -315,8 +315,8 @@ async def test_a_refused_answer_is_told_from_the_line_it_came_to_and_the_right_o
     ask = {
         "channel": LINE_CHANNEL,
         "recipient": other,
-        "answer_format": "free",
-        "schema": {"type": "string", "enum": ["go on"]},
+        "answer_format": "select",
+        "options": ["go on"],
     }
     route = {
         **recording_route_body(

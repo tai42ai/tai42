@@ -34,6 +34,7 @@ pytestmark = pytest.mark.usefixtures("slack_env", "fake_redis")
 
 _FAILED = "Sorry, this form could not be updated right now. Please try again."
 _REACTIONS = {"field_changed": ["code"]}
+_LISTING = {**_REACTIONS, "submitted": True, "choices": ["plan"]}
 _PROPERTIES: dict[str, Any] = {
     "code": {"type": "string"},
     "note": {"type": "string"},
@@ -111,6 +112,7 @@ async def test_a_change_is_acknowledged_before_its_work(slack, interactions):
 async def test_a_reaction_is_given_the_entries_so_far_and_its_update_is_drawn(slack, interactions):
     modal = await _opened(
         slack,
+        reactions=_LISTING,
         display={},
         pages=[
             {
@@ -198,7 +200,7 @@ async def test_what_is_typed_while_a_reaction_runs_stands(slack, reaction):
 
 
 async def test_a_pick_made_while_a_new_list_was_made_stands_where_the_list_offers_it(slack, reaction):
-    modal = await _opened(slack)
+    modal = await _opened(slack, reactions=_LISTING)
     running = await _begin(modal, "code", "7")
     await reaction.called()
     modal.enter("plan", "b")
@@ -213,7 +215,7 @@ async def test_a_pick_made_while_a_new_list_was_made_stands_where_the_list_offer
 
 
 async def test_a_pick_made_while_a_new_list_was_made_goes_where_the_list_lacks_it(slack, reaction):
-    modal = await _opened(slack)
+    modal = await _opened(slack, reactions=_LISTING)
     running = await _begin(modal, "code", "7")
     await reaction.called()
     modal.enter("plan", "a")
@@ -355,7 +357,7 @@ async def test_a_reaction_that_fails_is_told_over_the_form(slack, interactions, 
     ids=["a value its list lacks", "a list past Slack's cap"],
 )
 async def test_an_update_slack_cannot_draw_leaves_the_record_as_it_was(slack, interactions, caplog, update):
-    modal = await _opened(slack)
+    modal = await _opened(slack, reactions=_LISTING)
     interactions.react_result = update
 
     with caplog.at_level(logging.ERROR):
@@ -401,7 +403,7 @@ async def test_a_failed_paint_keeps_the_entries_and_none_of_the_update(slack, in
 
 
 async def test_a_block_a_failed_paint_left_on_screen_is_still_read(slack, reaction):
-    modal = await _opened(slack)
+    modal = await _opened(slack, reactions=_LISTING)
     running = await _begin(modal, "code", "7")
     await reaction.called()
     modal.enter("plan", "a")

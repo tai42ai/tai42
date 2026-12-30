@@ -66,11 +66,13 @@ from tai42_skeleton.interactions.settings import interactions_settings, interact
 from tai42_skeleton.interactions.store import (
     KILL_ACT_ON_ANY,
     KILL_ACT_ON_PENDING,
+    CancelReply,
     InteractionStore,
     KillDue,
     PruneResult,
     ttl,
 )
+from tai42_skeleton.interactions.withdrawal import cancel_response
 from tai42_skeleton.runs.chokepoint import resume_origin
 
 if TYPE_CHECKING:
@@ -112,10 +114,10 @@ async def _revoke(
 
     A waiting outcome (a completed run's result) is dropped — no run to end, no channel
     reservation, no record. A run-less park (a sync question, or one that carried no run-delivery
-    context) is pruned — no run to end, no record. Any other kind, a run waiting on a chained call
-    among them, goes through ``enqueue_kill`` (prune, ticket clear, the run's taken-down mark unless
-    the step alone is ended (no ``terminal``), the kill-due record, and with
-    ``marks_withdrawn`` the pruned question's withdrawn mark); the returned :class:`KillDue` is the
+    context) is pruned, its waiting asker told of the cancel — no run to end, no record. Any other
+    kind, a run waiting on a chained call among them, goes through ``enqueue_kill`` (prune, ticket
+    clear, the run's taken-down mark unless the step alone is ended (no ``terminal``), the kill-due
+    record, and with ``marks_withdrawn`` the pruned question's withdrawn mark); the returned :class:`KillDue` is the
     record that MULTI wrote. Either prune completes the settle it owes the park's channel.
     ``"gone"`` and a door's ``"skipped"`` write nothing and return no record (``"skipped"`` is
     reported as the ``"answered"`` state the park now holds). A raise of the store propagates.
@@ -127,7 +129,13 @@ async def _revoke(
         await store.delete_outcome(r, interaction_id)
         return "pruned", None
     if target.run_delivery_id is None:
-        result = await store.prune_pending(r, interaction_id, group_id or target.group_id or "", reason=reason)
+        result = await store.prune_pending(
+            r,
+            interaction_id,
+            group_id or target.group_id or "",
+            reason=reason,
+            cancel_reply=CancelReply(cancel_response(interaction_id), interactions_settings().blocking_grace_seconds),
+        )
         if result == "pruned":
             await complete_owed_settle(r, store, interaction_id)
         return result, None

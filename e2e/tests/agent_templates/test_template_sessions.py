@@ -12,7 +12,7 @@ import pytest
 
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.session_files import session_file
-from tai42_e2e.session_log import final_text
+from tai42_e2e.session_log import input_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
@@ -42,9 +42,7 @@ async def test_a_template_without_tools_reaches_the_deployment_default_on_its_tu
     api = person(sessions_stack, uniq)
     defaults = await api.get("/api/agent-defaults")
     session_id = await opened(api, await template(api, uniq, kind_settings={"list_reach": True}))
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "list"})
-    await state(api, session_id, "idle")
-    listed = [name for name in (await final_text(api, session_id, 1)).split(",") if name]
+    listed = [name for name in (await input_reply(api, session_id, "list")).split(",") if name]
     assert all(any(fnmatchcase(name, pattern) for pattern in defaults["tools"]) for name in listed)
     await close(api, session_id)
 

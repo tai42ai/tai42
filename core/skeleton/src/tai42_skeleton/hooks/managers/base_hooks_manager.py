@@ -25,14 +25,12 @@ from tai42_contract.interactions.door_contract import PARKED_VARIABLE
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
 from tai42_contract.ownership import OwnershipAct, RecordDisabledError
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_contract.template import TemplatedText, TemplateRenderError
+from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_kit.interactions import door_contract_view, evaluate_door_contract, parked_entries_for_jq
 from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data import run_jq_first
-from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_library import bound_view
-from tai42_kit.utils.data.jq_util import compile_check
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
@@ -56,6 +54,7 @@ from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.ownership import check_act
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
+from tai42_skeleton.template.expression_check import ExpressionRefusedError, assert_expression_compiles
 from tai42_skeleton.template.stored_refs import hook_template_refs
 
 #: The door every hook fire enters through.
@@ -134,14 +133,9 @@ class BaseHooksManager(ABC):
             if text is None or not text.content or reads_stored_text(text):
                 continue
             try:
-                program = await tai42_app.storage.resource_manager.render_templated_text(text)
-            except TemplateRenderError as exc:
-                raise ValueError(f"hook {params.name!r}: {field} {exc}") from exc
-            try:
-                async with bound_view(params.owner):
-                    await compile_check(program, variables=variables)
-            except JqProgramError as exc:
-                raise ValueError(f"hook {params.name!r}: {field} is refused: {exc}") from exc
+                await assert_expression_compiles(field, text, owner=params.owner, variables=variables)
+            except ExpressionRefusedError as exc:
+                raise ValueError(f"hook {params.name!r}: {exc}") from exc
 
     @staticmethod
     async def _condition_holds(hook: HookParams, payload: dict[str, Any]) -> bool:

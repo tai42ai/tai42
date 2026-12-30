@@ -28,7 +28,7 @@ from tai42_contract.backend import (
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.ownership import created_ownership
 from tai42_kit.utils.data import makefun_func_name
-from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS
+from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS, SCHEDULE_TARGET_KIND_ARG
 
 from tai42_skeleton.ownership import creating_owner
 
@@ -68,7 +68,7 @@ def schedule_task(func: Callable[..., Any], name: str, description: str) -> Call
         existing = backend.store.get(schedule_name)
         backend.store[schedule_name] = {
             "args": list(args),
-            "kwargs": {**stored, backend.TOOL_NAME_KEY: name},
+            "kwargs": {**stored, SCHEDULE_TARGET_KIND_ARG: "tool", backend.TOOL_NAME_KEY: name},
             "cadence": cadence.model_dump(mode="json"),
             "paused": False,
             "ownership": created_ownership(creating_owner(SCHEDULE_KIND))

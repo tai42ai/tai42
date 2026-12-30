@@ -10,6 +10,8 @@ the media-type declaration, and the record-time minimum-bar enforcement.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Mapping
+
 import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -134,6 +136,63 @@ def test_a_route_declaring_no_hold_records_no_leaving_503() -> None:
     assert meta.holds_writer_exit is False
     assert meta.answers_leaving is False
     assert meta.error_statuses == (400, 401)
+
+
+async def _bound_by_name(path_params: Mapping[str, str]) -> int:
+    return len(path_params["name"])
+
+
+def _record_bounded(
+    registry: RouteRegistry,
+    *,
+    max_body_bytes: int | None = None,
+    resolve_max_body_bytes: Callable[[Mapping[str, str]], Awaitable[int]] | None = None,
+) -> None:
+    registry.record(
+        path="/api/things/{name}",
+        methods=["POST"],
+        name="thing",
+        handler=_plain,
+        summary="Thing",
+        tags=["t"],
+        authed=True,
+        action="write",
+        request_model=None,
+        response_model=None,
+        no_body_reason="test fixture: response body not under test",
+        declared=DeclaredRouteMetadata(
+            reload_gated=False,
+            reads_body=True,
+            error_statuses=(),
+            success_status=200,
+            max_body_bytes=max_body_bytes,
+            resolve_max_body_bytes=resolve_max_body_bytes,
+        ),
+        door=TEST_ROUTES_DOOR.name,
+    )
+
+
+def test_a_body_bound_resolved_per_request_is_recorded() -> None:
+    registry = RouteRegistry()
+    _record_bounded(registry, resolve_max_body_bytes=_bound_by_name)
+    (meta,) = registry.routes()
+    assert meta.resolve_max_body_bytes is _bound_by_name
+    assert meta.max_body_bytes is None
+
+
+def test_a_fixed_body_bound_records_no_resolver() -> None:
+    registry = RouteRegistry()
+    _record_bounded(registry, max_body_bytes=30)
+    (meta,) = registry.routes()
+    assert meta.max_body_bytes == 30
+    assert meta.resolve_max_body_bytes is None
+
+
+def test_a_body_bound_both_fixed_and_resolved_is_refused() -> None:
+    registry = RouteRegistry()
+    with pytest.raises(ValueError, match="declares both max_body_bytes and resolve_max_body_bytes"):
+        _record_bounded(registry, max_body_bytes=30, resolve_max_body_bytes=_bound_by_name)
+    assert list(registry.routes()) == []
 
 
 def test_docstring_becomes_description() -> None:

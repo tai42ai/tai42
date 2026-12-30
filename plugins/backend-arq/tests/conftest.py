@@ -14,7 +14,7 @@ import fnmatch
 import itertools
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -158,6 +158,14 @@ def _reset_stub_run_tool() -> None:
     # so a reused Event would stay bound to a prior test's (closed) loop.
     _stub_app.lifecycle.ready = asyncio.Event()
     _stub_app.lifecycle.ready.set()
+
+
+@pytest.fixture(autouse=True)
+def _no_worker_address_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drop, as each test ends, the address a runtime's build with ``--redis-url`` made its process's."""
+    from tai42_kit.backend.worker_address import WORKER_URL_ENV
+
+    monkeypatch.setenv(WORKER_URL_ENV, "")
 
 
 # -- In-memory Redis fakes ---------------------------------------------------------
@@ -391,6 +399,20 @@ def handle_of(job_factory: Callable[..., Any]) -> Callable[..., Any]:
 
 #: The settings queue (``ARQ_QUEUE_NAME``) the :func:`arq_redis` fixture runs under.
 SETTINGS_QUEUE = "ns-1:arq:queue"
+
+
+@contextmanager
+def stack_named(queue_name: str) -> Iterator[None]:
+    """Run the block as a process of the stack whose ``ARQ_QUEUE_NAME`` is ``queue_name``."""
+    from tai42_kit.settings import reset_all_settings
+
+    try:
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("ARQ_QUEUE_NAME", queue_name)
+            reset_all_settings()
+            yield
+    finally:
+        reset_all_settings()
 
 
 @pytest.fixture

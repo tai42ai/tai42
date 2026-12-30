@@ -10,8 +10,7 @@ from typing import Any
 from tai42_e2e.accounts_flow import invite_accept_login
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.seeding import SeededKey, seed_editor_principal
-from tai42_e2e.session_log import event, final_text
-from tai42_e2e.session_rows import state
+from tai42_e2e.session_log import event, input_reply
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures import sandbox_switches
 from tai42_e2e_kinds.names import FAKE_KIND
@@ -81,9 +80,7 @@ async def credentials_handed(api: ApiClient, agent: str) -> tuple[str, dict[str,
     """A session of ``agent`` (scripted ``REPORT_CREDENTIALS``) run for one turn: its id and the credentials the turn
     reported."""
     session_id = await opened(api, agent)
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "credentials"})
-    await state(api, session_id, "idle")
-    return session_id, json.loads(await final_text(api, session_id, 1))
+    return session_id, json.loads(await input_reply(api, session_id, "credentials"))
 
 
 __all__ = [

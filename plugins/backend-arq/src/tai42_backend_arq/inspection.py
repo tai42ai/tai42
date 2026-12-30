@@ -20,6 +20,7 @@ from typing import Any
 from arq.constants import abort_jobs_ss, in_progress_key_prefix
 from arq.jobs import Job, JobResult, JobStatus, ResultNotFound
 from arq.utils import timestamp_ms
+from tai42_contract.interactions import RunTerminalFailed
 from tai42_kit.backend import BackendInspection
 from tai42_kit.backend.job_context import in_job
 
@@ -55,13 +56,19 @@ async def _is_own_task(redis: Any, job_id: str, queue: str | None) -> bool:
     return isinstance(info, JobResult) and info.queue_name in await known_queues(redis)
 
 
+def _own_failure(result: Any) -> TaskFailedError | None:
+    """The revived failure of a task that failed on its own, a failed run's its cause; ``None`` for any other result."""
+    failure = result.__cause__ if isinstance(result, RunTerminalFailed) else result
+    return failure if isinstance(failure, TaskFailedError) else None
+
+
 def _failure_detail(result: Any) -> str:
     """Human-readable detail of a stored failure result.
 
     The revived failure's ``repr``, or the ``repr`` of whatever else was stored.
     """
-    if isinstance(result, TaskFailedError):
-        return result.error_repr
+    if (failure := _own_failure(result)) is not None:
+        return failure.error_repr
     if isinstance(result, asyncio.CancelledError):
         return str(result) or repr(result)
     return repr(result)
@@ -138,7 +145,7 @@ async def _abort_outcome(job: Job, task_id: str, *, timeout: float, unconfirmed:
             info = await job.result_info()
             if info is not None and not info.success:
                 detail = _failure_detail(info.result)
-                if isinstance(info.result, TaskFailedError):
+                if _own_failure(info.result) is not None:
                     return f"Task {task_id} failed on its own before the abort could take effect: {detail}"
                 return (
                     f"Task {task_id} finished in failure after the abort request "
@@ -176,7 +183,8 @@ class ArqInspection(BackendInspection):
         whose result is no longer retained is ready with ``No result found for task <id>``. A
         failed task re-raises its stored failure as ``TaskFailedError`` carrying the original
         exception's type name, ``repr`` and traceback text (an aborted task re-raises the same
-        way, its detail naming the ``CancelledError``). A successful result that could not be
+        way, its detail naming the ``CancelledError``); one whose run failed with an outcome
+        re-raises it as ``RunTerminalFailed``, from that ``TaskFailedError``. A successful result that could not be
         JSON-serialized is the stored tagged description (type name and ``repr``) instead.
         """
         async with pool.arq_connection() as arq_redis:

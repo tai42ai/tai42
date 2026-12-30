@@ -126,6 +126,10 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     ("POST", "/api/sessions"),
     ("POST", "/api/sessions/{session_id}/fork"),
     ("PUT", "/api/sessions/{session_id}/files/{path:path}"),
+    # The profile's create and edit ask the sandbox provider about a cap given, and a provider that
+    # does not answer is a 503; neither is reload-gated, so each carries that 503 alone.
+    ("POST", "/api/sandbox/profiles"),
+    ("PUT", "/api/sandbox/profiles/{name}"),
     # A model call that loses its hold on its thread while it runs answers a 503 of its own.
     ("POST", "/api/model-call"),
     # The limits doors refuse a principal two accounts providers claim with a 503; none is

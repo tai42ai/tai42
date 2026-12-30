@@ -6,7 +6,6 @@ names the state and those that run a state tool with the state's name fixed.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,17 +22,16 @@ from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG, SCHEDUL
 
 import tai42_skeleton.conversations.cache as conversations_cache
 import tai42_skeleton.hooks.cache as hooks_cache
-import tai42_skeleton.operations.schedules as schedules_ops
 import tai42_skeleton.states.db as states_db
 from tai42_skeleton.app.facets.tools import ToolsFacet
 from tai42_skeleton.jq_library.callers import library_file_callers, template_file_callers
-from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.states import consumers
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.delete_referees import ToolDeleteRefereeRegistry
 
+from .._fakes.schedule_store import FakeScheduleStore
 from .fake_service_store import _STATE
 
 _ASKED = frozenset({"alerts", "status"})
@@ -209,22 +207,16 @@ def _schedule(name: str, target_name: str, kwargs: dict[str, Any], *, paused: bo
     )
 
 
-def _schedules(monkeypatch: pytest.MonkeyPatch, read: Callable[[], Awaitable[list[ScheduleRecord]]]) -> None:
-    _app(monkeypatch, {})
-    monkeypatch.setattr(schedules_ops, "export_schedules_raw", read)
-
-
-async def test_a_schedule_holds_the_state_it_binds_or_runs_a_state_tool_on(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_schedule_holds_the_state_it_binds_or_runs_a_state_tool_on(
+    monkeypatch: pytest.MonkeyPatch, schedule_store: FakeScheduleStore
+) -> None:
     subject = {"target_kind": "agent", "target_name": "a", "kind": "thread", "key": "t-1"}
-
-    async def read() -> list[ScheduleRecord]:
-        return [
-            _schedule("binder", "send", {SCHEDULE_STATE_BINDING_ARG: _binding("status").model_dump(mode="json")}),
-            _schedule("reader", "state_read", {"state": "alerts"}, paused=True),
-            _schedule("of-the-subject-kind", "send", {SCHEDULE_SUBJECT_ARG: subject}),
-        ]
-
-    _schedules(monkeypatch, read)
+    schedule_store.records = [
+        _schedule("binder", "send", {SCHEDULE_STATE_BINDING_ARG: _binding("status").model_dump(mode="json")}),
+        _schedule("reader", "state_read", {"state": "alerts"}, paused=True),
+        _schedule("of-the-subject-kind", "send", {SCHEDULE_SUBJECT_ARG: subject}),
+    ]
+    _app(monkeypatch, {})
     assert await consumers.schedule_holders(_ASKED) == {
         "status": [holder_kinds.SCHEDULE.holder(name="binder", summary="schedule 'binder' binds state 'status'")],
         "alerts": [
@@ -236,10 +228,7 @@ async def test_a_schedule_holds_the_state_it_binds_or_runs_a_state_tool_on(monke
 
 
 async def test_no_scheduling_backend_holds_no_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def read() -> list[ScheduleRecord]:
-        raise NotSupportedError("no installed backend exposes scheduling tools")
-
-    _schedules(monkeypatch, read)
+    _app(monkeypatch, {})
     assert await consumers.schedule_holders(_ASKED) == {}
 
 
@@ -280,7 +269,6 @@ async def test_a_state_s_read_and_the_state_kind_s_referee_answer_the_same_holde
         return {}
 
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=none_stored))
-    monkeypatch.setattr(schedules_ops, "export_schedules_raw", none_stored)
     await unbound_svc.put_declaration(_STATE)
     consumers.register_platform_consumer_listers()
 

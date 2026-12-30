@@ -3,7 +3,7 @@
 Every session's home is at the path its spec names. A persistent session has two disks, the
 workspace and the home, which no file verb serves. Both survive its sleep and its reap, and the wake
 brings the compute up over them with the new spec: each facet of it the provider offers applied,
-each it does not refused with the row left asleep.
+each it does not, and each cap its runtime does not hold, refused with the row left asleep.
 ``remove_workspace`` removes the kept disks of a key no row holds and is refused while one does.
 """
 
@@ -25,6 +25,8 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
     KEY_ONLY_ENVIRONMENT,
+    SUITE_CPU,
+    SUITE_MEMORY_MB,
     SandboxConformanceConfig,
     conformance_spec,
     environment_template_of,
@@ -33,6 +35,7 @@ from tai42_kit.sandbox.conformance_harness import (
     expect_refusal,
     persistent_spec,
     runtime_of,
+    suite_caps_refusal,
 )
 from tai42_kit.sandbox.conformance_key import (
     drop_key,
@@ -49,8 +52,6 @@ from tai42_kit.sandbox.ledger import SessionRow
 
 # The tiers a wake moves a session of the suite's own tier to.
 _OTHER_TIERS: tuple[SandboxNetwork, ...] = ("none", "internal")
-_CPU = 0.5
-_MEMORY_MB = 128
 
 # The homes the home path's check names, neither of them the one the suite's other specs name.
 _HOME_PATH = "/home/conf-home-path"
@@ -142,14 +143,13 @@ async def check_sleep_and_wake_with_the_new_spec(sandbox: ManagedSandbox, config
 async def check_a_wake_applies_each_facet_of_the_new_spec(
     sandbox: ManagedSandbox, config: SandboxConformanceConfig
 ) -> None:
-    """A wake on another tier, under a cap or on a prepared environment runs on it, or is refused where not offered.
+    """A wake on another tier, under a cap or on a prepared environment runs on it, or is refused where it is not held.
 
     The tier's reach is probed where the config gives a network probe, a cap is read where the
     provider reports what its compute runs with, and the environment is read off the row. A refused
     wake leaves the row ``asleep`` as it was.
     """
     key = "conf-wake-facets"
-    supports = config.supports
     session = await sandbox.create_session(persistent_spec(config, key))
     try:
         async with engine_kind_installed(sandbox, config):
@@ -168,11 +168,11 @@ async def check_a_wake_applies_each_facet_of_the_new_spec(
             sandbox,
             config,
             session.id,
-            {"cpu": _CPU, "memory_mb": _MEMORY_MB},
-            reads=lambda row: (row.cpu, row.memory_mb) == (_CPU, _MEMORY_MB),
-            refused=None if supports.caps else "this provider does not enforce the resource caps cpu, memory_mb",
+            {"cpu": SUITE_CPU, "memory_mb": SUITE_MEMORY_MB},
+            reads=lambda row: (row.cpu, row.memory_mb) == (SUITE_CPU, SUITE_MEMORY_MB),
+            refused=suite_caps_refusal(config),
         )
-        if supports.environment is None:
+        if config.supports.environment is None:
             environment = KEY_ONLY_ENVIRONMENT
             ref = {"cache_key": environment.cache_key}
             refused = "provider cannot honor prepared_environment: it prepares no environment"

@@ -22,6 +22,7 @@ import pytest
 from rq import Queue, get_current_job
 from rq.job import Job, JobStatus
 from rq_scheduler import Scheduler
+from tai42_kit.backend import stored_schedules
 from tai42_kit.plugins.testing import package_reimport, registrations_kept
 
 import tai42_backend_rq
@@ -47,7 +48,7 @@ def reimport_package(app: StubApp) -> Iterator[Callable[[], ModuleType]]:
     The re-import registers into the stub app, as it does into the host's; after it the stub app's
     facets hold the registrations they held before, and ``sys.modules`` the modules it held before.
     """
-    with registrations_kept(app), package_reimport(tai42_backend_rq) as reimport:
+    with registrations_kept(app), stored_schedules.registrations_kept(), package_reimport(tai42_backend_rq) as reimport:
         yield reimport
 
 

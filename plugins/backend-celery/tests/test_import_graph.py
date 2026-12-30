@@ -32,7 +32,6 @@ ALLOWED_THIRD_PARTY = frozenset(
         # tai42_kit's jq caches.
         "cachetools",
         "celery",
-        "celery_pydantic",
         "certifi",
         "cffi",
         "click",

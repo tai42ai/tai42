@@ -14,7 +14,7 @@ from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_EVENT_RESULT_MAX_BYTES
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_files import session_file
-from tai42_e2e.session_log import event, event_names, events
+from tai42_e2e.session_log import event, event_names, events, input_reply
 from tai42_e2e.session_rows import session_compute, state
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
@@ -70,8 +70,7 @@ async def test_a_call_the_engine_awaits_in_its_turn_is_one_tool_call_and_no_work
 ) -> None:
     api = person(sessions_stack, uniq)
     session_id = await opened(api, await template(api, uniq, kind_settings={"engine_tool": True}))
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "look it up"})
-    await state(api, session_id, "idle")
+    await input_reply(api, session_id, "look it up")
     logged = await events(api, session_id)
     (call,) = [frame for frame in logged if frame["event"] == "tool.call"]
     (result,) = [frame for frame in logged if frame["event"] == "tool.result"]

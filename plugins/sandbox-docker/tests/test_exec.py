@@ -941,8 +941,8 @@ async def test_put_file_creates_parent_dirs_for_nested_path() -> None:
     session = container_session(container)
 
     # A nested workspace path: the archive carries its parent-dir entries and is
-    # extracted at the workspace root, so `sub/deep/` is created instead of docker's
-    # put_archive 404-ing on the missing parent dir.
+    # extracted at the workspace root, so `sub/deep/` is created instead of the
+    # engine's extract 404-ing on the missing parent dir.
     await session._put_file("/workspace/sub/deep/nested.txt", b"bytes", existing_directory=WORKSPACE_PATH)
     assert await session._get_file("/workspace/sub/deep/nested.txt") == b"bytes"
     # The intermediate directories were materialized as archive members.
@@ -951,16 +951,16 @@ async def test_put_file_creates_parent_dirs_for_nested_path() -> None:
 
 
 def _recorded_extracts(container: FakeContainer) -> list[tuple[str, list[str]]]:
-    """Record each ``put_archive`` the provider makes: its extraction directory and its entries' names."""
+    """Record each extract the provider asks for: its extraction directory and its entries' names."""
     extracts: list[tuple[str, list[str]]] = []
-    extract = container.put_archive
+    extract = container.extract
 
-    async def recording(path: str, data: bytes) -> None:
+    async def recording(path: str, data: bytes, *, as_own_user: bool) -> None:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             extracts.append((path, tar.getnames()))
-        await extract(path, data)
+        await extract(path, data, as_own_user=as_own_user)
 
-    container.put_archive = recording  # type: ignore[method-assign]
+    container.extract = recording  # type: ignore[method-assign]
     return extracts
 
 
@@ -1698,10 +1698,10 @@ async def test_put_file_engine_error_is_typed() -> None:
 
     container = bare_container()
 
-    async def _boom(path: str, data: bytes) -> None:
+    async def _boom(path: str, data: bytes, *, as_own_user: bool) -> None:
         raise DockerError(500, "archive rejected")
 
-    container.put_archive = _boom  # type: ignore[method-assign]
+    container.extract = _boom  # type: ignore[method-assign]
     session = container_session(container)
     with pytest.raises(SandboxError, match="docker engine error"):
         await session._put_file("/workspace/note.txt", b"bytes", existing_directory=WORKSPACE_PATH)

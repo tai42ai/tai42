@@ -413,7 +413,6 @@ class _StoreAnswerWrites(_StoreWritesBase):
         """
         interaction_id = response.interaction_id
         state_key = self.state_key(interaction_id)
-        reply_key = self.reply_key(interaction_id)
         # A sensitive question persists only the answered status — the body is
         # deliberately never written to the durable hash. An expiry holds no answer,
         # and without it an expired question could not be told from an answered one.
@@ -431,8 +430,7 @@ class _StoreAnswerWrites(_StoreWritesBase):
             # already-answered path resolves the ticket AND reads the state, so a state
             # expiring before the ticket would turn a late provider retry into a 404.
             pipe.expire(state_key, ticket_ttl)
-        pipe.rpush(reply_key, response_json)
-        pipe.expire(reply_key, reply_ttl)
+        self._queue_reply(pipe, interaction_id, response_json, reply_ttl)
         if claim.continuation_tool is not None:
             self._queue_continuation_due(pipe, claim, response, continuation_horizon, continuation_first_attempt_at_ms)
 

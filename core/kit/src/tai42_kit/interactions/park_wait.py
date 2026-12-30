@@ -71,6 +71,7 @@ __all__ = [
     "held_landing",
     "kill",
     "leave_waited_runs",
+    "raised_failure",
     "unbound_failure",
 ]
 
@@ -171,6 +172,11 @@ def _nested_as(waiter: Waiter, nesting: tuple[str, ...]) -> Iterator[None]:
 def failed_end(failure: RunTerminalFailed) -> RunFailed:
     """The failed end ``failure`` raises, as a value."""
     return RunFailed(outcome=failure.outcome, reply=failure.reply, run_delivery_id=failure.run_delivery_id)
+
+
+def raised_failure(end: RunFailed) -> RunTerminalFailed:
+    """The failure to raise for the failed end ``end``, the inverse of :func:`failed_end`."""
+    return RunTerminalFailed(end.outcome, reply=end.reply, run_delivery_id=end.run_delivery_id)
 
 
 async def _fire(record: ResolutionRecord, waiter: Waiter, *, notes: Any, abandoned: ParkGiveUpFailure | None) -> Any:

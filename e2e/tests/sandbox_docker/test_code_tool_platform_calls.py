@@ -27,7 +27,7 @@ from tai42_e2e.pending_asks import find_pending, is_pending, left_the_inbox
 from tai42_e2e.principals import PRINCIPALS_PATH
 from tai42_e2e.probe_records import first_record
 from tai42_e2e.runs_index import listed
-from tai42_e2e.seeding import ROOT_OWNER_ID, SeededKey, remint_key, seed_another_key
+from tai42_e2e.seeding import SeededKey, remint_key, seed_another_key
 from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import call_as
@@ -35,7 +35,16 @@ from tai42_e2e.topology import Infra
 from tai42_e2e.waiting import wait_for_async
 
 from ._code_tool_support import CodeTool, connect, definition_of, edit, make_code_tool, medians_in_turns, record_figures
-from ._command_support import Move, api_of, ask, booted_docker_command_stack, call_refusal, kept, transferred
+from ._command_support import (
+    Move,
+    api_of,
+    ask,
+    booted_docker_command_stack,
+    call_refusal,
+    kept,
+    root_key,
+    transferred,
+)
 
 pytestmark = [
     pytest.mark.needs(
@@ -129,10 +138,6 @@ def stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Ta
 # -- helpers ---------------------------------------------------------------------------------------
 
 
-def _root(stack: TaiStack) -> SeededKey:
-    return SeededKey(owner_id=ROOT_OWNER_ID, key_id=ROOT_OWNER_ID, token=str(stack.auth_token))
-
-
 async def _caller_tool(stack: TaiStack, uniq: Callable[[str], str], owner: SeededKey, **fields: Any) -> CodeTool:
     """A code tool of ``owner``'s whose functions call the platform as ``owner``'s key, unless ``fields`` say other."""
     return await make_code_tool(stack, uniq, owner, definition_of(_CALLER), **{"runs_as": owner.key_id, **fields})
@@ -166,7 +171,8 @@ async def test_a_call_answers_the_tool_s_own_result_or_raises_the_platform_s_tex
     assert await run("e2e_echo", payload="plain text") == {"answer": "plain text"}
     payload = {"words": ["one", "two"], "count": 2}
     assert await run("e2e_typed_echo", payload=payload) == {"answer": payload}
-    assert await run(tool.served("nothing")) == {"answer": None}
+    # A code tool's function that returns nothing gives an empty list.
+    assert await run(tool.served("nothing")) == {"answer": []}
     image = (await run("e2e_media_result", form="image"))["answer"]
     assert image["type"] == "image", image
     several = (await run("e2e_media_result", form="image-and-link"))["answer"]
@@ -218,7 +224,7 @@ async def test_a_function_calls_its_own_tool_another_code_tool_and_several_at_on
 async def test_a_call_runs_as_its_owner_s_key_whoever_calls_and_an_administrator_lends_it_nothing(
     stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    owner, sharee, administrator = person_key(stack, uniq), person_key(stack, uniq), _root(stack)
+    owner, sharee, administrator = person_key(stack, uniq), person_key(stack, uniq), root_key(stack)
     tool = await _caller_tool(stack, uniq, owner, sharees=[sharee, administrator])
 
     for caller in (owner, sharee, administrator):

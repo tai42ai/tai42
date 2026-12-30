@@ -17,7 +17,13 @@ from psycopg.errors import UniqueViolation
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.access_control.store import RouteChange, access_control_store, public_route, scope_route
+from tai42_skeleton.access_control.store import (
+    KEEP_PATTERN,
+    RouteChange,
+    access_control_store,
+    public_route,
+    scope_route,
+)
 
 from .conftest import FakeAccessControlPg
 
@@ -111,6 +117,19 @@ async def test_repoint_url_replaces_scope_and_pattern(pg: FakeAccessControlPg) -
     assert pg.route("/x")["pattern"] is None
     assert await STORE().get_all_existing_scopes() == {"/x": "scope-b"}
     assert await STORE().get_all_existing_patterns() == {}
+
+
+async def test_a_repoint_told_to_keep_the_pattern_moves_the_url_with_it(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([scope_route("scope-a", "/x", pattern=r"/x/\d+")])
+    await STORE().place_routes([scope_route("scope-b", "/x", pattern=KEEP_PATTERN)])
+    assert pg.route("/x")["scope_id"] == "scope-b"
+    assert await STORE().get_all_existing_patterns() == {"/x": r"/x/\d+"}
+
+
+async def test_a_kept_pattern_of_a_url_with_no_row_is_none(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([scope_route("scope-a", "/new", KEEP_PATTERN)])
+    assert pg.route("/new")["scope_id"] == "scope-a"
+    assert pg.route("/new")["pattern"] is None
 
 
 async def test_fetch_route_unknown_is_none(pg: FakeAccessControlPg) -> None:
@@ -266,6 +285,13 @@ async def test_a_public_pin_repoints_off_scope_and_clears_pattern(pg: FakeAccess
     assert pg.route("/x")["pattern"] is None
     assert await STORE().get_all_existing_scopes() == {}
     assert await STORE().get_public_route_pins() == ["/x"]
+
+
+async def test_a_public_pin_told_to_keep_the_pattern_keeps_it(pg: FakeAccessControlPg) -> None:
+    await STORE().place_routes([scope_route("scope-a", "/x", pattern=r"/x/\d+")])
+    await STORE().place_routes([public_route("/x", KEEP_PATTERN)])
+    assert pg.route("/x")["scope_id"] == PUBLIC
+    assert await STORE().get_all_existing_patterns() == {"/x": r"/x/\d+"}
 
 
 async def test_a_public_pin_with_pattern_registers_it(pg: FakeAccessControlPg) -> None:

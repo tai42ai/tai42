@@ -18,6 +18,7 @@ from tai42_skeleton.access_control.standing import (
     StandingDenied,
     StandingDenyReason,
     jq_passes,
+    live_contexts,
     resolve_standing,
 )
 
@@ -206,7 +207,7 @@ async def test_a_principal_without_an_owner_condition_runs_one_pass(enforcer, pg
     pg.add_policy("k1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "o1"}, condition=_condition("true"))
     pg.add_policy("o1", scopes=["a"])
     standing = await resolve_standing(enforcer, "k1", version=0, verified_claims=None)
-    passes = jq_passes(standing, user_id="k1", claims={"c": 1}, live_context={"x": 2}, scopes=["a"], now=7.0)
+    passes = jq_passes(standing, user_id="k1", claims={"c": 1}, contexts={"k1": {"x": 2}}, scopes=["a"], now=7.0)
     assert [p.principal for p in passes] == ["k1"]
     assert passes[0].condition == TemplatedText(content="true")
     assert passes[0].context_for("GET", "/api/x", None) == {
@@ -226,7 +227,7 @@ async def test_a_principal_without_an_owner_condition_runs_one_pass(enforcer, pg
 async def test_the_request_carries_its_route_s_self_service_declaration(enforcer, pg, path, method, declared):
     pg.add_policy("k1", scopes=["a"], condition=_condition("true"))
     standing = await resolve_standing(enforcer, "k1", version=0, verified_claims=None)
-    (own_pass,) = jq_passes(standing, user_id="k1", claims={}, live_context={}, scopes=["a"], now=7.0)
+    (own_pass,) = jq_passes(standing, user_id="k1", claims={}, contexts={"k1": {}}, scopes=["a"], now=7.0)
     route = resolve_route_meta(path, method)
     assert route is not None
     request = own_pass.context_for(method, path, route)["request"]
@@ -237,13 +238,32 @@ async def test_an_owner_condition_adds_a_pass_over_the_owners_policy(enforcer, p
     pg.add_policy("k1", scopes=["a", "b"], policy_data={OWNER_USER_ID_CLAIM: "o1"})
     pg.add_policy("o1", scopes=["a", "c"], policy_data={"tier": 2}, condition=_condition(".policy.tier == 2"))
     standing = await resolve_standing(enforcer, "k1", version=0, verified_claims=None)
-    passes = jq_passes(standing, user_id="k1", claims={}, live_context={}, scopes=standing.effective_scopes, now=1.0)
+    contexts = {"k1": {"used": 1}, "o1": {"used": 9}}
+    passes = jq_passes(standing, user_id="k1", claims={}, contexts=contexts, scopes=standing.effective_scopes, now=1.0)
     assert [p.principal for p in passes] == ["k1", "o1"]
     key_context = passes[0].context_for("POST", "/p", None)
     owner_context = passes[1].context_for("POST", "/p", None)
     assert key_context["scopes"] == ["a"]
     assert key_context["policy"] == {OWNER_USER_ID_CLAIM: "o1"}
+    assert key_context["context"] == {"used": 1}
     assert owner_context["sub"] == "k1"
+    assert owner_context["context"] == {"used": 9}
     assert owner_context["scopes"] == ["a", "c"]
     assert owner_context["policy"] == {"tier": 2}
     assert passes[1].condition == TemplatedText(content=".policy.tier == 2")
+
+
+@pytest.mark.parametrize(
+    ("owner_condition", "read"), [(None, ["k1"]), (_condition("true"), ["k1", "o1"])], ids=["no-rule", "rule"]
+)
+async def test_the_owners_live_context_is_read_only_where_the_owner_carries_a_condition(
+    enforcer, pg, monkeypatch, owner_condition, read
+):
+    pg.add_policy("k1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "o1"})
+    pg.add_policy("o1", scopes=["a"], condition=owner_condition)
+    prefix = enforcer.settings.context_prefix
+    usage = {f"{prefix}k1": {"used": "1"}, f"{prefix}o1": {"used": "9"}}
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis(hashes=usage)))
+    standing = await resolve_standing(enforcer, "k1", version=0, verified_claims=None)
+    contexts = await live_contexts(enforcer, standing)
+    assert contexts == {holder: {"k1": {"used": 1}, "o1": {"used": 9}}[holder] for holder in read}

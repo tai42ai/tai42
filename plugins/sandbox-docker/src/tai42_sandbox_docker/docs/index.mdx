@@ -126,6 +126,10 @@ by default on the canonical `/certs/client` mount. The environment carries only 
 file paths, never the certificate or key material — the one channel a client
 identity must never leak through. Every knob below is ordinary env.
 
+Installations that use the Docker sandbox each need their own Docker engine. On one
+engine they end each other's sessions. An installation without this plugin may share
+an engine.
+
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `SANDBOX_DOCKER_HOST` | required | The remote engine: a `unix:///var/run/...` socket path, a bare socket path, or a `tcp://host:port`, also written `http://` or `https://` (a network host naming no port is dialled on 2376 when dialled over TLS — under mTLS, or an `https://` host — and on 2375 when dialled plain). Any other form is refused. No default — a mis-wired deployment fails loudly at first use. |
@@ -139,9 +143,13 @@ identity must never leak through. Every knob below is ordinary env.
 | `SANDBOX_DOCKER_PULL_POLICY` | `missing` | `missing` pulls an image only when absent; `never` refuses to pull (airgapped) and a missing image raises. |
 | `SANDBOX_DOCKER_REAP_INTERVAL_SECONDS` | `300` | Sweep interval of the platform reaper while this provider is bound. |
 
-A session spec's `cpu` / `memory_mb` always win over the defaults; the provider
-never silently runs uncapped when a cap was requested, and rejects a cap it
-cannot express rather than downgrading it.
+A session spec's `cpu` / `memory_mb` always win over the defaults. A cap is sent only
+where the engine holds it — `docker info` reports `CpuCfsQuota` true for `cpu`,
+`MemoryLimit` true for `memory_mb`; the engine is asked when a sandbox profile naming a
+cap is saved and at each create. A cap it does not hold is refused with a message naming
+the cap and the field: at the save a cap the profile names, at the create a default cap
+too, so no session runs uncapped where a cap was asked. A rootless engine not run by systemd (cgroup driver
+`none`) holds neither; the compose bundle's Docker-in-Docker engine is one.
 
 ## Prepared environment
 

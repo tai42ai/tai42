@@ -10,29 +10,41 @@ A body that does not parse names nothing here, and its render refuses it.
 
 from __future__ import annotations
 
-from jinja2 import TemplateSyntaxError, meta
+from jinja2 import TemplateSyntaxError, meta, nodes
 from jinja2.sandbox import SandboxedEnvironment
 from tai42_contract.template import TemplatedText
 
 _PARSER = SandboxedEnvironment()
 
 
-def _loaded_names(content: str) -> list[str | None]:
-    """Each name ``content`` loads, ``None`` for one it computes; nothing when it does not parse."""
+def _loaded_names(content: str, *, required_only: bool = False) -> list[str | None]:
+    """Each name ``content`` loads, ``None`` for one it computes; nothing when it does not parse.
+
+    With ``required_only``, a name loaded under ``ignore missing`` is left out.
+    """
     try:
         parsed = _PARSER.parse(content)
     except TemplateSyntaxError:
         return []
+    if required_only:
+        for include in parsed.find_all(nodes.Include):
+            if include.ignore_missing:
+                include.template = nodes.List([])
     return list(meta.find_referenced_templates(parsed))
 
 
-def stored_ids_named(text: TemplatedText) -> list[str]:
-    """The stored ids ``text`` names, in order, each once: its ``id``, else each literal name its body loads."""
+def stored_ids_named(text: TemplatedText, *, required_only: bool = False) -> list[str]:
+    """The stored ids ``text`` names, in order, each once: its ``id``, else each literal name its body loads.
+
+    With ``required_only``, an id its body loads only under ``ignore missing`` is left out.
+    """
     if text.id is not None:
         return [text.id]
     if not text.content:
         return []
-    return list(dict.fromkeys(name for name in _loaded_names(text.content) if name is not None))
+    return list(
+        dict.fromkeys(name for name in _loaded_names(text.content, required_only=required_only) if name is not None)
+    )
 
 
 def reads_stored_text(text: TemplatedText) -> bool:

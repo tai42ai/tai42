@@ -23,13 +23,14 @@ from __future__ import annotations
 import datetime
 import itertools
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any, NamedTuple, cast
 
 import jsonschema
 from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat
+from tai42_contract.interactions.models.form_choices import named_choices
 from tai42_kit.interactions import options_with_times_written, with_times_written
-from tai42_kit.interactions.form_fields import own_fields
+from tai42_kit.interactions.form_fields import FormFields, own_fields
 from tai42_kit.interactions.form_shown import shown_form
 from tai42_kit.interactions.form_vocabulary import FORMAT_PATTERNS
 
@@ -193,6 +194,37 @@ def _reaction_choices(payload: dict[str, Any]) -> list[str]:
     # The fields whose choice list a reaction feeds.
     reactions = payload.get("reactions")
     return reactions.get("choices", []) if isinstance(reactions, dict) else []
+
+
+def _sent_lists(payload: dict[str, Any], schema: dict[str, Any], name: str) -> list[set[str]]:
+    # Every list the picks of the field ``name`` are held to: the send's own, else each its schema states,
+    # by reference or joined to it included. Empty for a field held to none.
+    if own := send_options(payload.get("data")).get(name):
+        return [{option["value"] for option in own}]
+    fields = FormFields(schema)
+    field = fields.parts(fields.within(fields.parts([schema], chosen=False), name), chosen=False)
+    picks = fields.parts(fields.within(field, 0), chosen=False) or field
+    named = [[choice.value for choice in named_choices(node) or []] for node in picks]
+    return [{str(value) for value in listed} for listed in [*(node.get("enum") for node in picks), *named] if listed]
+
+
+def unsent_choices(
+    question: QuestionFormat, options: Mapping[str, Sequence[Mapping[str, Any]]]
+) -> dict[str, list[str]]:
+    """The values the choice lists ``options`` add to those the form was sent with, by field.
+
+    A field the form's ``reactions.choices`` names takes any list, and one sent with no list is held to none:
+    neither is told. The times of ``options`` are written.
+    """
+    payload, schema = _form_schema(question)
+    fed = _reaction_choices(payload)
+    unsent: dict[str, list[str]] = {}
+    for name in (name for name in options if name not in fed):
+        lists = _sent_lists(payload, schema, name)
+        listed = [choice["value"] for choice in options[name]]
+        if new := [value for value in listed if any(value not in sent for sent in lists)]:
+            unsent[name] = new
+    return unsent
 
 
 class _Placed(NamedTuple):

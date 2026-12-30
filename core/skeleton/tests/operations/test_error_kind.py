@@ -20,7 +20,7 @@ from tai42_contract.manifest import ApiToolsConfig
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError, TurnTimeoutError
-from tai42_skeleton.interactions.helper import InteractionLimitError, InteractionTimeoutError
+from tai42_skeleton.interactions.helper import InteractionCancelledError, InteractionLimitError, InteractionTimeoutError
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.errors import (
     BadRequestError,
@@ -60,6 +60,7 @@ _STAMPED_SKELETON_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (UnknownToolError("t"), ErrorKind.NOT_FOUND),
     # interactions/helper.py
     (InteractionTimeoutError("x"), ErrorKind.TIMED_OUT),
+    (InteractionCancelledError("x"), ErrorKind.CANCELLED),
     (InteractionLimitError("x"), ErrorKind.UNAVAILABLE),
 ]
 

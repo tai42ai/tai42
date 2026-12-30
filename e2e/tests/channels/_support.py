@@ -348,7 +348,7 @@ class WebChannelCase(ChannelCase):
     web: WebChatClient
 
     @classmethod
-    async def open(cls, stack: TaiStack) -> WebChannelCase:
+    async def open(cls, stack: TaiStack, identity: str = manifests.WEB_IDENTITY) -> WebChannelCase:
         """Open a fresh visitor session through the real chat page, so the cookie token is
         REGISTERED (an unregistered one addresses nothing), and bind the case to the
         visitor id behind it — the address a web ask names and the transcript key a census
@@ -356,7 +356,7 @@ class WebChannelCase(ChannelCase):
         case = cls(stack, None)
         web, page = await WebChatClient.open_page(
             stack.origin(stack.port_b),
-            manifests.WEB_IDENTITY,
+            identity,
             store_url=stack.resources.redis_url,
         )
         assert page.status_code == 200, page.text

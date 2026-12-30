@@ -733,7 +733,8 @@ class FakeSandbox(ManagedSandbox):
     """The in-memory provider. Records the spec each create received so a test can assert the
     chokepoint's isolation and label resolution.
 
-    It offers every facet but the egress allow-list, the resource caps where ``reject_caps`` is off;
+    It offers every facet but the egress allow-list, the resource caps where ``reject_caps`` is off, each cap
+    refused with ``cap_refusal`` where that is set;
     a session reaches what its rule list accepts, written at its create and
     rewritten at each apply of a reach. A session's compute is its entry in ``objects``, by the id its ref names,
     and its runtime session its entry in ``sessions``; a persistent key's disks are its workspace
@@ -750,6 +751,7 @@ class FakeSandbox(ManagedSandbox):
         self,
         *,
         reject_caps: bool = True,
+        cap_refusal: str | None = None,
         supports_persistent: bool = True,
         ephemeral_persists: bool = False,
         orphans: Sequence[ListedCompute] = (),
@@ -758,6 +760,7 @@ class FakeSandbox(ManagedSandbox):
     ) -> None:
         super().__init__(settings=settings)
         self.reject_caps = reject_caps
+        self.cap_refusal = cap_refusal
         self.supports_persistent = supports_persistent
         self.ephemeral_persists = ephemeral_persists
         self.clock = datetime(2020, 1, 1, tzinfo=UTC)
@@ -796,6 +799,7 @@ class FakeSandbox(ManagedSandbox):
         """A second worker over this fake's hosting layer, built as this one is."""
         return type(self)(
             reject_caps=self.reject_caps,
+            cap_refusal=self.cap_refusal,
             supports_persistent=self.supports_persistent,
             ephemeral_persists=self.ephemeral_persists,
             hosting=self,
@@ -847,6 +851,11 @@ class FakeSandbox(ManagedSandbox):
 
     async def capabilities(self) -> ProviderCapabilities:
         return self.facets
+
+    async def refuse_unheld_caps(self, *, cpu: float | None, memory_mb: int | None) -> None:
+        if self.cap_refusal is not None and (cpu is not None or memory_mb is not None):
+            raise SandboxSpecRejectedError(self.cap_refusal)
+        await super().refuse_unheld_caps(cpu=cpu, memory_mb=memory_mb)
 
     def _disk_maps(self, disk: SandboxDisk) -> dict[str, dict[str, bytes]]:
         """The file maps of every key's ``disk``."""

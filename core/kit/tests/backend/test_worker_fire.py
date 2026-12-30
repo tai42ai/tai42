@@ -19,18 +19,39 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import CrontabCadence, ScheduleRecord, ScheduleRowError
 from tai42_contract.backend.scheduling import SCHEDULE_KIND
-from tai42_contract.interactions import RunFollowUp, current_follow_up
+from tai42_contract.errors import ErrorKind, FailedCallResultError
+from tai42_contract.interactions import (
+    CallerAskLanding,
+    ChainedResume,
+    DeferredBinding,
+    DeliveryAddress,
+    RunFollowUp,
+    chained_door,
+    chained_lineage,
+    current_caller_ask_landing,
+    current_follow_up,
+    current_run_door,
+    declare_caller_ask_landing,
+    deferred_binding_scope,
+    get_chained_resume,
+    reset_chained_resume,
+    reset_resumed_lineage,
+    set_chained_resume,
+    set_resumed_lineage,
+)
 from tai42_contract.ownership import RecordDisabledError, RecordFrame, RecordOutOfReachError, RemovedRecords
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SessionInput, SessionOrigin, SessionOriginRecord
 from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RunDelivery, get_run_delivery_id, run_delivery
 
-from tai42_kit.backend import CallbackSchema, callback_execution, fired_kwargs, prepare_backend_kwargs, worker_fire
+from tai42_kit.backend import CallbackSchema, callback_execution, fired_kwargs, prepare_backend_kwargs
 from tai42_kit.backend.job_run import run_dispatched_tool
 from tai42_kit.backend.schedule_tools import schedule_registration
 from tai42_kit.backend.settings import BackendDispatchSettings
-from tai42_kit.backend.testing import StoredTemplates
-from tai42_kit.backend.worker_fire import pop_job_signals, register_schedule_fire_store
+from tai42_kit.backend.testing import StoredTemplates, schedule_store_on
+from tai42_kit.backend.waiting_run import waiting_run
+from tai42_kit.backend.worker_fire import pop_job_signals
 from tai42_kit.time_testing import park_until, wait_reached
 from tai42_kit.utils.schedule_subject import (
     FOLLOW_UP_ARG,
@@ -44,11 +65,12 @@ from tai42_kit.utils.schedule_subject import (
     SCHEDULE_STATE_BINDING_ARG,
     SCHEDULE_SUBJECT_ARG,
     SCHEDULE_TARGET_KIND_ARG,
+    WAITING_RUN_ARG,
 )
 from tai42_kit.utils.state_context import current_state_context, state_context
 
 from .job_fakes import FakeIdentityBindError, FakeJobInteractions, FakeMissingJobIdentityError, bound_identity
-from .surface_fakes import OWNERSHIP, TOOL_ARG, FakeStore, SurfaceOwnership
+from .surface_fakes import OWNERSHIP, TOOL_ARG, FakeStore, SurfaceOwnership, surface_settings
 
 _SETTINGS = BackendDispatchSettings(task_timeout=90)
 _TOOL_NAME_ARG = _SETTINGS.tool_name_arg
@@ -71,7 +93,15 @@ class _FakeTools:
     def __init__(self) -> None:
         self.calls: list[SimpleNamespace] = []
 
-    async def run_tool(self, key: str, arguments: Any, *, offload_sync: bool = False, extras: Any = None) -> Any:
+    async def run_tool(
+        self,
+        key: str,
+        arguments: Any,
+        *,
+        offload_sync: bool = False,
+        extras: Any = None,
+        raise_failed_result: bool = False,
+    ) -> Any:
         self.calls.append(
             SimpleNamespace(
                 key=key,
@@ -81,6 +111,12 @@ class _FakeTools:
                 identity=bound_identity(),
                 frames=tai42_app.interactions.current_record_frames(),
                 follow_up=current_follow_up(),
+                door=current_run_door(),
+                landing=current_caller_ask_landing(),
+                routing=get_chained_resume(),
+                lineage=chained_lineage(),
+                waiter=chained_door(),
+                end_record=tai42_app.interactions.capture_run_end_record(),
             )
         )
         return {"ran": key}
@@ -96,13 +132,12 @@ class _FakeApp:
 
 
 @pytest.fixture(autouse=True)
-def schedules(monkeypatch: pytest.MonkeyPatch) -> FakeStore:
+def schedules() -> Iterator[FakeStore]:
     """The backend's schedule store, holding the schedule the jobs below fire."""
-    monkeypatch.setattr(worker_fire._FIRE_STORE, "store", None)
     store = FakeStore()
     store.seed(_SCHEDULE)
-    register_schedule_fire_store(store)
-    return store
+    with schedule_store_on(store, surface_settings):
+        yield store
 
 
 @pytest.fixture
@@ -145,6 +180,63 @@ async def _run_callback(carried: dict[str, Any]) -> Any:
     return await callback_execution({"r": 1}, callback, settings=_SETTINGS)
 
 
+# -- a job carries the run that waits for it ------------------------------------------------------------
+
+_DELIVERY = DeliveryAddress(tool="deliver", context={"to": "p-1"})
+_ROUTING = ChainedResume("resume", "chain-1", ("assistant",))
+_DEFERRED = DeferredBinding(attaches=[], run_input={"m": "hi"}, door_id="assistant", run_delivery_id="run-1")
+
+
+def _waiting(routing: ChainedResume | None = None, *, deferred: DeferredBinding | None = _DEFERRED) -> dict[str, Any]:
+    """The kwarg the job of a waited call carries of the run ``run-1``, which dispatched it under ``routing``."""
+    with (
+        run_delivery(RunDelivery("run-1", _DELIVERY)),
+        declare_caller_ask_landing(CallerAskLanding(can_land=False, label="line")),
+        deferred_binding_scope(deferred),
+    ):
+        lineage = set_resumed_lineage(("outer-1",))
+        token = set_chained_resume(routing) if routing is not None else None
+        try:
+            with tai42_app.bound(_FakeApp(gate_on=False)):
+                waiting = waiting_run()
+        finally:
+            if token is not None:
+                reset_chained_resume(token)
+            reset_resumed_lineage(lineage)
+    assert waiting is not None
+    return {WAITING_RUN_ARG: waiting.model_dump(mode="json")}
+
+
+async def test_a_waited_job_runs_under_the_door_of_the_run_that_waits(either_gate: _FakeApp) -> None:
+    await _run_job(**_forwarded(pair=_PAIR), **_waiting(), m="hi")
+
+    run = either_gate.tools.calls[0]
+    assert run.arguments == {"m": "hi"}
+    assert (run.door.run_delivery_id, run.door.delivery, run.door.deferred_binding) == ("run-1", _DELIVERY, _DEFERRED)
+    assert run.landing == CallerAskLanding(can_land=False, label="line")
+    assert (run.routing, run.end_record.run_delivery_id) == (None, "run-1")
+    assert get_run_delivery_id() is None
+
+
+async def test_a_waited_job_dispatched_under_a_routing_ends_as_the_call_it_names(either_gate: _FakeApp) -> None:
+    follow_up = RunFollowUp(tool="next", context={})
+    carried = {**_CARRIED_FRAMES, FOLLOW_UP_ARG: follow_up.model_dump(mode="json")}
+    await _run_job(**_forwarded(pair=_PAIR), **_waiting(_ROUTING), **carried, m="hi")
+
+    run = either_gate.tools.calls[0]
+    assert (run.routing, run.lineage) == (_ROUTING, ("outer-1",))
+    assert (run.waiter.run_delivery_id, run.waiter.record_frames, run.waiter.follow_up) == ("run-1", (), None)
+    assert (run.end_record.run_delivery_id, run.end_record.nested) == ("chain-1", True)
+    assert run.follow_up == follow_up.model_copy(update={"run_delivery_id": "chain-1"})
+    assert run.frames == _FRAMES
+    assert get_chained_resume() is None
+
+
+async def test_a_task_s_job_nobody_waits_for_runs_as_its_own(either_gate: _FakeApp) -> None:
+    await _run_job(**_forwarded(pair=_PAIR), m="hi")
+    assert (either_gate.tools.calls[0].door, either_gate.tools.calls[0].routing) == (None, None)
+
+
 # -- the record frames a job carries are in force for its run -----------------------------------------
 
 _FRAMES = (RecordFrame(kind="preset", name="outer"), RecordFrame(kind="preset", name="inner"))
@@ -172,6 +264,29 @@ async def test_a_task_s_job_carrying_no_frames_runs_under_none(either_gate: _Fak
     assert either_gate.tools.calls[0].frames == ()
 
 
+#: What a run of a tool answers for a failed call.
+_FAILED_CALL = {"content": [{"type": "text", "text": "the relay is down"}], "isError": True}
+
+
+@pytest.mark.parametrize("waited", [False, True], ids=["nobody-waits", "a-run-waits"])
+async def test_a_job_whose_tool_answers_a_failed_call_s_result_hands_it_on_and_runs_no_callback(
+    either_gate: _FakeApp, monkeypatch: pytest.MonkeyPatch, waited: bool
+) -> None:
+    ran: list[str] = []
+
+    async def answers_an_error(key: str, _arguments: Any, **_: Any) -> Any:
+        ran.append(key)
+        return _FAILED_CALL
+
+    monkeypatch.setattr(either_gate.tools, "run_tool", answers_an_error)
+    end = await _run_job(**_forwarded(pair=_PAIR), **(_waiting() if waited else {}), m="hi")
+    assert end == _FAILED_CALL
+
+    callback = CallbackSchema(tool="follow", carried_kwargs={**_forwarded(pair=_PAIR)})
+    assert await callback_execution(end, callback, settings=_SETTINGS) is None
+    assert ran == ["greet"]
+
+
 async def test_a_task_s_run_knows_what_follows_it(either_gate: _FakeApp) -> None:
     follow_up = RunFollowUp(tool="next", context={"a": 1})
     await _run_job(**_forwarded(pair=_PAIR), **{FOLLOW_UP_ARG: follow_up.model_dump(mode="json")}, m="hi")
@@ -184,8 +299,8 @@ async def test_a_task_s_run_knows_what_follows_it(either_gate: _FakeApp) -> None
 
 @pytest.mark.parametrize(
     "carried",
-    [_CARRIED_FRAMES, {FOLLOW_UP_ARG: {"tool": "next", "context": {}}}, _forwarded()],
-    ids=["frames", "follow-up", "context"],
+    [_CARRIED_FRAMES, {FOLLOW_UP_ARG: {"tool": "next", "context": {}}}, _forwarded(), _waiting()],
+    ids=["frames", "follow-up", "context", "waiting run"],
 )
 def test_a_schedule_s_job_carrying_a_task_s_signal_is_refused(carried: dict[str, Any]) -> None:
     with pytest.raises(TypeError, match="only a task's job carries one"):
@@ -281,6 +396,23 @@ async def test_a_fire_that_fails_replaces_the_row_error_with_its_own_and_never_c
     assert error is not None
     assert error.message == "the target is down"
     assert gate_on.ownership.holds == [(SCHEDULE_KIND.key, _SCHEDULE)]
+
+
+async def test_a_fire_whose_tool_answers_a_failed_call_s_result_fails_with_the_result_s_text(
+    gate_on: _FakeApp, schedules: FakeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def answers_an_error(key: str, _arguments: Any, *, raise_failed_result: bool = False, **_: Any) -> Any:
+        if raise_failed_result:
+            raise FailedCallResultError(key, "the relay is down", ErrorKind.UNAVAILABLE)
+        return _FAILED_CALL
+
+    monkeypatch.setattr(gate_on.tools, "run_tool", answers_an_error)
+    with pytest.raises(FailedCallResultError, match=r"^the relay is down$"):
+        await _run_job(**_TOOL_SCHEDULE, **_PAIR)
+
+    error = schedules.schedules[_SCHEDULE].error
+    assert error is not None
+    assert error.message == "the relay is down"
 
 
 @pytest.mark.parametrize("fails", [False, True], ids=["works", "fails"])

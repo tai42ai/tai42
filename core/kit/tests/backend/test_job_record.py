@@ -18,6 +18,7 @@ from tai42_kit.utils.schedule_subject import (
     FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_DOOR_ARG,
     SCHEDULE_TARGET_KIND_ARG,
+    WAITING_RUN_ARG,
 )
 
 _TOOL_NAME_ARG = "backend_tool_name"
@@ -87,6 +88,15 @@ async def test_what_the_platform_stamps_on_a_job_reads_as_given():
     recorded = await recorded_job_kwargs({_TOOL_NAME_ARG: "store", "value": "s3cr3t", **stamps}, _TOOL_NAME_ARG)
 
     assert recorded == {_TOOL_NAME_ARG: "store", "value": SECRET_PLACEHOLDER, **stamps}
+
+
+@pytest.mark.parametrize("tool", ["store", "note", "elsewhere"])
+async def test_the_run_that_waits_for_the_job_reads_the_placeholder(tool: str):
+    waiting = {"door": {"deferred_binding": {"run_input": {"value": "s3cr3t"}}}}
+
+    recorded = await recorded_job_kwargs({_TOOL_NAME_ARG: tool, WAITING_RUN_ARG: waiting}, _TOOL_NAME_ARG)
+
+    assert recorded == {_TOOL_NAME_ARG: tool, WAITING_RUN_ARG: SECRET_PLACEHOLDER}
 
 
 async def test_an_argument_the_tool_does_not_declare_reads_the_placeholder():

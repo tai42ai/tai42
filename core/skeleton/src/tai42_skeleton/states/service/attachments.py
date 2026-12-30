@@ -401,6 +401,7 @@ class _AttachmentMixin(_StatesServiceBase):
                         act=f"declarations update of template {template_name!r}",
                         template=template_name,
                         path=path,
+                        migratable=False,
                     ),
                     write_row=write_row,
                     held_saves=held,
@@ -498,7 +499,8 @@ class _AttachmentMixin(_StatesServiceBase):
         """The full served declaration read.
 
         ``schema`` (base), ``effective_schema``, ``subject_kinds``, ``default_subject_kind``,
-        ``retention_days`` (``None`` when the state keeps records forever), ``attachments[]``,
+        ``retention_days`` (``None`` for the deployment's default retention; with no default, records are
+        kept forever), ``attachments[]``,
         ``regimes[]`` (the absolute regime paths every attachment declares) and ``updated_at`` (the
         ISO timestamp of the last write) — the one read a consumer's bind-time checks and the
         Studio's fields view consume. Carries the same fields the list read dumps, so an edit form

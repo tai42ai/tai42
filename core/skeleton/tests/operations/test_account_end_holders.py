@@ -8,11 +8,12 @@ from types import SimpleNamespace
 import mcp.types
 import pytest
 from tai42_contract.connectors.types import CUSTOM_CONNECTOR_KIND
+from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.connectors.custom import delete, store
 from tai42_skeleton.connectors.store.listing_store import KeptListing
-from tai42_skeleton.operations import holders
+from tai42_skeleton.operations import holders, reference_graph
 from tai42_skeleton.operations.holders import JudgedConfig, account_end_holders, served_names
 from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.ownership.end_rows import RemovedNames
@@ -89,3 +90,38 @@ async def test_what_depends_on_a_connector_is_what_holds_any_of_its_tools(monkey
     assert found == {
         (CUSTOM_CONNECTOR_KIND.key, RELAY): [_agent("reader", "relay__read"), extended, _agent("sender", _BRANCH)]
     }
+
+
+async def test_a_preset_built_over_one_of_a_connector_s_tools_or_its_branch_depends_on_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bodies = {
+        name: PresetBody(base_tool=base, description="a relay preset", fixed_kwargs={"payload": "hi"})
+        for name, base in {"reads": "relay__read", "sends-later": _BRANCH, "elsewhere": "other__read"}.items()
+    }
+
+    async def live(_op_name: str) -> JudgedConfig:
+        return JudgedConfig(presets=StoredPresets(bodies), settings_references=(), tool_extensions={})
+
+    async def composed_tools(name: str, _body: PresetBody) -> set[str]:
+        return {"relay__read"} if name == "reads" else set()
+
+    monkeypatch.setattr(JudgedConfig, "live", live)
+    monkeypatch.setattr(reference_graph, "_preset_references", composed_tools)
+    monkeypatch.setattr(holders.instance.app.tools, "delete_referees", lambda kind="tools": [])
+    registered_records(
+        monkeypatch, {"presets": {"reads": FixtureRecord(owner=CALLER), "sends-later": FixtureRecord(owner="another")}}
+    )
+    removed = RemovedNames(
+        kind=CUSTOM_CONNECTOR_KIND.key,
+        noun="connectors",
+        names=[RELAY],
+        served_names=await served_names(CUSTOM_CONNECTOR_KIND.key, [RELAY]),
+    )
+    with bound_caller(monkeypatch, admin=True):
+        found = await account_end_holders([removed], own=())
+
+    assert [holder.summary for holder in found[CUSTOM_CONNECTOR_KIND.key, RELAY]] == [
+        "preset 'reads' has base tool 'relay__read'",
+        "preset: 1 you may not read",
+    ]

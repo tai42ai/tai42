@@ -105,7 +105,7 @@ def register_hook(
     ``true`` either way — run ``tai hooks list`` first to see whether the name is taken.
 
     A hook is a parkable-driving door: an optional ``start_expr`` builds, over the event payload,
-    a tool target's kwargs (e.g. ``"start_expr":".body"``) or a session or agent target's input;
+    a tool target's kwargs (e.g. ``"start_expr":{"content":".body"}``) or a session or agent target's input;
     on a tool target ``tool_kwargs``, ``cancel_expr``, ``resume_expr`` and ``extras_expr`` act on
     the run's arguments, its parked interactions and its extras.
 
@@ -277,14 +277,15 @@ def set_topic_verifier(
     verifier: Annotated[str, typer.Option("--verifier", help="Registered webhook-verifier name.")],
     config_json: Annotated[str | None, typer.Option("--config", help="Verifier config as a JSON object.")] = None,
 ) -> None:
-    """Bind a webhook verifier to a topic so its deliveries are signature-verified.
+    r"""Bind a webhook verifier to a topic so its deliveries are signature-verified.
 
     ADMIN-ONLY: a ``hooks``-write role is fenced out of this door and reads a bare 403.
 
     Binding also takes every trigger link on the topic OUT OF SERVICE until it is
     removed — those doors answer a uniform 404 while the binding stands.
 
-    Example: ``tai hooks set-verifier github --verifier github_hmac``
+    Example: ``tai hooks set-verifier github --verifier github \
+    --config '{"secret_env":"GITHUB_WEBHOOK_SECRET"}'``
     """
     ctx_obj = app_context(ctx)
     body: dict = {"verifier": verifier}

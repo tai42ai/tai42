@@ -16,8 +16,9 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.app import tai42_app
-from tai42_contract.conversations import ConversationEvent
+from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission
 from tai42_identity_redis.settings import redis_identity_settings
+from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 from tests._route_generations import ProbeRoute, commit_generation
 
@@ -29,9 +30,12 @@ from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.check import reset_tool_edge_verifier
 from tai42_skeleton.authz.execution import bind_execution_identity
+from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError
+from tai42_skeleton.conversations.turn.keys import _api_bucket_key
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.states.outbox.drain import outbox_apply_scope
 from tai42_skeleton.tools.builtin import doors
 
 from ..._fakes.access_control_gate import set_access_control
@@ -258,6 +262,103 @@ async def test_event_tool_is_refused_on_a_route_the_run_lacks_scope_for(ac, boun
     async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_event("tool-api", event, thread_id="bridge:tool-api:x")
+
+
+# -- a door tool run as a deferred call of a pending save ----------------------
+
+
+def _allow_one_turn_an_hour_and_spend_the_runners(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One turn an hour for a caller and one for a conversation's deferred calls; the caller ``runner``'s is spent."""
+    monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
+    monkeypatch.setenv("CONVERSATIONS_DEFERRED_TURNS_PER_HOUR", "1")
+    reset_all_settings()
+    caps_module._CAPS_CACHE.clear()
+    caps = caps_module.get_turn_caps()
+    assert caps.admit_address(_api_bucket_key("tool-api", "runner")) is caps_module.AddressAdmission.ADMIT
+
+
+async def test_the_event_tool_in_a_deferred_call_is_counted_on_the_conversation_not_the_caller(
+    conversations_env,
+    ac,
+    bound_app,
+    door_routes_registered,
+    monkeypatch,
+):
+    _wire(monkeypatch, FakeManager(_tool_api_route()))
+    conversations_env.seed_route("tool-api")
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    tools = _wire_tool(monkeypatch, lambda kw: "handled")
+    first, second = [
+        await turn_module.submit_api_message(
+            "tool-api", user, "hi", "alice", wait_seconds=0, client_connected=_connected
+        )
+        for user in ("u-7", "u-8")
+    ]
+    await _settle()
+    ac.add_route("/api/conversations/tool-api/events", "conv-x")
+    _seed_key(ac, "runner", ["conv-x"])
+    _allow_one_turn_an_hour_and_spend_the_runners(monkeypatch)
+    seeded = len(tools.calls)
+
+    def _event(event_id: str) -> ConversationEvent:
+        return ConversationEvent(event_id=event_id, kind="provider.update")
+
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
+        with outbox_apply_scope(9, frozenset(), "me"):
+            sent = await doors.send_conversation_event("tool-api", _event("evt-1"), thread_id=first.thread_id)
+            await doors.send_conversation_event("tool-api", _event("evt-2"), thread_id=second.thread_id)
+            with pytest.raises(caps_module.AddressRateLimitedError, match=first.thread_id):
+                await doors.send_conversation_event("tool-api", _event("evt-3"), thread_id=first.thread_id)
+        with pytest.raises(caps_module.AddressRateLimitedError, match="caller 'runner'"):
+            await doors.send_conversation_event("tool-api", _event("evt-4"), thread_id=second.thread_id)
+    await _settle()
+
+    assert len(tools.calls) == seeded + 2
+    record = await _store().get_record(sent["message_id"])
+    assert record is not None
+    assert record.submitted_by == "runner"
+    with pytest.raises(caps_module.AddressRateLimitedError, match="caller 'runner'"):
+        await turn_module.submit_event(
+            "tool-api",
+            ConversationEventSubmission(event=_event("evt-5"), thread_id=second.thread_id),
+            "runner",
+            client_connected=_connected,
+        )
+
+
+async def test_the_message_tool_in_a_deferred_call_is_counted_on_the_conversation_not_the_caller(
+    conversations_env,
+    ac,
+    bound_app,
+    door_routes_registered,
+    monkeypatch,
+):
+    _wire(monkeypatch, FakeManager(_tool_api_route()))
+    conversations_env.seed_route("tool-api")
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    tools = _wire_tool(monkeypatch, lambda kw: "handled")
+    ac.add_route("/api/conversations/tool-api/messages", "conv-x")
+    _seed_key(ac, "runner", ["conv-x"])
+    _allow_one_turn_an_hour_and_spend_the_runners(monkeypatch)
+
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
+        with outbox_apply_scope(9, frozenset(), "me"):
+            sent = await doors.send_conversation_message("tool-api", "u-7", "one")
+            await doors.send_conversation_message("tool-api", "u-8", "two")
+            with pytest.raises(caps_module.AddressRateLimitedError, match=sent["thread_id"]):
+                await doors.send_conversation_message("tool-api", "u-7", "three")
+        with pytest.raises(caps_module.AddressRateLimitedError, match="caller 'runner'"):
+            await doors.send_conversation_message("tool-api", "u-8", "four")
+    await _settle()
+
+    assert len(tools.calls) == 2
+    record = await _store().get_record(sent["message_id"])
+    assert record is not None
+    assert record.caller_principal == "runner"
+    with pytest.raises(caps_module.AddressRateLimitedError, match="caller 'runner'"):
+        await turn_module.submit_api_message(
+            "tool-api", "u-9", "five", "runner", wait_seconds=0, client_connected=_connected
+        )
 
 
 # -- HTTP door and tool: one identity, one verdict ----------------------------

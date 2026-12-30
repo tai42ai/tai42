@@ -3,6 +3,7 @@ or the resumer's where one waits, else the door's the question stored."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -20,11 +21,14 @@ from tai42_contract.interactions import (
 from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 
+from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.operations.model_call.names import stored_thread_name
+from tai42_skeleton.routers.model_call import call_model
 
 from ..._fakes.scripted_chat import answer
+from ..._http_requests import http_request
 from ._another_driver import questions_of
-from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
+from ._asking_platform import ALICE, ANSWERING_TOOLS, AskingPlatform, ask_call, asking_platform, step, tool_call
 from ._rig import DURABLE
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
@@ -280,3 +284,26 @@ async def test_a_nested_runs_question_to_its_caller_is_handed_on_by_every_call_t
     assert isinstance(paused, SuspendedInteraction)
     own, inner = await questions_of(platform, "c2?", "n1?")
     assert sorted(paused.caller_interaction_ids) == sorted([own, inner])
+
+
+@pytest.mark.usefixtures("door_context")
+async def test_the_model_calls_own_door_hands_on_its_question_where_no_subject_is_named(
+    monkeypatch: pytest.MonkeyPatch, fake_redis: Any
+) -> None:
+    async with asking_platform(monkeypatch, fake_redis, builtins=ANSWERING_TOOLS) as platform:
+        with execution_identity_scope(ALICE):
+            platform.stores.script(step(ask_call("c1", to="caller")))
+            response = await call_model(
+                http_request("POST", "/api/model-call", body=json.dumps(_on(tools=["ask"])).encode())
+            )
+            pause = json.loads(bytes(response.body))["data"]["pause"]
+            assert pause["kind"] == "asks"
+            [question] = pause["asks"]
+            assert question["question"] == "c1?"
+
+            platform.stores.script(answer("went on"))
+            answered = await platform.app.tools.run_tool(
+                "resume_parked", {"interaction_id": question["id"], "payload": "blue"}
+            )
+            assert (answered["kind"], answered["result"]) == ("result", "went on")
+            assert platform.tool_lines("t") == [_BLUE]

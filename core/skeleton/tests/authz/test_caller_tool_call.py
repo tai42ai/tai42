@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from fastmcp.tools.base import Tool
 
 import tai42_skeleton.authz.caller as caller_mod
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
@@ -14,14 +15,20 @@ from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_request_caller_id
 
 
-class _FakeToolRegistry:
+class _FakeTools:
+    """A tool surface with no branch, whose live tools are presets over ``wipe`` that take no argument."""
+
     def base_of(self, name: str) -> str:
         return name
+
+    async def get_tool(self, name: str) -> Any:
+        return PresetTool.from_tool(Tool(name="wipe", parameters={"type": "object", "properties": {}}), name=name)
 
 
 @dataclass
@@ -49,7 +56,7 @@ class _FakeApp:
     operation registry patched onto the resolver module for the test."""
 
     def __init__(self, preset_manager: Any = None) -> None:
-        self._tool_registry = _FakeToolRegistry()
+        self.tools = _FakeTools()
         self.preset_manager = preset_manager
 
 
@@ -68,7 +75,7 @@ def _op_registry() -> OperationRegistry:
 
 
 async def _call(app: _FakeApp, name: str) -> None:
-    await authorize_caller_tool_call(name, {}, tool_registry=app._tool_registry, preset_manager=app.preset_manager)
+    await authorize_caller_tool_call(name, {}, tools=app.tools, preset_manager=app.preset_manager)
 
 
 def test_projected_op_denied_without_identity(monkeypatch):

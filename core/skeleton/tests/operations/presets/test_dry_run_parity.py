@@ -19,6 +19,7 @@ import tai42_skeleton.conversations as conversations
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import BadRequestError, ConflictError
+from tai42_skeleton.operations import conversations as conversation_ops
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.tools import binding_save
@@ -68,7 +69,9 @@ def _a_route_refusing_bad_units(monkeypatch: pytest.MonkeyPatch) -> None:
     async def list_routes() -> tuple[dict[str, ConversationRoute], int]:
         return {"rp": route}, 0
 
-    monkeypatch.setattr(conversations, "get_conversations_manager", lambda: SimpleNamespace(list_routes=list_routes))
+    manager = SimpleNamespace(list_routes=list_routes, durable=True)
+    monkeypatch.setattr(conversations, "get_conversations_manager", lambda: manager)
+    monkeypatch.setattr(conversation_ops, "get_conversations_manager", lambda: manager)
 
 
 async def _refuse_bad_units(route: ConversationRouteCreate, candidate: PresetBody | None) -> list[str]:
@@ -77,7 +80,7 @@ async def _refuse_bad_units(route: ConversationRouteCreate, candidate: PresetBod
     return []
 
 
-@pytest.mark.usefixtures("versioning_pg", "_a_route_refusing_bad_units")
+@pytest.mark.usefixtures("versioning_pg", "access_control_off", "_a_route_refusing_bad_units")
 async def test_a_version_a_bound_route_cannot_run_is_refused() -> None:
     async with instance.app.app_context(_manifest()):
         await _create("p", fixed_kwargs={"units": "good"})

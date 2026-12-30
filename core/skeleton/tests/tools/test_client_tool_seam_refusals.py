@@ -103,12 +103,12 @@ def test_a_call_the_tier_fence_refuses(branch: str, monkeypatch: pytest.MonkeyPa
 @pytest.mark.usefixtures("door_context")
 @pytest.mark.parametrize("branch", _BRANCHES)
 def test_a_call_the_identitys_authorization_denies(branch: str, monkeypatch: pytest.MonkeyPatch):
-    async def _deny(_identity: Any, key: str, _arguments: dict[str, Any]) -> None:
+    async def _deny(key: str, _arguments: dict[str, Any]) -> None:
         raise PermissionDeniedError(f"access denied: {key} is not permitted")
 
     async def body(handles: dict[str, ClientTool]) -> None:
         monkeypatch.setattr(app._tool_binding, "_bound_execution_identity", lambda: object())
-        monkeypatch.setattr(app._tool_binding, "_authorize_execution_dispatch", _deny)
+        monkeypatch.setattr("tai42_skeleton.authz.execution.authorize_bound_dispatch", _deny)
         refused = await _refused_in_the_seams_words(handles[branch], PermissionDeniedError)
         assert str(refused) == f"access denied: {branch} is not permitted"
 
@@ -120,7 +120,7 @@ def test_a_call_the_identitys_authorization_denies(branch: str, monkeypatch: pyt
 def test_a_call_of_a_tool_deleted_after_the_handle_was_bound(branch: str, monkeypatch: pytest.MonkeyPatch):
     async def body(handles: dict[str, ClientTool]) -> None:
         monkeypatch.setattr(app._tool_binding, "_bound_execution_identity", lambda: object())
-        monkeypatch.setattr(app._tool_binding, "_authorize_execution_dispatch", _authorized)
+        monkeypatch.setattr("tai42_skeleton.authz.execution.authorize_bound_dispatch", _authorized)
         app.tools.remove_tool(branch)
         refused = await _refused_in_the_seams_words(handles[branch], UnknownToolError)
         assert str(refused) == f"unknown tool: {branch}"

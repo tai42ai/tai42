@@ -134,7 +134,7 @@ async def callback_execution(result: Any, callback: CallbackSchema, *, settings:
     ``settings`` are the backend's dispatch settings: the whole callback, its condition and its
     expression with its follow-up tool, runs as one job under their ``task_timeout``. A job whose run
     paused has no end yet: its callback is not run here but once the run ends
-    (:mod:`tai42_kit.backend.follow_up`).
+    (:mod:`tai42_kit.backend.follow_up`). Over a failed call's result none is run.
     """
     if isinstance(result, ParkSignal):
         return None

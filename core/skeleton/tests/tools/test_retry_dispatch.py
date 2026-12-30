@@ -14,6 +14,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 import pytest
+from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_contract.monitoring import Monitoring
 from tai42_contract.tools import ToolRetryPolicy
@@ -44,6 +45,7 @@ def _binding_for(fn, *, policies: dict[str, ToolRetryPolicy] | None = None) -> T
     app_mock.preset_manager.is_registered.return_value = False
     binding = ToolBinding(app_mock)
     app_mock._tool_binding = binding
+    tai42_app.bind(app_mock)
     binding.get_tool = async_returning(function_tool_running(fn))
     return binding
 

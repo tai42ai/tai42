@@ -87,6 +87,9 @@ class _FakeTools:
     async def get_tools(self):
         return {"alpha": SimpleNamespace(name="alpha")}
 
+    def base_of(self, name: str) -> str:
+        return name
+
     async def has_tool(self, key):
         return key == "alpha"
 
@@ -110,7 +113,7 @@ def runs_wired(monkeypatch):
     monkeypatch.setattr(tool_runs_ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(tool_runs_ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     monkeypatch.setattr(tool_runs_ops, "_ACTIVE_RUNS", 0)
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_FakeTools()))
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_FakeTools(), preset_manager=None))
 
     yield SimpleNamespace(fake=fake, settings=settings, store=ToolRunStore(settings.key_prefix))
 

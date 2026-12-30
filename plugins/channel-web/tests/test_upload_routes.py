@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 from tai42_contract.app import RateLimitBudget
@@ -20,7 +21,8 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
-from tai42_kit.interactions import media_ingest_settings
+from tai42_kit.interactions import MediaIngestOwn, media_ingest_settings
+from tai42_kit.settings import reset_all_settings
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.routes.limits import UPLOAD_RATE_LIMIT_BUDGET, UPLOAD_RATE_LIMIT_FAMILY
@@ -36,14 +38,15 @@ from .conftest import (
     FakeRedis,
     _body,
     _handler,
+    _set_own,
+    _settings_reads,
     build_request,
     make_ingested_media,
 )
 
 pytestmark = pytest.mark.usefixtures("web_env")
 
-_UPLOADS = "/uploads"
-_UPLOADS_URL = "/api/channels/web/uploads"
+_UPLOADS = "/uploads/{identity}"
 _BOUNDARY = "test-upload-boundary"
 # A small binary body standing in for a file part — no CRLF and no boundary run, so the
 # bytes the door streams to the seam are reproduced exactly for the streaming assertion.
@@ -105,19 +108,11 @@ def ingest_stub(stub_app: Any) -> _IngestStub:
 
 def _multipart(
     *,
-    identity: str | None = IDENTITY,
     file: tuple[str, str, str, bytes] | None = _DEFAULT_FILE,
     extra_fields: list[tuple[str, str]] | None = None,
 ) -> bytes:
-    """A ``multipart/form-data`` body with an optional ``identity`` field and file part."""
+    """A ``multipart/form-data`` body with an optional file part."""
     lines: list[bytes] = []
-    if identity is not None:
-        lines += [
-            f"--{_BOUNDARY}".encode(),
-            b'Content-Disposition: form-data; name="identity"',
-            b"",
-            identity.encode(),
-        ]
     for name, value in extra_fields or []:
         lines += [
             f"--{_BOUNDARY}".encode(),
@@ -140,6 +135,7 @@ def _multipart(
 
 def _upload_request(
     *,
+    identity: str = IDENTITY,
     body: bytes | None = None,
     content_type: str | None = None,
     token: str | None = SESSION_TOKEN,
@@ -155,7 +151,8 @@ def _upload_request(
     ctype = content_type if content_type is not None else f"multipart/form-data; boundary={_BOUNDARY}"
     return build_request(
         method="POST",
-        path=_UPLOADS_URL,
+        path=f"/api/channels/web/uploads/{quote(identity, safe='')}",
+        path_params={"identity": identity},
         raw_body=payload,
         content_type=ctype,
         token=token,
@@ -249,10 +246,22 @@ async def test_upload_unconfigured_store_is_501(no_web_env, stub_app, ingest_stu
     assert ingest_stub.ingest_calls == []
 
 
-async def test_upload_missing_identity_field_is_422(web_env, stub_app, ingest_stub, registered_session: FakeRedis):
-    resp = await _handler(stub_app, _UPLOADS)(_upload_request(identity=None))
-    assert resp.status_code == 422
-    assert ingest_stub.ingest_calls == []
+async def test_an_identity_no_session_can_name_is_401(web_env, stub_app, ingest_stub, registered_session: FakeRedis):
+    resp = await _handler(stub_app, _UPLOADS)(_upload_request(identity="site:alpha"))
+    assert resp.status_code == 401
+    assert _body(resp)["code"] == "session_missing"
+
+
+async def test_a_caller_with_no_session_is_refused_before_the_body_is_read(
+    web_env, stub_app, ingest_stub, fake_redis: FakeRedis
+):
+    request = _upload_request(token=None)
+
+    async def _unread() -> Any:
+        raise AssertionError("the body was read")
+
+    request._receive = _unread
+    assert (await _handler(stub_app, _UPLOADS)(request)).status_code == 401
 
 
 # -- malformed request -----------------------------------------------------------
@@ -284,10 +293,6 @@ async def test_a_second_file_part_is_refused_as_invalid_upload(
     body = b"\r\n".join(
         [
             f"--{_BOUNDARY}".encode(),
-            b'Content-Disposition: form-data; name="identity"',
-            b"",
-            IDENTITY.encode(),
-            f"--{_BOUNDARY}".encode(),
             b'Content-Disposition: form-data; name="file"; filename="a.png"',
             b"Content-Type: image/png",
             b"",
@@ -310,7 +315,7 @@ async def test_a_second_file_part_is_refused_as_invalid_upload(
 async def test_more_than_eight_fields_is_refused_as_invalid_upload(
     web_env, stub_app, ingest_stub, registered_session: FakeRedis
 ):
-    # The form is parsed with max_fields=8; the identity field plus nine extra fields
+    # The form is parsed with max_fields=8; nine fields
     # exceed it, raising MultiPartException — the door refuses it loudly rather than 500ing.
     resp = await _handler(stub_app, _UPLOADS)(_upload_request(extra_fields=[(f"x{i}", "v") for i in range(9)]))
     assert resp.status_code == 400
@@ -362,14 +367,76 @@ def test_upload_route_classifies_into_uploads_family():
     assert _UPLOAD_DECLARED.rate_limit_budget == UPLOAD_RATE_LIMIT_BUDGET == RateLimitBudget(limit=20, burst=5)
 
 
-def test_upload_route_declares_body_bound(no_web_env):
-    # The declared per-route body bound is the seam's largest per-kind cap (its worst-case
-    # pre-sniff ceiling) plus the multipart framing around a cap-sized file, so such a file
-    # reaches the seam rather than the backstop. BodyLimitMiddleware honours this bound for
-    # the matched door (skeleton-tested); the door's responsibility is the declaration.
-    assert _UPLOAD_DECLARED.max_body_bytes == media_ingest_settings().max_cap + _UPLOAD_MULTIPART_OVERHEAD_BYTES
-    assert 0 < _UPLOAD_MULTIPART_OVERHEAD_BYTES < media_ingest_settings().max_cap
+def test_upload_route_declares_its_behaviour():
+    assert _UPLOAD_DECLARED.max_body_bytes is None
     assert _UPLOAD_DECLARED.reads_body is True
     assert _UPLOAD_DECLARED.reload_gated is False
     assert _UPLOAD_DECLARED.success_status == 200
-    assert _UPLOAD_DECLARED.error_statuses == (400, 401, 403, 413, 415, 422, 501, 503)
+    assert _UPLOAD_DECLARED.error_statuses == (400, 401, 403, 413, 415, 501, 503)
+
+
+async def _bound(identity: str = IDENTITY) -> int:
+    """The body bound the door declares for the chat ``identity``, less the multipart framing."""
+    assert _UPLOAD_DECLARED.resolve_max_body_bytes is not None
+    return await _UPLOAD_DECLARED.resolve_max_body_bytes({"identity": identity}) - _UPLOAD_MULTIPART_OVERHEAD_BYTES
+
+
+async def test_the_body_bound_is_the_chat_s_own_largest_cap(web_env, fake_redis: FakeRedis):
+    largest = media_ingest_settings().max_cap
+    await _set_own(media={"max_video_bytes": largest * 2})
+    assert await _bound() == largest * 2
+    # The bridge's canonical form names the chat, as the session does.
+    assert await _bound(f" {IDENTITY} ") == largest * 2
+    await _set_own(media={f"max_{kind}_bytes": 10 for kind in ("image", "audio", "video", "document")})
+    assert await _bound() == 10
+
+
+async def test_the_body_bound_of_a_chat_with_no_media_of_its_own_is_the_installation_s(web_env, fake_redis: FakeRedis):
+    await _set_own(page_title="Assistant")
+    assert await _bound() == media_ingest_settings().max_cap
+    assert await _bound(OTHER_IDENTITY) == media_ingest_settings().max_cap
+
+
+async def test_the_body_bound_with_no_store_is_the_installation_s(no_web_env):
+    assert await _bound() == media_ingest_settings().max_cap
+
+
+async def test_the_body_bound_stays_the_chat_s_own_where_its_lists_fit_the_installation_s_no_more(
+    web_env, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    await _set_own(media={"max_video_bytes": 1 << 30, "document_none_sniff_mime_allowlist": ["text/csv"]})
+    monkeypatch.setenv("MEDIA_INGEST_DOCUMENT_MIME_ALLOWLIST", '["text/plain"]')
+    monkeypatch.setenv("MEDIA_INGEST_DOCUMENT_NONE_SNIFF_MIME_ALLOWLIST", '["text/plain"]')
+    reset_all_settings()
+    assert await _bound() == 1 << 30
+
+
+@pytest.mark.parametrize("members", [{}, {"page_title": "Assistant"}, {"media": {"max_image_bytes": 5}}])
+async def test_the_chat_s_own_media_is_handed_to_the_ingest(
+    web_env, stub_app, ingest_stub, registered_session: FakeRedis, members: dict[str, Any]
+):
+    if members:
+        await _set_own(**members)
+    ingest_stub.result = make_ingested_media()
+    assert (await _handler(stub_app, _UPLOADS)(_upload_request())).status_code == 200
+    (call,) = ingest_stub.ingest_calls
+    media = members.get("media")
+    assert call["own"] == (None if media is None else MediaIngestOwn.model_validate(media))
+
+
+async def test_an_upload_renews_the_session_to_the_chat_s_own_life(
+    web_env, stub_app, ingest_stub, registered_session: FakeRedis
+):
+    ingest_stub.result = make_ingested_media()
+    await _set_own(session_ttl_seconds=7200)
+    registered_session.events.clear()
+    resp = await _handler(stub_app, _UPLOADS)(_upload_request())
+    assert resp.status_code == 200
+    assert registered_session.ttls[f"channel:web:session:{SESSION_TOKEN}"] == 7200
+    assert len(_settings_reads(registered_session)) == 1
+
+
+async def test_a_caller_with_no_cookie_reads_no_settings(web_env, stub_app, ingest_stub, fake_redis: FakeRedis):
+    resp = await _handler(stub_app, _UPLOADS)(_upload_request(token=None))
+    assert resp.status_code == 401
+    assert _settings_reads(fake_redis) == []

@@ -74,7 +74,6 @@ _MANIFEST = {
                 "backend_list_schedules",
                 "backend_get_schedule",
                 "backend_delete_schedule",
-                "backend_export_schedules",
             ],
         },
     ],

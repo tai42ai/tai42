@@ -1,6 +1,6 @@
 """Redis-hash scheduler for recurring tool runs.
 
-Each schedule lives in one hash (``arq:schedule:{name}``) holding its target,
+Each schedule lives in one hash (``<ARQ_QUEUE_NAME>:schedule:{name}``) holding its target,
 args/kwargs, schedule dict, compact ``cron_or_interval`` form, paused flag, and
 runtime state (pending job id, last scheduled timestamp, the id of the last run it
 started, abort marker). The self-rescheduling ``task_scheduler`` enqueues the target
@@ -461,7 +461,7 @@ async def task_scheduler(ctx: dict[str, Any], schedule_name: str, held: bool = F
         return
 
     try:
-        run = await redis.enqueue_job(target, *args, _job_id=run_id, _queue_name=settings.queue_name, **kwargs)
+        run = await redis.enqueue_job(target, kwargs, *args, _job_id=run_id, _queue_name=settings.queue_name)
         assert_queued(run, f"the run of schedule {schedule_name!r} (job {run_id})")
     finally:
         await _move_on(ctx, schedule_name, _next_slot(cron_or_interval, slot).timestamp(), started_run=run_id)

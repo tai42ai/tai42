@@ -2,7 +2,8 @@
 
 Each reads its stored rows through the reader its write door checks, so what a write refuses
 to store and what a delete refuses to remove are the same list, and answers every stored
-template id those rows name. Only active rows are read: a rollback is a write door and checks
+template id those rows name; a preset's map alone does not hold an id its inline text names only
+under ``ignore missing``. Only active rows are read: a rollback is a write door and checks
 the ids of the version it re-activates. A referee whose feature is off answers ``{}`` without
 reading a store; a row it cannot read raises.
 
@@ -52,21 +53,16 @@ def _skeleton_store_configured() -> bool:
 async def _preset_referee() -> _Held:
     from tai42_skeleton.app import instance
     from tai42_skeleton.operations.reference_check import as_template_ref
-    from tai42_skeleton.operations.reference_graph import schema_references, stored_body_references
+    from tai42_skeleton.operations.reference_graph import stored_body_references
+    from tai42_skeleton.presets.definition import preset_held_refs
     from tai42_skeleton.template.stored_refs import binding_template_refs
 
     if not _skeleton_store_configured():
         return {}
     held: _Held = {}
     for name, body in sorted((await instance.app.presets.list_active_bodies()).items()):
-        refs = [
-            as_template_ref(ref)
-            for ref in [
-                *schema_references(body.output_schema, body.input_schema),
-                *await stored_body_references(name, body),
-            ]
-            if ref.registry == "template"
-        ]
+        refs = preset_held_refs(body)
+        refs += [as_template_ref(ref) for ref in await stored_body_references(name, body) if ref.registry == "template"]
         if body.state_binding is not None:
             refs += binding_template_refs(body.state_binding)
         _hold(held, holder_kinds.PRESET, name, refs)
@@ -215,11 +211,11 @@ async def _role_referee() -> _Held:
 async def _settings_referee() -> _Held:
     from tai42_skeleton.config.service import ConfigService
     from tai42_skeleton.operations.reference_check import as_template_ref
-    from tai42_skeleton.operations.reference_graph import settings_references
+    from tai42_skeleton.operations.reference_graph import deployment_settings_references
 
     settings = await ConfigService.from_app().read_deployment_settings("template_settings_referee")
     held: _Held = {}
-    for setting, refs in await settings_references(settings):
+    for setting, refs in await deployment_settings_references(settings):
         templates = [as_template_ref(ref) for ref in refs if ref.registry == "template"]
         _hold(held, holder_kinds.SETTING, setting.env_var, templates)
     return held

@@ -14,7 +14,7 @@ from tai42_contract.ownership import RecordFrame
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
-from tai42_kit.backend import worker_fire
+from tai42_kit.backend.stored_schedules import schedule_store
 from tai42_kit.backend.testing import (
     CountingMonitoring,
     RecordingFireInteractions,
@@ -22,11 +22,13 @@ from tai42_kit.backend.testing import (
     RecordingWorkerTools,
     StoredTemplates,
     WorkerLifecycle,
-    fire_store_on,
     host_loop_on_thread,
+    schedule_store_on,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.state_context import current_state_context
+
+from .surface_fakes import surface_settings
 
 _SCHEDULE = StoredSchedule(
     name="any",
@@ -127,14 +129,12 @@ async def test_a_templated_text_renders_inline_or_from_its_stored_template() -> 
         await templates.render_templated_text(TemplatedText(id="missing"))
 
 
-async def test_the_fire_store_answers_its_row_and_records_errors_while_it_is_the_one_read() -> None:
+async def test_the_fire_store_answers_its_row_and_records_errors() -> None:
     store = RecordingFireStore(_SCHEDULE)
-    kept = worker_fire._FIRE_STORE.store
-    with fire_store_on(store):
-        assert worker_fire._schedule_fire_store() is store
+    with schedule_store_on(store, surface_settings):
+        assert schedule_store() is store
         assert (await store.read("nightly")).name == "nightly"
         assert await store.set_fire_outcome("nightly", "refused", read=None) is True
-    assert worker_fire._FIRE_STORE.store is kept
     assert store.fire_errors == [("nightly", "refused")]
 
 

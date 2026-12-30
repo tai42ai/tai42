@@ -23,7 +23,8 @@ owner lands on the very next fire.
 * :class:`RunsAsScan` — batches the record-level bind gate (the write rule, then authority
   plus the token-free-evaluable rule of :mod:`tai42_skeleton.authz.execution_evaluability`)
   over a batch of records, reading each distinct key once.
-* :func:`authorize_execution_tool_call` — the per-call decision at the dispatch seam.
+* :func:`authorize_bound_dispatch` — the bound identity's decision on one dispatch, asked at the dispatch
+  seam and in a preset's body, through :func:`authorize_execution_tool_call`, the per-call decision.
 
 Granularity mirrors the MCP edge: an OPERATION tool takes the full per-call decision
 (:func:`~tai42_skeleton.authz.check.check`, whose LEVEL pass fences a ``fenced``/``secret``
@@ -34,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from tai42_contract.access_control import (
     KEY_FINGERPRINT_CLAIM,
@@ -48,6 +49,7 @@ from tai42_contract.access_control import (
 )
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.access_control.models import AccessPolicy
+from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 
 from tai42_skeleton.access_control.policy import PolicyEnforcer, policy_enforcer, policy_is_empty
@@ -62,15 +64,20 @@ from tai42_skeleton.access_control.standing import (
     resolve_standing,
 )
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.authz.check import check, external_caller_id
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
-from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
+from tai42_skeleton.authz.execution_identity import (
+    get_execution_identity,
+    reset_execution_identity,
+    set_execution_identity,
+)
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, INTERNAL_PRINCIPAL, CallerIdentity, acting_account
-from tai42_skeleton.authz.resolver import resolve_dispatch
+from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError, resolve_dispatch
 from tai42_skeleton.operations.errors import BadRequestError, PermissionDeniedError
 
 if TYPE_CHECKING:
-    pass
+    from tai42_skeleton.app.server import TaiMCP
 
 
 async def build_execution_identity(key: str, *, bound_fingerprint: str, version: int | None = None) -> CallerIdentity:
@@ -543,7 +550,7 @@ async def authorize_execution_tool_call(
     tool_name: str,
     call_arguments: dict[str, object],
     *,
-    tool_registry: Any | None,
+    tools: Any | None,
     preset_manager: Any | None,
 ) -> None:
     """Authorize ``identity`` to dispatch ``tool_name`` with ``call_arguments``.
@@ -551,11 +558,12 @@ async def authorize_execution_tool_call(
     Returns on an allow; raises :class:`PermissionDeniedError` on a deny.
 
     ``tool_name`` is resolved through presets and extension branches to the operation it
-    ultimately runs and the arguments it receives. An operation gets the full edge decision
-    (:func:`check`), on policies read live. A NON-operation tool (connector, remote-MCP
-    tool, toolbox) takes no per-call decision — its reach is bounded by exposure — but is
-    still refused once the KEY stops carrying authority, re-read live here so a mid-turn
-    revocation stops that turn's next dispatch.
+    ultimately runs and the arguments of each call of it to decide; a preset dispatched by name
+    over the operation itself has none, its body deciding the arguments it makes. Each call gets
+    the full edge decision (:func:`check`), on policies read live. A NON-operation tool
+    (connector, remote-MCP tool, toolbox) takes no per-call decision — its reach is bounded by
+    exposure — but is still refused once the KEY stops carrying authority, re-read live here so
+    a mid-turn revocation stops that turn's next dispatch.
 
     An unclassifiable dispatch raises
     :class:`~tai42_skeleton.authz.resolver.OperationSurfaceUnsettledError` (retriable
@@ -566,7 +574,7 @@ async def authorize_execution_tool_call(
     if not settings.enable:
         return
 
-    resolved = resolve_dispatch(tool_name, call_arguments, tool_registry=tool_registry, preset_manager=preset_manager)
+    resolved = await resolve_dispatch(tool_name, call_arguments, tools=tools, preset_manager=preset_manager)
     if resolved is None:
         # A capability tool takes no scope/jq/LEVEL decision, but the identity was built
         # once at fire-open and a turn outlives that moment, so the liveness question is
@@ -584,4 +592,34 @@ async def authorize_execution_tool_call(
         )
         return
 
-    await check(identity, resolved.operation, resolved.call_arguments, settings=settings)
+    for arguments in resolved.calls:
+        await check(identity, resolved.operation, arguments, settings=settings)
+
+
+async def authorize_bound_dispatch(tool_name: str, arguments: dict[str, Any]) -> None:
+    """Authorize the execution identity bound to the current fire to dispatch ``tool_name`` with ``arguments``.
+
+    With no identity bound, or access control off, nothing is decided. A denial raises
+    :class:`PermissionDeniedError`.
+
+    The tool surface and the presets handed to the decision are the live ones, so a reload is
+    reflected immediately; an unsettled surface is retried once behind the reload gate, since a
+    background fire has no client to retry it and would otherwise be lost.
+    """
+    identity = get_execution_identity()
+    if identity is None or not access_control_settings().enable:
+        return
+
+    app = cast("TaiMCP", tai42_app)
+
+    async def _authorize() -> None:
+        await authorize_execution_tool_call(
+            identity, tool_name, arguments, tools=app.tools, preset_manager=app.preset_manager
+        )
+
+    try:
+        await _authorize()
+    except OperationSurfaceUnsettledError:
+        if not await reload_gate.wait_out():
+            raise
+        await _authorize()

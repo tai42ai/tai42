@@ -1,14 +1,13 @@
 """The wire-form park markers: each park signal's builder and strict reader where the object cannot travel.
 
-A resuming driver recognizes a park by the RESULT shape (never a tool name): the in-process
-client-tool seam stamps the suspended-interaction marker onto the tool result when an async ``ask``
-returns its ``SuspendedInteraction`` sentinel, and a driver reads it back off the serialized tool
-output. That marker carries the parked interaction id, its deadline, the park's resume OWNER and the
-per-ask id lists — no driver or engine state. A ``ResumeBuffered`` (a resume that left sibling asks
-open) travels as the resume-buffered marker carrying the still-open ids, and a ``ResumeHandedOff`` (a
-resume that has no end to deliver) as the handed-off marker, which carries nothing. The reserved keys, their
-JSON Schemas and the malformed-marker error are contract vocabulary
-(:mod:`tai42_contract.interactions.park_markers`).
+A returned ``SuspendedInteraction`` travels as the suspended-interaction marker, which carries the
+parked interaction id, its deadline, the park's resume OWNER and the per-ask id lists — no driver or
+engine state. A tool can answer data of a marker's shape, so the shape alone is no proof of a park:
+a driver takes a park up only from where the platform alone writes one. A ``ResumeBuffered`` (a
+resume that left sibling asks open) travels as the resume-buffered marker carrying the still-open
+ids, and a ``ResumeHandedOff`` (a resume that has no end to deliver) as the handed-off marker, which
+carries nothing. The reserved keys, their JSON Schemas and the malformed-marker error are contract
+vocabulary (:mod:`tai42_contract.interactions.park_markers`).
 """
 
 from __future__ import annotations
@@ -63,12 +62,8 @@ def suspended_interaction_marker(
     ``expiry_at`` is rendered ISO-8601 (or ``None``) so the marker
     round-trips through JSON tool-output serialization unchanged.
 
-    ``resume_owner`` is the park's :attr:`SuspendedInteraction.resume_owner`, carried on the
-    WIRE FORM so a driver that claims the park off a serialized tool result — never having
-    seen the sentinel object — can still check it owns it
-    (:func:`~tai42_kit.interactions.park_adoption.assert_park_adoptable`). ``None`` names no
-    owner, and no bound driver may adopt it: such a marker is treated as a nested/foreign park
-    rather than silently claimed.
+    ``resume_owner`` is the park's :attr:`SuspendedInteraction.resume_owner`; ``None`` names no
+    owner.
 
     ``interaction_ids`` are every ask this park represents and ``caller_interaction_ids`` the
     asks addressed to the caller (``to="caller"``), a nested run's among them, which
@@ -105,9 +100,8 @@ def read_suspended_interaction_marker(content: Any) -> dict[str, Any] | None:
     SHAPE-CHECKED: one that is not a dict or carries no string ``interaction_id`` names nothing to
     resume and yields ``None``; one whose id lists are missing or not lists of strings, whose
     ``resume_owner`` is not a string or whose ``expiry_at`` is not an ISO-8601 time with its zone raises
-    :class:`~tai42_contract.interactions.MalformedParkMarkerError`. A claimer passes ``resume_owner``
-    to :func:`~tai42_kit.interactions.park_adoption.assert_park_adoptable`, which refuses a marker
-    naming no owner.
+    :class:`~tai42_contract.interactions.MalformedParkMarkerError`. A well-formed payload is not
+    thereby a park the platform raised.
     """
     payload = _marker_payload(content, SUSPENDED_INTERACTION_MARKER_KEY)
     if payload is None:

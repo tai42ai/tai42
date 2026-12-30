@@ -59,7 +59,7 @@ def resolve_spec(spec: SandboxSessionSpec, policy: SandboxPolicy) -> SandboxSess
 def check_offered(
     spec: SandboxSessionSpec, capabilities: ProviderCapabilities, *, egress_allow_list: bool, internal_cidrs: bool
 ) -> None:
-    """Refuse a policy-resolved ``spec`` that needs a facet ``capabilities`` does not offer.
+    """Refuse a policy-resolved ``spec`` that needs a facet ``capabilities`` does not offer, its caps aside.
 
     ``egress_allow_list`` is whether the public reach in force is a list's; ``internal_cidrs`` whether
     the deployment states its own private network.
@@ -73,9 +73,6 @@ def check_offered(
             "the internal tier needs TAI_SANDBOX_INTERNAL_CIDRS: the deployment's private network is not stated"
         )
     check_isolation_offered(spec.isolation, capabilities)
-    caps = [name for name in ("cpu", "memory_mb") if getattr(spec, name) is not None]
-    if caps and not capabilities.caps:
-        raise SandboxSpecRejectedError(f"this provider does not enforce the resource caps {', '.join(caps)}")
     if spec.env and not capabilities.create_env:
         raise SandboxSpecRejectedError("this provider does not carry a session's env")
     if spec.disk_class is not None and not capabilities.disk_classes:

@@ -27,7 +27,7 @@ import base64
 import json
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from typing import Any
 from urllib.parse import urlencode
 
@@ -36,7 +36,7 @@ import redis as redis_lib
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e import wait_absent_async
-from tai42_e2e.asks import ask_over
+from tai42_e2e.asks import ask_over, told_withdrawn, withdrawn_ask_over
 from tai42_e2e.channel_doors import WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.manifests import (
@@ -1794,30 +1794,30 @@ async def test_multi_value_visible_when_fields_answer_from_the_shown_case_and_an
         # Each field is one control per case, each under its own ``If`` on one value.
         assert flow_json["data_api_version"] == "3.0"
         for name, condition in (
-            ("target__a", "${form.kind} == ${data.target__when_0}"),
-            ("target__b", "${form.kind} == ${data.target__when_1}"),
-            ("day__a", "${form.kind} == ${data.day__when_0}"),
-            ("day__c", "${form.kind} == ${data.day__when_1}"),
+            ("target__0", "${form.kind} == ${data.target__when_0}"),
+            ("target__1", "${form.kind} == ${data.target__when_1}"),
+            ("day__0", "${form.kind} == ${data.day__when_0}"),
+            ("day__1", "${form.kind} == ${data.day__when_1}"),
         ):
             assert _if_conditions_of(children, name) == (condition,), name
         compared = ("target__when_0", "target__when_1", "day__when_0", "day__when_1")
         assert [screen_data[key] for key in compared] == ["a", "b", "a", "c"]
-        for case in ("target__a", "target__b"):
+        for case in ("target__0", "target__1"):
             assert _component_by_name(flow_json, "Dropdown", case)["required"] is True
-        for case in ("day__a", "day__c"):
+        for case in ("day__0", "day__1"):
             assert _component_by_name(flow_json, "CalendarPicker", case)["required"] is True
 
-        # ``kind`` b draws ``target__b`` and hides both days; the undrawn cases carry stale values the
+        # ``kind`` b draws ``target__1`` and hides both days; the undrawn cases carry stale values the
         # endpoint must ignore. The person leaves the shown target empty and taps submit: the
         # platform's check keeps them on the screen naming the empty shown field only, in the
         # caller's ``required`` sentence when the ask set one.
-        undrawn = {"target__a": "t1", "day__a": "2026-01-05", "day__c": "2026-01-06"}
+        undrawn = {"target__0": "t1", "day__0": "2026-01-05", "day__1": "2026-01-06"}
         refused = await bridge.whatsapp_flow_exchange(
             whatsapp_flow_action_request(
                 flow_json,
                 screen="SCREEN_A",
                 flow_token=flow_token,
-                form={"kind": "b", "target__b": "", **undrawn},
+                form={"kind": "b", "target__1": "", **undrawn},
                 data=screen_data,
             )
         )
@@ -1834,7 +1834,7 @@ async def test_multi_value_visible_when_fields_answer_from_the_shown_case_and_an
                 flow_json,
                 screen="SCREEN_A",
                 flow_token=flow_token,
-                form={"kind": "b", "target__b": "t2", **undrawn},
+                form={"kind": "b", "target__1": "t2", **undrawn},
                 data=refused["data"],
             ),
             wa_id,
@@ -2759,22 +2759,18 @@ async def test_cancel_frees_the_pair_and_the_next_form_is_sent(
     question_a = uniq("wd-form-a")
     question_b = uniq("wd-form-b")
 
-    async def ask(question: str) -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {
-                    "question": question,
-                    "channel": "whatsapp",
-                    "recipient": wa_id,
-                    "answer_format": "form",
-                    "schema": schema,
-                },
-            )
-        return result
+    def ask(question: str, call: Callable[..., Coroutine[Any, Any, object]]) -> asyncio.Task[object]:
+        form = {
+            "question": question,
+            "channel": "whatsapp",
+            "recipient": wa_id,
+            "answer_format": "form",
+            "schema": schema,
+        }
+        return asyncio.create_task(call(bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token), form))
 
-    task_a = asyncio.create_task(ask(question_a))
-    task_b: asyncio.Task | None = None
+    task_a = ask(question_a, withdrawn_ask_over)
+    task_b: asyncio.Task[object] | None = None
     try:
         send_a = await wait_one_send(bridge.fake_whatsapp, question_a)
         interaction_a = send_a["payload"]["interactive"]["action"]["parameters"]["flow_token"]
@@ -2785,9 +2781,10 @@ async def test_cancel_frees_the_pair_and_the_next_form_is_sent(
         assert cancelled == {"interaction_id": interaction_a, "status": "cancelled"}
         # The channel released the pair when the door returned.
         assert _pending_holder(bridge, wa_id) is None
+        await told_withdrawn(task_a, interaction_a)
 
         # The next form to the same person goes out at once: a second Flow send, not a refusal.
-        task_b = asyncio.create_task(ask(question_b))
+        task_b = ask(question_b, ask_over)
         send_b = await wait_one_send(bridge.fake_whatsapp, question_b, deadline=20.0)
         assert send_b["to"] == wa_id
         assert send_b["payload"]["interactive"]["type"] == "flow"

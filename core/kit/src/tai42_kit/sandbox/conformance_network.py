@@ -262,7 +262,7 @@ async def check_an_engine_host_that_does_not_resolve(sandbox: ManagedSandbox, co
                     watcher, probe, (("late engine host", False, late),), "a running session of the second kind"
                 )
             with probe.resolving(_LATE_NAME, late.host):
-                await _apply(sandbox, kinds, tick=True)
+                await _apply(sandbox, kinds)
                 if watcher is not None:
                     await _expect_reach(
                         watcher,
@@ -307,7 +307,7 @@ async def check_a_kind_whose_engine_hosts_raise(sandbox: ManagedSandbox, config:
             )
             await made.destroy()
         raising.clear()
-        await _apply(sandbox, kinds, tick=True)
+        await _apply(sandbox, kinds)
         for tier in tiers:
             made = await sandbox.create_session(_spec(config, f"conf-net-raising-{tier}", tier, engine_hosts=[host]))
             await made.destroy()
@@ -482,9 +482,9 @@ def _spec(
     return base.model_copy(update={"network": tier, **update})
 
 
-async def _apply(sandbox: ManagedSandbox, kinds: _Kinds, *, tick: bool = False) -> None:
+async def _apply(sandbox: ManagedSandbox, kinds: _Kinds) -> None:
     """Build and apply the reach of the settings and ``kinds``; a session the apply ended fails the check."""
-    ended = await apply_reach(sandbox, lambda: kinds, tick=tick)
+    ended = await apply_reach(sandbox, lambda: kinds)
     if ended:
         raise AssertionError(f"the reach's apply ended sessions whose compute did not take it: {ended}")
 

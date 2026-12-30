@@ -5,7 +5,8 @@ policy exists, it is not disabled, a fire's bound key identity still holds, the 
 STORED policy names is the owner a verified credential claims, and that owner exists and is
 not disabled. Each door maps :class:`StandingDenied` onto its own wire answer.
 :func:`jq_passes` builds the condition passes a request is enforced through from the same
-:class:`Standing`: the principal's own, then the owner's when the owner carries a condition.
+:class:`Standing`: the principal's own, then the owner's when the owner carries a condition,
+each over its own holder's live context (:func:`live_contexts`).
 """
 
 from __future__ import annotations
@@ -78,6 +79,13 @@ class Standing:
     effective_scopes: list[str]
     is_admin: bool
     principal_is_admin: bool
+
+    def condition_holders(self) -> list[tuple[str, AccessPolicy]]:
+        """Whose policies' conditions a request must pass, in order: the principal's, then a conditioned owner's."""
+        holders = [(self.principal, self.policy)]
+        if self.owner is not None and self.owner_policy is not None and self.owner_policy.condition is not None:
+            holders.append((self.owner, self.owner_policy))
+        return holders
 
 
 def account_anchor(policy: AccessPolicy) -> str:
@@ -184,12 +192,17 @@ class JqPass:
         return {**self.base, "request": {"method": method, "path": canonical_path, "self_service": self_service}}
 
 
+async def live_contexts(enforcer: PolicyEnforcer, standing: Standing) -> dict[str, dict[str, Any]]:
+    """Each condition holder's live context by its user id, read fresh; a read fault propagates."""
+    return {holder: await enforcer.get_live_context(holder) for holder, _ in standing.condition_holders()}
+
+
 def jq_passes(
     standing: Standing,
     *,
     user_id: str,
     claims: Mapping[str, Any],
-    live_context: dict[str, Any],
+    contexts: Mapping[str, dict[str, Any]],
     scopes: list[str],
     now: float,
 ) -> list[JqPass]:
@@ -197,28 +210,22 @@ def jq_passes(
 
     The principal's own pass always, over ``scopes``; then the owner's pass — over the
     OWNER's policy data and scopes, so an owner condition reads the owner's policy — only
-    when the owner carries a condition. Two passes are an AND; their jq is never spliced.
+    when the owner carries a condition. Each pass reads its holder's entry of ``contexts``
+    (:func:`live_contexts`). Two passes are an AND; their jq is never spliced.
     """
 
-    def _base(policy: AccessPolicy, pass_scopes: list[str]) -> dict[str, Any]:
+    def _base(holder: str, policy: AccessPolicy) -> dict[str, Any]:
         return JqAuthContext(
             sub=user_id,
-            scopes=list(pass_scopes),
+            scopes=list(scopes if policy is standing.policy else policy.scopes),
             identity=dict(claims),
             policy=policy.policy_data,
-            context=live_context,
+            context=contexts[holder],
             request={},
             system={"time": now},
         ).model_dump()
 
-    passes = [JqPass(principal=user_id, condition=standing.policy.condition, base=_base(standing.policy, scopes))]
-    owner_policy = standing.owner_policy
-    if standing.owner is not None and owner_policy is not None and owner_policy.condition is not None:
-        passes.append(
-            JqPass(
-                principal=standing.owner,
-                condition=owner_policy.condition,
-                base=_base(owner_policy, owner_policy.scopes),
-            )
-        )
-    return passes
+    return [
+        JqPass(principal=holder, condition=policy.condition, base=_base(holder, policy))
+        for holder, policy in standing.condition_holders()
+    ]

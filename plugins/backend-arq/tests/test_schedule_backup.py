@@ -10,10 +10,11 @@ from unittest.mock import patch
 import meteorjson
 import pytest
 from arq.jobs import JobStatus
-from tai42_kit.utils.schedule_export import platform_schedule_export
+from tai42_kit.backend.stored_schedules import stored_schedule_records
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
 
 from tai42_backend_arq import pool, scheduler
+from tai42_backend_arq.settings import arq_settings
 
 from .conftest import SCHEDULE_OWNERSHIP, SCHEDULE_OWNERSHIP_JSON, backend_tools, handle_of, lease_of
 
@@ -43,7 +44,7 @@ class _PendingAbortJob(_FakeJob):
 
 def _seed_schedule(redis: Any, *, name: str, schedule: dict[str, Any], kwargs: dict[str, Any], paused: bool) -> None:
     """Write a schedule hash the way a live create would leave it at rest."""
-    key = f"arq:schedule:{name}"
+    key = arq_settings().arq_schedule_key(name)
     redis._store[key] = {
         b"target": b"tool_execution",
         b"args": meteorjson.dumps([]),
@@ -116,16 +117,9 @@ def platform_write() -> Iterator[None]:
         yield
 
 
-@pytest.fixture(autouse=True)
-def platform_export() -> Iterator[None]:
-    """Each export dispatched inside the platform's own export, as the backup export enters it."""
-    with platform_schedule_export():
-        yield
-
-
 async def _export(redis: Any) -> list[dict[str, Any]]:
     async with _redis_bound(redis):
-        return await backend_tools().backend_export_schedules()
+        return [record.model_dump(mode="json") for record in await stored_schedule_records()]
 
 
 async def _import(
@@ -138,7 +132,7 @@ async def _import(
 
 
 def _read_hash(redis: Any, name: str) -> dict[bytes, bytes]:
-    return redis._store[f"arq:schedule:{name}"]
+    return redis._store[arq_settings().arq_schedule_key(name)]
 
 
 async def test_interval_schedule_round_trips(fake_redis) -> None:
@@ -205,7 +199,7 @@ async def test_export_missing_schedule_field_raises(fake_redis) -> None:
 
     src = fake_redis
     _seed_schedule(src, name="broken", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, paused=False)
-    del src._store["arq:schedule:broken"][b"schedule"]
+    del src._store[arq_settings().arq_schedule_key("broken")][b"schedule"]
 
     with pytest.raises(ScheduleStoreFormatError, match="schedule 'broken' is stored in a format"):
         await _export(src)
@@ -225,7 +219,7 @@ async def test_export_and_list_skip_schedule_deleted_mid_scan(fake_redis, bind_p
     src = fake_redis
     bind_pool(src)
     _seed_schedule(src, name="alive", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, paused=False)
-    src._store["arq:schedule:vanished"] = {}
+    src._store[arq_settings().arq_schedule_key("vanished")] = {}
 
     exported = await _export(src)
     assert [record["name"] for record in exported] == ["alive"]
@@ -301,8 +295,8 @@ async def test_malformed_record_reported_not_silently_dropped(fake_redis) -> Non
     assert result["errors"][0]["name"] == "bad"
     assert result["errors"][0]["index"] == 1
     # The good record still landed; the bad one did not.
-    assert "arq:schedule:good" in dst._store
-    assert "arq:schedule:bad" not in dst._store
+    assert arq_settings().arq_schedule_key("good") in dst._store
+    assert arq_settings().arq_schedule_key("bad") not in dst._store
 
 
 async def test_failed_abort_of_replaced_job_surfaces_not_swallowed(fake_redis) -> None:
@@ -312,7 +306,7 @@ async def test_failed_abort_of_replaced_job_surfaces_not_swallowed(fake_redis) -
     otherwise the old job would run on alongside a duplicate replacement."""
     dst = fake_redis
     _seed_schedule(dst, name="dup", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, paused=False)
-    old_job_id = dst._store["arq:schedule:dup"][b"job_id"]
+    old_job_id = dst._store[arq_settings().arq_schedule_key("dup")][b"job_id"]
 
     record = _record("dup")
 
@@ -325,7 +319,7 @@ async def test_failed_abort_of_replaced_job_surfaces_not_swallowed(fake_redis) -
     assert result["errors"][0]["name"] == "dup"
     assert "abort failed" in result["errors"][0]["error"]
     # The transition stopped before enqueue/hset: old job id is untouched.
-    assert dst._store["arq:schedule:dup"][b"job_id"] == old_job_id
+    assert dst._store[arq_settings().arq_schedule_key("dup")][b"job_id"] == old_job_id
 
 
 async def test_pending_abort_confirmation_does_not_block_import(fake_redis) -> None:
@@ -352,4 +346,4 @@ async def test_import_refuses_a_relative_interval_per_row(fake_redis) -> None:
     (error,) = result["errors"]
     assert error["name"] == "rel"
     assert "cannot fire this cadence: relative interval schedules" in error["error"]
-    assert "arq:schedule:rel" not in dst._store
+    assert arq_settings().arq_schedule_key("rel") not in dst._store

@@ -55,7 +55,7 @@ from tai42_skeleton.operations.accounts_providers import active_accounts_provide
 
 
 def _is_one_path_segment(value: str) -> bool:
-    """Whether ``value``, percent-encoded, reaches a route as the one path segment it was sent as.
+    """Whether ``value``, percent-encoded, is a segment the canonical path keeps.
 
     It is read with a segment after it: a ``.`` ending the path is kept, one before another segment is dropped.
     """
@@ -63,7 +63,7 @@ def _is_one_path_segment(value: str) -> bool:
         canonical = canonicalize_path(f"/{quote(value, safe='')}/end")
     except MalformedPathError:
         return False
-    return "/" not in value and canonical != "/end"
+    return canonical != "/end"
 
 
 class PrincipalCreate(BaseModel):
@@ -83,7 +83,7 @@ class PrincipalCreate(BaseModel):
     @classmethod
     def _addressable(cls, value: str | None) -> str | None:
         if value and not _is_one_path_segment(value):
-            raise ValueError("a principal's id cannot be '.' or '..' or hold '/', '\\' or a control character")
+            raise ValueError("a principal's id cannot be '.' or '..' or hold '\\' or a control character")
         return value
 
 

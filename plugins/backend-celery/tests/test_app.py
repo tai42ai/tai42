@@ -7,7 +7,14 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from celery.backends.cache import CacheBackend
+from kombu.exceptions import DecodeError
+from kombu.serialization import dumps, loads
+from pydantic import BaseModel
 from redbeat.schedulers import get_redis
+from tai42_contract.interactions import ResumeBuffered, ResumeHandedOff, RunEnd, SuspendedInteraction
+from tai42_contract.template import TemplatedText
+from tai42_kit.backend import CallbackSchema
 from tai42_kit.clients.impl.redis import _LoggedSyncRetry
 
 import tai42_backend_celery.core.app as app_module
@@ -159,3 +166,63 @@ def test_the_hosted_worker_s_platform_tweaks_leave_the_process_s_signals_to_the_
     worker.install_platform_tweaks(worker)
 
     assert {name: signal.getsignal(getattr(signal, name)) for name in _HOST_SIGNALS} == host_signal_handlers
+
+
+# --- what crosses the queue -------------------------------------------------------
+
+
+def _over_the_wire(message: Any) -> Any:
+    """``message`` encoded by the app's task serializer and decoded as a worker decodes it."""
+    content_type, encoding, body = dumps(message, serializer=app_module.celery_app.conf.task_serializer)
+    return loads(body, content_type, encoding, accept=app_module.celery_app.conf.accept_content)
+
+
+# Tool data that names a class, or poses as what the serializer writes around a message.
+_TOOL_DATA = [
+    {"__module_path__": "no_such_module.Thing"},
+    {"__module_path__": "tai42_contract.interactions.models.response.ResumeBuffered", "remaining_ids": ["i-1"]},
+    {"__type__": "datetime", "__value__": "2026-02-01T00:00:00"},
+    {"message": {"a": 1}, "typed": [[[], "ResumeHandedOff"]]},
+    [{"deep": [{"__module_path__": "no_such_module.Thing"}]}],
+]
+
+
+@pytest.mark.parametrize("data", _TOOL_DATA)
+def test_a_tool_s_argument_reaches_the_worker_as_the_data_it_is(data: Any) -> None:
+    message = [[], {"backend_tool_name": "keep", "doc": data}, {"callbacks": None}]
+    assert _over_the_wire(message) == message
+
+
+@pytest.mark.parametrize("data", _TOOL_DATA)
+def test_a_tool_s_result_is_read_back_as_the_data_it_is(result_backend: CacheBackend, data: Any) -> None:
+    result_backend.store_result("t1", data, "SUCCESS")
+    assert result_backend.get_result("t1") == data
+
+
+@pytest.mark.parametrize(
+    "end",
+    [
+        SuspendedInteraction(interaction_id="i-1", interaction_ids=["i-1", "i-2"], caller_interaction_ids=["i-2"]),
+        ResumeBuffered(remaining_ids=["i-3"], resume_owner="assistant_resume"),
+        ResumeHandedOff(),
+        RunEnd(run_delivery_id="run-1", result={"answer": 42}),
+    ],
+)
+def test_a_run_s_typed_end_is_read_back_as_itself(result_backend: CacheBackend, end: BaseModel) -> None:
+    result_backend.store_result("t1", end, "SUCCESS")
+    assert result_backend.get_result("t1") == end
+    # A linked callback is sent the end as its first argument.
+    [args, *_rest] = _over_the_wire([[end], {}, {}])
+    assert args == [end]
+
+
+def test_a_callback_crosses_as_the_mapping_of_its_fields() -> None:
+    callback = CallbackSchema(tool="follow_up", condition=TemplatedText(content=".ok"))
+    [[crossed], *_rest] = _over_the_wire([[callback], {}, {}])
+    assert CallbackSchema.model_validate(crossed) == callback
+
+
+def test_a_message_naming_a_type_no_job_carries_is_not_read() -> None:
+    content_type, encoding, body = dumps(ResumeHandedOff(), serializer=app_module.celery_app.conf.task_serializer)
+    with pytest.raises(DecodeError, match="Thing"):
+        loads(str(body).replace("ResumeHandedOff", "Thing"), content_type, encoding)

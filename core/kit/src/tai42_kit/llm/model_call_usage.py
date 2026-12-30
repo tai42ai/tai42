@@ -1,7 +1,7 @@
 """A model call's usage: read from its LangChain result, and reported to the dispatch it runs in.
 
 :func:`model_call_usage` reads the token counts a provider reported on a result.
-:class:`DispatchUsageCallbackHandler` reports each finished model call's usage through the
+:class:`DispatchUsageCallbackHandler` reports each answered model call's usage through the
 contract's dispatch-usage seam, so the dispatch the call runs inside records it.
 """
 
@@ -16,6 +16,8 @@ from langchain_core.messages import BaseMessage
 from langchain_core.outputs import ChatGeneration, LLMResult
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.tools import report_dispatch_usage
+
+from tai42_kit.llm.request_end import response_ended_in_error
 
 __all__ = ["DispatchUsageCallbackHandler", "generated_message", "model_call_usage"]
 
@@ -50,7 +52,7 @@ def model_call_usage(response: LLMResult) -> TokenUsage | None:
 
 
 class DispatchUsageCallbackHandler(BaseCallbackHandler):
-    """Reports each finished model call's usage to the dispatch the call runs inside."""
+    """Reports each answered model call's usage, an answer ended in an error among them, to the dispatch around it."""
 
     run_inline = True
 
@@ -61,3 +63,10 @@ class DispatchUsageCallbackHandler(BaseCallbackHandler):
         usage = model_call_usage(response)
         if usage is not None:
             report_dispatch_usage(usage)
+
+    def on_llm_error(
+        self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
+    ) -> None:
+        """Report the usage of a call the provider answered and ended in an error."""
+        if (response := response_ended_in_error(error)) is not None:
+            self.on_llm_end(response, run_id=run_id, parent_run_id=parent_run_id)

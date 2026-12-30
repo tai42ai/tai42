@@ -67,25 +67,22 @@ def put_reach_in_force(reach: ReachPolicy | None) -> None:
     _holder = _Holder(reach=reach)
 
 
-async def apply_reach(sandbox: ManagedSandbox, engine_hosts: EngineHostsReader, *, tick: bool) -> list[str]:
+async def apply_reach(sandbox: ManagedSandbox, engine_hosts: EngineHostsReader) -> list[str]:
     """Build the reach from the allow-list and the kinds' engine hosts, hold it in force and apply it to ``sandbox``.
 
     On a provider whose capabilities declare ``internal_cidrs`` the apply writes the internal CIDRs
     beside the reach, and they are an input; on any other they are none. Every act looks the names up
     again. Nothing is applied where the last act completed, its inputs (the allow-list, those internal
-    CIDRs and the kinds' engine hosts) equal these and the build equals the reach in force; nor on a
-    ``tick`` before the first act. Returns the text of each session ended because its compute did not take the
-    reach, each logged; the errors of the ends that failed are raised together after the last. An
-    act that raises or is cancelled in its reads or its build leaves the earlier reach in force and
-    the earlier inputs recorded; one that does so in the apply or the ends leaves the new reach in
-    force and no inputs recorded, so the next act, a tick's included, builds and applies what its
-    inputs give.
+    CIDRs and the kinds' engine hosts) equal these and the build equals the reach in force. Returns the
+    text of each session ended because its compute did not take the reach, each logged; the errors of
+    the ends that failed are raised together after the last. An act that raises or is cancelled in its
+    reads or its build leaves the earlier reach, or none, in force and the earlier inputs recorded; one
+    that does so in the apply or the ends leaves the new reach in force and no inputs recorded, so the
+    next act builds and applies what its inputs give.
     """
     holder = _holder
     async with holder.lock:
         previous = holder.reach
-        if tick and previous is None:
-            return []
         settings = sandbox.sandbox_settings()
         allow = tuple(settings.egress_allow)
         cidrs = tuple(settings.internal_cidrs) if (await sandbox.capabilities()).internal_cidrs else ()

@@ -10,8 +10,8 @@ open modal after.
 * a form's own logic writes values, choice lists and lines while the person goes on: what they type meanwhile
   stands, and what Slack cannot draw is left out whole;
 * an answer passed on goes to the conversation Slack put the question in;
-* a question answered or cancelled outside Slack leaves nothing kept for it, and whoever acts on it in Slack
-  after that is told so, once.
+* a question answered or cancelled outside Slack leaves nothing kept for it, its waiting caller has the answer or
+  is told of the withdrawal, and whoever acts on it in Slack after that is told so, once.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from typing import Any
 import pytest
 import redis as redis_lib
 
+from tai42_e2e.asks import ask_over, told_withdrawn, withdrawn_ask_over
 from tai42_e2e.channel_doors import SLACK_INBOUND_PATH, post_inbound
 from tai42_e2e.channel_recordings import recording_route
 from tai42_e2e.channel_stubs import SLACK_TEAM, FakeSlack, VendorAnswer
@@ -105,6 +106,9 @@ _SHAPED = {
     "required": ["label", "tier"],
 }
 _MISSHAPEN = ":warning: This value is not in the expected form"
+
+# How the caller asks a question that ends at each door.
+_CALL_ENDED_AT = {"answer": ask_over, "cancel": withdrawn_ask_over}
 
 _OVER = "This question is no longer available."
 _SENDING = "Sending your answer…"
@@ -618,7 +622,8 @@ async def test_a_list_the_form_sends_keeps_the_picks_it_offers(
     media_bridge_stack: tuple[TaiStack, str], fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack, _root = media_bridge_stack
-    interaction_id, modal = await _scripted(stack, fake_slack, uniq, {"field_changed": ["tier"]}, schema=_PICKING)
+    reactions = {"field_changed": ["tier"], "choices": ["tier"], "submitted": True}
+    interaction_id, modal = await _scripted(stack, fake_slack, uniq, reactions, schema=_PICKING)
     gold, silver, plain = ({"value": value} for value in ("gold", "silver", "plain"))
     answer_reactions(
         stack,
@@ -883,8 +888,9 @@ async def test_an_answer_the_form_wrote_is_refused_field_by_field_and_goes_nowhe
 ) -> None:
     stack, _root = media_bridge_stack
     reactions = {"submitted": True} if checked else {"field_changed": ["tier"]}
-    interaction_id, modal = await _scripted(stack, fake_slack, uniq, reactions, schema=_SHAPED, on_mismatch="bridge")
-    written = {"options": {"tier": [{"value": "extra"}]}, "values": {"tier": "extra", "label": "now!"}}
+    schema = {**_SHAPED, "properties": {**_SHAPED["properties"], "code": _SHAPED["properties"]["label"]}}
+    interaction_id, modal = await _scripted(stack, fake_slack, uniq, reactions, schema=schema, on_mismatch="bridge")
+    written = {"values": {"label": "now!", "code": "no!"}}
     answer_reactions(stack, interaction_id, written)
     modal.enter("label", "typed")
     if checked:
@@ -896,9 +902,8 @@ async def test_an_answer_the_form_wrote_is_refused_field_by_field_and_goes_nowhe
         await modal.change("tier", "gold")
         await modal.settled()
         await modal.submit()
-    refused = ["label/1", _MISSHAPEN, "tier/1", ":warning: Choose one of the offered options"]
-    assert modal.drawn[1:] == refused
-    assert (modal.entry("label"), modal.entry("tier")) == ("now!", "extra")
+    assert modal.drawn[1:] == ["label/1", _MISSHAPEN, "tier/0", "code/1", _MISSHAPEN]
+    assert (modal.entry("label"), modal.entry("code")) == ("now!", "no!")
     assert len(_reactions(stack, interaction_id)) == 1
     assert _unanswered(stack, interaction_id)
 
@@ -988,6 +993,14 @@ async def _end_outside_slack(stack: TaiStack, door: str, interaction_id: str, an
     await await_true(lambda: not _kept(stack, *kept), deadline=15.0, message=f"slack never let go of all of {kept}")
 
 
+async def _caller_told(task: asyncio.Task[object], door: str, interaction_id: str, answer: Any) -> None:
+    """The caller waiting in ``task`` has ``answer`` from the ``answer`` door, or word of the ``cancel`` door's act."""
+    if door == "cancel":
+        await told_withdrawn(task, interaction_id)
+    else:
+        assert await asyncio.wait_for(task, timeout=15.0) == answer
+
+
 async def _told_once(slack: FakeSlack, user: str, line: str) -> None:
     """``user`` alone was shown ``line``, once, in the conversation and in no thread of it."""
     told = await wait_ephemeral(slack, channel=SLACK_DEFAULT_RECIPIENT, user=user)
@@ -1019,16 +1032,13 @@ async def test_a_form_ended_outside_slack_is_let_go_and_tells_whoever_comes_late
     stack, _root = media_bridge_stack
     question = uniq("slack_form_ended_q")
     answer = {"kind": "short", "label": uniq("slack_form_ended_label")}
-    async with _asked_form(media_bridge_stack, fake_slack, question, schema=_CONDITIONAL, wording=wording) as (
-        task,
-        post,
-    ):
+    form = {"schema": _CONDITIONAL, "wording": wording, "call": _CALL_ENDED_AT[door]}
+    async with _asked_form(media_bridge_stack, fake_slack, question, **form) as (task, post):
         modal = await SlackModal.open(stack, fake_slack, post, user="U0ALICE")
         asked_as = asked_id(post)
         words = (modal.view["title"], modal.view["close"])
         await _end_outside_slack(stack, door, asked_as, answer, *_kept_for(asked_as, modal))
-        if door == "answer":
-            assert await asyncio.wait_for(task, timeout=15.0) == answer
+        await _caller_told(task, door, asked_as, answer)
 
         # The form still open says so at its next act, painted once.
         await modal.change("kind", "long")
@@ -1049,14 +1059,15 @@ async def test_back_on_a_form_ended_outside_slack_says_so(
     media_bridge_stack: tuple[TaiStack, str], fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack, _root = media_bridge_stack
-    form = {"schema": _CONDITIONAL, "pages": _paged("kind", "label", "detail")}
-    async with _asked_form(media_bridge_stack, fake_slack, uniq("slack_back_ended_q"), **form) as (_task, post):
+    form = {"schema": _CONDITIONAL, "pages": _paged("kind", "label", "detail"), "call": withdrawn_ask_over}
+    async with _asked_form(media_bridge_stack, fake_slack, uniq("slack_back_ended_q"), **form) as (task, post):
         modal = await SlackModal.open(stack, fake_slack, post)
         modal.enter("kind", "short")
         modal.enter("label", "typed")
         await modal.submit()
         assert modal.drawn[0] == "Check"
         await _end_outside_slack(stack, "cancel", asked_id(post), None, *_kept_for(asked_id(post), modal))
+        await told_withdrawn(task, asked_id(post))
         await modal.back()
         assert await modal.painted() == [[_OVER]]
         assert "submit" not in modal.view
@@ -1089,12 +1100,12 @@ async def test_an_options_question_ended_outside_slack_is_let_go_and_tells_whoev
 ) -> None:
     stack, root_token = media_bridge_stack
     question = uniq("slack_options_ended_q")
-    async with asked(stack, fake_slack, question, auth=root_token, options=["Red", "Blue"]) as (task, post):
+    ask = {"options": ["Red", "Blue"], "call": _CALL_ENDED_AT[door]}
+    async with asked(stack, fake_slack, question, auth=root_token, **ask) as (task, post):
         asked_as = (await find_pending(stack, stack.port_b, root_token, question))["interaction_id"]
         kept = (f"thread-of:{asked_as}", f"corr:{SLACK_TEAM}:{post['channel']}:{post['ts']}")
         await _end_outside_slack(stack, door, asked_as, "Red", *kept)
-        if door == "answer":
-            assert await asyncio.wait_for(task, timeout=15.0) == "Red"
+        await _caller_told(task, door, asked_as, "Red")
 
         _red, blue = post["blocks"][-1]["elements"]
         assert await tap(stack, fake_slack, post, blue, user="U0CAROL") == {"status": "unavailable"}

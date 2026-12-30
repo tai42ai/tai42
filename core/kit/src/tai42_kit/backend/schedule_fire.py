@@ -98,7 +98,7 @@ async def fire_schedule_door(
                 )
         except DOOR_EXPRESSION_FAILURES as exc:
             raise ScheduleExpressionError(str(exc)) from exc
-        start = _schedule_start(dispatch_name, arguments, outcome)
+        start = _schedule_start(dispatch_name, arguments, outcome, receives_outcome=receives_outcome)
         return await tai42_app.interactions.hand_over_to_tool(
             ToolHandOver(
                 target_name=dispatch_name,
@@ -166,21 +166,24 @@ def _programs_owner(binding_owner: str | None) -> str | None:
 
 
 def _schedule_start(
-    dispatch_name: str, arguments: dict[str, Any], outcome: Any
+    dispatch_name: str, arguments: dict[str, Any], outcome: Any, *, receives_outcome: bool
 ) -> Callable[[Mapping[str, Any]], Awaitable[Any]] | None:
     """The ``visit`` start callable for a schedule fire, or ``None`` when the contract starts nothing.
 
     ``None`` means a declared ``start_expr`` yielded null — nothing is started (the run's parked
     interactions may still be cancelled or resumed). With no ``start_expr`` the fire dispatches its
     stored ``arguments`` unchanged; a ``start_expr`` object replaces them. The ``extras`` ``visit``
-    hands the callable reach the started run's dispatch.
+    hands the callable reach the started run's dispatch. A failed call's result is the outcome a live
+    receiver reads; with none (``receives_outcome`` false) it is raised, and the fire fails.
     """
     if outcome.start is None:
         return None
     kwargs = arguments if outcome.start is DOOR_START_DEFAULT else outcome.start
 
     async def _start(extras: Mapping[str, Any]) -> Any:
-        return await tai42_app.tools.run_tool(dispatch_name, kwargs, offload_sync=True, extras=extras)
+        return await tai42_app.tools.run_tool(
+            dispatch_name, kwargs, offload_sync=True, extras=extras, raise_failed_result=not receives_outcome
+        )
 
     return _start
 

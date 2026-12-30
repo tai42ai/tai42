@@ -53,6 +53,7 @@ from tai42_skeleton.interactions.store.reads import _PENDING_LIST_DEFAULT_LIMIT
 from tai42_skeleton.sessions.template_store import AgentTemplateStore
 from tai42_skeleton.tools.rename_referees import ToolRenameRefereeRegistry
 
+from .._fakes.schedule_store import FakeScheduleStore, register_fake_schedule_store
 from .._interactions_store import configure_interactions_store
 from .._process_app import run_in_app_context
 from ..connectors._connections_pg import stored
@@ -117,13 +118,9 @@ def test_registry_reset_clears() -> None:
 # -- platform referee: schedules ---------------------------------------------
 
 
-# The referee reads each schedule's fired tool from the exported ``ScheduleRecord.tool`` —
-# the backend splits it out of its own tool-name key, whatever that key is — so an
-# OPERATOR-NAMED schedule (a name outside the derived ``<tool>_<hex>`` convention) that
-# fires the renamed tool is caught, not silently missed.
-_BACKEND_OWN_TOOL_KEY = "fake_backend_target"
-
-
+# The referee reads each schedule's fired tool from ``ScheduleRecord.target_name``, whatever
+# argument the backend stores it under, so an OPERATOR-NAMED schedule (a name outside the
+# derived ``<tool>_<hex>`` convention) that fires the renamed tool is caught, not silently missed.
 def _record(name: str, tool: str, *, paused: bool = False) -> ScheduleRecord:
     return ScheduleRecord(
         name=name,
@@ -136,22 +133,18 @@ def _record(name: str, tool: str, *, paused: bool = False) -> ScheduleRecord:
     )
 
 
-async def test_schedule_referee_blocks_on_operator_named_schedule(monkeypatch) -> None:
+async def test_schedule_referee_blocks_on_operator_named_schedule(schedule_store: FakeScheduleStore) -> None:
     """An operator-named schedule (name NOT following ``<tool>_<hex>``) firing ``echo``
     blocks a rename of ``echo``; a paused such schedule counts too (it is resumable);
     a schedule firing a different tool does not."""
 
-    async def fake_export() -> list[ScheduleRecord]:
-        return [
-            _record("nightly-cleanup", "echo"),  # operator-named, fires echo -> blocks
-            _record("weekly-digest", "echo", paused=True),  # paused but resumable -> blocks
-            _record("echo_0123456789ab", "alerts"),  # echo-shaped NAME but fires alerts -> no block
-            _record("alerts-run", "alerts"),  # unrelated tool -> no block
-        ]
+    schedule_store.records = [
+        _record("nightly-cleanup", "echo"),  # operator-named, fires echo -> blocks
+        _record("weekly-digest", "echo", paused=True),  # paused but resumable -> blocks
+        _record("echo_0123456789ab", "alerts"),  # echo-shaped NAME but fires alerts -> no block
+        _record("alerts-run", "alerts"),  # unrelated tool -> no block
+    ]
 
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     holders = await _ask(tool_referees._schedule_referee, "echo")
     assert holders == [
         ReferenceHolder(
@@ -171,16 +164,9 @@ async def test_schedule_referee_blocks_on_operator_named_schedule(monkeypatch) -
     ]
 
 
-async def test_schedule_referee_answers_every_asked_name_from_one_export(monkeypatch) -> None:
-    exports: list[None] = []
+async def test_schedule_referee_answers_every_asked_name_from_one_read(schedule_store: FakeScheduleStore) -> None:
+    schedule_store.records = [_record("nightly", "echo"), _record("hourly", "alerts"), _record("weekly", "other")]
 
-    async def fake_export() -> list[ScheduleRecord]:
-        exports.append(None)
-        return [_record("nightly", "echo"), _record("hourly", "alerts"), _record("weekly", "other")]
-
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     answer = await tool_referees._schedule_referee(frozenset({"echo", "alerts", "unused"}))
     assert answer == {
         "echo": [
@@ -202,83 +188,22 @@ async def test_schedule_referee_answers_every_asked_name_from_one_export(monkeyp
             )
         ],
     }
-    assert len(exports) == 1
+    assert schedule_store.reads == 1
 
 
-async def test_schedule_referee_reads_the_tool_field_whatever_the_backend_key(monkeypatch) -> None:
-    """The record's kwargs carry no tool-name key at all (the backend split its own,
-    non-default key out); the referee reads ``tool``."""
+async def test_schedule_referee_empty_when_no_match(schedule_store: FakeScheduleStore) -> None:
+    schedule_store.records = [_record("alerts-run", "alerts"), _record("echoes", "echoish")]
 
-    async def fake_export() -> list[ScheduleRecord]:
-        record = _record("nightly", "echo")
-        assert _BACKEND_OWN_TOOL_KEY not in record.kwargs
-        assert "backend_tool_name" not in record.kwargs
-        return [record]
-
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
-    assert await _ask(tool_referees._schedule_referee, "echo") == [
-        ReferenceHolder(
-            kind="schedule",
-            tag="schedules",
-            name="nightly",
-            summary="schedule 'nightly' fires 'echo'",
-            owned_kind="schedules",
-        )
-    ]
-
-
-async def test_schedule_referee_empty_when_no_match(monkeypatch) -> None:
-    async def fake_export() -> list[ScheduleRecord]:
-        return [_record("alerts-run", "alerts"), _record("echoes", "echoish")]
-
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     assert await _ask(tool_referees._schedule_referee, "echo") == []
 
 
-async def test_schedule_referee_feature_off_is_empty(monkeypatch) -> None:
-    from tai42_skeleton.operations import NotSupportedError
-
-    async def fake_export() -> list[ScheduleRecord]:
-        raise NotSupportedError("schedules off")
-
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
+async def test_schedule_referee_feature_off_is_empty() -> None:
     assert await _ask(tool_referees._schedule_referee, "echo") == []
 
 
-async def test_schedule_referee_raises_when_export_tool_absent_with_markers_present(monkeypatch) -> None:
-    """The backend is installed (marker tools present) but registers no
-    ``backend_export_schedules``: its schedules' dispatch targets cannot be read, so the
-    rename is blocked LOUDLY — never a silent "no holders"."""
-    from tai42_skeleton.tools.binding import UnknownToolError
-
-    async def fake_export() -> list[ScheduleRecord]:
-        raise UnknownToolError("backend_export_schedules")
-
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
-    with pytest.raises(RuntimeError, match="registers no 'backend_export_schedules'"):
-        await _ask(tool_referees._schedule_referee, "echo")
-
-
-async def test_schedule_referee_propagates_an_unreadable_export(monkeypatch) -> None:
-    """An export that is not ``list[ScheduleRecord]`` fails inside ``export_schedules_raw``;
-    the referee lets it propagate, so the rename is blocked loudly."""
-    from tai42_skeleton.operations import OperationFailedError
-
-    async def fake_export() -> list[ScheduleRecord]:
-        raise OperationFailedError("records that are not ScheduleRecord")
-
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
-    with pytest.raises(OperationFailedError):
+async def test_schedule_referee_propagates_a_store_that_cannot_be_read(schedule_store: FakeScheduleStore) -> None:
+    schedule_store.failure = ConnectionError("the store is down")
+    with pytest.raises(ConnectionError, match="the store is down"):
         await _ask(tool_referees._schedule_referee, "echo")
 
 
@@ -309,18 +234,17 @@ async def test_hook_referee_blocks_on_matching_tool(monkeypatch) -> None:
     ]
 
 
-async def test_hook_and_schedule_referees_name_the_branch_tool_they_hold(monkeypatch) -> None:
+async def test_hook_and_schedule_referees_name_the_branch_tool_they_hold(
+    monkeypatch, schedule_store: FakeScheduleStore
+) -> None:
     async def fake_list_hooks() -> dict[str, object]:
         return {"h1": SimpleNamespace(name="relay-hook", target_kind="tool", target_name="echo_ext", tool_kwargs={})}
 
-    async def fake_export() -> list[ScheduleRecord]:
-        return [_record("nightly", "echo_ext")]
+    schedule_store.records = [_record("nightly", "echo_ext")]
 
     import tai42_skeleton.hooks.cache as hooks_cache
-    import tai42_skeleton.operations.schedules as schedules_mod
 
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=fake_list_hooks))
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     asked = frozenset({"echo", "echo_ext"})
     hooks = await tool_referees._hook_referee(asked)
     schedules = await tool_referees._schedule_referee(asked)
@@ -342,22 +266,16 @@ def _summaries(answer: dict[str, list[ReferenceHolder]]) -> dict[str, list[tuple
     return {name: [(holder.summary, holder.locator) for holder in holders] for name, holders in answer.items()}
 
 
-def test_schedule_referee_names_each_tool_the_arguments_name_at_its_place(monkeypatch) -> None:
-    import tai42_skeleton.operations.schedules as schedules_mod
-
+def test_schedule_referee_names_each_tool_the_arguments_name_at_its_place() -> None:
     stamped = {"backend_schedule": "30", "backend_schedule_name": "nightly"}
-
-    async def fake_export() -> list[ScheduleRecord]:
-        return [
-            _record("nightly", "plan_tool").model_copy(update={"kwargs": {**_plan("alerts", "status"), **stamped}}),
-            _record("weekly", "alerts"),
-            _record("assistant-run", "plan_tool").model_copy(
-                update={"target_kind": "agent", "kwargs": _plan("alerts")}
-            ),
-        ]
+    records = [
+        _record("nightly", "plan_tool").model_copy(update={"kwargs": {**_plan("alerts", "status"), **stamped}}),
+        _record("weekly", "alerts"),
+        _record("assistant-run", "plan_tool").model_copy(update={"target_kind": "agent", "kwargs": _plan("alerts")}),
+    ]
 
     async def body() -> None:
-        monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
+        register_fake_schedule_store().records = records
         answer = await tool_referees._schedule_referee(frozenset({"alerts", "plan_tool"}))
         assert _summaries(answer) == {
             "plan_tool": [("schedule 'nightly' fires 'plan_tool'", {})],
@@ -391,14 +309,12 @@ def test_hook_referee_names_each_tool_the_arguments_name_at_its_place(monkeypatc
     run_in_app_context(_PLAN_MANIFEST, body)
 
 
-def test_a_model_call_on_a_schedule_holds_each_tool_its_tools_list_names(monkeypatch) -> None:
-    import tai42_skeleton.operations.schedules as schedules_mod
-
-    async def fake_export() -> list[ScheduleRecord]:
-        return [_record("nightly", "model_call").model_copy(update={"kwargs": {"tools": ["status", "alerts"]}})]
+def test_a_model_call_on_a_schedule_holds_each_tool_its_tools_list_names() -> None:
+    arguments = {"tools": ["status", "alerts"]}
+    records = [_record("nightly", "model_call").model_copy(update={"kwargs": arguments})]
 
     async def body() -> None:
-        monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
+        register_fake_schedule_store().records = records
         answer = await tool_referees._schedule_referee(frozenset({"alerts"}))
         assert [holder.summary for holder in answer["alerts"]] == [
             "schedule 'nightly' names 'alerts' at tool_kwargs > tools[1]"
@@ -658,17 +574,16 @@ async def test_the_route_file_referee_names_each_place_a_route_names_an_asked_fi
 
 
 @pytest.mark.parametrize("target_kind", ["agent", "session"])
-async def test_a_schedule_a_hook_and_a_route_hold_the_target_of_the_kind_asked_alone(monkeypatch, target_kind) -> None:
+async def test_a_schedule_a_hook_and_a_route_hold_the_target_of_the_kind_asked_alone(
+    monkeypatch, target_kind, schedule_store: FakeScheduleStore
+) -> None:
     import tai42_skeleton.hooks.cache as hooks_cache
-    import tai42_skeleton.operations.schedules as schedules_mod
 
     targets = [("tool", "relay"), ("agent", "relay"), ("session", "relay"), (target_kind, "other")]
 
-    async def fake_export() -> list[ScheduleRecord]:
-        return [
-            _record(f"{kind}-{name}", name).model_copy(update={"target_kind": kind, "kwargs": {}})
-            for kind, name in targets
-        ]
+    schedule_store.records = [
+        _record(f"{kind}-{name}", name).model_copy(update={"target_kind": kind, "kwargs": {}}) for kind, name in targets
+    ]
 
     async def fake_list_hooks() -> dict[str, object]:
         return {
@@ -676,7 +591,6 @@ async def test_a_schedule_a_hook_and_a_route_hold_the_target_of_the_kind_asked_a
             for kind, name in targets
         }
 
-    monkeypatch.setattr(schedules_mod, "export_schedules_raw", fake_export)
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: SimpleNamespace(list_hooks=fake_list_hooks))
     _stored_routes(
         monkeypatch,

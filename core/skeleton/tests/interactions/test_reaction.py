@@ -16,12 +16,14 @@ from tai42_contract.interactions import (
     FormReactionHandlerError,
     FormReactionRequestError,
     InteractionRequest,
+    QuestionFormat,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.utils.run_bound import bounded_run, run_bound
 
 from tai42_skeleton.interactions import InteractionStore, continuation_frame, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
+from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
@@ -76,6 +78,7 @@ def _reacting(
     reaction_tool: str | None = "react_tool",
     schema: dict | None = None,
     pages: list[dict] | None = None,
+    data: dict | None = None,
     state_context: StateContext | None = None,
 ) -> InteractionRequest:
     now = datetime.now(UTC)
@@ -83,6 +86,8 @@ def _reacting(
     payload: dict = {"schema": schema or _SCHEMA}
     if pages is not None:
         payload["pages"] = pages
+    if data is not None:
+        payload["data"] = data
     if reactions is not None:
         payload["reactions"] = reactions
     overrides: dict = {}
@@ -288,6 +293,50 @@ async def test_update_options_on_a_choice_field_pass(wired, monkeypatch):
     assert await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}) == {
         "options": {"slot": [{"value": "11am", "label": "11 am"}]}
     }
+
+
+_REFERRED = {
+    "type": "object",
+    "$defs": {"times": {"enum": ["9am", "10am"]}},
+    "properties": {
+        "name": {"type": "string"},
+        "slots": {"type": "array", "items": {"type": "string", "$ref": "#/$defs/times"}},
+    },
+}
+
+
+@pytest.mark.parametrize(("schema", "field"), [(_SCHEMA, "slot"), (_REFERRED, "slots")], ids=["own", "by reference"])
+async def test_a_choice_added_to_a_field_not_named_in_choices_is_refused_at_the_update(
+    wired, monkeypatch, schema, field
+):
+    request = _reacting(wired.store, reactions={"field_changed": ["name"]}, schema=schema)
+    await wired.store.add(wired.fake, request, idle_ttl=86400)
+    _stub_handler(monkeypatch, returns={"options": {field: [{"value": "9am"}, {"value": "11am"}]}})
+    with pytest.raises(
+        FormReactionHandlerError, match=rf"not named in reactions\.choices: \{{'{field}': \['11am'\]\}}"
+    ):
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+
+
+@pytest.mark.parametrize(
+    ("data", "field", "listed"),
+    [
+        (None, "slot", [{"value": "10am"}]),
+        (None, "slot", [{"value": "10am", "label": "Ten"}, {"value": "9am"}]),
+        ({"values": {}, "options": {"slot": [{"value": "noon"}, {"value": "1pm"}]}}, "slot", [{"value": "noon"}]),
+        (None, "tags", [{"value": "x"}]),
+    ],
+    ids=["fewer", "reordered and relabelled", "fewer of the send's own", "for a field sent with no list"],
+)
+async def test_a_list_adding_no_choice_is_taken_and_its_pick_accepted(wired, monkeypatch, data, field, listed):
+    request = _reacting(wired.store, reactions={"field_changed": ["name"]}, data=data)
+    await wired.store.add(wired.fake, request, idle_ttl=86400)
+    _stub_handler(monkeypatch, returns={"options": {field: listed}})
+    update = await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    assert update == {"options": {field: listed}}
+    question = QuestionFormat(answer_format=AnswerFormat.FORM, format_payload=request.format_payload)
+    answer = {field: [listed[0]["value"]] if field == "tags" else listed[0]["value"]}
+    assert check_answer(question, answer) == answer
 
 
 async def test_update_display_requires_a_declared_slot(wired, monkeypatch):
@@ -593,8 +642,8 @@ def test_validate_update_value_helpers_reject_malformed():
 
 
 def test_validate_update_accepts_errors_and_options():
-    update = {"errors": {"name": "too short"}, "options": {"slot": [{"value": "11am"}]}}
-    assert _validate_update(update, _SCHEMA, {}) == update
+    update = {"errors": {"name": "too short"}, "options": {"slot": [{"value": "10am"}]}}
+    assert _validate_update(update, _SCHEMA, {"schema": _SCHEMA}) == update
 
 
 # --- enforce_submitted_check: the server-side submit gate every answer door runs ------

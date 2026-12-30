@@ -90,26 +90,26 @@ def _modified_times(archive: bytes) -> dict[str, float]:
 
 def _recorded_archives(container: FakeContainer) -> list[bytes]:
     archives: list[bytes] = []
-    extract = container.put_archive
+    extract = container.extract
 
-    async def recording(path: str, data: bytes) -> None:
+    async def recording(path: str, data: bytes, *, as_own_user: bool) -> None:
         archives.append(data)
-        await extract(path, data)
+        await extract(path, data, as_own_user=as_own_user)
 
-    container.put_archive = recording  # type: ignore[method-assign]
+    container.extract = recording  # type: ignore[method-assign]
     return archives
 
 
 def _recorded_extracts(container: FakeContainer) -> list[tuple[str, list[str]]]:
     extracts: list[tuple[str, list[str]]] = []
-    extract = container.put_archive
+    extract = container.extract
 
-    async def recording(path: str, data: bytes) -> None:
+    async def recording(path: str, data: bytes, *, as_own_user: bool) -> None:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             extracts.append((path, tar.getnames()))
-        await extract(path, data)
+        await extract(path, data, as_own_user=as_own_user)
 
-    container.put_archive = recording  # type: ignore[method-assign]
+    container.extract = recording  # type: ignore[method-assign]
     return extracts
 
 
@@ -125,6 +125,65 @@ async def test_the_directory_verbs_and_the_listing_answer_through_the_kit(fake_d
     assert _members(await session.get_file("tree", directory=True)) == _members(_TREE)
     container.exec_frames = [(1, b"/workspace/tree/a.txt|81a4|5|1700000000\n")]
     assert [entry.name for entry in await session.list_dir("tree")] == ["a.txt"]
+
+
+# -- the owner of what a put lays ----------------------------------------------------
+
+
+def _tree_of_another_user() -> bytes:
+    """A tar of a directory, the directory in it and that one's file, all owned by the user 501."""
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as tar:
+        for name, kind in ((".", tarfile.DIRTYPE), ("./sub", tarfile.DIRTYPE), ("./sub/b.txt", tarfile.REGTYPE)):
+            member = tarfile.TarInfo(name)
+            member.type = kind
+            member.uid = member.gid = 501
+            tar.addfile(member)
+    return stream.getvalue()
+
+
+async def test_a_file_put_and_the_directories_made_on_its_way_belong_to_the_container_s_own_user(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.seed_image("img:1", user="1000:1000")
+    session = await docker_sandbox(fake_docker).create_session(session_spec())
+    [container] = fake_docker.store_containers
+    await session.put_file("notes/today/a.txt", b"a")
+    assert container.owners == {
+        "/workspace/notes": (1000, 1000),
+        "/workspace/notes/today": (1000, 1000),
+        "/workspace/notes/today/a.txt": (1000, 1000),
+    }
+
+
+async def test_a_directory_put_belongs_to_the_container_s_own_user_whatever_owners_its_stream_names(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.seed_image("img:1", user="1000:1000")
+    session = await docker_sandbox(fake_docker).create_session(session_spec())
+    [container] = fake_docker.store_containers
+    await session.put_file("made/tree", _tree_of_another_user(), directory=True)
+    assert container.owners == {
+        "/workspace/made": (1000, 1000),
+        "/workspace/made/tree": (1000, 1000),
+        "/workspace/made/tree/sub": (1000, 1000),
+        "/workspace/made/tree/sub/b.txt": (1000, 1000),
+    }
+
+
+@pytest.mark.parametrize("reported", ["", None], ids=["an-empty-user", "no-user-field"])
+async def test_a_directory_put_into_the_session_of_an_image_that_names_no_user_belongs_to_root(
+    fake_docker: FakeDocker, reported: str | None
+) -> None:
+    fake_docker.seed_image("img:1", user=reported)
+    session = await docker_sandbox(fake_docker).create_session(session_spec())
+    [container] = fake_docker.store_containers
+    await session.put_file("tree", _tree_of_another_user(), directory=True)
+    assert container.owners == {
+        "/workspace/tree": (0, 0),
+        "/workspace/tree/sub": (0, 0),
+        "/workspace/tree/sub/b.txt": (0, 0),
+    }
 
 
 # -- a directory put -----------------------------------------------------------------
@@ -162,7 +221,6 @@ async def test_a_directory_put_at_a_missing_path_makes_it_as_the_stream_s_own_en
     own = tarfile.TarInfo(".")
     own.type = tarfile.DIRTYPE
     own.mode = 0o700
-    own.uid = own.gid = 1000
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w") as tar:
         tar.addfile(own)
@@ -170,8 +228,8 @@ async def test_a_directory_put_at_a_missing_path_makes_it_as_the_stream_s_own_en
         "/workspace/dir/x/y", stream.getvalue(), existing_directory="/workspace/dir"
     )
     with tarfile.open(fileobj=io.BytesIO(archives[0])) as tar:
-        made = {member.name: (member.mode, member.uid, member.gid) for member in tar.getmembers()}
-    assert made == {"x": (0o755, 0, 0), "x/y": (0o700, 1000, 1000)}
+        made = {member.name: member.mode for member in tar.getmembers()}
+    assert made == {"x": 0o755, "x/y": 0o700}
 
 
 async def test_a_directory_put_whose_existing_directory_became_a_file_raises_the_engine_s_error() -> None:

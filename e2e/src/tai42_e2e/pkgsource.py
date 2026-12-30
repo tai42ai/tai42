@@ -325,8 +325,8 @@ def _git_blob_sha(content: bytes) -> str:
 class FixturePackageIndex:
     """A thread-hosted package index serving forged fixture artifacts.
 
-    The PyPI surfaces (``/simple/``, ``/wheels/``, ``/pypi/{project}/json``)
-    serve wheels registered via :meth:`register`; the github-shaped surfaces
+    The PyPI surfaces (``/simple/``, ``/wheels/``, ``/pypi/{project}/json``,
+    ``/pypi/{project}/{version}/json``) serve wheels registered via :meth:`register`; the github-shaped surfaces
     (``/gh-api/repos/{owner}/{repo}`` existence probe,
     ``/gh-api/repos/{owner}/{repo}/contents/...`` per-tag spec, and the
     ``/gh-api/repos/{owner}/{repo}/git/trees|blobs/...`` docs-fetch tree the
@@ -465,14 +465,14 @@ class FixturePackageIndex:
                     "packagetype": "bdist_wheel",
                 }
             )
-        latest = max(wheels, key=lambda w: Version(w.version)).version
-        return {
-            # ``description`` is the long description of the built distribution —
-            # the markdown the registry stores as a pypi-source listing's README.
-            # It carries a GFM table so the detail page renders a real ``<table>``.
-            "info": {"name": wheels[0].project, "version": latest, "description": README_MARKDOWN},
-            "releases": releases,
-        }
+        latest = max(wheels, key=lambda w: Version(w.version))
+        return {"info": self._pypi_info(latest), "releases": releases}
+
+    def _pypi_info(self, wheel: IndexWheel) -> dict[str, object]:
+        # ``description`` is the long description of the built distribution —
+        # the markdown the registry stores as a pypi-source listing's README.
+        # It carries a GFM table so the detail page renders a real ``<table>``.
+        return {"name": wheel.project, "version": wheel.version, "description": README_MARKDOWN}
 
     def _build_app(self) -> FastAPI:
         app = FastAPI()
@@ -515,6 +515,16 @@ class FixturePackageIndex:
             if _normalize_project(project) not in self._wheels:
                 return JSONResponse({"error": f"unknown project {project}"}, status_code=404)
             return JSONResponse(self._pypi_json(project))
+
+        @app.get("/pypi/{project}/{version}/json")
+        async def pypi_release_json(project: str, version: str) -> JSONResponse:
+            # PyPI's document of one release carries no ``releases``.
+            self.requests.append(f"/pypi/{project}/{version}/json")
+            wheels = self._wheels.get(_normalize_project(project), [])
+            wheel = next((w for w in wheels if w.version == version), None)
+            if wheel is None:
+                return JSONResponse({"error": f"unknown release {project} {version}"}, status_code=404)
+            return JSONResponse({"info": self._pypi_info(wheel)})
 
     def _gh_contents_payload(self, path: str, ref: str | None) -> bytes | None:
         """The ``tai-plugin.yml`` bytes to serve for a contents fetch, or ``None``.

@@ -9,6 +9,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
+from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.routes.dtos import _MAX_IDENTITY_CHARS, _clean_identity
 from tai42_channel_web.routes.envelope import _NOSNIFF, _error
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
@@ -16,7 +17,6 @@ from tai42_channel_web.routes.session_access import (
     _session,
     _store_off,
 )
-from tai42_channel_web.settings import web_settings
 from tai42_channel_web.stream import StreamLimitError, check_stream_admission, stream_transcript
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
@@ -48,7 +48,7 @@ async def web_stream(request: Request) -> Response:
     The transcript is keyed by ``(identity, visitor id)``, so a visitor only ever
     sees the conversation their own session addresses — and only on the web route
     their session was minted on, refused as a missing session otherwise. An
-    unconfigured transcript store answers a plain 501+code up front rather than
+    unconfigured store answers a plain 501+code up front rather than
     sending 200 + SSE headers and then dying mid-body, and an over-cap caller a plain
     503 that names which ceiling it hit — each open stream pins a dedicated Redis
     connection for its whole life.
@@ -69,7 +69,7 @@ async def web_stream(request: Request) -> Response:
             f"of at most {_MAX_IDENTITY_CHARS} characters",
             400,
         )
-    settings = web_settings()
+    settings = await chat_settings(identity)
     registration = await _session(request, settings, identity)
     if isinstance(registration, JSONResponse):
         return registration

@@ -17,7 +17,7 @@ from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.manifest_mcp import served_tool_name
 from tai42_e2e.manifests.sessions import SESSIONS_MOUNTED_MCP_TITLE
 from tai42_e2e.seeding import seed_editor_principal
-from tai42_e2e.session_log import event, events, events_named, final_text
+from tai42_e2e.session_log import event, events, events_named, final_text, input_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
@@ -34,25 +34,19 @@ async def test_list_search_and_describe_read_the_template_s_reach(
     api = person(sessions_stack, uniq)
     listing = await template(api, uniq, tools=["e2e_echo", "e2e_fail*"], kind_settings={"list_reach": True})
     session_id = await opened(api, listing)
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "list"})
-    await state(api, session_id, "idle")
-    listed = (await final_text(api, session_id, 1)).split(",")
+    listed = (await input_reply(api, session_id, "list")).split(",")
     assert "e2e_echo" in listed
     assert all(name == "e2e_echo" or name.startswith("e2e_fail") for name in listed)
     await close(api, session_id)
 
     searching = await template(api, uniq, tools=["e2e_echo", "e2e_fail*"], kind_settings={"search_reach": "echo"})
     session_id = await opened(api, searching)
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "search"})
-    await state(api, session_id, "idle")
-    assert (await final_text(api, session_id, 1)).split(",")[0] == "e2e_echo"
+    assert (await input_reply(api, session_id, "search")).split(",")[0] == "e2e_echo"
     await close(api, session_id)
 
     describing = await template(api, uniq, tools=["e2e_echo"], kind_settings={"describe_tool": "e2e_echo"})
     session_id = await opened(api, describing)
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "describe"})
-    await state(api, session_id, "idle")
-    described = json.loads(await final_text(api, session_id, 1))
+    described = json.loads(await input_reply(api, session_id, "describe"))
     assert described["name"] == "e2e_echo"
     assert "payload" in described["schema"]["properties"]
     await close(api, session_id)
@@ -65,18 +59,14 @@ async def test_a_mounted_entry_s_tools_are_named_entry_tool_in_the_reach_and_cal
     prefix = served_tool_name(SESSIONS_MOUNTED_MCP_TITLE, "")
     listing = await template(api, uniq, tools=[f"{prefix}*"], kind_settings={"list_reach": True})
     session_id = await opened(api, listing)
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "list"})
-    await state(api, session_id, "idle")
-    listed = set((await final_text(api, session_id, 1)).split(","))
+    listed = set((await input_reply(api, session_id, "list")).split(","))
     assert {f"{prefix}ping", f"{prefix}echo", f"{prefix}reflect_env"} <= listed
     assert all(name.startswith(prefix) for name in listed)
     await close(api, session_id)
 
     script = {"call_tool": f"{prefix}echo", "call_arguments": {"payload": "mounted-call"}}
     session_id = await opened(api, await template(api, uniq, tools=[f"{prefix}echo"], kind_settings=script))
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "call"})
-    await state(api, session_id, "idle")
-    answered = json.loads(await final_text(api, session_id, 1))
+    answered = json.loads(await input_reply(api, session_id, "call"))
     assert answered["ok"] is True
     assert "mounted-call" in json.dumps(answered["result"])
     (call,) = await events_named(api, session_id, "bridge.call")
@@ -90,8 +80,7 @@ async def test_a_change_of_the_reach_is_seen_as_tools_changed_on_the_next_turn(
     api = person(sessions_stack, uniq)
     agent = await template(api, uniq, tools=["e2e_echo"], kind_settings={"list_reach": True})
     session_id = await opened(api, agent)
-    await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"})
-    await state(api, session_id, "idle")
+    await input_reply(api, session_id, "one")
     body = {"kind": FAKE_KIND, "instructions": "One line.", "tools": [], "kind_settings": {"list_reach": True}}
     await api.post(f"/api/agents/{agent}/versions", json=body)
     await api.post(f"/api/sessions/{session_id}/agent-version", json={})
@@ -141,9 +130,7 @@ async def test_a_grant_the_owner_lost_is_seen_as_tools_changed_on_the_next_turn(
     preset = uniq("granted_echo")
     await _shared_preset(sharer, preset, owner_id, owner)
     session_id = await opened(owner, await template(owner, uniq, tools=[preset], kind_settings={"list_reach": True}))
-    await owner.post(f"/api/sessions/{session_id}/input", json={"text": "one"})
-    await state(owner, session_id, "idle")
-    assert await final_text(owner, session_id, 1) == preset
+    assert await input_reply(owner, session_id, "one") == preset
     await sharer.post(f"/api/presets/{preset}/unshare", json={})
     await owner.post(f"/api/sessions/{session_id}/input", json={"text": "two"})
     changed = await event(owner, session_id, "tools.changed")

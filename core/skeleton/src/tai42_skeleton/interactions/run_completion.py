@@ -35,8 +35,8 @@ async def apply_deferred_binding(deferred: DeferredBinding | None, output: Any) 
     output); they are applied HERE, over the run's real terminal ``output``, exactly as the live
     dispatch would have. The updates are recorded as one set under the run the binding names, so an
     at-least-once redelivery re-driving the same terminal writes none of them, and neither does the end
-    of a question that run left open when it ended at its door: the door has closed the set. ``None``, a
-    run that carried no binding, is a no-op.
+    of a question that run left open when it ended at its door: the door has closed the set. The binding
+    around it applies after it, as a set of its own. ``None``, a run that carried no binding, is a no-op.
     """
     if deferred is None:
         return
@@ -51,5 +51,6 @@ async def apply_deferred_binding(deferred: DeferredBinding | None, output: Any) 
         dict(deferred.run_input),
         output,
         deferred.door_id,
-        idempotency_scope=deferred.run_delivery_id,
+        idempotency_scope=deferred.update_set,
     )
+    await apply_deferred_binding(deferred.around, output)

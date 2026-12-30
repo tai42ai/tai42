@@ -236,7 +236,7 @@ async def test_an_id_a_session_s_reply_to_no_participant_s_turn_may_not_take_sen
         (
             "ERROR",
             "conversations: session reply session-s1-7 on route 'line' failed and owes the participant no line; "
-            f"nothing is sent to them and the record carries the error: {record.error}",
+            "nothing is sent to them and the record carries the error: reply_failed",
         ),
     ]
 

@@ -3,12 +3,8 @@
 A failed terminal RAISES :class:`~tai42_contract.interactions.RunTerminalFailed` carrying the
 driver's outcome as an OPAQUE payload. :func:`failed_outcome_detail` is for what a door RECORDS or
 LOGS about that failure: it reproduces the payload as-is, never reading a key inside it, CAPPED so a
-large payload cannot bloat the recorded detail. Its callers are the conversation turns (which record
-the capped detail and deliver the route's generic client-safe reply) and the synchronous run-tool
-door, the MCP edge and the background tool-run supervisor (which LOG the capped detail — and,
-separately, deliver or record the outcome WHOLE as data under ``outcome``, untruncated, beside the plain
-:data:`FAILED_TERMINAL_MESSAGE`, never through this capped render). The delivery chokepoint delivers the
-outcome whole through its ladder and does not use this helper at all.
+large payload cannot bloat the recorded detail. A door that delivers the outcome as data delivers it
+WHOLE, beside the plain :data:`FAILED_TERMINAL_MESSAGE`, never through this capped render.
 """
 
 from __future__ import annotations

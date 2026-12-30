@@ -53,7 +53,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import DriveInProgressError
-from tai42_kit.interactions.park_wait import give_up, unbound_failure
+from tai42_kit.interactions.park_wait import give_up, raised_failure, unbound_failure
 from tai42_kit.presets import PresetOutputError
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
@@ -256,7 +256,7 @@ async def _give_up_on_answer_stage(tool: str, interaction_id: str, refusal: Pres
         raise RunTerminalFailed(outcome)
     result = giveup_drive_value(tool, handled)
     if isinstance(result, RunFailed):
-        raise RunTerminalFailed(result.outcome, reply=result.reply, run_delivery_id=result.run_delivery_id)
+        raise raised_failure(result)
     return result
 
 

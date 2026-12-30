@@ -38,7 +38,7 @@ from tai42_kit.interactions.park_index import (
     ResolutionRecord,
 )
 from tai42_kit.interactions.park_nesting import nested_in_step
-from tai42_kit.interactions.park_wait import buffer_answer, deliver_end, held_landing
+from tai42_kit.interactions.park_wait import buffer_answer, deliver_end, held_landing, raised_failure
 from tai42_kit.interactions.park_waited import open_questions_behind
 from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
@@ -71,7 +71,7 @@ logger = logging.getLogger(__name__)
 def raise_failed_end(end: Any) -> Any:
     """``end`` as a resume face returns it: a :class:`RunFailed` is raised as the terminal failure."""
     if isinstance(end, RunFailed):
-        raise RunTerminalFailed(end.outcome, reply=end.reply, run_delivery_id=end.run_delivery_id)
+        raise raised_failure(end)
     return end
 
 

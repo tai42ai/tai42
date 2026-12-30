@@ -21,18 +21,20 @@ must reach this handler and become a 413 before any error middleware turns the
 raised ``_BodyTooLargeError`` into a 500. Always on; the app-wide cap is tuned via
 ``TAI_BODY_LIMIT_MAX_BODY_BYTES``.
 
-A route MAY raise its own bound above the app cap by declaring
+A route MAY declare its own bound in place of the app cap: a number,
 ``DeclaredRouteMetadata.max_body_bytes`` (a media upload route capped per-kind by the
-ingestion seam): the matched route's declared bound drives BOTH the up-front
-Content-Length reject and the running-total guard, so that ONE route streams a large
-payload while every other route keeps the app cap — never a global raise; its declared
-``max_body_refusal`` is the 413's text past that bound. A route declaring none keeps the app
-cap, whatever another route that also matches its paths declares. The per-route bounds are
+ingestion seam), or ``DeclaredRouteMetadata.resolve_max_body_bytes``, awaited per request
+with the matched path parameters before any of the body is read. The matched route's bound
+drives BOTH the up-front Content-Length reject and the running-total guard, so that ONE route
+streams a large payload while every other route keeps the app cap — never a global raise; its
+declared ``max_body_refusal`` is the 413's text past that bound. A route declaring none keeps
+the app cap, whatever another route that also matches its paths declares. The per-route bounds are
 compiled into a table memoized against the route registry version.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
 from starlette.datastructures import Headers
@@ -53,17 +55,19 @@ class _BodyTooLargeError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class _RouteBodyCap:
-    """A route's declared body bound and the 413 text past it (``None``: the middleware's own)."""
+    """A route's declared body bound and the 413 text past it (``None``: the middleware's own).
 
-    max_bytes: int
+    The bound is a number, or its resolver from the request's path parameters.
+    """
+
+    bound: int | Callable[[Mapping[str, str]], Awaitable[int]]
     refusal: str | None
 
 
 def _project_body_cap(meta: RouteMetadata) -> _RouteBodyCap | None:
     """A route's declared per-route body bound, or ``None`` when it declares none."""
-    if meta.max_body_bytes is None:
-        return None
-    return _RouteBodyCap(max_bytes=meta.max_body_bytes, refusal=meta.max_body_refusal)
+    bound = meta.max_body_bytes if meta.resolve_max_body_bytes is None else meta.resolve_max_body_bytes
+    return None if bound is None else _RouteBodyCap(bound=bound, refusal=meta.max_body_refusal)
 
 
 # The compiled per-route body-bound table of the committed route generation: a reload commits a
@@ -72,24 +76,18 @@ def _project_body_cap(meta: RouteMetadata) -> _RouteBodyCap | None:
 _body_limit_route_matchers_obj: RouteMatcherTable[_RouteBodyCap] = RouteMatcherTable(_project_body_cap, route_registry)
 
 
-def _body_cap_for(scope: Scope) -> _RouteBodyCap | None:
-    """The body cap the route of this request declares, or ``None`` when it declares none.
-
-    ``None`` means the app-wide cap applies — the caller falls through to
-    ``body_limit_settings().max_body_bytes``.
-    """
-    matcher = _body_limit_route_matchers_obj.matcher_for(scope)
-    return matcher.payload if matcher is not None else None
-
-
-def _body_bound_of(scope: Scope) -> tuple[int, str]:
+async def _body_bound_of(scope: Scope) -> tuple[int, str]:
     """The body bound covering this request and the 413 text past it: the route's declared one, else the app's."""
-    route_cap = _body_cap_for(scope)
-    if route_cap is None:
+    found = _body_limit_route_matchers_obj.match_for(scope)
+    if found is None:
         cap = body_limit_settings().max_body_bytes
         return cap, f"request body exceeds TAI_BODY_LIMIT_MAX_BODY_BYTES ({cap} bytes)"
-    refusal = route_cap.refusal or f"request body exceeds this route's declared limit ({route_cap.max_bytes} bytes)"
-    return route_cap.max_bytes, refusal
+    matcher, matched = found
+    route_cap = matcher.payload
+    cap = route_cap.bound
+    if not isinstance(cap, int):
+        cap = await cap(matcher.path_params(scope, matched))
+    return cap, route_cap.refusal or f"request body exceeds this route's declared limit ({cap} bytes)"
 
 
 def _reset_body_limit_route_matchers_cache() -> None:
@@ -119,7 +117,7 @@ class BodyLimitMiddleware:
 
         # A route that declares its own bound (a per-kind media upload route) caps at THAT
         # bound; every other route caps at the app-wide default — never a global raise.
-        cap, refusal = _body_bound_of(scope)
+        cap, refusal = await _body_bound_of(scope)
 
         # Up-front reject: a declared Content-Length already over the cap is
         # refused before a single body byte is read.

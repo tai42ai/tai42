@@ -29,7 +29,7 @@ def test_beat_age_seconds_degrades_on_a_bad_stamp() -> None:
 
 
 def test_identity_raises_before_the_slot_is_claimed() -> None:
-    # A real bus has no identity until it claims a slot at subscribe time; reading it
+    # A real bus has no identity until it claims a slot; reading it
     # before then raises loudly rather than emitting a placeholder name.
     bus = make_bus()
     bus._identity = None

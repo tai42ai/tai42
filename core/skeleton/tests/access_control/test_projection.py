@@ -218,6 +218,28 @@ async def test_owned_key_projects_intersection_and_respects_owner_condition(env:
     assert {r.path for r in result.routes} == {"/api/tools"}
 
 
+@pytest.mark.parametrize(
+    ("key_used", "owner_used", "paths"),
+    [("0", "5", set()), ("5", "0", {"/api/tools"})],
+    ids=["owner-over-the-limit", "key-over-the-limit"],
+)
+async def test_the_owner_condition_reads_the_owners_own_usage(
+    env: _Env, key_used: str, owner_used: str, paths: set[str]
+):
+    settings = access_control_settings()
+    env.pg.add_principal("owner1", kind="human", display_name="Owner One")
+    env.pg.add_policy("key1", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    env.pg.add_policy(
+        "owner1", scopes=["tools"], policy_data={"limit": 5}, condition={"content": ".context.used < .policy.limit"}
+    )
+    await env.redis.hset(f"{settings.context_prefix}key1", {"used": key_used})
+    await env.redis.hset(f"{settings.context_prefix}owner1", {"used": owner_used})
+    env.pg.add_route("/api/tools", "tools")
+    env.routes(("/api/tools", ["GET"]))
+    result = await build_projection("key1", ["tools"], {OWNER_USER_ID_CLAIM: "owner1"})
+    assert {route.path for route in result.routes} == paths
+
+
 async def test_conditions_compose_in_the_holders_view_bound_once_per_build(env: _Env):
     asked = serve_owner_views(owner1='def open: .request.path == "/api/tools";', key1="def open: false;")
     env.pg.add_principal("owner1", kind="human", display_name="Owner One")
@@ -677,6 +699,7 @@ async def _gate_oracle(
     owner = claims.get(OWNER_USER_ID_CLAIM)
     owner_policy = await enforcer.get_policy(owner) if owner is not None else None
     live_ctx = await enforcer.get_live_context(user_id)
+    owner_live_ctx = await enforcer.get_live_context(owner) if owner is not None else {}
     route = resolve_route_meta(path, method)
     request = {"method": method, "path": path, "self_service": route is not None and route.self_service}
     try:
@@ -703,7 +726,7 @@ async def _gate_oracle(
                         scopes=list(owner_policy.scopes),
                         identity=claims,
                         policy=owner_policy.policy_data,
-                        context=live_ctx,
+                        context=owner_live_ctx,
                         request=request,
                         system={"time": 0},
                     ).model_dump(),

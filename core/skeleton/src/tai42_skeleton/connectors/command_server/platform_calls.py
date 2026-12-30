@@ -22,6 +22,7 @@ from mcp.shared.session import RequestResponder
 from pydantic import RootModel, model_serializer
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.errors import FailedCallResultError
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.states import StateContext
@@ -97,10 +98,6 @@ class CallPausedError(Exception):
     def __init__(self, name: str) -> None:
         """Name the tool ``name``."""
         super().__init__(f"{name} paused: a code tool's call is not resumed")
-
-
-class CallFailedError(Exception):
-    """The tool a server called answered a failed call's result."""
 
 
 # What the running server's call used so far, the calls made under it included.
@@ -271,7 +268,7 @@ async def _run_to_its_end(name: str, arguments: dict[str, Any], usage: list[Toke
     if outcome.kind in ("asks", "parked"):
         raise CallPausedError(name)
     if call.failure is not None:
-        raise CallFailedError(call.failure.text)
+        raise FailedCallResultError(name, call.failure.text, call.failure.kind)
     return outcome.result
 
 

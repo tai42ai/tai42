@@ -47,7 +47,7 @@ async def sandbox(local_root: Path) -> AsyncIterator[LocalSandbox]:
     """
     provider = LocalSandbox()
     provider.bind_policy(permissive_policy())
-    ended = await apply_reach(provider, dict, tick=False)
+    ended = await apply_reach(provider, dict)
     assert not ended, f"the reach's apply ended sessions: {ended}"
     try:
         yield provider

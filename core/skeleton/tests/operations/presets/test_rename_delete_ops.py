@@ -5,6 +5,7 @@ conflicted-record hard-delete failure path."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -24,13 +25,17 @@ from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets import rename as rename_door
+from tai42_skeleton.operations.reference_graph import STORED_SETTING_UNREADABLE
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
 from ..._fakes.advisory_locks import FakeAdvisoryLocks
 from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.caller_reach import bound_caller
 from ..._fakes.live_principals import every_owner_live
 from ..._fakes.ownership_check import set_ownership_gate
 from ..._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
+from ..._fakes.stored_settings import serve_stored_settings
+from ..._fakes.templated_setting import HANDLER_ENV, PROMPT_ENV, prompted_settings_registered
 from .conftest import _create, _manifest, after_the_check, preset_stored, take_after_the_check
 
 Event = tuple[str, ...]
@@ -660,3 +665,71 @@ def test_a_failed_overlay_write_leaves_the_preset_undeleted(versioning_pg, monke
             assert instance.app.preset_manager.is_registered("p")
 
     asyncio.run(run())
+
+
+# -- a stored setting the walk cannot read ---------------------------------------------------
+
+_BOTH_FORMS = {PROMPT_ENV: json.dumps({"id": "x/a", "content": "x/hidden"})}
+
+
+def _doors_judging_the_settings() -> list[Callable[[], Awaitable[object]]]:
+    return [
+        lambda: preset_ops.preset_referees(name="ok", action="delete"),
+        lambda: preset_ops.delete_preset(name="ok"),
+        lambda: preset_ops.preset_referees(name="ok", action="rename"),
+        lambda: preset_ops.rename_preset(name="ok", new_name="ok2"),
+    ]
+
+
+def test_an_unreadable_setting_refuses_a_delete_and_a_rename_naming_the_setting(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            with bound_caller(monkeypatch, {"presets": "write", "config": "read"}):
+                await _create("ok")
+                serve_stored_settings(monkeypatch, _BOTH_FORMS)
+                for door in _doors_judging_the_settings():
+                    with pytest.raises(OperationFailedError) as caught:
+                        await door()
+                    assert caught.value.message.startswith(f"setting {PROMPT_ENV} is not a valid value: ")
+                    assert "x/hidden" not in caught.value.message
+                    assert caught.value.extra == {"code": STORED_SETTING_UNREADABLE, "setting": PROMPT_ENV}
+                assert instance.app.preset_manager.is_registered("ok")
+
+    with prompted_settings_registered():
+        asyncio.run(run())
+
+
+def test_an_unreadable_setting_is_not_named_to_a_caller_whose_role_reads_no_config(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            with bound_caller(monkeypatch, {"presets": "write"}):
+                await _create("ok")
+                serve_stored_settings(monkeypatch, _BOTH_FORMS)
+                for door in _doors_judging_the_settings():
+                    with pytest.raises(OperationFailedError) as caught:
+                        await door()
+                    assert caught.value.message == (
+                        "a setting you may not read cannot be read by the reference walk; "
+                        "ask an administrator to correct it"
+                    )
+                    assert not caught.value.extra
+
+    with prompted_settings_registered():
+        asyncio.run(run())
+
+
+@pytest.mark.usefixtures("admin_caller")
+def test_a_setting_whose_tool_s_extractor_breaks_is_named(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("ok")
+            serve_stored_settings(monkeypatch, {HANDLER_ENV: json.dumps({"tool": "boom_tool", "tool_kwargs": {}})})
+            with pytest.raises(OperationFailedError) as caught:
+                await preset_ops.delete_preset(name="ok")
+            assert caught.value.message == (
+                f"setting {HANDLER_ENV}: tool_refs extractor of base tool 'boom_tool' raised RuntimeError"
+            )
+            assert caught.value.extra == {"code": STORED_SETTING_UNREADABLE, "setting": HANDLER_ENV}
+
+    with prompted_settings_registered():
+        asyncio.run(run())

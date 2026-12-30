@@ -1,8 +1,8 @@
 """Take part in fleet ops: subscribe to the control channel and apply delivered ops.
 
-The subscription claims this process's census life on its first connect (through
-:class:`~tai42_skeleton.app.bus.life.WorkerBusLifeMixin`) and keeps it across every
-reconnect; its deliberate end leaves only the channel. The heartbeat, the claim and the
+The subscription joins this process's census life
+(:class:`~tai42_skeleton.app.bus.life.WorkerBusLifeMixin`), claiming it where none is held, and
+keeps it across every reconnect; its deliberate end leaves only the channel. The heartbeat, the claim and the
 presence row stay in place until the life's end, :meth:`WorkerBusLifeMixin.leave_census`,
 which the stop runs after its shutdown handlers.
 """
@@ -62,8 +62,8 @@ _POLL_TIMEOUT = 0.1
 class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
     """The subscriber surface of :class:`WorkerBus`: take part in ops under this process's census life.
 
-    Claims the life on the first connect, keeps it across reconnects, and applies delivered
-    ops with a two-phase confirmation.
+    Joins the life on the first connect, claiming it where none is held, keeps it across
+    reconnects, and applies delivered ops with a two-phase confirmation.
     """
 
     if TYPE_CHECKING:
@@ -84,16 +84,16 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
     ) -> None:
         """Consume the control channel until cancelled, reconnecting with backoff.
 
-        Claims a slot (``{kind}-{n}``, lowest free ordinal) and registers a TTL
-        presence key for it, refreshed at ``ttl/3`` under a compare-token renew. Each
-        op is applied by awaiting ``callback`` on this task, with a two-phase
-        confirmation: a ``received`` ack the instant the op is delivered, then one
-        terminal ``applied``/``failed`` when the callback returns (a raising callback
-        ⇒ ``failed``, its reply carrying the payload ``failure_payload`` states for the op and
-        the failure, when it states one). The callback's ``deadline`` is the receipt instant plus
-        the apply window; the bus transit before receipt is not subtracted. The publisher's
-        own broadcast is echo-skipped by ``(name, generation)`` — its self entry is
-        synthesized from the ``local`` result it hands :meth:`publish`.
+        Verifies the slot :meth:`begin_life` claimed (claiming one, ``{kind}-{n}``, lowest free
+        ordinal, where none is held or it lapsed) and registers a TTL presence key for it, refreshed
+        at ``ttl/3`` under a compare-token renew. Each op is applied by awaiting ``callback`` on
+        this task, with a two-phase confirmation: a ``received`` ack the instant the op is
+        delivered, then one terminal ``applied``/``failed`` when the callback returns (a raising
+        callback ⇒ ``failed``, its reply carrying the payload ``failure_payload`` states for the op
+        and the failure, when it states one). The callback's ``deadline`` is the receipt instant
+        plus the apply window; the bus transit before receipt is not subtracted. The publisher's own
+        broadcast is echo-skipped by ``(name, generation)`` — its self entry is synthesized from the
+        ``local`` result it hands :meth:`publish`.
 
         The claim is verified FIRST on every (re)connect: a held claim keeps the same
         name+generation across a reconnect; a lost claim (renew miss) re-mints a NEW
@@ -101,7 +101,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
         loop and connection, so a callback or resync that blocks this task's loop
         synchronously (a config reload's rebuild) never lapses the claim or the presence
         row. Under a process prelude it is a task of this task's loop instead, so a hold of
-        that loop longer than the claim TTL lapses them (:mod:`tai42_skeleton.app.bus.life`). It starts
+        that loop longer than the claim TTL lapses them (:mod:`tai42_skeleton.app.bus.life`). It runs
         BEFORE the ``on_ready`` resync (the resync budget exceeds the claim TTL, so an
         unrenewed claim would lapse mid-resync); presence is written ``resyncing`` before
         the resync and ``ready`` after, both under the renew-gated heartbeat path. The
@@ -194,13 +194,12 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
                 # across the reconnect; a lost or absent claim mints a NEW life.
                 await self._establish_identity(r)
                 identity = self.identity
-                presence_key = self._settings.presence_key(identity.name)
                 self._presence = self._connection_presence()
                 # Heartbeat FIRST (renew-gated), BEFORE on_ready: the resync budget exceeds
                 # the claim TTL and the resync's rebuild holds this loop, so the claim is
                 # renewed from a thread of its own throughout, except under a process
                 # prelude, where the heartbeat is a task of this loop (:class:`_Heartbeat`).
-                heartbeat = self._start_heartbeat(identity.name, presence_key)
+                heartbeat = self._life_heartbeat(identity.name)
                 # Advertise ``resyncing`` before the resync, then ``ready`` after — both
                 # renew-gated (skipped on a miss; the heartbeat's own miss raises
                 # SlotLostError to route the re-mint). Presence is written BEFORE the
@@ -209,7 +208,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
                 # and applied below; the publisher's gate therefore excludes the row for an
                 # op its own resync re-reads, and expects it for an op that declares
                 # ``awaited_mid_resync``.
-                await self._resync(r, presence_key, self._presence, on_ready)
+                await self._resync(r, identity.name, self._presence, on_ready)
                 logger.info("worker bus: subscription live as %s", identity.name)
                 while True:
                     if reconnected:
@@ -219,7 +218,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
                             "it was disconnected is not delivered",
                             identity.name,
                         )
-                        await self._resync(r, presence_key, self._presence, on_ready)
+                        await self._resync(r, identity.name, self._presence, on_ready)
                     if heartbeat.done.done():
                         # The heartbeat ended on its own — a presence refresh raised on
                         # its own connection while this held pub/sub connection stayed
@@ -290,23 +289,23 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
     async def _resync(
         self,
         r: Any,
-        presence_key: str,
+        name: str,
         presence: _PresenceValue,
         on_ready: Callable[[], Awaitable[None]] | None,
     ) -> None:
-        """Write ``presence`` as ``resyncing``, run ``on_ready``, then write it as ``ready``.
+        """Write ``presence`` under ``name`` as ``resyncing``, run ``on_ready``, then write it as ``ready``.
 
         A life that began leaving keeps reading ``recycling`` throughout: its leaving, begun
         before this resync or during it, is never overwritten.
         """
         if presence.state is not WorkerState.recycling:
             presence.state = WorkerState.resyncing
-        await self._write_presence(r, presence_key, presence)
+        await self._write_presence(r, name, presence)
         if on_ready is not None:
             await on_ready()
         if presence.state is not WorkerState.recycling:
             presence.state = WorkerState.ready
-        await self._write_presence(r, presence_key, presence)
+        await self._write_presence(r, name, presence)
 
     async def _handle_op(
         self,
@@ -453,7 +452,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
             return
         presence.last_op = self._last_op
         presence.beat_at = _utcnow_iso()
-        await self._set_presence(r, self._settings.presence_key(name), presence)
+        await self._set_presence(r, name, presence)
 
     async def _reply(self, r: Any, channel: str, frame: dict[str, Any]) -> None:
         await r.publish(channel, json.dumps(frame))

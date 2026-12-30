@@ -29,7 +29,7 @@ How the invariant is held:
   instance (a pattern row naming one resource, a jq condition on a path parameter) is
   decided at the gate on submit.
 
-**Point-in-time:** both ``.context.*`` (a single ``get_live_context`` read) and
+**Point-in-time:** both ``.context.*`` (one read per condition holder) and
 ``.system.time`` (a single ``time.time()`` read, baked into every pass when the passes are
 built) are snapshotted once per build, so a cached projection reports them
 as of build time and is point-in-time within the ttl. This is informational only: the
@@ -76,7 +76,14 @@ from tai42_skeleton.access_control.projection_pattern_sampling import _sample_pa
 from tai42_skeleton.access_control.role_gate import declares_any_authenticated, resolve_route_meta
 from tai42_skeleton.access_control.role_grants import role_level_decision_for_route
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
-from tai42_skeleton.access_control.standing import JqPass, Standing, StandingDenied, jq_passes, resolve_standing
+from tai42_skeleton.access_control.standing import (
+    JqPass,
+    Standing,
+    StandingDenied,
+    jq_passes,
+    live_contexts,
+    resolve_standing,
+)
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
@@ -414,10 +421,10 @@ async def _build_surface(
 
     principal = await _resolve_principal(user_id, owner_claim)
 
-    # One point-in-time live-context read for every jq pass in this build.
-    live_ctx = await enforcer.get_live_context(user_id)
+    # One point-in-time read of each condition holder's live context for every jq pass in this build.
+    contexts = await live_contexts(enforcer, standing)
 
-    admits = await _build_admits(enforcer, standing, effective_scopes, claims, live_ctx, user_id, version)
+    admits = await _build_admits(enforcer, standing, effective_scopes, claims, contexts, user_id, version)
 
     async with bound_conditions_view(standing):
         routes, projected_pairs = await _project_routes(verifier, settings, scope_set, version, admits)
@@ -463,7 +470,7 @@ async def _build_admits(
     standing: Standing,
     effective_scopes: list[str],
     claims: Mapping[str, Any],
-    live_ctx: dict[str, Any],
+    contexts: Mapping[str, dict[str, Any]],
     user_id: str,
     version: int,
 ) -> Callable[[str, str], Awaitable[bool]]:
@@ -476,7 +483,7 @@ async def _build_admits(
     passes: list[tuple[JqPass, RenderedCondition]] = []
     if not standing.is_admin:
         built = jq_passes(
-            standing, user_id=user_id, claims=claims, live_context=live_ctx, scopes=effective_scopes, now=time.time()
+            standing, user_id=user_id, claims=claims, contexts=contexts, scopes=effective_scopes, now=time.time()
         )
         passes.extend([(jq_pass, await render_condition(jq_pass.condition)) for jq_pass in built])
 

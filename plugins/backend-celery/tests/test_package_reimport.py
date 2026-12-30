@@ -25,6 +25,7 @@ from celery import signals
 from celery.bin.celery import celery as celery_command
 from celery.concurrency import solo
 from celery.utils.dispatch import Signal
+from tai42_kit.backend import stored_schedules
 from tai42_kit.backend.fork_safety_testing import fork_exiting_child
 from tai42_kit.clients.impl.redis_connections import KitSyncConnectionPool
 from tai42_kit.fork_gate import fork_gate
@@ -104,7 +105,11 @@ def reimport_package(stub_app: Any) -> Iterator[Callable[[], ModuleType]]:
     kept_receivers = {signal: list(signal.receivers or []) for signal in _celery_signals()}
     kept_finalizers = set(celery_state._on_app_finalizers)
 
-    with registrations_kept(stub_app), package_reimport(tai42_backend_celery) as reimport:
+    with (
+        registrations_kept(stub_app),
+        stored_schedules.registrations_kept(),
+        package_reimport(tai42_backend_celery) as reimport,
+    ):
         yield reimport
     for signal, receivers in kept_receivers.items():
         signal.receivers = receivers

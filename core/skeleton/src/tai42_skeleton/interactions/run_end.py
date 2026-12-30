@@ -43,7 +43,9 @@ from tai42_skeleton.tools.stage_frames import (
 
 __all__ = [
     "answering_run",
+    "binding_of",
     "capture_run_end_record",
+    "ending_run_id",
     "follow_up_of",
     "run_end_record_bound",
     "settle_run_end",
@@ -91,6 +93,12 @@ def _own_id() -> str | None:
     return get_run_delivery_id()
 
 
+def ending_run_id() -> str | None:
+    """The id under which what is dispatched here ends: that of the record bound for it, else the run in force."""
+    driven = _driven_run.get()
+    return get_run_delivery_id() if driven is None or driven.bound is None else driven.bound.run_delivery_id
+
+
 def capture_run_end_record() -> RunEndRecord:
     """The end record of the run in force, over the stages a park raised here records.
 
@@ -131,13 +139,12 @@ def run_end_record_bound(record: RunEndRecord) -> Iterator[None]:
     where no question is driven, as when a teardown ends the run this one waited on.
     """
     driven = _driven_run.get() is not None
-    deferred = current_deferred_binding() if driven else None
-    names_the_run = deferred is not None and deferred.run_delivery_id == record.run_delivery_id
+    deferred = binding_of(current_deferred_binding() if driven else None, record.run_delivery_id)
     follow_up = follow_up_of(current_follow_up() if driven else None, record.run_delivery_id)
     token = _driven_run.set(_DrivenRun(record, current_run_face()))
     try:
         with (
-            deferred_binding_scope(deferred if names_the_run else None),
+            deferred_binding_scope(deferred),
             follow_up_scope(follow_up),
             drive_output_stages(record.stages),
         ):
@@ -173,6 +180,11 @@ class TakenEnd(NamedTuple):
     run_delivery_id: str | None
     deferred_binding: DeferredBinding | None
     follow_up: RunFollowUp | None
+
+
+def binding_of(deferred: DeferredBinding | None, run_delivery_id: str | None) -> DeferredBinding | None:
+    """``deferred`` where it is that of the run ``run_delivery_id``; ``None`` where it is another's."""
+    return deferred if deferred is not None and deferred.run_delivery_id == run_delivery_id else None
 
 
 def follow_up_of(follow_up: RunFollowUp | None, run_delivery_id: str | None) -> RunFollowUp | None:

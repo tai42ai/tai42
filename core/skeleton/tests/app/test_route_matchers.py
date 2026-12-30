@@ -6,10 +6,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any, cast
+from urllib.parse import unquote
 
 import pytest
+from starlette.routing import Match
 from tests._route_door import TEST_ROUTES_DOOR
 
+from tai42_skeleton.app.raw_path_route import RawPathRoute
 from tai42_skeleton.app.route_registry import RouteMetadata, build_route_matchers
 from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable
 
@@ -166,3 +169,36 @@ def test_a_decoded_route_is_matched_on_the_decoded_path_with_the_root_path_strip
 def test_a_scope_with_no_method_matches_nothing():
     table = _table(_Registry([_meta("/{spa_path:path}", ["GET"])]))
     assert table.matcher_for({"type": "websocket", "path": "/a", "root_path": ""}) is None
+
+
+async def _endpoint(request: Any) -> Any:  # pragma: no cover - never invoked; only matched
+    raise AssertionError("the endpoint is only matched")
+
+
+def _params_of(meta: RouteMetadata, scope: dict[str, Any]) -> dict[str, str]:
+    found = _table(_Registry([meta])).match_for(scope)
+    assert found is not None
+    matcher, matched = found
+    return matcher.path_params(scope, matched)
+
+
+@pytest.mark.parametrize("sent", ["plain", "a%20b", "a%2Fb", "a%252Fb", "caf%C3%A9"])
+def test_a_raw_path_matched_route_gives_the_parameters_its_router_gives(sent: str):
+    template = "/api/records/{key}/writes"
+    scope = _scope("PUT", f"/root/api/records/{unquote(sent)}/writes", raw_path=f"/root/api/records/{sent}/writes")
+    scope["root_path"] = "/root"
+    match, child_scope = RawPathRoute(template, _endpoint, methods=["PUT"]).matches(scope)
+    assert match is Match.FULL
+    params = _params_of(replace(_meta(template, ["PUT"]), raw_path_matched=True), scope)
+    assert params == child_scope["path_params"] == {"key": unquote(sent)}
+
+
+@pytest.mark.parametrize("raw_path_matched", [True, False])
+def test_parameters_matched_on_the_decoded_path_are_not_decoded_again(raw_path_matched: bool):
+    # No raw target in the scope: the path is decoded already, so an escape left in it is the value's own.
+    record = replace(_meta("/api/records/{key}", ["PUT"]), raw_path_matched=raw_path_matched)
+    assert _params_of(record, _scope("PUT", "/api/records/a%20b")) == {"key": "a%20b"}
+
+
+def test_a_route_of_no_parameters_gives_none():
+    assert _params_of(_meta("/api/uploads", ["POST"]), _scope("POST", "/api/uploads")) == {}

@@ -405,7 +405,7 @@ async def test_a_dispatched_preset_s_own_binding_is_read_as_its_owner(
         for resource_id, text in _TEXTS.items():
             stage_stored_file(records, resource_id, text, owner="alice")
         facet.patch_onto(instance.app._states_facet, monkeypatch)
-        monkeypatch.setattr(instance.app._tool_binding, "_authorize_execution_dispatch", _admitted)
+        monkeypatch.setattr("tai42_skeleton.authz.execution.authorize_bound_dispatch", _admitted)
         monkeypatch.setattr(PresetStoreView, "preset_ownership", lambda _store, name: presets.preset_ownership(name))
 
         @instance.app.tools.tool(force=True)

@@ -164,7 +164,9 @@ def _decrypt_response(response: Response, aes_key: bytes, iv: bytes) -> dict[str
     return json.loads(AESGCM(aes_key).decrypt(flipped, ciphertext, None))
 
 
-def _reacting_form(schema: dict[str, Any], pages: list[dict[str, Any]] | None) -> EndpointForm:
+def _reacting_form(
+    schema: dict[str, Any], pages: list[dict[str, Any]] | None, *, choices: list[str] | None = None
+) -> EndpointForm:
     # A reacting form declaring every trigger these legs fire: each field's change, each page's
     # advance (the page-less form's one page is "Form") and the submit.
     titles = [page["title"] for page in pages] if pages else ["Form"]
@@ -172,15 +174,17 @@ def _reacting_form(schema: dict[str, Any], pages: list[dict[str, Any]] | None) -
         "field_changed": list(schema["properties"]),
         "page_advanced": titles,
         "submitted": True,
-        "choices": [],
+        "choices": choices or [],
     }
     return EndpointForm(
         schema=schema, pages=pages, reactions=reactions, option_fields=[], invalid={}, required={}, lines={}
     )
 
 
-async def _seed(fake_redis: FakeRedis, *, pages: list[dict[str, Any]] | None = None) -> None:
-    await cache_form(_TOKEN, _reacting_form(_SCHEMA, pages))
+async def _seed(
+    fake_redis: FakeRedis, *, pages: list[dict[str, Any]] | None = None, choices: list[str] | None = None
+) -> None:
+    await cache_form(_TOKEN, _reacting_form(_SCHEMA, pages, choices=choices))
 
 
 async def test_ping_returns_the_health_response(flow_env, flow_handler, fake_redis: FakeRedis):
@@ -385,7 +389,7 @@ async def test_reaction_chips_option_list_past_meta_max_surfaces_the_vendor_erro
 ):
     # A reaction that replaces a chips field's choices with 21 options cannot be drawn by a
     # ChipsSelector: the open screen gets the vendor error surface and the failure is logged.
-    await cache_form(_TOKEN, _reacting_form(_CHIPS_SCHEMA, None))
+    await cache_form(_TOKEN, _reacting_form(_CHIPS_SCHEMA, None, choices=["pick"]))
     stub_app.interactions.react_result = {"options": {"pick": [{"value": f"v{n}"} for n in range(21)]}}
     payload = {
         "action": "data_exchange",
@@ -2391,9 +2395,10 @@ async def _seed_lines(
     lines: dict[str, str] | None = None,
     required: dict[str, str] | None = None,
     reactions: dict[str, Any] | None = None,
+    schema: dict[str, Any] = _SHAPE_SCHEMA,
 ) -> None:
     form = EndpointForm(
-        schema=_SHAPE_SCHEMA,
+        schema=schema,
         pages=_SHAPE_PAGES,
         reactions=reactions,
         option_fields=[],
@@ -2520,7 +2525,11 @@ async def test_every_other_failure_door_draws_the_callers_update_failed_with_no_
     reactions = _all_triggers()
     if case == "undeclared trigger":
         reactions["field_changed"] = ["name"]
-    await _seed_lines(lines={"update_failed": _FAILED_TEMPLATE}, reactions=reactions)
+    schema: dict[str, Any] = _SHAPE_SCHEMA
+    if case == "unrenderable update":
+        listed = {"name": {"type": "string", "title": "Name", "enum": ["a", "b"]}}
+        schema = {**_SHAPE_SCHEMA, "properties": {**_SHAPE_SCHEMA["properties"], **listed}}
+    await _seed_lines(lines={"update_failed": _FAILED_TEMPLATE}, reactions=reactions, schema=schema)
     stub_app.interactions.react_error = react_error
     if case == "unrenderable update":
         # A replaced option whose second line is past Meta's 300-character cap cannot be rendered.
@@ -2851,7 +2860,7 @@ async def test_a_reaction_whose_pictures_take_the_data_over_the_budget_keeps_the
 async def test_a_reaction_on_a_form_without_picture_slots_that_takes_the_data_over_the_budget_shows_the_notice(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
-    await _seed(fake_redis)
+    await _seed(fake_redis, choices=["tier"])
     option_list = [{"value": f"v{n}", "label": f"Choice {n:06d}"} for n in range(25_000)]
     stub_app.interactions.react_result = {"options": {"tier": option_list}}
     request, aes_key, iv = _request(_TIER_CHANGED)
@@ -2864,7 +2873,7 @@ async def test_a_reaction_on_a_form_without_picture_slots_that_takes_the_data_ov
 async def test_a_reaction_on_a_form_without_picture_slots_within_the_budget_answers(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis
 ):
-    await _seed(fake_redis)
+    await _seed(fake_redis, choices=["tier"])
     option_list = [{"value": f"v{n}", "label": f"Choice {n:06d}"} for n in range(15_000)]
     stub_app.interactions.react_result = {"options": {"tier": option_list}}
     request, aes_key, iv = _request(_TIER_CHANGED)

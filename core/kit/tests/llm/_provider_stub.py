@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -155,6 +155,8 @@ class ProviderStub:
 
     def __init__(self) -> None:
         self.requests: list[SeenRequest] = []
+        # How every request is failed once recorded: "drop" ends its connection with no answer, a number is the status.
+        self.failure: Literal["drop"] | int | None = None
         stub = self
 
         class _Handler(BaseHTTPRequestHandler):
@@ -166,6 +168,14 @@ class ProviderStub:
             def do_POST(self) -> None:
                 raw = self.rfile.read(int(self.headers.get("content-length", 0)))
                 stub.requests.append(SeenRequest(self.path, list(self.headers.items()), json.loads(raw or b"{}")))
+                if stub.failure is not None:
+                    self.close_connection = True
+                    if stub.failure != "drop":
+                        self.send_response(stub.failure)
+                        self.send_header("content-length", "0")
+                        self.send_header("connection", "close")
+                        self.end_headers()
+                    return
                 ndjson = self.path.endswith("/api/chat")
                 if self.path.endswith("/embeddings"):
                     reply: dict[str, Any] = _OPENAI_EMBEDDING_REPLY

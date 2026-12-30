@@ -37,6 +37,8 @@ from .conftest import (
     _body,
     _handler,
     _seed_old_shape_record,
+    _set_own,
+    _settings_reads,
     _stream_request,
     build_request,
     make_ingested_media,
@@ -1191,3 +1193,25 @@ async def test_a_listed_time_enters_in_its_one_spelling_with_the_field_it_shows(
     await _handler(stub_app, _FORMS)(_form_request(values={"at": pick, "note": "x"}))
     (call,) = stub_app.conversations.accept_calls
     assert call["form"] == {"at": written, "note": "x"}
+
+
+async def test_a_chat_s_own_attachment_cap_and_transcript_life_hold_on_one_settings_read(
+    web_env, stub_app, registered_session: FakeRedis
+):
+    await _set_own(max_attachments_per_message=1, transcript_ttl_seconds=3600)
+    handler = _handler(stub_app, _MESSAGES)
+    over = await handler(
+        build_request(
+            json_body={"identity": IDENTITY, "text": "x", "attachment_ids": [_ATTACHMENT_A, _ATTACHMENT_B]},
+            token=SESSION_TOKEN,
+        )
+    )
+    assert over.status_code == 422
+    assert "at most 1 attachments" in _body(over)["error"]
+    assert stub_app.media.bind_calls == []
+
+    registered_session.events.clear()
+    sent = await handler(build_request(json_body={"identity": IDENTITY, "text": "x"}, token=SESSION_TOKEN))
+    assert sent.status_code == 200
+    assert registered_session.ttls[TRANSCRIPT_KEY] == 3600
+    assert len(_settings_reads(registered_session)) == 1

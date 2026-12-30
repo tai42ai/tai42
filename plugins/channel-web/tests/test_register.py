@@ -33,6 +33,7 @@ _ROUTE_MODULES = (
     "tai42_channel_web.routes.session_routes",
     "tai42_channel_web.routes.gate_routes",
     "tai42_channel_web.routes.words_routes",
+    "tai42_channel_web.routes.settings_routes",
 )
 _ROOT_SPEC = Path(__file__).resolve().parent.parent / "tai-plugin.yml"
 
@@ -77,7 +78,7 @@ def test_importing_register_registers_channel_and_routes(stub_app):
             "/chat/{identity}",
             "/assets/{file}",
             "/messages",
-            "/uploads",
+            "/uploads/{identity}",
             "/stream",
             "/questions/{interaction_id}/answer",
             "/questions/{interaction_id}/react",
@@ -87,10 +88,11 @@ def test_importing_register_registers_channel_and_routes(stub_app):
             "/gates/{identity}/codes",
             "/gates/{identity}/codes/{code_id}",
             "/words/{identity}",
+            "/settings/{identity}",
         }
         # The module defers auth to the declaration for every door (no explicit
-        # ``authed``). The chat doors pass no action; the entry-gate and words management doors
-        # each declare an explicit action-class (an authed door with none refuses to
+        # ``authed``). The chat doors pass no action; the entry-gate, words and settings management
+        # doors each declare an explicit action-class (an authed door with none refuses to
         # register).
         assert all(route.authed is None for route in routes)
         public = {route.path for route in routes if route.action is None}
@@ -99,7 +101,7 @@ def test_importing_register_registers_channel_and_routes(stub_app):
             "/chat/{identity}",
             "/assets/{file}",
             "/messages",
-            "/uploads",
+            "/uploads/{identity}",
             "/stream",
             "/questions/{interaction_id}/answer",
             "/questions/{interaction_id}/react",
@@ -114,19 +116,22 @@ def test_importing_register_registers_channel_and_routes(stub_app):
             ("/words/{identity}", ("GET",), "read"),
             ("/words/{identity}", ("PUT",), "write"),
             ("/words/{identity}", ("DELETE",), "write"),
+            ("/settings/{identity}", ("GET",), "read"),
+            ("/settings/{identity}", ("PUT",), "write"),
+            ("/settings/{identity}", ("DELETE",), "write"),
         }
 
 
 def test_each_route_registers_under_the_door_of_its_caller(stub_app):
-    # The visitor's chat routes are entered by the channel's outside party; the entry-gate and
-    # words management routes by a platform caller.
+    # The visitor's chat routes are entered by the channel's outside party; the entry-gate,
+    # words and settings management routes by a platform caller.
     with _freshly_registered(stub_app) as routes:
         doors = {(route.path, method): route.door for route in routes for method in route.methods}
     visitor = {
         ("/chat/{identity}", "GET"),
         ("/assets/{file}", "GET"),
         ("/messages", "POST"),
-        ("/uploads", "POST"),
+        ("/uploads/{identity}", "POST"),
         ("/stream", "GET"),
         ("/questions/{interaction_id}/answer", "POST"),
         ("/questions/{interaction_id}/react", "POST"),
@@ -141,6 +146,9 @@ def test_each_route_registers_under_the_door_of_its_caller(stub_app):
         ("/words/{identity}", "GET"),
         ("/words/{identity}", "PUT"),
         ("/words/{identity}", "DELETE"),
+        ("/settings/{identity}", "GET"),
+        ("/settings/{identity}", "PUT"),
+        ("/settings/{identity}", "DELETE"),
     }
     assert doors == dict.fromkeys(visitor, "channel:web") | dict.fromkeys(managed, "plugin:tai42/channel-web")
 
@@ -159,7 +167,14 @@ def test_every_visitor_route_module_declares_the_channel_door(stub_app):
     ]
 
 
-@pytest.mark.parametrize("module", ["tai42_channel_web.routes.gate_routes", "tai42_channel_web.routes.words_routes"])
+@pytest.mark.parametrize(
+    "module",
+    [
+        "tai42_channel_web.routes.gate_routes",
+        "tai42_channel_web.routes.words_routes",
+        "tai42_channel_web.routes.settings_routes",
+    ],
+)
 def test_each_management_route_module_declares_the_plugin_door(stub_app, monkeypatch, module):
     declared: list[DoorDeclaration] = []
     monkeypatch.setattr(tai42_kit.doors, "register_door", declared.append)

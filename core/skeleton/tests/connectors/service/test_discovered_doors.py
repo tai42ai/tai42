@@ -184,6 +184,18 @@ async def test_a_connector_with_no_vendor_app_and_no_registration_needs_one(harn
     assert flows == {}
 
 
+async def test_a_sign_in_starts_with_the_registration_its_service_turned_on_since_it_was_read(
+    harness, fake: FakeOAuthServer
+):
+    descriptor = make_discovered_descriptor(mcp_url=_publish(fake))
+    install_in_place(descriptor)
+    await authorization.resolve_authorization(descriptor)
+    _publish(fake, registration_endpoint=f"{fake.base}/register")
+    fake.route("POST", "/register", Reply(status=201, body={"client_id": "registered", "client_secret": "s"}))
+    asked = parse_qs(urlparse((await _start()).authorize_url).query)
+    assert asked["client_id"] == ["registered"]
+
+
 async def test_a_vendor_app_issuer_the_server_does_not_list_fails_the_start_and_sends_nothing(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):

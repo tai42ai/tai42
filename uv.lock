@@ -579,20 +579,6 @@ wheels = [
 ]
 
 [[package]]
-name = "celery-pydantic"
-version = "1.0.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "celery" },
-    { name = "kombu" },
-    { name = "pydantic" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/6e/aa/4d734614a34ceb214f971aa6940d9f7a74f4f1d4026ca2231ed3b5b8ad29/celery_pydantic-1.0.1.tar.gz", hash = "sha256:3b746bdf306a574ea9296441fc32d18e9f35cc6e5f07096ae03e422be2b5a54f", size = 4447, upload-time = "2025-07-19T23:28:34.443Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ed/15/bea1b41c76f3e9c18fd6ec53f82df2802ce48d8b7f030b4f529d30b7d30b/celery_pydantic-1.0.1-py3-none-any.whl", hash = "sha256:4ce1c0279fe2ea20055f1aa2323fb7069fdd8883b191710fedc726d38f249086", size = 3738, upload-time = "2025-07-19T23:28:33.444Z" },
-]
-
-[[package]]
 name = "celery-redbeat"
 version = "2.4.2"
 source = { registry = "https://pypi.org/simple" }
@@ -5307,7 +5293,6 @@ version = "16.0.0"
 source = { editable = "plugins/backend-celery" }
 dependencies = [
     { name = "celery" },
-    { name = "celery-pydantic" },
     { name = "celery-redbeat" },
     { name = "click" },
     { name = "eventlet" },
@@ -5336,7 +5321,6 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "celery", specifier = "~=5.6.3" },
-    { name = "celery-pydantic", specifier = "~=1.0.1" },
     { name = "celery-redbeat", specifier = "~=2.4.2" },
     { name = "click", specifier = ">=8" },
     { name = "eventlet", specifier = "~=0.41.3" },
@@ -5734,7 +5718,6 @@ dependencies = [
     { name = "aiosqlite" },
     { name = "boto3" },
     { name = "celery" },
-    { name = "celery-pydantic" },
     { name = "claude-agent-sdk" },
     { name = "cryptography" },
     { name = "fastapi" },
@@ -5797,7 +5780,6 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "boto3", specifier = ">=1.40,<1.41" },
     { name = "celery", specifier = ">=5.6,<6" },
-    { name = "celery-pydantic", specifier = ">=1.0,<2" },
     { name = "claude-agent-sdk", specifier = "==0.2.187" },
     { name = "cryptography", specifier = ">=44" },
     { name = "fastapi", specifier = ">=0.165.0" },
@@ -6384,7 +6366,7 @@ dev = [
     { name = "striprtf" },
     { name = "tabulate" },
     { name = "tai42-identity-redis" },
-    { name = "tai42-kit", extra = ["anthropic", "google", "langgraph-checkpoint-postgres", "langgraph-checkpoint-sqlite", "monitoring", "ollama", "xai"] },
+    { name = "tai42-kit", extra = ["anthropic", "google", "langgraph-checkpoint-postgres", "langgraph-checkpoint-sqlite", "mistral", "monitoring", "ollama", "xai"] },
     { name = "tai42-storage-local" },
     { name = "tai42-toolbox" },
 ]
@@ -6462,7 +6444,7 @@ requires-dist = [
     { name = "tai42-cli", editable = "core/cli" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-identity-redis", marker = "extra == 'dev'", editable = "plugins/identity-redis" },
-    { name = "tai42-kit", extras = ["anthropic", "google", "ollama", "xai"], marker = "extra == 'dev'", editable = "core/kit" },
+    { name = "tai42-kit", extras = ["anthropic", "google", "mistral", "ollama", "xai"], marker = "extra == 'dev'", editable = "core/kit" },
     { name = "tai42-kit", extras = ["langgraph-checkpoint-postgres"], marker = "extra == 'dev'", editable = "core/kit" },
     { name = "tai42-kit", extras = ["langgraph-checkpoint-sqlite"], marker = "extra == 'dev'", editable = "core/kit" },
     { name = "tai42-kit", extras = ["llm", "jq", "uvicorn", "redis", "postgres"], editable = "core/kit" },

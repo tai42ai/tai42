@@ -1,7 +1,8 @@
 """The session-lifecycle checks of the sandbox conformance suite.
 
 Each check drives a live :class:`~tai42_kit.sandbox.base.ManagedSandbox` through one part of a
-session's life every consumer relies on: the facets offered, file transfer, workspace-path resolution, the
+session's life every consumer relies on: the facets offered, the question of the caps, file
+transfer, workspace-path resolution, the
 consumer-label round-trip, ``touch``'s keep-alive, a persistent session's disks surviving its
 reap and an ephemeral one's one disk dying with it, the TTL reap and an idempotent ``destroy_session``, the
 loud rejection of a spec the provider cannot honor, and two sessions executing at once, each in
@@ -23,14 +24,18 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox.base import ManagedSandbox
 from tai42_kit.sandbox.conformance_harness import (
+    SUITE_CPU,
+    SUITE_MEMORY_MB,
     SandboxConformanceConfig,
     conformance_spec,
     expect_file_as_put,
+    expect_refusal,
     make_symbolic_link,
     moved_clock,
     peer_of,
     persistent_spec,
     runtime_of,
+    suite_caps_refusal,
 )
 from tai42_kit.sandbox.conformance_key import drop_key, expect_home_file, write_home_file
 from tai42_kit.sandbox.kit_session import KitSandboxSession
@@ -158,6 +163,18 @@ async def check_capabilities(sandbox: ManagedSandbox, config: SandboxConformance
         offered = await worker.capabilities()
         if offered != config.supports:
             raise AssertionError(f"the provider offers {offered!r}, not what its config supports: {config.supports!r}")
+
+
+async def check_the_save_s_question_answers_as_the_open(
+    sandbox: ManagedSandbox, config: SandboxConformanceConfig
+) -> None:
+    """The question of the suite's caps alone gives the refusal a session asking them gets, or passes where held."""
+    question = sandbox.refuse_unheld_caps(cpu=SUITE_CPU, memory_mb=SUITE_MEMORY_MB)
+    refused = suite_caps_refusal(config)
+    if refused is None:
+        await question
+    else:
+        await expect_refusal(question, "the question of the caps", refused, refusal=SandboxSpecRejectedError)
 
 
 async def check_persistent_survives_reap(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:

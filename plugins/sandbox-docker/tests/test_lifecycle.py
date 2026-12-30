@@ -44,7 +44,15 @@ from tai42_sandbox_docker.netfilter import own_accepts_removal_script
 from tai42_sandbox_docker.provider import DockerSandbox
 from tai42_sandbox_docker.tier_networks import TIER_NETWORKS, build_network_config
 
-from .conftest import FakeContainer, FakeDocker, FakeVolume, docker_sandbox, session_spec
+from .conftest import (
+    CAPLESS_ENGINE_INFO,
+    HOLDING_ENGINE_INFO,
+    FakeContainer,
+    FakeDocker,
+    FakeVolume,
+    docker_sandbox,
+    session_spec,
+)
 
 
 async def _container_of(fake_docker: FakeDocker, session: Any) -> FakeContainer:
@@ -327,6 +335,91 @@ async def test_a_persistent_create_the_engine_would_fail_makes_no_disk(
     with pytest.raises(SandboxError, match=error):
         await sandbox.create_session(session_spec(workspace_key="wsN", durability="persistent", **fields))
     assert fake_docker.store_volumes == {}
+
+
+_BOTH_CAPS_REFUSED = "the Docker engine cannot enforce cpu 1.5 (CpuCfsQuota false), memory_mb 512 (MemoryLimit false)"
+
+
+async def test_the_engine_is_asked_for_the_caps_it_holds_only_where_one_is_named(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    fake_docker.info_error = 500
+    sandbox = docker_sandbox(fake_docker)
+    await sandbox.refuse_unheld_caps(cpu=None, memory_mb=None)
+    await sandbox.create_session(session_spec())
+    assert fake_docker.info_reads == 0
+
+
+async def test_caps_the_engine_cannot_hold_are_refused_with_nothing_made(fake_docker: FakeDocker) -> None:
+    fake_docker.info_answer = CAPLESS_ENGINE_INFO
+    with pytest.raises(SandboxSpecRejectedError, match=f"^{re.escape(_BOTH_CAPS_REFUSED)}$"):
+        await docker_sandbox(fake_docker).refuse_unheld_caps(cpu=1.5, memory_mb=512)
+    assert fake_docker.info_reads == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [({"info_error": 500}, "engine info failed"), ({"info_answer": {"MemoryLimit": True}}, "CpuCfsQuota")],
+    ids=["an-engine-that-fails", "an-engine-that-does-not-say"],
+)
+async def test_an_engine_that_does_not_answer_for_its_caps_fails_the_question(
+    fake_docker: FakeDocker, answer: dict[str, Any], error: str
+) -> None:
+    for name, value in answer.items():
+        setattr(fake_docker, name, value)
+    with pytest.raises(SandboxError, match=error) as failed:
+        await docker_sandbox(fake_docker).refuse_unheld_caps(cpu=1.5, memory_mb=None)
+    assert not isinstance(failed.value, SandboxSpecRejectedError)
+
+
+async def test_a_create_under_caps_the_engine_holds_asks_it_once(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    await docker_sandbox(fake_docker).create_session(session_spec(cpu=1.5, memory_mb=512))
+    [container] = fake_docker.store_containers
+    assert container.running
+    assert fake_docker.info_reads == 1
+
+
+async def test_a_create_under_caps_the_engine_cannot_hold_makes_nothing(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    fake_docker.info_answer = CAPLESS_ENGINE_INFO
+    with pytest.raises(SandboxSpecRejectedError, match=f"^{re.escape(_BOTH_CAPS_REFUSED)}$"):
+        await docker_sandbox(fake_docker).create_session(session_spec(cpu=1.5, memory_mb=512))
+    assert fake_docker.store_containers == []
+
+
+async def test_a_default_cap_the_engine_cannot_hold_is_refused_before_the_disks(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    fake_docker.info_answer = CAPLESS_ENGINE_INFO
+    sandbox = docker_sandbox(fake_docker, default_memory_mb=256)
+    refusal = re.escape("memory_mb 256 (MemoryLimit false)")
+    with pytest.raises(SandboxSpecRejectedError, match=refusal):
+        await sandbox.create_session(session_spec(workspace_key="wsN", durability="persistent"))
+    assert fake_docker.store_containers == []
+    assert fake_docker.store_volumes == {}
+
+
+async def test_the_question_judges_the_caps_given_and_the_create_the_default_too(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    fake_docker.info_answer = {**HOLDING_ENGINE_INFO, "MemoryLimit": False}
+    sandbox = docker_sandbox(fake_docker, default_memory_mb=256)
+    await sandbox.refuse_unheld_caps(cpu=1.5, memory_mb=None)
+    with pytest.raises(SandboxSpecRejectedError, match=r"cannot enforce memory_mb 256 \(MemoryLimit false\)$"):
+        await sandbox.create_session(session_spec(cpu=1.5))
+    assert fake_docker.store_containers == []
+
+
+async def test_a_wake_under_caps_the_engine_no_longer_holds_is_refused_and_its_row_stays_asleep(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    spec = session_spec(workspace_key="wsW", durability="persistent", cpu=1.5, memory_mb=512)
+    session = await sandbox.create_session(spec)
+    await sandbox.sleep_session(session.id)
+    fake_docker.info_answer = CAPLESS_ENGINE_INFO
+    with pytest.raises(SandboxSpecRejectedError, match=f"^{re.escape(_BOTH_CAPS_REFUSED)}$"):
+        await sandbox.create_session(spec)
+    assert (await sandbox.read_session(session.id)).state == "asleep"
 
 
 async def test_a_vm_isolation_floor_is_refused_before_anything_is_made(fake_docker: FakeDocker) -> None:

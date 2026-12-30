@@ -47,6 +47,14 @@ def _api_bucket_key(route_name: str, caller_principal: str) -> str:
     return f"{route_name}|caller:{caller_principal}"
 
 
+def _deferred_bucket_key(thread_id: str) -> str:
+    """The rate-bucket key of the conversation a deferred call's turn enters, whatever its route and door.
+
+    A route name holds no ``:``, so it never meets a door's ``<route>|…`` key.
+    """
+    return f"thread:{thread_id}"
+
+
 def _throttle_source_key(door: ConversationDoor, accountable: str) -> str:
     """The redeem-throttle SOURCE scope: the DOOR-QUALIFIED accountable party.
 

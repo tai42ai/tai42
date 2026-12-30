@@ -253,8 +253,8 @@ class AppBackup(Protocol):
         """List the registered backup sections."""
         ...
 
-    def export_section(self, name: str) -> Any:
-        """Run one section's exporter by ``name`` and return its payload."""
+    async def export_section(self, name: str) -> Any:
+        """Run one section's exporter by ``name`` and return its payload, awaiting an async exporter."""
         ...
 
     async def import_section(self, name: str, payload: Any) -> BackupSectionReport:

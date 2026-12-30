@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastmcp.tools.base import ToolResult
 from tai42_contract.interactions import (
     SuspendedInteraction,
     reset_resume_continuation_tool,
@@ -125,9 +126,11 @@ async def followed() -> AsyncIterator[list[tuple[Any, ...]]]:
             return asked
 
         @app.tools.tool(force=True)
-        async def asker_resume(interaction_id: str, ask_result: dict[str, Any], answered_by: str) -> dict[str, Any]:
-            """End the run with what was answered."""
+        async def asker_resume(interaction_id: str, ask_result: dict[str, Any], answered_by: str) -> Any:
+            """End the run with what was answered; an answer of ``no`` ends it as a failed call."""
             await app.interactions.assert_resume_authorized(interaction_id)
+            if ask_result["answer"] == "no":
+                return ToolResult(content="refused", is_error=True)
             return {"value": ask_result["answer"]}
 
         @app.tools.tool(force=True)
@@ -163,9 +166,9 @@ async def _paused_task(queue: _Queue) -> str:
     return paused.interaction_id
 
 
-async def _answer(question: str) -> None:
+async def _answer(question: str, answer: str = "yes") -> None:
     with bound_caller_identity("answerer", is_admin=True):
-        await ops.answer_interaction(question, "yes")
+        await ops.answer_interaction(question, answer)
     await await_continuation_tasks()
 
 
@@ -181,6 +184,16 @@ async def test_the_callback_of_a_task_that_paused_is_queued_at_its_end_and_runs_
     assert followed == []
     assert await queue.run(1) == "followed"
     assert followed == [("yes", "deployment", _FRAMES)]
+
+
+async def test_the_callback_of_a_task_that_paused_and_ended_as_a_failed_call_is_not_run(
+    wired: SimpleNamespace, followed: list[tuple[Any, ...]], queue: _Queue
+) -> None:
+    await _answer(await _paused_task(queue), "no")
+
+    assert [job[_SETTINGS.tool_name_arg] for job in queue.jobs] == ["asker", FOLLOW_UP_TOOL]
+    assert await queue.run(1) is None
+    assert followed == []
 
 
 async def test_an_end_the_platform_delivers_again_runs_the_callback_once(

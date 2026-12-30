@@ -164,7 +164,7 @@ def _main_dispatcher() -> _Dispatcher:
 
 async def _decide(name: str) -> None:
     """The request caller's decision on ``name`` that the submit and schedule-create doors take."""
-    await authorize_caller_tool_call(name, {}, tool_registry=app._tool_registry, preset_manager=app.preset_manager)
+    await authorize_caller_tool_call(name, {}, tools=app.tools, preset_manager=app.preset_manager)
 
 
 # The derivative tool names on the sweep stack.

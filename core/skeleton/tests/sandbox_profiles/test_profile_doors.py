@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from starlette.responses import Response
+from tai42_contract.app import tai42_app
+from tai42_contract.sandbox import SandboxError, SandboxSpecRejectedError
 from tai42_contract.sandbox_profiles import SandboxProfile
 
 from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.operations import sandbox_profiles as operations
 from tai42_skeleton.ownership import check
 from tai42_skeleton.routers import sandbox_profiles as router
@@ -21,8 +24,10 @@ from .._fakes.live_principals import every_owner_live
 from .._fakes.ownership_check import set_ownership_gate
 from .._http_requests import http_request, json_request
 from .._http_responses import response_data, response_error, response_json
+from ..sandbox.in_memory_provider import InMemorySandbox
 
 NOW = datetime(2030, 1, 1, tzinfo=UTC)
+_UNHELD = "the engine cannot hold cpu 0.5"
 _NOT_REACHED = "sandbox profile small is not yours or does not exist"
 
 
@@ -80,6 +85,27 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, SandboxProfile]:
     monkeypatch.setattr(ownership, "write_profile_ownership", write_profile_ownership)
     monkeypatch.setattr(check, "readable_feature_tags", readable)
     return profiles
+
+
+class _AskedSandbox(InMemorySandbox):
+    """A provider that records each question of the caps and answers it with ``answer``, where one is set."""
+
+    asked: ClassVar[list[tuple[float | None, int | None]]] = []
+    answer: ClassVar[SandboxError | None] = None
+
+    async def refuse_unheld_caps(self, *, cpu: float | None, memory_mb: int | None) -> None:
+        self.asked.append((cpu, memory_mb))
+        if self.answer is not None:
+            raise self.answer
+
+
+@pytest.fixture
+def provider(process_app_with_empty_manifest: TaiMCP, monkeypatch: pytest.MonkeyPatch) -> type[_AskedSandbox]:
+    """The provider registered with the app, which has been asked nothing."""
+    monkeypatch.setattr(_AskedSandbox, "asked", [])
+    monkeypatch.setattr(_AskedSandbox, "answer", None)
+    tai42_app.sandboxes.register_sandbox(_AskedSandbox)
+    return _AskedSandbox
 
 
 async def _listed() -> list[dict[str, Any]]:
@@ -298,6 +324,78 @@ async def test_a_network_above_the_ceiling_is_refused_at_the_create_and_the_edit
     assert stored == before
 
 
+async def test_a_cap_the_provider_cannot_hold_is_refused_at_the_create_and_the_edit(
+    stored: dict[str, SandboxProfile], provider: type[_AskedSandbox]
+) -> None:
+    provider.answer = SandboxSpecRejectedError(_UNHELD)
+    before = dict(stored)
+    with bound_caller_identity("root", is_admin=True):
+        for refused in (
+            await _create(name="new", cpu=0.5, idle_seconds=60),
+            await _edit("default", memory_mb=256),
+        ):
+            assert (refused.status_code, response_json(refused)) == (400, {"error": _UNHELD})
+    assert provider.asked == [(0.5, None), (None, 256)]
+    assert stored == before
+
+
+async def test_an_edit_asks_the_provider_about_the_cap_it_changes_alone(
+    stored: dict[str, SandboxProfile], provider: type[_AskedSandbox]
+) -> None:
+    with bound_caller_identity("root", is_admin=True):
+        assert (await _edit("small", cpu=1, memory_mb=512)).status_code == 200
+    assert provider.asked == [(1.0, None)]
+    assert stored["small"].cpu == 1.0
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"description": "kept", "network": "none", "cpu": 0.5, "memory_mb": 512, "disk_class": "fast"},
+        {"cpu": None, "memory_mb": 512},
+    ],
+    ids=["every-value-sent-back", "one-cap-cleared"],
+)
+async def test_an_edit_that_sets_no_new_cap_asks_the_provider_nothing(
+    stored: dict[str, SandboxProfile], provider: type[_AskedSandbox], values: dict[str, Any]
+) -> None:
+    provider.answer = SandboxSpecRejectedError(_UNHELD)
+    small = stored["small"]
+    with bound_caller_identity("root", is_admin=True):
+        assert (await _edit("small", **values)).status_code == 200
+    assert provider.asked == []
+    assert stored["small"] == small.rewritten(values)
+
+
+async def test_a_create_that_names_no_cap_asks_the_provider_nothing(
+    stored: dict[str, SandboxProfile], provider: type[_AskedSandbox]
+) -> None:
+    provider.answer = SandboxSpecRejectedError(_UNHELD)
+    with bound_caller_identity("root", is_admin=True):
+        assert (await _create(name="plain", idle_seconds=60)).status_code == 201
+    assert provider.asked == []
+    assert "plain" in stored
+
+
+async def test_a_cap_saved_while_the_provider_cannot_answer_is_a_503_and_nothing_is_stored(
+    stored: dict[str, SandboxProfile], provider: type[_AskedSandbox]
+) -> None:
+    provider.answer = SandboxError("cannot reach the engine")
+    before = dict(stored)
+    with bound_caller_identity("root", is_admin=True):
+        for failed in (await _create(name="new", cpu=0.5, idle_seconds=60), await _edit("small", cpu=2)):
+            assert (failed.status_code, response_json(failed)) == (503, {"error": "cannot reach the engine"})
+    assert stored == before
+
+
+@pytest.mark.usefixtures("process_app_with_empty_manifest")
+async def test_with_no_provider_registered_a_cap_is_saved(stored: dict[str, SandboxProfile]) -> None:
+    with bound_caller_identity("root", is_admin=True):
+        assert (await _create(name="new", cpu=0.5, idle_seconds=60)).status_code == 201
+    assert stored["new"].cpu == 0.5
+
+
+@pytest.mark.usefixtures("process_app_with_empty_manifest")
 async def test_an_edit_sets_what_it_holds_clears_a_null_and_keeps_the_rest_whoever_owns_the_profile(
     stored: dict[str, SandboxProfile],
 ) -> None:

@@ -336,7 +336,7 @@ async def test_state_apply_a_failing_guard_leaves_the_record_and_reports_one_gua
     with state_context(_context(thread="t-1")):
         await builtin_states.state_merge("notes", {"n": 1})
         result = await builtin_states.state_apply("notes", [guarded])
-    assert result["skipped"] == [{"op": "set", "path": ["n"], "reason": "guard"}]
+    assert result["skipped"] == [{"index": 0, "op": "set", "path": ["n"], "reason": "guard"}]
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t-1")
     view = await svc.read("notes", subject)
     assert view is not None

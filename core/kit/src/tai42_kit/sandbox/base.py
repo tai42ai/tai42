@@ -37,6 +37,7 @@ from tai42_contract.sandbox import (
     SandboxSessionInfo,
     SandboxSessionNotFoundError,
     SandboxSessionSpec,
+    SandboxSpecRejectedError,
 )
 
 from tai42_kit.sandbox import durable_disks, recovery, session_create, session_lifecycle
@@ -151,6 +152,8 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
         policy = self._require_policy()
         resolved = resolve_spec(spec, policy)
         reach = reach_in_force()
+        cpu, memory_mb = self._effective_caps(resolved)
+        await self.refuse_unheld_caps(cpu=cpu, memory_mb=memory_mb)
         check_offered(
             resolved,
             await self.capabilities(),
@@ -161,6 +164,13 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
         way_host_addresses = await resolve_way_host_addresses(resolved)
         row = await session_create.create_session(self, resolved, way_host_addresses)
         return KitSandboxSession(sandbox=self, row=row, policy=policy)
+
+    @failing_as_sandbox_error
+    async def refuse_unheld_caps(self, *, cpu: float | None, memory_mb: int | None) -> None:
+        """Refuse every cap given where the provider's capabilities offer none."""
+        caps = [name for name, cap in (("cpu", cpu), ("memory_mb", memory_mb)) if cap is not None]
+        if caps and not (await self.capabilities()).caps:
+            raise SandboxSpecRejectedError(f"this provider does not enforce the resource caps {', '.join(caps)}")
 
     # -- reads ---------------------------------------------------------------
 

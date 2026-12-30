@@ -10,10 +10,13 @@ the action's seam. A stored preset body the reference walk cannot read fails the
 500, except in the delete of a preset whose own body the walk cannot read: that delete is the
 door that clears such a body, so of the composers only the readable ones hold it. An account's end
 that removes things reads the referees of each thing's own kind and, for a thing tools were served
-under, that same gather over those tools (:func:`account_end_holders`). The refusal, the
+under, the presets built over those tools and that same gather over them (:func:`account_end_holders`). The refusal, the
 preview and the account's end render the caller's view: a holder the caller may not read — under a feature tag the
 caller's role may not read, or a record of an owned kind outside the caller's reach — is shown
 as a count, never by name.
+
+A preset version that drops extension branches is refused on the presets, the hooks and the
+schedules that use them alone (:func:`dropped_branch_holders`).
 """
 
 from __future__ import annotations
@@ -77,8 +80,8 @@ class JudgedConfig:
     """The configuration a holder check judges: the stored presets, the walked settings and the tool-extensions map.
 
     A rename, a delete and their previews judge the live one (:meth:`live`); the unpick check of a
-    config write judges the write's candidate. :meth:`build` walks the settings once; a settings
-    value the platform cannot read raises there.
+    config write judges the write's candidate. Each walks the settings once; a settings value the
+    platform cannot read raises there: a ``ValueError`` of :meth:`build`, the caller's 500 of :meth:`live`.
     """
 
     presets: StoredPresets
@@ -90,7 +93,15 @@ class JudgedConfig:
         cls, presets: StoredPresets, env: Mapping[str, str], tool_extensions: Mapping[str, Sequence[Any]]
     ) -> JudgedConfig:
         """Over ``presets``, the settings ``env`` gives walked now, and ``tool_extensions``."""
-        walked = await reference_graph.settings_references(env)
+        return cls._over(presets, await reference_graph.settings_references(env), tool_extensions)
+
+    @classmethod
+    def _over(
+        cls,
+        presets: StoredPresets,
+        walked: Sequence[tuple[StoredRefSetting, Sequence[RegistryReference]]],
+        tool_extensions: Mapping[str, Sequence[Any]],
+    ) -> JudgedConfig:
         return cls(
             presets=presets,
             settings_references=tuple((setting, tuple(refs)) for setting, refs in walked),
@@ -104,7 +115,8 @@ class JudgedConfig:
 
         presets = await StoredPresets.read()
         env = await ConfigService.from_app().read_deployment_settings(op_name)
-        return await cls.build(presets, env, instance.app.admin.live_manifest_typed.tool_extensions)
+        walked = await reference_graph.deployment_settings_references(env)
+        return cls._over(presets, walked, instance.app.admin.live_manifest_typed.tool_extensions)
 
     def setting_holders(self, names: Collection[str]) -> dict[str, list[ReferenceHolder]]:
         """One setting holder per distinct ``(setting, held name, site)`` whose value calls a tool in ``names``."""
@@ -159,13 +171,31 @@ async def holders_by_name(referees: Sequence[_ByNameReferee], names: Sequence[st
     return {name: _in_order(answers, [name]) for name in names}
 
 
-async def _composer_holders(tool: str, presets: StoredPresets, *, readable_only: bool) -> list[ReferenceHolder]:
-    """One preset holder per OTHER stored preset composing ``tool`` or a branch of it (``compositions_of``)."""
+def built_over_first(
+    names: Collection[str], presets: StoredPresets, others: Sequence[ReferenceHolder]
+) -> list[ReferenceHolder]:
+    """One preset holder per stored preset of ``presets`` whose base tool is one of ``names``, then ``others``.
+
+    A reference (one kind, tag, name and place) is listed once, as it is first named.
+    """
+    built = [
+        holder_kinds.PRESET.holder(name=preset, summary=f"preset {preset!r} has base tool {body.base_tool!r}")
+        for preset, body in sorted(presets.bodies.items())
+        if body.base_tool in names
+    ]
+    listed: dict[tuple[str, str, str, tuple[tuple[str, str | int], ...]], ReferenceHolder] = {}
+    for holder in (*built, *others):
+        listed.setdefault((holder.kind, holder.tag, holder.name, tuple(sorted(holder.locator.items()))), holder)
+    return list(listed.values())
+
+
+def _composer_holders(compositions: Mapping[str, Sequence[str]]) -> list[ReferenceHolder]:
+    """One preset holder per composer in ``compositions``, each with the names it composes."""
     return [
         holder_kinds.PRESET.holder(
             name=composer, summary=f"preset {composer!r} composes {', '.join(repr(name) for name in composed)}"
         )
-        for composer, composed in (await presets.compositions_of(tool, readable_only=readable_only)).items()
+        for composer, composed in compositions.items()
     ]
 
 
@@ -188,7 +218,7 @@ async def _holders_by_tool(
     answers = await configuration_holders(names, config, referees)
     return {
         tool: [
-            *await _composer_holders(tool, config.presets, readable_only=readable_composers_only),
+            *_composer_holders(await config.presets.compositions_of(tool, readable_only=readable_composers_only)),
             *_in_order(answers, [tool, *branches]),
         ]
         for tool, branches in tools.items()
@@ -228,6 +258,23 @@ async def delete_holders(removed: Sequence[str], config: JudgedConfig) -> list[R
     return [holder for holders in by_tool.values() for holder in holders]
 
 
+async def dropped_branch_holders(name: str, dropped: Sequence[str]) -> list[ReferenceHolder]:
+    """The other stored presets, the hooks and the schedules that use one of ``dropped``, branches of preset ``name``.
+
+    A stored preset body the walk cannot read fails it.
+    """
+    from tai42_skeleton.app.tool_referees import AUTOMATION_TOOL_REFEREES
+
+    presets = await StoredPresets.read()
+    composed_by = {
+        composer: held
+        for composer, composed in (await presets.compositions_of(name)).items()
+        if (held := [branch for branch in composed if branch in dropped])
+    }
+    answers = await _asked_once(AUTOMATION_TOOL_REFEREES, dropped)
+    return [*_composer_holders(composed_by), *_in_order(answers, dropped)]
+
+
 async def served_names(kind: str, names: Sequence[str]) -> dict[str, list[str]]:
     """The tool names served under each of ``kind``'s records ``names``; a record that serves none is absent."""
     if kind == PRESET_KIND.key:
@@ -251,7 +298,11 @@ async def _served_by_connectors(connector_ids: Sequence[str]) -> dict[str, list[
 
 
 async def _served_tool_holders(served: Collection[str]) -> dict[str, list[ReferenceHolder]]:
-    """Every live holder of each tool in ``served`` and its branches there, keyed by the tool."""
+    """Every live holder of each tool in ``served`` and its branches there, keyed by the tool.
+
+    A tool's holders are the presets built over it or one of those branches, then everything else
+    :func:`_holders_by_tool` names; a preset that both is built over them and composes them is listed once.
+    """
     tools: dict[str, list[str]] = {}
     for name in served:
         base = instance.app.tools.base_of(name)
@@ -260,9 +311,13 @@ async def _served_tool_holders(served: Collection[str]) -> dict[str, list[Refere
             branches.append(name)
     config = await JudgedConfig.live("account_end")
     clears_unreadable = any([await config.presets.is_unreadable(tool) for tool in tools])
-    return await _holders_by_tool(
+    by_tool = await _holders_by_tool(
         tools, config, instance.app.tools.delete_referees(), readable_composers_only=clears_unreadable
     )
+    holders: dict[str, list[ReferenceHolder]] = {}
+    for tool, branches in tools.items():
+        holders[tool] = built_over_first((tool, *branches), config.presets, by_tool[tool])
+    return holders
 
 
 async def account_end_holders(

@@ -279,6 +279,28 @@ async def test_a_wake_that_takes_a_facet_the_provider_does_not_offer_is_caught()
         await check_a_wake_applies_each_facet_of_the_new_spec(sandbox, fake_config(FakeSandbox()))
 
 
+async def test_a_wake_refused_with_the_caps_refusal_the_config_states_passes() -> None:
+    sandbox = with_permissive_policy(FakeSandbox(reject_caps=False, cap_refusal="the engine holds no cap"))
+    config = fake_config(sandbox, cap_refusal="the engine holds no cap")
+    await check_a_wake_applies_each_facet_of_the_new_spec(sandbox, config)
+
+
+@pytest.mark.parametrize(
+    ("answered", "failure"),
+    [
+        (None, r"a wake with \['cpu', 'memory_mb'\] was not refused"),
+        ("another text", r"the refusal of a wake with \['cpu', 'memory_mb'\] does not carry the contract's text"),
+    ],
+)
+async def test_a_wake_not_refused_with_the_caps_refusal_the_config_states_is_caught(
+    answered: str | None, failure: str
+) -> None:
+    sandbox = with_permissive_policy(FakeSandbox(reject_caps=False, cap_refusal=answered))
+    config = fake_config(sandbox, cap_refusal="the engine holds no cap")
+    with pytest.raises(AssertionError, match=failure):
+        await check_a_wake_applies_each_facet_of_the_new_spec(sandbox, config)
+
+
 async def test_a_refused_wake_that_drops_its_row_is_caught() -> None:
     sandbox = with_permissive_policy(RowDroppingSandbox())
     with pytest.raises(AssertionError, match=r"a wake with \['cpu', 'memory_mb'\] that was refused did not leave"):

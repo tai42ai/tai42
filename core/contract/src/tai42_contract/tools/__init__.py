@@ -381,6 +381,7 @@ class AppTools(Protocol):
         offload_sync: bool = False,
         continues_chain: Sequence[str] | None = None,
         extras: Mapping[str, Any] | None = None,
+        raise_failed_result: bool = False,
     ) -> Any:
         """Execute the tool registered under ``key`` with ``arguments`` and return its result.
 
@@ -397,6 +398,10 @@ class AppTools(Protocol):
         frame, so the started tool reads it through :meth:`extras` and every nested frame
         starts empty. A visit checks the keys against the target's declaration before the
         run; ``None`` binds an empty mapping.
+
+        ``raise_failed_result`` raises a failed call's result as
+        :class:`~tai42_contract.errors.FailedCallResultError` once the call has settled, for a caller
+        no live receiver reads the value of; without it the result is returned as its MCP envelope.
         """
         ...
 

@@ -13,7 +13,10 @@ resource link, an embedded text resource and an embedded ``text/*`` blob as a te
 their JSON, every field with its nulls. A tool message keeps no audio and no plaintext block,
 so content holding an ``AudioContent`` or an embedded ``audio/*`` blob raises
 :class:`UncarriedMediaResultError`. A list that is no such content and holds anything but texts
-is plain data, its JSON text (:func:`plain_result_content`). A call that raises
+is plain data, its JSON text (:func:`plain_result_content`). A call that returns a
+:class:`~tai42_contract.interactions.SuspendedInteraction` answers with its pause marker, and the
+tool message's ``artifact``, which no tool's data reaches, holds that marker too: a pause is read
+there alone (:func:`message_pause`). A call that raises
 :class:`~tai42_contract.tools.ClientToolError` raises a ``ToolException`` with the error's text,
 which :func:`on_error` hands the library's ``ToolErrorMiddleware`` as an error tool message; every
 other exception leaves the handle as it is. While a handle runs, :func:`current_tool_call_id` is
@@ -25,9 +28,10 @@ from __future__ import annotations
 import json
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Literal
 
 from langchain.agents.middleware import ToolCallRequest
+from langchain_core.messages import ToolMessage
 from langchain_core.messages.content import (
     FileContentBlock,
     ImageContentBlock,
@@ -40,9 +44,11 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool, ToolException
 from mcp.types import AudioContent, BlobResourceContents, ContentBlock, EmbeddedResource, ImageContent, TextContent
 from pydantic_core import to_jsonable_python
+from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import ClientToolError
 
+from tai42_kit.interactions.park_marker import read_suspended_interaction_marker, suspended_interaction_marker
 from tai42_kit.media import holds_media_content
 from tai42_kit.utils.lc.open_arguments_tool import OpenArgumentsTool
 
@@ -52,6 +58,7 @@ __all__ = [
     "UncarriedMediaResultError",
     "check_unique_tool_names",
     "current_tool_call_id",
+    "message_pause",
     "on_error",
     "plain_result_content",
     "platform_tool_handle",
@@ -157,14 +164,32 @@ def plain_result_content(value: Any) -> Any:
         return str(value)
 
 
-async def _run_call(call: ToolCall, name: str, arguments: dict[str, Any]) -> Any:
+def message_pause(message: ToolMessage) -> dict[str, Any] | None:
+    """The marker's payload of the pause a handle answered ``message`` with, or ``None`` where it is no pause.
+
+    A tool's data of a marker's shape is no pause.
+    """
+    return read_suspended_interaction_marker(message.artifact)
+
+
+async def _run_call(call: ToolCall, name: str, arguments: dict[str, Any]) -> tuple[Any, dict[str, Any] | None]:
+    """The content and the artifact of the tool message the call is answered with; only a pause has an artifact."""
     try:
         result = await call(name, arguments)
     except ClientToolError as exc:
         raise ToolException(str(exc)) from exc
+    if isinstance(result, SuspendedInteraction):
+        marker = suspended_interaction_marker(
+            result.interaction_id,
+            result.expiry_at,
+            result.resume_owner,
+            interaction_ids=result.interaction_ids,
+            caller_interaction_ids=result.caller_interaction_ids,
+        )
+        return marker, marker
     if holds_media_content(result):
-        return [carried for block in result for carried in _tool_message_blocks(name, block)]
-    return plain_result_content(result)
+        return [carried for block in result for carried in _tool_message_blocks(name, block)], None
+    return plain_result_content(result), None
 
 
 _tool_call_id: ContextVar[str | None] = ContextVar("tai42_model_tool_call_id", default=None)
@@ -177,6 +202,8 @@ def current_tool_call_id() -> str | None:
 
 class _PlatformTool(OpenArgumentsTool):
     """A tool that keeps the id of the model's call for what the handle runs."""
+
+    response_format: Literal["content", "content_and_artifact"] = "content_and_artifact"
 
     async def ainvoke(self, input: Any, config: RunnableConfig | None = None, **kwargs: Any) -> Any:  # noqa: A002 the library's name
         """Run the handle on ``input``, the model's tool call or its arguments alone."""
@@ -194,7 +221,7 @@ def platform_tool_handle(name: str, description: str, call: ToolCall, input_sche
     Its call is ``call(name, <the model's arguments>)``.
     """
 
-    async def _run(**arguments: Any) -> Any:
+    async def _run(**arguments: Any) -> tuple[Any, dict[str, Any] | None]:
         return await _run_call(call, name, arguments)
 
     return _PlatformTool(name=name, description=description, args_schema=input_schema, coroutine=_run)
@@ -207,7 +234,7 @@ def preset_tool_handle(preset: PresetSpec, call: ToolCall, input_schema: dict[st
     model also gives keeps its fixed value.
     """
 
-    async def _run(**arguments: Any) -> Any:
+    async def _run(**arguments: Any) -> tuple[Any, dict[str, Any] | None]:
         supplied = {key: value for key, value in arguments.items() if key not in preset.fixed_kwargs}
         return await _run_call(call, preset.base_tool, {**preset.fixed_kwargs, **supplied})
 

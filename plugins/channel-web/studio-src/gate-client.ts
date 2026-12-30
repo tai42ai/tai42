@@ -22,8 +22,13 @@ export interface MintBody {
   readonly expires_at: string | null;
 }
 
+/** The path the gate doors live under. */
+export function gatePrefix(base: string): string {
+  return `${base}/gates`;
+}
+
 function gatePath(base: string, identity: string): string {
-  return `${base}/gates/${encodeURIComponent(identity)}`;
+  return `${gatePrefix(base)}/${encodeURIComponent(identity)}`;
 }
 
 /** Read the gate flag and its live codes. */

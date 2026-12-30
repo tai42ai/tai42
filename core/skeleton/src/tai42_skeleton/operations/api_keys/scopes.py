@@ -7,7 +7,7 @@ from typing import Any
 
 import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import management
-from tai42_skeleton.access_control.store import RouteChange
+from tai42_skeleton.access_control.store import KEEP_PATTERN, KeepPattern, RouteChange
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
 from tai42_skeleton.operations.response_models.api_keys import (
     RouteWriteAck,
@@ -24,6 +24,15 @@ def route_write_refusal(exc: ValueError) -> BadRequestError:
     if isinstance(exc, management.RoutePatternError):
         return BadRequestError(str(exc), extra={"field": "pattern"})
     return BadRequestError(str(exc))
+
+
+def route_pattern_arg(pattern: str | None, keep_pattern: bool) -> str | KeepPattern | None:
+    """The pattern a route write hands the writer: the one given, or ``KEEP_PATTERN`` where it keeps the url's."""
+    if not keep_pattern:
+        return pattern
+    if pattern is not None:
+        raise BadRequestError("pattern and keep_pattern cannot both be given")
+    return KEEP_PATTERN
 
 
 async def _record_rewritten(rewritten: Mapping[str, dict[str, Any]]) -> None:
@@ -59,11 +68,11 @@ async def list_scopes() -> dict[str, str]:
     request_model=ScopeUrlAdd,
     response_model=ScopeUrlAck,
 )
-async def add_scope_url(scope_id: str, url: str, pattern: str | None) -> dict[str, Any]:
+async def add_scope_url(scope_id: str, url: str, pattern: str | None, keep_pattern: bool = False) -> dict[str, Any]:
     """Map ``url`` to ``scope_id`` (optionally with a dynamic match ``pattern``).
 
-    A url mapped again leaves its old scope; a scope left with no url is removed from every key that
-    holds it.
+    A url mapped again leaves its old scope and keeps no pattern it had unless the request gives one or
+    says ``keep_pattern``; a scope left with no url is removed from every key that holds it.
     """
     # OFF: access control disabled → refuse the write with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
@@ -76,7 +85,7 @@ async def add_scope_url(scope_id: str, url: str, pattern: str | None) -> dict[st
         # back; the dedicated public-routes door is the only public-pin writer.
         raise BadRequestError(f"{marker!r} is the public marker, not a scope; use POST /api/auth/public-routes")
     try:
-        change = await management.add_url_to_scope(scope_id, url, pattern)
+        change = await management.add_url_to_scope(scope_id, url, route_pattern_arg(pattern, keep_pattern))
     except ValueError as exc:
         raise route_write_refusal(exc) from exc
     return {"scope_id": scope_id, "url": url, **await recorded_route_change(change)}

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleRowError, StoredSchedule
-from tai42_kit.backend.testing import RecordingFireStore, fire_store_on
+from tai42_kit.backend.testing import RecordingFireStore, schedule_store_on
 from tai42_kit.utils.schedule_subject import (
     FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_CONTRACT_ARG,
@@ -44,7 +44,7 @@ def test_scheduled_fire_with_key_and_contract_drives_the_door(app, monkeypatch: 
     )
     app.tools.run_result = "ok"
     arg = rq_settings().tool_name_arg
-    with fire_store_on(store):
+    with schedule_store_on(store, rq_settings):
         perform_tool_job(
             **{
                 arg: "greet",
@@ -79,7 +79,7 @@ def test_scheduled_fire_whose_tool_fails_records_it_on_the_schedule_s_row(app, m
         )
     )
     monkeypatch.setattr(app.tools, "run_error", RuntimeError("the tool is down"))
-    with fire_store_on(store), pytest.raises(RuntimeError, match="the tool is down"):
+    with schedule_store_on(store, rq_settings), pytest.raises(RuntimeError, match="the tool is down"):
         perform_tool_job(
             **{
                 rq_settings().tool_name_arg: "greet",

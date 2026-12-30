@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -9,16 +10,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
-from tai42_skeleton.interactions import parked_runs, session_ask, withdrawal
+from tai42_skeleton.interactions import ask, parked_runs, session_ask, withdrawal
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import session_ask_held
 from tai42_skeleton.interactions.withdrawal import cancel_session_ask, withdraw_session_ask
+from tai42_skeleton.operations.interactions import cancel_interaction
 
-from .._interactions_store import configure_interactions_store
+from .._fakes.caller_identity import deployment_caller
+from .._interactions_store import await_add_event, configure_interactions_store
 from ._continuation_support import make_wired
 from ._neutral_driver import NeutralDriver, neutral_driver
 
@@ -188,3 +193,48 @@ async def test_without_an_interactions_store_there_is_none_to_withdraw(monkeypat
     monkeypatch.setattr(parked_runs, "interactions_store_configured", lambda: False)
 
     assert await facet.withdraw_question("q") is False
+
+
+async def test_a_cancelled_question_ends_its_asker_s_wait_at_once_as_cancelled(wired: SimpleNamespace) -> None:
+    async def _asked_and_waited() -> BaseException:
+        with pytest.raises(Exception) as raised:  # noqa: PT011 (the kind and the words are what is asserted)
+            await ask("proceed?", timeout=2 * WAIT_TIMEOUT_S)
+        return raised.value
+
+    asker = asyncio.create_task(_asked_and_waited())
+    interaction_id, _ = await await_add_event(wired.fake, wired.store)
+    with deployment_caller():
+        assert (await cancel_interaction(interaction_id))["status"] == "cancelled"
+
+    ended = await asyncio.wait_for(asker, WAIT_TIMEOUT_S)
+
+    assert str(ended) == f"ask {interaction_id} was withdrawn (cancelled)"
+    assert error_kind(ended) is ErrorKind.CANCELLED
+
+
+async def test_a_cancel_s_reply_outlives_the_deadline_by_the_wait_s_grace_alone(wired: SimpleNamespace) -> None:
+    now = datetime.now(UTC)
+    reply_key = wired.store.reply_key("q")
+    request = InteractionRequest(
+        interaction_id="q",
+        group_id="g",
+        question="?",
+        answer_format=AnswerFormat.TEXT,
+        reply_to=reply_key,
+        created_at=now,
+        timeout_at=now + timedelta(seconds=60),
+    )
+    await wired.store.add(wired.fake, request, idle_ttl=86400)
+
+    with deployment_caller():
+        await cancel_interaction("q")
+
+    assert 0 < await wired.fake.ttl(reply_key) <= 60 + wired.settings.blocking_grace_seconds
+
+
+async def test_an_asker_s_own_prune_leaves_no_reply(wired: SimpleNamespace, driver: NeutralDriver) -> None:
+    await _asked(wired)
+
+    await _pruned(wired)
+
+    assert await wired.fake.lrange(wired.store.reply_key("q"), 0, -1) == []

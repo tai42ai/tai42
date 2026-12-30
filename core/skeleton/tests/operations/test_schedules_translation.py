@@ -3,7 +3,7 @@
 
 Every case boots an ``app_context`` carrying a base tool (``demo_report``, with the fake
 backend's ``schedule_task`` branch), a branch-less tool (``plain_task``), and the fake
-backend's protocol tools (list/delete/export/import), then calls the operations directly.
+backend's protocol tools (list/delete/import), then calls the operations directly.
 The dispatch runs the real binding, so the typed cadence is VALIDATED against the branch
 tool's signature. The fake backend stores each job under its OWN tool-name key (not the
 platform default), so the platform reads a schedule's tool only from the contract's
@@ -28,7 +28,7 @@ from tai42_contract.backend import (
     ScheduleOwnership,
     ScheduleRecord,
 )
-from tai42_contract.states import StateAttach, StateBinding, StateSubject
+from tai42_contract.states import StateAttach, StateBinding, StateContext, StateSubject
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import tool_referees
@@ -39,6 +39,7 @@ from tai42_skeleton.operations import BadRequestError, NotFoundError, OperationF
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations import tools as tools_ops
 from tai42_skeleton.operations.schedule_creation import derived_schedule_name
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.mcp_surface import clean_server
@@ -75,7 +76,6 @@ def _manifest() -> Manifest:
                         "backend_list_schedules",
                         "backend_get_schedule",
                         "backend_delete_schedule",
-                        "backend_export_schedules",
                         "backend_import_schedules",
                     ],
                     "extensions": {"demo_report": [["schedule_task"]]},
@@ -229,10 +229,10 @@ async def test_list_refuses_rows_that_are_not_schedule_list_rows():
     )
 
 
-async def test_export_reads_the_tool_the_backend_splits_from_its_own_key():
+async def test_a_stored_schedule_s_tool_is_split_from_the_backend_s_own_key():
     async with app.app_context(_manifest()):
         await schedules_ops.create_schedule("tool", "demo_report", {"payload": "x"}, cadence=_CRON, schedule_name="m")
-        records = await schedules_ops.export_schedules_raw()
+        records = await schedules_ops.stored_schedules()
         holders = await tool_referees._schedule_referee(frozenset({"demo_report", "plain_task"}))
     assert records == [
         ScheduleRecord(
@@ -248,6 +248,14 @@ async def test_export_reads_the_tool_the_backend_splits_from_its_own_key():
     assert holders == {
         "demo_report": [holder_kinds.SCHEDULE.holder(name="m", summary="schedule 'm' fires 'demo_report'")]
     }
+
+
+async def test_the_stored_schedules_are_read_at_a_door_that_starts_nothing():
+    async with app.app_context(_manifest()):
+        await schedules_ops.create_schedule("tool", "demo_report", {}, cadence=_CRON, schedule_name="m")
+        with state_context(StateContext(door="api:principals", candidates=None, thread=None)):
+            records = await schedules_ops.stored_schedules()
+    assert [(record.name, record.target_name) for record in records] == [("m", "demo_report")]
 
 
 async def test_the_backup_section_round_trips_through_the_fake_backend():

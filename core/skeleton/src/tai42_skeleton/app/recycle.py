@@ -446,11 +446,15 @@ async def _confirm(
 ) -> WorkerResult | None:
     """Ask a ready target to state its env with a targeted ``reload_config``: its reply row, ``None`` if its life ended.
 
-    A ``departed`` reply means the life asked is gone, so the caller asks the next one. A
-    bus-unreachable publish records the target :data:`FAILED` and raises :class:`RecycleError`;
-    a reply that does not name the target is a bus contract violation and raises with no row.
+    The target is expected at ``generation``, the life that was seen ready: when a newer life
+    holds its slot and has not joined, the reply reads ``departed``. A ``departed`` reply means
+    the life asked is gone, so the caller asks the next one. A bus-unreachable publish records
+    the target :data:`FAILED` and raises :class:`RecycleError`; a reply that does not name the
+    target is a bus contract violation and raises with no row.
     """
-    result = await bus.publish(ReloadConfig(op="reload_config"), targets=[name], local=None)
+    result = await bus.publish(
+        ReloadConfig(op="reload_config"), targets=[name], local=None, expected_at_start={name: generation}
+    )
     if not result.reachable:
         _stop(report, kind, _Target(name, generation), FAILED, result.error or "bus unreachable")
         raise RecycleError(f"recycle: bus unreachable while asking {name!r} for its env: {result.error}", report)
@@ -507,7 +511,9 @@ async def _recycle_one(
 ) -> tuple[RecycleRow, WorkerResult | None]:
     """Publish the recycle op to a single target and record its row, carrying why it is restarted.
 
-    ``keys`` and ``detail`` are what the target stated, or what left its state unknown.
+    ``keys`` and ``detail`` are what the target stated, or what left its state unknown. The
+    target is expected at ``generation``, the life the roll decided on: when a newer life holds
+    its slot and has not joined, the verdict reads ``departed``.
 
     Returns the recorded row with ``None`` when the worker answered ``applied``, or with the
     publisher's COMPUTED verdict for a target that did not answer — both go on to the
@@ -523,7 +529,7 @@ async def _recycle_one(
     row = RecycleRow(
         name=name, kind=kind.value, generation_before=generation, status=RECYCLED, keys=keys, detail=detail
     )
-    result = await bus.publish(Recycle(op="recycle"), targets=[name], local=None)
+    result = await bus.publish(Recycle(op="recycle"), targets=[name], local=None, expected_at_start={name: generation})
     if not result.reachable:
         report.rows.append(row)
         _stop(report, kind, _Target(name, generation), FAILED, result.error or "bus unreachable")

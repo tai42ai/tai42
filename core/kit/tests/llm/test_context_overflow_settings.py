@@ -1,5 +1,6 @@
 import re
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -140,6 +141,29 @@ class TestContextOverflowEffective:
             trimming=installation.trimming.model_copy(update={"max_tokens": 1}),
             summarization=installation.summarization.model_copy(update={"trigger_tokens": 2}),
             context_editing=installation.context_editing.model_copy(update={"exclude_tools": ["kept"]}),
+        )
+
+    @pytest.mark.parametrize(
+        ("group", "field", "value"),
+        [
+            ("trimming", "include_system", False),
+            ("trimming", "allow_partial", True),
+            ("trimming", "end_on", "human"),
+            ("summarization", "trim_tokens_to_summarize", 3),
+            ("context_editing", "trigger_tokens", 4),
+            ("context_editing", "keep_tool_results", 5),
+            ("context_editing", "clear_at_least", 6),
+            ("context_editing", "clear_tool_inputs", True),
+        ],
+    )
+    def test_each_value_of_a_group_wins_alone(
+        self, installation: ContextOverflowEffective, group: str, field: str, value: object
+    ):
+        installed = getattr(installation, group)
+        assert getattr(installed, field) != value
+        own = ContextOverflowOwn.model_validate({group: {field: value}})
+        assert ContextOverflowEffective.of(own) == replace(
+            installation, **{group: installed.model_copy(update={field: value})}
         )
 
     def test_a_group_set_beside_no_methods_keeps_the_installations_methods(

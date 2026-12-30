@@ -7,6 +7,7 @@ The re-declare door is in ``test_service_migration.py``; the store's own transac
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
@@ -21,6 +22,7 @@ from tai42_contract.states.errors import (
 from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
 from tai42_contract.states.pending import HeldPendingSave
+from tai42_contract.template import TemplatedText
 from tai42_kit.states.schema_change_rules import SchemaChange
 
 from tai42_skeleton.states import service as service_mod
@@ -29,6 +31,7 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.schema_change import change_decision
 from tai42_skeleton.states.store.held_saves import HeldUnderLock
 
+from . import fake_service_store
 from .fake_service_store import FakeStatesStore, _FakeApp, _subject, _template_doc
 
 pytestmark = pytest.mark.usefixtures("door_context")
@@ -359,6 +362,33 @@ async def test_a_declarations_update_over_records_is_accepted_and_moves_the_vers
     assert store.declarations["notes"]["effective_schema"] == row["effective_schema"]
     assert (await service.list_attachments("notes"))[0]["declarations"] == {"level": 2}
     assert await service.list_migrations("notes") == []
+
+
+async def test_a_declarations_update_refused_over_records_offers_no_migration(
+    service: StatesService, store: FakeStatesStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schema = {"type": "object", "properties": {"text": {"type": "string"}}}
+    monkeypatch.setitem(fake_service_store._CHECK_RESOURCES, "notes-schema", json.dumps(schema))
+    await service.put_declaration(
+        StateDeclaration(
+            name="notes",
+            schema=TemplatedText(id="notes-schema"),
+            subject_kinds=["thread"],
+            default_subject_kind="thread",
+        )
+    )
+    await service.replace("notes", _subject(), {"text": "one"}, origin=WriteOrigin())
+    await service.put_template(_template_doc("plain"), replace=False)
+    await service.attach("notes", "plain", AttachBody(path=["box"]))
+    narrowed = {**schema, "required": ["text", "rank"]}
+    monkeypatch.setitem(fake_service_store._CHECK_RESOURCES, "notes-schema", json.dumps(narrowed))
+    before = _snapshot(store)
+
+    with pytest.raises(SchemaNarrowsError, match="declarations update of template 'plain' narrows") as refused:
+        await service.update_attachment_declarations("notes", "plain", {})
+
+    assert str(refused.value).endswith(" — erase the records first")
+    assert _snapshot(store) == before
 
 
 def _amount(**over: Any) -> StateDeclaration:

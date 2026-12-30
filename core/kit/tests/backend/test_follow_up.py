@@ -150,6 +150,13 @@ async def test_an_end_handed_over_twice_runs_the_callback_once(app: SimpleNamesp
     assert len(app.tools.run_calls) == 2
 
 
+async def test_an_end_that_is_a_failed_call_s_result_runs_no_callback(app: SimpleNamespace, door: FakeTaskDoor) -> None:
+    failed = {"content": [{"type": "text", "text": "the relay is down"}], "isError": True}
+    await _deliver(app, _followed(CallbackSchema(tool="next")), failed)
+    assert await _run(door, 0) is None
+    assert app.tools.run_calls == []
+
+
 async def test_a_call_that_is_not_the_platform_s_delivery_is_refused_and_queues_nothing(
     app: SimpleNamespace, door: FakeTaskDoor
 ) -> None:

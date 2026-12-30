@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from tai42_contract.interactions import ParkedEntryGoneError
+from tai42_contract.interactions import ParkedEntryGoneError, RunTerminalFailed
 from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
@@ -113,6 +113,25 @@ async def test_a_started_tool_that_fails_is_held_and_replayed_by_retry(
     assert second.input == first.input == {"n": 1}
     assert second.extras[TOOL_EXTRA_IDEMPOTENCY_KEY] == first.extras[TOOL_EXTRA_IDEMPOTENCY_KEY] == run_id
     assert await get_run(manager, run_id) is None
+
+
+async def test_a_started_run_that_ends_failed_is_held_with_its_reason(
+    backend, world, hook_runs, clock, notices
+) -> None:
+    manager = hook_runs.use(backend.manager())
+    await manager.register(hook("a", start_expr=TemplatedText(content="{n: .n}")))
+    failure = {"status": "failed", "reason": "the upstream refused the call"}
+    world.tools.behave["probe"] = fail_times(1, lambda: RunTerminalFailed(failure))
+
+    [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
+    await hook_runs.drain()
+
+    run = await get_run(manager, run_id)
+    assert run is not None
+    assert (run.status, run.acted) == ("failed", "start")
+    assert run.last_error == f"tool run failed: {failure!r}"
+    [notice] = [n for n in notices if run_id in n]
+    assert "the upstream refused the call" in notice
 
 
 async def test_a_visit_pre_check_refusal_is_before_acted(backend, real_world, hook_runs, clock, monkeypatch) -> None:

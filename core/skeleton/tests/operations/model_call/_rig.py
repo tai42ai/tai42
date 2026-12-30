@@ -369,6 +369,6 @@ async def on_the_platform(
         """The identity's authorization, admitting: who may call is not what the tests prove."""
 
     async with platform_app.app_context(Manifest.model_validate(manifest or {})):
-        monkeypatch.setattr(platform_app._tool_binding, "_authorize_execution_dispatch", _admitted)
+        monkeypatch.setattr("tai42_skeleton.authz.execution.authorize_bound_dispatch", _admitted)
         with execution_identity_scope(CallerIdentity(user_id="alice", principal="alice", key_fingerprint="")):
             yield platform_app

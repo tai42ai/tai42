@@ -9,27 +9,22 @@ scheduling the run, against the request caller's own identity — never a bound 
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.authz.caller import authorize_caller_tool_call
 
+if TYPE_CHECKING:
+    from tai42_skeleton.app.server import TaiMCP
+
 
 async def authorize_submitted_tool(tool_name: str, arguments: dict[str, Any]) -> None:
     """Authorize the current caller to dispatch ``tool_name`` with ``arguments``.
 
-    The request caller's decision (:func:`authorize_caller_tool_call`) over the live registries.
+    The request caller's decision (:func:`authorize_caller_tool_call`) over the live tool surface.
     Raises ``PermissionDeniedError`` (403) on a deny and the retriable
     ``OperationSurfaceUnsettledError`` (503) mid-rebuild.
     """
-    # ``_tool_registry`` / ``preset_manager`` forward to the epoch's serving core; at
-    # request dispatch an epoch is always installed, so both resolve. The ``None``
-    # defaults cover only a pre-serving-core app (a bare test double) — never a missing
-    # epoch, which the properties raise on.
-    await authorize_caller_tool_call(
-        tool_name,
-        arguments,
-        tool_registry=getattr(tai42_app, "_tool_registry", None),
-        preset_manager=getattr(tai42_app, "preset_manager", None),
-    )
+    app = cast("TaiMCP", tai42_app)
+    await authorize_caller_tool_call(tool_name, arguments, tools=app.tools, preset_manager=app.preset_manager)

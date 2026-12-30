@@ -192,7 +192,7 @@ concept: https://docs.tai42.ai/concepts/worker-bus
 
 ## Schedules
 
-Recurring runs live in per-schedule Redis hashes (`arq:schedule:{name}`)
+Recurring runs live in per-schedule Redis hashes (`<ARQ_QUEUE_NAME>:schedule:{name}`)
 driven by a self-rescheduling `task_scheduler` job. That job starts the run and ends:
 it holds no worker slot while the run goes on and never reads its result. A schedule's
 runs still follow one another: an interval's runs that come while its last run goes on
@@ -207,36 +207,56 @@ the schedule's ownership fields `enabled` / `owner` / `visibility` / `shared_wit
 stored arguments —, `backend_get_schedule` — the contract's `ScheduleDetail`: the row
 plus `args` and `kwargs` —, `backend_delete_schedule`, `backend_pause_schedule`,
 `backend_resume_schedule`, `backend_run_schedule_now`, `backend_schedule_exists`,
-`backend_update_schedule`) operate on those hashes, and `backend_export_schedules` /
-`backend_import_schedules` round-trip the contract's `ScheduleRecord` rows for backup
-(per-row import errors surfaced as `{"index", "name", "error"}`, never swallowed). The
-export is entered by the platform's own export and the import by its backup restore,
-which decides each row first; a direct call to either is refused. A status reply is
+`backend_update_schedule`) operate on those hashes, and `backend_import_schedules`
+writes the contract's `ScheduleRecord` rows a backup holds (per-row errors surfaced as
+`{"index", "name", "error"}`, never swallowed). The import is entered by the platform's
+backup restore, which decides each row first; a direct call is refused. A status reply is
 `{"status", "name"}`; an update given no change replies `skipped` with `No changes
 provided; nothing updated.` A schedule's cadence is the contract's typed
 `ScheduleCadence` (`tai42_contract.backend.scheduling`); the hash stores its JSON dump
 in the `schedule` field. arq cannot honour a relative interval, so `relative: true` is
 refused on create, update and import.
 
+### Upgrading: carry the schedules over
+
+A schedule's hash carries `ARQ_QUEUE_NAME` in its key. A schedule stored under a key
+without it (`arq:schedule:{name}`) is not found: it is not listed and does not run.
+Let the queued tool jobs finish first: one still queued from before the upgrade, one set for
+a later time included, fails after it. Export the schedules before the upgrade and import
+them after it:
+
+```bash
+# before the upgrade
+tai backup export --section schedules > schedules.json
+# after the upgrade
+tai backup import schedules.json --section schedules
+```
+
+Each restored schedule's next run is counted from the import. A change of
+`ARQ_QUEUE_NAME` leaves the stored schedules behind in the same way, and the same
+two commands carry them over.
+
 ### Upgrading: reset the schedule store
 
-The `schedule` field's stored format is the typed cadence. A hash written in the
-earlier format makes the schedule tools (list, export, get, update) raise
-`ScheduleStoreFormatError` naming the schedule. Such a schedule does nothing: its
+The `schedule` field's stored format is the typed cadence. A hash under the stack's
+own keys written in the earlier format makes the schedule tools (list, get, update) and
+the backup's export raise `ScheduleStoreFormatError` naming the schedule. Such a schedule does nothing: its
 next run fails with the same error before its tool starts, and no run is queued
 after it. It stays so until you reset the store and re-create the schedules:
 
 ```bash
-redis-cli --scan --pattern 'arq:schedule:*' | xargs redis-cli del
+redis-cli --scan --pattern "${ARQ_QUEUE_NAME:-arq:queue}:schedule:*" | tr '\n' '\0' | xargs -0 redis-cli del
 ```
 
-The pattern is `ArqSettings.arq_schedule_pattern` (`arq:schedule:*`).
+The pattern is `ArqSettings.arq_schedule_pattern` (`<ARQ_QUEUE_NAME>:schedule:*`): run
+the command with the stack's own `ARQ_QUEUE_NAME` set.
 
 ## Task execution
 
 The `sync_task` / `async_task` extension branches dispatch the wrapped tool to
 the queue via the `tool_execution` job; a `sync_task` wait re-raises a failed
-job's stored failure as `TaskFailedError` (aborted jobs included). Task
+job's stored failure as `TaskFailedError` (aborted jobs included), or, from it, as
+the `RunTerminalFailed` the tool's run failed with, its outcome and reply kept. Task
 options exposed on every branch:
 `countdown` (defer by seconds), `eta` (ISO datetime; defer until then; a time
 already past runs at once),
@@ -244,7 +264,8 @@ already past runs at once),
 label; see below), and `callback_kwargs` — a
 callback schema chained via a `callback_job` that runs over the primary job's
 result (jq condition gate, jq expression transform, optional follow-up tool).
-The callback job is chained only when the job succeeds; a callback job that
+The callback job is chained only when the job succeeds, and runs nothing over an
+error result its tool answered; a callback job that
 finds its predecessor failed, aborted or still unfinished raises. A job that
 pauses to ask runs its callback once the paused run ends well, over that end,
 as a job of its own.
@@ -283,7 +304,7 @@ Task/worker tools use arq's public `Job` status/result API; a tool given a job
 id reads it on the queue that holds it:
 `backend_task_status` (arq's status word: `deferred`, `queued`, `in_progress`,
 `complete` or `not_found`), `backend_task_result` (timeout-aware; a task's stored
-failure re-raises as `TaskFailedError` carrying the original exception's type,
+failure re-raises as the `sync_task` wait's does, the `TaskFailedError` carrying the original exception's type,
 `repr`, and traceback text — result payloads describe an unserializable value
 in a tagged JSON shape the deserializer revives on read; an unfinished task
 replies `Task <id> is not ready (status: <status>)`), `backend_cancel_task`

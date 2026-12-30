@@ -23,9 +23,9 @@ from typing import TYPE_CHECKING, Any
 from celery import Celery
 from celery.apps.worker import Worker
 from celery.platforms import IS_macOS
-from celery_pydantic import pydantic_celery
 from tai42_kit.clients.impl.redis import redis_from_url_kwargs
 
+from tai42_backend_celery.core.job_json import configure_job_json
 from tai42_backend_celery.core.redis_seam import KitAMQP, KitLoader, configure_redis_seam
 from tai42_backend_celery.core.settings import celery_settings
 
@@ -105,7 +105,7 @@ def create_celery_app() -> HostedCelery:
         amqp=KitAMQP,
     )
 
-    pydantic_celery(app)
+    configure_job_json(app)
 
     app.conf.update(
         beat_scheduler="tai42_backend_celery.core.beat_scheduler.ProgressReportingScheduler",

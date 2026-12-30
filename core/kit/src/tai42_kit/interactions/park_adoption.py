@@ -1,11 +1,9 @@
 """Park adoption and the chained-call notices: which park a run records for a returned sentinel, and what it fires.
 
 A park belongs to exactly ONE resume continuation — the one bound when it was raised — and
-carries that owner BOTH on its sentinel and on its wire-form marker. :func:`assert_park_adoptable`
-is the guard every seam that turns a park into the CALLER's own suspended state applies: the
-object seams that adopt a returned sentinel, and the CLAIM point where a driver records resume
-state against a marker read off a serialized tool result. So a nested run's park is never adopted
-by its caller (which would then wait for a resume fired only at the nested run).
+carries that owner on its sentinel. :func:`assert_park_adoptable` is the guard every seam that turns
+a returned sentinel into the CALLER's own suspended state applies, so a nested run's park is never
+adopted by its caller (which would then wait for a resume fired only at the nested run).
 
 The owner is the continuation NAME, not a per-run token, because that is the whole of what the
 platform dispatches: the name is what the interaction stores and what a later answer invokes, so
@@ -16,14 +14,12 @@ at all, so a same-named sibling is refused on that, never on a name comparison h
 differ.
 
 Refusing is not the only answer to a park this caller does not own. :func:`resolve_park_adoption`
-is the OBJECT seams' form of the guard, and it answers adopt-your-own or CHAIN: a nested dispatch
+is the guard's form for a seam that can chain, and it answers adopt-your-own or CHAIN: a nested dispatch
 a CHAIN routing (:class:`~tai42_contract.interactions.ChainedResume`) was bound around parks on
 the nested CALL — a key of its own, owned by its own resume continuation, recorded in the open
 ledger with the held step's deadline so a drive that never parks on it detaches it sized past that
 deadline — while the nested run keeps its park and its resume, and its terminal re-enters the
 caller through the routing's delivery tool. A dispatch nothing chained still gets the loud refusal.
-The CLAIM point cannot chain: a park reaching it as content belongs to no dispatch it could
-attribute the call to, so there it is adopt-or-refuse.
 
 A run's end fires along a chain routing through :func:`fire_terminal_chain`, its payload built by
 :func:`terminal_chain_notice`, so each fire has one shape.
@@ -146,7 +142,7 @@ def resolve_park_adoption(
 
     Returned as the ``(key, resume_owner)`` its own park is keyed and owned by.
 
-    The OBJECT seams' form of :func:`assert_park_adoptable`, for a seam holding the sentinel a
+    The chaining form of :func:`assert_park_adoptable`, for a seam holding the sentinel a
     nested call returned. Three outcomes, in this order:
 
     * the park is adoptable here (raised under the continuation bound HERE) — it is this run's
@@ -169,7 +165,7 @@ def resolve_park_adoption(
     recorded only on the CHAIN outcome; an adopted own park needs no chain claim and ignores it.
 
     Never returns a foreign interaction id, and never returns a key owned by anything but the
-    continuation bound here — so the claim point downstream reaches the same verdict.
+    continuation bound here.
     """
     try:
         assert_park_adoptable(resume_owner, interaction_id=interaction_id, tool_name=tool_name)
@@ -187,8 +183,8 @@ def resolve_park_adoption(
 def assert_park_adoptable(resume_owner: str | None, *, interaction_id: str, tool_name: str) -> None:
     """Guard the seam where a caller ADOPTS a park as its OWN.
 
-    Applies to a returned sentinel or the wire-form marker, where the caller records resume
-    state of its own against that interaction.
+    Applies to a returned sentinel, where the caller records resume state of its own against that
+    interaction.
 
     ``resume_owner`` is the park's :attr:`SuspendedInteraction.resume_owner`, and the guard's
     role is a NESTING DISCRIMINATOR, not an authenticity token: it separates a park a run raised
@@ -200,17 +196,12 @@ def assert_park_adoptable(resume_owner: str | None, *, interaction_id: str, tool
     its park reaches here ownerless, never because two names happened to differ.
 
     ``None`` is never adoptable, by ANY caller: it is the signal a park crossed a nested run's
-    face (or is content shaped to look like a park), neither of which this caller may turn into
-    its own suspended state. An unbound caller is refused too — it has no continuation the
-    platform could fire, so a park it claimed could only hang. A BLANK owner reads as no owner:
-    it names no registered tool the platform could dispatch.
+    face, which this caller may not turn into its own suspended state. An unbound caller is refused
+    too — it has no continuation the platform could fire, so a park it claimed could only hang. A
+    BLANK owner reads as no owner: it names no registered tool the platform could dispatch.
 
-    This name check does NOT authenticate the marker against any store — the resume owner is a
-    public continuation name, so a well-formed marker naming the bound continuation is treated as
-    adoptable here. Structural validation of the marker shape lives in
-    :func:`~tai42_kit.interactions.park_marker.read_suspended_interaction_marker`;
-    store-authoritative existence is a separate concern the claim seams that hold a store handle
-    apply.
+    This name check authenticates nothing: the resume owner is a public continuation name, so only a
+    sentinel object a call returned in process is checked here, never a tool's data.
 
     Raises :class:`~tai42_contract.interactions.NestedParkOwnershipError` BEFORE any state of the
     caller's own is recorded, so the owning run's park stays untouched and resumable on its own

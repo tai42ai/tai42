@@ -114,7 +114,8 @@ class RqTaskDoor:
         A finished job returns its result. A job that vanished, failed, ended without a result, or
         finished with its result no longer retained raises ``RuntimeError``: a failure carries RQ's
         stored traceback text (the only failure detail the broker retains), and a stopped or
-        cancelled job names its status. Only a job still unfinished at ``timeout`` raises
+        cancelled job names its status. A run that failed with an outcome raises it as
+        ``RunTerminalFailed``, from that ``RuntimeError``. Only a job still unfinished at ``timeout`` raises
         :class:`TaskWaitTimeoutError`.
         """
         match await wait_for_job_outcome(handle, timeout):
@@ -122,8 +123,8 @@ class RqTaskDoor:
                 return value
             case JobResultGone():
                 raise RuntimeError(f"Job {handle.id} finished, but its result is no longer retained.")
-            case JobFailed(reason=reason):
-                raise RuntimeError(f"Job {handle.id} failed: {reason}")
+            case JobFailed() as failed:
+                raise failed.error(f"Job {handle.id}")
             case JobEnded(status=status):
                 raise RuntimeError(f"Job {handle.id} did not complete (status: {status.value})")
             case JobNotFound():

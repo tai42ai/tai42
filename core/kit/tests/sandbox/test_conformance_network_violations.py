@@ -239,7 +239,7 @@ async def test_each_check_passes_on_a_deployment_that_sets_an_allow_list_and_lea
     config = network_probe_config(sandbox)
     settings = sandbox.sandbox_settings().model_copy(update={"egress_allow": ["198.51.100.0/24"]})
     sandbox._sandbox_settings_override = settings
-    await apply_reach(sandbox, dict, tick=False)
+    await apply_reach(sandbox, dict)
     await check(sandbox, config)
     assert reach_in_force().public_reach.addresses == (ip_network("198.51.100.0/24"),)
     assert sandbox.sandbox_settings() is settings

@@ -541,15 +541,13 @@ def _schedule_row(name: str, saved: StateBinding) -> dict[str, Any]:
 
 
 class _ImportTool:
-    """The tools of a backend with no schedule: records each import's row names, and its write among the events."""
+    """The tools of a backend: records each import's row names, and its write among the events."""
 
     def __init__(self, svc: StatesService) -> None:
         self._svc = svc
         self.calls: list[list[str]] = []
 
     async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
-        if key == schedules_section.SCHEDULE_EXPORT_TOOL:
-            return []
         fake_store(self._svc).events.append(("write",))
         self.calls.append([row["name"] for row in arguments["schedules"]])
         return {
@@ -561,7 +559,7 @@ class _ImportTool:
         }
 
 
-@pytest.mark.usefixtures("access_control_off")
+@pytest.mark.usefixtures("access_control_off", "schedule_store")
 async def test_a_schedules_restore_judges_and_writes_its_rows_in_one_region_and_attaches_nothing(
     svc: StatesService, monkeypatch: pytest.MonkeyPatch
 ) -> None:

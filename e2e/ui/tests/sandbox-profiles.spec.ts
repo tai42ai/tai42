@@ -32,7 +32,6 @@ const declared = needs('kind:identity', 'kind:accounts', 'kind:sandbox', 'mutabl
 
 interface ProfileLimits {
   readonly network?: 'none' | 'internal' | 'egress';
-  readonly cpu?: number;
   readonly disk_class?: string;
   readonly idle_seconds: number;
 }
@@ -177,14 +176,24 @@ test.describe('', { tag: declared }, () => {
       'egress',
     ]);
     await page.getByRole('option', { name: 'internal', exact: true }).click();
-    await field('CPU').fill('0.5');
-    await field('Memory (MiB)').fill('512');
     await field('Disk class').fill('fast-ssd');
     await field('Idle (seconds)').fill('900');
+
+    // The provider here holds no CPU limit: its own words stand under the form, and nothing is saved.
+    await field('CPU').fill('0.5');
+    await create.click();
+    await expect(
+      adding
+        .getByRole('alert')
+        .filter({ hasText: 'this provider does not enforce the resource caps cpu' }),
+    ).toBeVisible();
+    const refused = await request.get(`${PROFILES_PATH}/${name}`, { headers: apiHeaders(admin) });
+    expect(refused.status(), await refused.text()).toBe(404);
+    await field('CPU').fill('');
     await create.click();
     await expect(adding).toBeHidden();
     made.unshift({ path: `${PROFILES_PATH}/${name}`, key: admin });
-    await expectRow(page, name, ['internal', '0.5', '512 MiB', 'fast-ssd', '900 s', 'Private']);
+    await expectRow(page, name, ['internal', 'Default', 'Default', 'fast-ssd', '900 s', 'Private']);
     await expectRow(page, taken, [
       "Person's reach",
       'Default',
@@ -196,8 +205,8 @@ test.describe('', { tag: declared }, () => {
     expect(await readProfile(request, admin, name)).toMatchObject({
       description: 'Short jobs',
       network: 'internal',
-      cpu: 0.5,
-      memory_mb: 512,
+      cpu: null,
+      memory_mb: null,
       disk_class: 'fast-ssd',
       idle_seconds: 900,
     });
@@ -213,12 +222,11 @@ test.describe('', { tag: declared }, () => {
     await expect(editing.getByLabel('Name', { exact: true })).toHaveValue(name);
     await expect(editing.getByLabel('Name', { exact: true })).not.toBeEditable();
     await expect(editing.getByLabel('Description', { exact: true })).toHaveValue('Short jobs');
-    await editing.getByLabel('CPU', { exact: true }).fill('');
     await editing.getByLabel('Idle (seconds)', { exact: true }).fill('1200');
     await editing.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(editing).toBeHidden();
     await expect(page.getByRole('status').filter({ hasText: /^Saved\.$/ })).toBeVisible();
-    await expectRow(page, name, ['internal', 'Default', '512 MiB', 'fast-ssd', '1200 s']);
+    await expectRow(page, name, ['internal', 'Default', 'Default', 'fast-ssd', '1200 s']);
 
     const memberId = await principalId(request, member);
     await act(page, name, OWNER_ACTS, 'Share…');
@@ -463,7 +471,7 @@ test.describe('', { tag: declared }, () => {
       page,
       request,
     }) => {
-      const profile = await createProfile(request, API_KEY, { cpu: 2, idle_seconds: 900 });
+      const profile = await createProfile(request, API_KEY, { idle_seconds: 900 });
       await openConnectors(page, API_KEY);
       await page.getByRole('button', { name: 'Add custom connector' }).click();
       const dialog = page.getByRole('dialog', { name: 'Add custom connector' });
@@ -479,7 +487,7 @@ test.describe('', { tag: declared }, () => {
       expect(labels.indexOf('Command')).toBeLessThan(place);
       expect(labels[place + 1]).toBe('Display name');
       await picker.click();
-      const option = `${profile} — Person's reach · 2 cpu · default MiB · idle 900 s`;
+      const option = `${profile} — Person's reach · default cpu · default MiB · idle 900 s`;
       await page.getByRole('option', { name: option, exact: true }).click();
       await expect(picker).toHaveText(option);
     });

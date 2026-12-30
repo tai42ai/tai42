@@ -325,20 +325,33 @@ class FakeArchiveResponse:
 
 
 class FakeEngineQuery:
-    """The container's engine, as ``DockerContainer.docker``: the archive GET its ``_query`` answers."""
+    """The container's engine, as ``DockerContainer.docker``: the archive GET and PUT its ``_query`` answers."""
 
     def __init__(self, container: FakeContainer) -> None:
         self._container = container
         self.responses: list[FakeArchiveResponse] = []
-        # The path of every archive request, answered or refused.
+        # The path of every archive GET, answered or refused.
         self.requested: list[str] = []
 
     @asynccontextmanager
     async def _query(
-        self, path: str, method: str = "GET", *, params: dict[str, Any] | None = None
+        self,
+        path: str,
+        method: str = "GET",
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        data: bytes | None = None,
     ) -> AsyncIterator[FakeArchiveResponse]:
-        assert (path, method) == (f"containers/{self._container.id}/archive", "GET")
+        assert path == f"containers/{self._container.id}/archive"
         assert params is not None
+        if method == "PUT":
+            assert headers == {"Content-Type": "application/x-tar"}
+            assert data is not None
+            await self._container.extract(params["path"], data, as_own_user=params.get("copyUIDGID") == "true")
+            yield FakeArchiveResponse({}, b"")
+            return
+        assert method == "GET"
         self.requested.append(params["path"])
         response = self._container.archive_response(params["path"])
         self.responses.append(response)
@@ -374,6 +387,9 @@ class FakeContainer:
         self.fifos: set[str] = set()
         # Symbolic links: a link's path to its own target text, relative to the link's directory or absolute.
         self.links: dict[str, str] = {}
+        # The user the container names, its create's or else its image's, and the owner of every entry an extract laid.
+        self.user = config.get("User", "")
+        self.owners: dict[str, tuple[int, int]] = {}
         self.exec_frames: list[tuple[int, bytes]] = [(1, b"")]
         # Output every exec's attachment already holds when it opens.
         self.received: list[SandboxStreamChunk] = []
@@ -635,8 +651,12 @@ class FakeContainer:
             ancestor = posixpath.dirname(ancestor)
         return False
 
-    async def put_archive(self, path: str, data: bytes) -> None:
-        """The engine's extract: at the fully resolved directory ``path``, each entry replacing a link at its path."""
+    async def extract(self, path: str, data: bytes, *, as_own_user: bool) -> None:
+        """The engine's extract: at the fully resolved directory ``path``, each entry replacing a link at its path.
+
+        An entry belongs to the container's user with ``as_own_user``, else, or where the container names none, to the
+        owner it names.
+        """
         base = self._evaluate(path)
         if base != "/workspace" and base not in self.files:
             raise _file_not_found(path, self._id)
@@ -645,6 +665,9 @@ class FakeContainer:
         with tarfile.open(fileobj=BytesIO(data)) as tar:
             for member in tar.getmembers():
                 at = self._kernel_path(posixpath.normpath(f"{base}/{member.name}"))
+                uid, _, gid = self.user.partition(":")
+                named = as_own_user and self.user
+                self.owners[at] = (int(uid), int(gid or 0)) if named else (member.uid, member.gid)
                 self.links.pop(at, None)
                 self.fifos.discard(at)
                 if member.issym():
@@ -853,6 +876,9 @@ class _Containers:
                 409, f'Conflict. The container name "/{name}" is already in use by container "{standing.id}"'
             )
         container = FakeContainer(container_id=self._docker.next_id(), name=name, config=config)
+        image = self._docker.images.held(config["Image"])
+        if not container.user and image is not None:
+            container.user = image.user or ""
         # A newly-created container inherits the engine's configured exec behaviour.
         container.block_reads = self._docker.default_block_reads
         container.delete_error = self._docker.default_delete_error
@@ -936,10 +962,13 @@ class _Images:
     def __init__(self, docker: FakeDocker) -> None:
         self._docker = docker
 
-    async def inspect(self, name: str) -> dict[str, Any]:
+    def held(self, name: str) -> FakeImage | None:
         """The image ``name`` names, by one of its tags or by its id."""
         images = self._docker.store_images
-        image = images.get(name) or next((held for held in images.values() if held.id == name), None)
+        return images.get(name) or next((image for image in images.values() if image.id == name), None)
+
+    async def inspect(self, name: str) -> dict[str, Any]:
+        image = self.held(name)
         if image is None:
             raise _not_found("image", name)
         user = {} if image.user is None else {"User": image.user}
@@ -1060,6 +1089,36 @@ class FakeBuildResponse:
             self._build.closed = True
 
 
+# What an engine's info says of the caps: one that holds them, and a rootless one no systemd runs, which holds none.
+HOLDING_ENGINE_INFO: dict[str, Any] = {
+    "CgroupDriver": "systemd",
+    "CgroupVersion": "2",
+    "MemoryLimit": True,
+    "CpuCfsQuota": True,
+    "CpuCfsPeriod": True,
+}
+CAPLESS_ENGINE_INFO: dict[str, Any] = {
+    "CgroupDriver": "none",
+    "CgroupVersion": "2",
+    "MemoryLimit": False,
+    "CpuCfsQuota": False,
+    "CpuCfsPeriod": False,
+}
+
+
+class _System:
+    """The engine's ``system`` surface: its account of itself."""
+
+    def __init__(self, docker: FakeDocker) -> None:
+        self._docker = docker
+
+    async def info(self) -> dict[str, Any]:
+        self._docker.info_reads += 1
+        if self._docker.info_error is not None:
+            raise DockerError(self._docker.info_error, "engine info failed")
+        return self._docker.info_answer
+
+
 class FakeDocker:
     """An in-memory stand-in for ``aiodocker.Docker`` covering the surface the
     provider drives."""
@@ -1069,6 +1128,11 @@ class FakeDocker:
         self.volumes = _Volumes(self)
         self.images = _Images(self)
         self.networks = _Networks(self)
+        self.system = _System(self)
+        # What the engine answers of itself, the status it fails the question with when set, and how often it was asked.
+        self.info_answer = HOLDING_ENGINE_INFO
+        self.info_error: int | None = None
+        self.info_reads = 0
         self.store_containers: list[FakeContainer] = []
         self.store_volumes: dict[str, FakeVolume] = {}
         self.store_images: dict[str, FakeImage] = {}

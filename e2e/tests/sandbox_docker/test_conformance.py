@@ -6,7 +6,7 @@ bounds, the credential channels, the disks and their markers, the ledger, the cl
 recovery case, the key's hold, the refusals, the prepared environment, and the network items on
 the three tiers, each driven by :class:`tai42_kit.sandbox.SandboxConformanceItem` against
 :class:`~tai42_sandbox_docker.provider.DockerSandbox` connected to the rootless-dind engine the
-harness ``sandbox`` compose profile stands up, its ledger on the job's Redis. The network probes
+harness ``sandbox`` compose profile stands up, which holds no cap, its ledger on the job's Redis. The network probes
 dial the profile's private listener and public peers from inside each session;
 ``TAI_SANDBOX_INTERNAL_CIDRS`` names the profile's private network.
 
@@ -74,5 +74,8 @@ async def test_docker_sandbox_conformance_item(item: SandboxConformanceItem) -> 
             network_probe=NETWORK_PROBE,
             environment_template=CONFORMANCE_ENVIRONMENT_TEMPLATE,
             reject_specs=(reject_vm,),
+            cap_refusal=(
+                "the Docker engine cannot enforce cpu 0.5 (CpuCfsQuota false), memory_mb 128 (MemoryLimit false)"
+            ),
         )
         assert await item.run(sandbox, config) is None

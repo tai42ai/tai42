@@ -12,9 +12,10 @@ import pytest
 
 from tai42_e2e.httpapi import refusal_of
 from tai42_e2e.manifests.sessions import SESSIONS_NETWORK_CEILING
-from tai42_e2e.session_log import frames
+from tai42_e2e.session_log import frames, turn_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import person, template
+from tai42_e2e.session_store import hold_released
 from tai42_e2e.stack import TaiStack
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
@@ -41,8 +42,10 @@ async def test_a_session_opens_runs_a_turn_and_closes_with_its_log_kept(
     session_id = opened["id"]
     await state(api, session_id, "idle")
 
+    await hold_released(sessions_stack, session_id)
     accepted = await api.post(f"/api/sessions/{session_id}/input", json={"text": "hello"})
     assert accepted["turn"] == 1
+    await turn_reply(api, session_id)
     detail = await state(api, session_id, "idle")
     assert detail["usage"]["turns"] == 1
 

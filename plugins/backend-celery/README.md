@@ -35,9 +35,8 @@ Its only tai-* dependencies are `tai42-contract` (the `Backend` ABC, the
 handle) and `tai42-kit` (settings base + cache, the pooled Redis client,
 schedule normalization, signature helpers, and the jq compiler). Beyond those
 it depends on its broker stack: `celery`, `kombu`, `celery-redbeat`, `redis`,
-`celery-pydantic`, `flower`, and `makefun` — plus `fastmcp` (the platform's
-tool substrate) for FastMCP-context handling when composing dispatch-branch
-signatures.
+`flower`, and `makefun` — plus `fastmcp` (the platform's tool substrate) for
+FastMCP-context handling when composing dispatch-branch signatures.
 
 ## Install
 
@@ -215,7 +214,8 @@ queue label; see below), `countdown`, `priority`, `retry`,
 `expires`, `eta`, and `callback_kwargs` — a callback schema chained via a
 Celery `link` that runs `celery.callback_task` on the result (jq condition
 gate, jq expression transform, optional follow-up tool). The callback runs only
-when the task succeeds; a failed task chains none. A task that pauses to ask runs its
+when the task succeeds: a failed task chains none, and where the tool answered an
+error result the callback runs nothing. A task that pauses to ask runs its
 callback once the paused run ends well, over that end, as a task of its own.
 
 `queue` sends the task, and its callback, to the worker started with `--queue <label>`: a label of
@@ -339,12 +339,11 @@ Schedule tools (RedBeat): `backend_list_schedules` (the contract's
 (the contract's `ScheduleDetail`: the row plus `args` and `kwargs`),
 `backend_schedule_exists`, `backend_pause_schedule`, `backend_resume_schedule`,
 `backend_run_schedule_now`, `backend_update_schedule`, `backend_delete_schedule`, plus
-the backup round trip `backend_export_schedules` / `backend_import_schedules` (the
-contract's `ScheduleRecord` rows, what a schedule fires split out of the stored kwargs
-as `target_kind` / `target_name`; a `ScheduleImportReport` with skip/overwrite import
-mode keyed by name; per-row errors surfaced as `{"index", "name", "error"}`, never
-swallowed; the export is entered by the platform's own export and the import by its
-backup restore, which decides each row first; a direct call to either is refused). A
+the backup restore's `backend_import_schedules` (it takes the contract's
+`ScheduleRecord` rows, what a schedule fires named by `target_kind` / `target_name`, and
+replies a `ScheduleImportReport` with skip/overwrite import mode keyed by name; per-row
+errors surfaced as `{"index", "name", "error"}`, never swallowed; it is entered by the
+platform's backup restore, which decides each row first; a direct call is refused). A
 status reply is `{"status", "name"}` (`not_found` when no schedule has the name); an
 update given no change replies `skipped` with `No changes provided; nothing updated.`
 

@@ -12,6 +12,7 @@ receives is absolute and resolved by the kit, every symbolic link on it followed
 
 from __future__ import annotations
 
+import tarfile
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -155,6 +156,15 @@ class ManagedSandboxSession(ABC):
         the place of the file, link or fifo standing at its name, a link there not followed.
         """
         raise self._verb_not_supported("_put_directory")
+
+    async def _finish_directory_put(self, path: str, landed: Mapping[str, tarfile.TarInfo]) -> None:
+        """Do what :meth:`_put_directory` left undone of the tar it unpacked into the resolved directory ``path``.
+
+        Called once it returned; nothing is left undone unless a provider says so here. ``landed`` holds the last
+        member landing at each path, by that path: absolute, as the kit judged it, no symbolic link above its last
+        component. A member's own name may lead elsewhere once the whole tar is unpacked.
+        """
+        return
 
     async def _get_directory(self, path: str) -> bytes:
         """The resolved directory ``path`` as the tar stream ``tar -c -C <path> .`` writes, every entry.

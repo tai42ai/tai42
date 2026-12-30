@@ -22,7 +22,6 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import caller_view as caller_view_module
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import schedules as schedules_ops
-from tai42_skeleton.tools.binding import ToolBinding
 
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.live_principals import every_owner_live
@@ -67,7 +66,7 @@ def ownership_gate_on(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _authorized(*_args: Any) -> None:
         return None
 
-    monkeypatch.setattr(ToolBinding, "_authorize_execution_dispatch", _authorized)
+    monkeypatch.setattr("tai42_skeleton.authz.execution.authorize_bound_dispatch", _authorized)
 
 
 async def _create(name: str, base_tool: str = "weather", **over: Any) -> None:

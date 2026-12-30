@@ -24,12 +24,11 @@ import tai42_skeleton.access_control.roles as roles_module
 import tai42_skeleton.access_control.store as ac_store_module
 import tai42_skeleton.conversations.cache as conversations_cache
 import tai42_skeleton.hooks.cache as hooks_cache
-import tai42_skeleton.operations.schedules as schedules_ops
 import tai42_skeleton.states.db as states_db
 from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES, agent_holders_of
 from tai42_skeleton.operations import NotSupportedError
-from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.sessions.template_store import AgentTemplateStore
 from tai42_skeleton.template import HolderUnreadableError, StoredObjectHeldError
@@ -39,6 +38,7 @@ from tai42_skeleton.tools.holder_kinds import HolderKind
 from .._deployment_settings import turn_default_database_on
 from .._fakes.caller_reach import CALLER, bound_caller
 from .._fakes.owned_records import FixtureRecord, registered_records
+from .._fakes.schedule_store import FakeScheduleStore
 from .._fakes.stored_agents import serve_stored_agents
 from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import HANDLER_ENV, PROMPT_ENV, SHAPE_ENV, prompted_settings_registered
@@ -139,6 +139,50 @@ def test_the_preset_referee_answers_a_schema_id_a_fixed_kwargs_id_and_a_binding_
     run_in_app_context(_MANIFEST, body)
 
 
+def test_the_preset_referee_answers_the_file_each_schema_and_each_map_names(presets) -> None:
+    async def body() -> None:
+        presets["p"] = PresetBody(
+            base_tool="echo",
+            description="Every text by id.",
+            output_schema=TemplatedText(id="schemas/out"),
+            input_schema=TemplatedText(id="schemas/in"),
+            input_map=TemplatedText(id="maps/in"),
+            output_map=TemplatedText(content="{% include 'maps/out' %}"),
+        )
+        presets["q"] = PresetBody(
+            base_tool="echo", description="Inline maps.", input_schema={"type": "object"}, input_map=".", output_map="."
+        )
+        assert await template_delete_referees._preset_referee() == {
+            template: [_holder(holder_kinds.PRESET, "p", site, template)]
+            for template, site in (
+                ("schemas/out", "output_schema"),
+                ("schemas/in", "input_schema"),
+                ("maps/in", "input_map"),
+                ("maps/out", "output_map"),
+            )
+        }
+
+    run_in_app_context(_MANIFEST, body)
+
+
+def test_the_preset_referee_answers_an_optional_file_of_a_schema_and_none_of_a_map(presets) -> None:
+    async def body() -> None:
+        optional = TemplatedText(content="{% include 'parts/x' ignore missing %}.")
+        required = TemplatedText(content="{% include 'parts/x' ignore missing %}{% include 'parts/x' %}")
+        presets["p"] = PresetBody(base_tool="echo", description="d", output_schema=optional, output_map=optional)
+        presets["q"] = PresetBody(
+            base_tool="echo", description="d", input_schema={"type": "object"}, input_map=optional, output_map=required
+        )
+        assert await template_delete_referees._preset_referee() == {
+            "parts/x": [
+                _holder(holder_kinds.PRESET, "p", "output_schema", "parts/x"),
+                _holder(holder_kinds.PRESET, "q", "output_map", "parts/x"),
+            ]
+        }
+
+    run_in_app_context(_MANIFEST, body)
+
+
 async def test_the_preset_referee_with_no_store_reads_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
     monkeypatch.setattr(type(instance.app._presets_facet), "list_active_bodies", _never)
@@ -223,29 +267,24 @@ def _schedule(name: str, kwargs: dict[str, Any]) -> ScheduleRecord:
     )
 
 
-async def test_the_schedule_referee_answers_the_schedule_naming_the_id(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_schedule_referee_answers_the_schedule_naming_the_id(schedule_store: FakeScheduleStore) -> None:
     from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
-    rows = [
+    schedule_store.records = [
         _schedule("s", {SCHEDULE_STATE_BINDING_ARG: _binding(_BY_ID).model_dump(mode="json")}),
         _schedule("t", {SCHEDULE_STATE_BINDING_ARG: _binding(_INLINE).model_dump(mode="json")}),
     ]
-    monkeypatch.setattr(schedules_ops, "export_schedules_raw", lambda: _answer(rows))
     assert await template_delete_referees._schedule_referee() == {
         "jq/gate": [_holder(holder_kinds.SCHEDULE, "s", "states[0].subject_expr")]
     }
 
 
-async def test_the_schedule_referee_with_no_backend_answers_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _off() -> Any:
-        raise NotSupportedError("no schedules backend")
-
-    monkeypatch.setattr(schedules_ops, "export_schedules_raw", _off)
+async def test_the_schedule_referee_with_no_backend_answers_nothing() -> None:
     assert await template_delete_referees._schedule_referee() == {}
 
 
-async def test_the_schedule_referee_propagates_a_store_fault(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(schedules_ops, "export_schedules_raw", _boom)
+async def test_the_schedule_referee_propagates_a_store_fault(schedule_store: FakeScheduleStore) -> None:
+    schedule_store.failure = RuntimeError("store read failed")
     with pytest.raises(RuntimeError, match="store read failed"):
         await template_delete_referees._schedule_referee()
 
@@ -541,12 +580,13 @@ async def test_the_setting_referee_reads_a_setting_the_hosting_layer_set(monkeyp
         ]
 
 
-async def test_the_setting_referee_propagates_a_malformed_value_naming_the_setting(
+@pytest.mark.usefixtures("admin_caller")
+async def test_the_setting_referee_answers_a_malformed_value_as_an_operation_error_naming_the_setting(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with prompted_settings_registered():
         serve_stored_settings(monkeypatch, {PROMPT_ENV: json.dumps({"id": "jq/gate", "content": ".a"})})
-        with pytest.raises(ValueError, match=f"^setting {PROMPT_ENV} is not a valid value: "):
+        with pytest.raises(OperationFailedError, match=f"^setting {PROMPT_ENV} is not a valid value: "):
             await template_delete_referees._settings_referee()
 
 

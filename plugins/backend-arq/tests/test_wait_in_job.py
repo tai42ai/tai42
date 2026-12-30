@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 from arq.jobs import JobStatus, serialize_result
-from tai42_contract.interactions import ParkSignal, ResumeBuffered, ResumeHandedOff, SuspendedInteraction
+from tai42_contract.interactions import ParkSignal, ResumeBuffered, ResumeHandedOff, RunEnd, SuspendedInteraction
 
 from tai42_backend_arq import inspection, task_door, worker
 from tai42_backend_arq.settings import job_deserializer, job_serializer
@@ -164,9 +164,17 @@ async def test_the_sync_branch_of_a_tool_that_asks_hands_back_the_question_the_j
     assert await _waits(stub_app)[_SYNC_BRANCH]() == signal
 
 
+async def test_the_sync_branch_hands_back_a_run_s_settled_end_as_the_end_it_is(
+    bind_pool: Callable[[Any], None], stub_app: StubApp
+) -> None:
+    end = RunEnd(run_delivery_id="run-1", result={"answer": 42})
+    bind_pool(_StoredResultArq(_stored(end)))
+    assert await _waits(stub_app)[_SYNC_BRANCH]() == end
+
+
 async def test_a_result_shaped_like_a_question_stays_the_tool_s_own_result(
     bind_pool: Callable[[Any], None], stub_app: StubApp
 ) -> None:
     record = SuspendedInteraction(interaction_id="i-1").model_dump(mode="json")
-    bind_pool(_StoredResultArq(_stored({**record, "park_signal": "SuspendedInteraction"})))
-    assert await _waits(stub_app)[_SYNC_BRANCH]() == {**record, "park_signal": "SuspendedInteraction"}
+    bind_pool(_StoredResultArq(_stored({**record, "typed_end": "SuspendedInteraction"})))
+    assert await _waits(stub_app)[_SYNC_BRANCH]() == {**record, "typed_end": "SuspendedInteraction"}

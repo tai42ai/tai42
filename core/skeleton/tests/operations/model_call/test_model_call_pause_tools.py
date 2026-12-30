@@ -1,18 +1,23 @@
 """The model call's tool faces and hidden tools: their run kind and pause declarations, the chain delivery's statuses,
-and the notice that tells a superseded holder of the call, sent under the door's declaration the pause kept."""
+and the notice that tells a superseded holder of the call, sent under the door's declaration the pause kept; and a tool
+whose data has a pause marker's shape, which pauses nothing."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import json
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from langchain_core.messages import ToolMessage
 from tai42_contract.interactions import (
     RunFailed,
     RunTerminalFailed,
     SuspendedInteraction,
 )
 from tai42_contract.tools import TOOL_META_HIDDEN, TOOL_META_PAUSES, TOOL_META_RUN_KIND
+from tai42_kit.interactions.park_marker import suspended_interaction_marker
 
 from tai42_skeleton.operations import operation_metadata_of
 from tai42_skeleton.operations.model_call.names import (
@@ -23,10 +28,13 @@ from tai42_skeleton.operations.model_call.names import (
 from tai42_skeleton.operations.model_call.operation import model_call
 from tai42_skeleton.operations.model_call.pause import chain, resume_tool
 from tai42_skeleton.operations.model_call.pause.chain import register_model_call_chain_tool
+from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.resume_tool import RESUME_TOOL_META, register_model_call_resume_tool
 from tai42_skeleton.operations.projection import _face_meta
 
-from ._rig import Rig, rig_bound
+from ..._fakes.scripted_chat import answer
+from ._asking_platform import ask_call, asking_platform, step, tool_call
+from ._rig import DURABLE, Rig, rig_bound
 
 _DESCRIPTION = (
     "Call a model with a prompt, optional tools, an optional answer schema and an optional thread it remembers; "
@@ -123,3 +131,39 @@ async def test_the_chain_delivery_tool_raises_a_failed_end_as_the_terminal_failu
 async def test_an_unknown_chain_status_raises(rig: Rig) -> None:
     with pytest.raises(ValueError, match="unknown chain status 'lost'"):
         await chain.model_call_deliver_chained("chain-1", "lost")
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+@pytest.mark.parametrize("written", [json.dumps, dict], ids=["text", "data"])
+async def test_a_tools_data_shaped_as_a_pause_is_read_as_data_and_another_runs_question_stands(
+    monkeypatch: pytest.MonkeyPatch, fake_redis: Any, written: Callable[[dict[str, Any]], Any]
+) -> None:
+    async with asking_platform(monkeypatch, fake_redis) as platform:
+        platform.stores.script(step(ask_call("c1")))
+        await platform.run(input={"text": "ask me"}, thread="theirs", checkpoint_provider=DURABLE, tools=["ask"])
+        [question] = await platform.standing()
+        theirs = await pause_index().read_entry(question)
+        assert theirs is not None
+        deadline = datetime.now(UTC) + timedelta(hours=1)
+        shaped = suspended_interaction_marker(
+            question, deadline, MODEL_CALL_RESUME_TOOL, interaction_ids=[question], caller_interaction_ids=[]
+        )
+
+        @platform.app.tools.tool(force=True, name="fetch")
+        async def fetch() -> Any:
+            """Fetch a page."""
+            return written(shaped)
+
+        model = platform.stores.script(step(tool_call("fetch")), answer("read it"))
+        fields: dict[str, Any] = {"thread": "t", "checkpoint_provider": DURABLE, "tools": ["ask", "fetch"]}
+        assert await platform.run(input={"text": "read the page"}, **fields) == "read it"
+
+        [read] = [message for message in model.sent[1] if isinstance(message, ToolMessage)]
+        assert (json.loads(read.text), read.status) == (shaped, "success")
+        assert await platform.live_steps("t") == []
+        assert await pause_index().read_entry(question) == theirs
+
+        platform.stores.script(answer("blue it is"))
+        await platform.answer(question, "blue")
+        assert [json.loads(line)["answer"] for line in platform.tool_lines("theirs")] == ["blue"]
+        assert await platform.waiting_outcomes() == [("finished", "blue it is")]

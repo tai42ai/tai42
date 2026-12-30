@@ -8,12 +8,19 @@ the local default (port from the serve defaults). API key: ``--api-key-stdin``
 
 from __future__ import annotations
 
+import getpass
 import io
+import json
 
+import httpx
 import pytest
+from click.testing import CliRunner
 from tai42_contract.app import DEFAULT_LOCAL_PORT
 
+from tai42_cli import app as app_module
 from tai42_cli import context
+
+from .remote_harness import data_response, serve_through
 
 
 @pytest.fixture
@@ -114,6 +121,25 @@ def test_api_key_prompt_is_last_resort(monkeypatch: pytest.MonkeyPatch, tmp_path
     monkeypatch.setattr(context.typer, "prompt", lambda *args, **kwargs: "prompted-key")
 
     assert context.resolve_api_key(from_stdin=False) == "prompted-key"
+
+
+def test_api_key_prompt_leaves_stdout_to_the_answer(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    answer = [{"id": "p-1"}]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["x-api-key"] == "typed-key"
+        return data_response(answer)
+
+    serve_through(monkeypatch, handler)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv(context.API_KEY_ENV, "")
+    monkeypatch.setattr(getpass, "getpass", lambda *_args: "typed-key")
+
+    result = CliRunner().invoke(app_module.app, ["--json", "principals", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == answer
+    assert "API key" in result.stderr
 
 
 # --- AppContext -----------------------------------------------------------

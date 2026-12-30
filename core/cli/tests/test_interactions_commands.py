@@ -214,9 +214,9 @@ def test_interactions_list_json_is_the_page_as_served(monkeypatch: pytest.Monkey
         ),
         (
             "cancel",
-            "Cancel a pending question: withdraw it without answering. A run that asked it will not resume; a "
-            "session's agent is told the question was withdrawn. A question already answered or already withdrawn "
-            "is a conflict. Example:",
+            "Cancel a pending question: withdraw it without answering. A run paused on it will not resume; a "
+            "run that waits for the answer is told at once that it was cancelled, and goes on; a session's agent is "
+            "told the question was withdrawn. A question already answered or already withdrawn is a conflict. Example:",
         ),
     ],
 )

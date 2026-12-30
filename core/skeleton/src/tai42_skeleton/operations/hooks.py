@@ -58,6 +58,7 @@ from tai42_contract.hooks import (
     HookSubject,
     TopicVerifierBinding,
 )
+from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, RESUME_EXPR_RETURNS
 from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states.binding import StateBinding
@@ -165,13 +166,6 @@ async def list_hooks(topic: str | None = None) -> dict[str, Any]:
 # currently parked interactions as ``$parked`` beside the delivery. Declared as ``Annotated``
 # metadata on the parameter type so the schema fastmcp builds off the flat signature carries
 # it; schema METADATA only, never validation.
-# The parked-interactions variable every door-contract flat param reads as ``$parked``.
-_HOOK_PARKED_VARIABLE = (
-    "parked",
-    "the run's currently parked interactions on the hook's subject — each with its id, status, to, "
-    "asked_by, question and answer-format fields",
-    [{"id": "i-42", "status": "asking", "to": "caller", "asked_by": ["main"], "answer_format": "confirm"}],
-)
 _HOOK_CONDITION_PARAM = Annotated[
     TemplatedText | None,
     Field(
@@ -195,7 +189,7 @@ _HOOK_START_EXPR_PARAM = Annotated[
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label="start expression",
                 blurb=HOOK_DELIVERY_BLURB,
-                variables=[_HOOK_PARKED_VARIABLE],
+                variables=[PARKED_VARIABLE_ANNOTATION],
                 returns="an object — the fired tool's kwargs (the hook's static tool_kwargs win on a key clash)",
                 caveats=[
                     "absent fires the tool with its static tool_kwargs only; a present start expression "
@@ -213,7 +207,7 @@ _HOOK_CANCEL_EXPR_PARAM = Annotated[
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label="cancel expression",
                 blurb=HOOK_DELIVERY_BLURB,
-                variables=[_HOOK_PARKED_VARIABLE],
+                variables=[PARKED_VARIABLE_ANNOTATION],
                 returns="null (cancel nothing), a parked interaction id, or a list of ids to cancel",
             )
         }
@@ -226,11 +220,8 @@ _HOOK_RESUME_EXPR_PARAM = Annotated[
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label="resume expression",
                 blurb=HOOK_DELIVERY_BLURB,
-                variables=[_HOOK_PARKED_VARIABLE],
-                returns=(
-                    "null (resume nothing), {id, payload} to resume an ask with an answer, a bare id to "
-                    "take a waiting outcome, or a list of these"
-                ),
+                variables=[PARKED_VARIABLE_ANNOTATION],
+                returns=RESUME_EXPR_RETURNS,
             )
         }
     ),
@@ -242,7 +233,7 @@ _HOOK_EXTRAS_EXPR_PARAM = Annotated[
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label="extras expression",
                 blurb=HOOK_DELIVERY_BLURB,
-                variables=[_HOOK_PARKED_VARIABLE],
+                variables=[PARKED_VARIABLE_ANNOTATION],
                 returns="the extras mapping handed to the started target; null for no extras",
             )
         }

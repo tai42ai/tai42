@@ -62,7 +62,6 @@ from tai42_contract.backend import (
     SCHEDULE_BRANCH_SUFFIX,
     SCHEDULE_CADENCE_KEY,
     SCHEDULE_DELETE_TOOL,
-    SCHEDULE_EXPORT_TOOL,
     SCHEDULE_EXTENSION,
     SCHEDULE_KIND,
     SCHEDULE_LIST_TOOL,
@@ -77,15 +76,14 @@ from tai42_contract.backend import (
 )
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.errors import OperationError, UnavailableError
-from tai42_contract.interactions.door_contract import ParkableDoorMixin
+from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, RESUME_EXPR_RETURNS, ParkableDoorMixin
 from tai42_contract.ownership import OwnerEndedError, OwnerUnboundError, RecordOutOfReachError
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateSubject
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 from tai42_contract.tools import tool_call_frame
-from tai42_kit.backend import fire_schedule_door
+from tai42_kit.backend import fire_schedule_door, schedule_store_registered, stored_schedule_records
 from tai42_kit.model_refusals import refusals_text
-from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_RUNS_AS_ARG,
@@ -140,7 +138,6 @@ _OWNER_WRITE_ERRORS = (OwnerEndedError, OwnerUnboundError)
 _OWNER_ACT_ERRORS = (*_OWNER_WRITE_ERRORS, RecordOutOfReachError)
 
 _SCHEDULE_ROWS: TypeAdapter[list[ScheduleListRow]] = TypeAdapter(list[ScheduleListRow])
-_SCHEDULE_RECORDS: TypeAdapter[list[ScheduleRecord]] = TypeAdapter(list[ScheduleRecord])
 
 
 async def _resolve_schedule_dispatch(
@@ -231,58 +228,13 @@ async def list_schedules() -> list[dict[str, Any]]:
 
 
 async def stored_schedules() -> list[ScheduleRecord]:
-    """Every stored schedule as :func:`export_schedules_raw` reads it; none where no scheduling backend is installed."""
-    try:
-        return await export_schedules_raw()
-    except NotSupportedError:
-        return []
-
-
-async def export_schedules_raw() -> list[ScheduleRecord]:
-    """Dispatch ``backend_export_schedules`` and return its rows validated as ``ScheduleRecord``.
-
-    An in-process helper for the tool-rename SCHEDULE referee — deliberately NOT an
-    ``@operation`` HTTP door: exported kwargs can carry sensitive tool arguments (the
-    schedules backup section is secret), so the raw records surface only to the
-    in-process referee, which reads schedule NAMES from them. Feature-off (no installed
-    scheduling backend) raises :class:`NotSupportedError`. An absent ``backend_export_schedules``
-    while the marker tools ARE present propagates its ``UnknownToolError`` unchanged, so
-    the referee gates the rename loudly rather than treating an unreadable target set as
-    "no holders"; every other failure wraps as the discipline in ``list_schedules``, and an export
-    that is not ``list[ScheduleRecord]`` is an ``OperationFailedError`` naming each violation.
-    """
-    if not await _scheduling_backend_present():
-        raise NotSupportedError(_NO_BACKEND_MESSAGE)
-    try:
-        with platform_schedule_export():
-            raw = await tai42_app.tools.run_tool(SCHEDULE_EXPORT_TOOL, {})
-    except UnknownToolError as exc:
-        # The export tool's own absence is NOT feature-off here: the marker tools passed
-        # the presence pre-check, so the backend is installed but cannot report its
-        # dispatch targets. Propagate loudly — the referee blocks on it.
-        if exc.tool_name == SCHEDULE_EXPORT_TOOL:
-            raise
-        logger.exception(
-            "export-schedules %r raised unknown-tool %r during execution", SCHEDULE_EXPORT_TOOL, exc.tool_name
-        )
-        raise OperationFailedError(f"schedule export failed (unknown tool {exc.tool_name})") from exc
-    except OperationError:
-        raise
-    except Exception as exc:
-        logger.exception("export-schedules %r raised during execution", SCHEDULE_EXPORT_TOOL)
-        raise OperationFailedError(f"schedule export failed ({type(exc).__name__})") from exc
-    try:
-        return _SCHEDULE_RECORDS.validate_python(raw)
-    except ValidationError as exc:
-        raise OperationFailedError(
-            f"the scheduling backend's {SCHEDULE_EXPORT_TOOL} returned records that are not ScheduleRecord: "
-            f"{refusals_text(list[ScheduleRecord], exc)}"
-        ) from exc
+    """Every stored schedule, whoever acts; none where no scheduling backend is installed."""
+    return await stored_schedule_records() if schedule_store_registered() else []
 
 
 async def schedule_names_media(name: str, media_id: str) -> bool:
     """Whether the stored input of the schedule ``name`` names ``media_id``, read whoever acts (the media's reader)."""
-    for record in await export_schedules_raw():
+    for record in await stored_schedule_records():
         if record.name == name:
             stored = stored_schedule_input(record.kwargs)
             return stored is not None and media_id in stored.attachments
@@ -306,12 +258,6 @@ async def server_datetime() -> Any:
 # runs over the schedule's fired tool ARGUMENTS and reads the run's currently parked interactions as
 # ``$parked``.
 _SCHEDULE_ARGUMENTS_BLURB = "the schedule's fired tool arguments"
-_SCHEDULE_PARKED_VARIABLE = (
-    "parked",
-    "the run's currently parked interactions on the schedule's subject — each with its id, status, "
-    "to, asked_by, question and answer-format fields",
-    [{"id": "i-42", "status": "asking", "to": "caller", "asked_by": ["main"], "answer_format": "confirm"}],
-)
 
 
 def _schedule_expr_field(label: str, returns: str) -> Any:
@@ -320,7 +266,7 @@ def _schedule_expr_field(label: str, returns: str) -> Any:
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label=label,
                 blurb=_SCHEDULE_ARGUMENTS_BLURB,
-                variables=[_SCHEDULE_PARKED_VARIABLE],
+                variables=[PARKED_VARIABLE_ANNOTATION],
                 returns=returns,
             )
         }
@@ -339,10 +285,7 @@ _SCHEDULE_CANCEL_EXPR_PARAM = Annotated[
 ]
 _SCHEDULE_RESUME_EXPR_PARAM = Annotated[
     TemplatedText | None,
-    _schedule_expr_field(
-        "resume expression",
-        "null (resume nothing), {id, payload} to resume an ask, a bare id to take a waiting outcome, or a list",
-    ),
+    _schedule_expr_field("resume expression", RESUME_EXPR_RETURNS),
 ]
 _SCHEDULE_EXTRAS_EXPR_PARAM = Annotated[
     TemplatedText | None,

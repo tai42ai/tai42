@@ -27,6 +27,8 @@ from tests.app._fixtures.pause_counter import BODY_RUNS as PAUSE_BODY_RUNS
 from tests.tools._client_handle_counter import BODY_RUNS, OVERLONG_NAME
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.binding.errors import UnknownToolError
@@ -229,18 +231,17 @@ def test_the_identity_gate_runs_inside_invoke_on_the_supplied_arguments(monkeypa
 
     async def run() -> None:
         async with app.app_context(_manifest()):
-            binding = app._tool_binding
             engine = await _engine("five_fields")
 
-            async def _decide(identity: Any, key: str, arguments: dict[str, Any]) -> None:
+            async def _decide(key: str, arguments: dict[str, Any]) -> None:
                 decided.append((key, arguments))
                 raise PermissionDeniedError(f"access denied: {key}")
 
-            monkeypatch.setattr(binding, "_bound_execution_identity", lambda: object())
-            monkeypatch.setattr(binding, "_authorize_execution_dispatch", _decide)
-            assert await engine.call_for_model("five_fields", {"a": 1, "b": "x"}) == (
-                "Error: access denied: five_fields"
-            )
+            monkeypatch.setattr("tai42_skeleton.authz.execution.authorize_bound_dispatch", _decide)
+            with execution_identity_scope(INTERNAL_PRINCIPAL):
+                assert await engine.call_for_model("five_fields", {"a": 1, "b": "x"}) == (
+                    "Error: access denied: five_fields"
+                )
 
     asyncio.run(run())
     assert decided == [("five_fields", {"a": 1, "b": "x"})]
@@ -266,7 +267,7 @@ def test_a_handle_whose_preset_is_registered_anew_runs_the_one_it_holds_or_under
             await app.preset_manager.remove("paris")
             await app.preset_manager.register("paris", "report", {"units": "metric"}, [], "d")
             monkeypatch.setattr(app._tool_binding, "_bound_execution_identity", lambda: identity)
-            monkeypatch.setattr(app._tool_binding, "_authorize_execution_dispatch", authorized)
+            monkeypatch.setattr("tai42_skeleton.authz.execution.authorize_bound_dispatch", authorized)
             assert await engine.call("paris", {"city": "p"}) == {"city": "p", "units": units}
 
     asyncio.run(run())

@@ -50,13 +50,24 @@ class _Tools:
     async def get_tools(self) -> dict[str, SimpleNamespace]:
         return {"alpha": SimpleNamespace(name="alpha", meta=None)}
 
+    def base_of(self, name: str) -> str:
+        return name
+
     async def has_tool(self, key: str) -> bool:
         return key == "alpha"
 
     async def get_tool(self, key: str) -> SimpleNamespace:
         return SimpleNamespace(name=key, meta=None)
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: Any = None) -> object:
+    async def run_tool(
+        self,
+        key: str,
+        arguments: dict,
+        *,
+        offload_sync: bool = False,
+        extras: Any = None,
+        raise_failed_result: bool = False,
+    ) -> object:
         return self.result
 
 
@@ -88,6 +99,7 @@ def tools(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tools]:
         "_impl",
         SimpleNamespace(
             tools=bound,
+            preset_manager=None,
             interactions=SimpleNamespace(
                 visit=visit_module.visit,
                 run_answer=visit_module.run_answer,

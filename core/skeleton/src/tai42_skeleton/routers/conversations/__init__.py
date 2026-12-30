@@ -22,7 +22,8 @@ The authed CRUD doors the operator and Studio drive over the routing table.
   every record on the route whose inbound text or answer contains ``q``, across all its
   threads, paged the same way. A bounded scan, so the envelope carries ``truncated``.
 - ``GET /api/conversations/{route_name}/transcript?thread_id=`` (AUTHED, the route's readers
-  and an api thread's own principal) — one thread's transcript, paged the same way, ordered
+  and an api thread's own principal; of a person thread on an api route, the own records of a
+  principal the person's addresses name) — one thread's transcript, paged the same way, ordered
   by ``?order=asc|desc`` and optionally filtered by ``?q=`` (a bounded scan over the record
   text, so the envelope carries ``truncated``). The thread id is a query value because it
   holds a percent-encoded principal that no path spelling round-trips.

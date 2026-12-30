@@ -16,7 +16,7 @@ import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from functools import partial
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 
 import pytest
 from pydantic import BaseModel
@@ -690,6 +690,28 @@ async def test_the_invoke_route_answers_the_marked_503_for_a_role_that_landed_un
         "completion_owed": True,
     }
     assert pg.policy_body("usr-2")["policy_data"]["role"] == "viewer"
+
+
+class _VendorRefusedError(OperationError):
+    """A provider's own failure of the service it delegates to."""
+
+    status: ClassVar[int] = 502
+
+
+async def test_the_invoke_route_answers_the_declared_502_with_the_providers_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    refused = _VendorRefusedError("the vendor refused: no such organization")
+    record_active_auth_provider("neutral", _NeutralActionsProvider(_empty(), invoke_error=refused))
+
+    response = await _poke_member("usr-2")
+
+    assert response.status_code == 502
+    assert json.loads(bytes(response.body)) == {"error": "the vendor refused: no such organization"}
+    assert response.status_code in {
+        error.status for error in operation_metadata_of(member_actions_ops.invoke_member_action).error_classes
+    }
 
 
 async def test_the_invoke_route_answers_the_503_body_for_an_end_that_landed_untold(

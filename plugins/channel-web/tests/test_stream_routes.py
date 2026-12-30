@@ -21,6 +21,7 @@ from .conftest import (
     _body,
     _close_body,
     _handler,
+    _set_own,
     _stream_request,
 )
 
@@ -144,3 +145,13 @@ async def test_a_stream_the_client_abandons_at_the_response_start_leaks_no_slot(
 
     assert sent == [], "the body never ran, so nothing was sent"
     assert stream_module._open_streams == {}
+
+
+async def test_an_opened_stream_renews_the_session_to_the_chat_s_own_life(
+    web_env, stub_app, registered_session: FakeRedis
+):
+    await _set_own(session_ttl_seconds=7200)
+    resp = await _handler(stub_app, _STREAM)(_stream_request(token=SESSION_TOKEN))
+    assert isinstance(resp, StreamingResponse)
+    await _close_body(resp)
+    assert registered_session.ttls[f"channel:web:session:{SESSION_TOKEN}"] == 7200

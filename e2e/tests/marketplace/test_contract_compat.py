@@ -3,8 +3,8 @@
 
 The registry side of the plugin-compat mechanism, over the zeta compat listing
 (two published versions with different declared contract ranges): the core-aware
-resolve — ``contract=<version>`` pins the newest COMPATIBLE published version and
-a no-compatible-version pin is a typed 4xx naming the newest version and its
+resolve — ``contract=<version>`` pins the highest COMPATIBLE published version and
+a no-compatible-version pin is a typed 4xx naming the highest version and its
 range — and the ingest lockstep gate, which rejects a wheel whose packaged
 ``tai-plugin.yml`` contract range disagrees with its built ``Requires-Dist``
 tai42-contract specifier.
@@ -47,8 +47,8 @@ async def test_resolve_pins_newest_contract_compatible_version(
     api = marketplace_service.api
 
     # The running core's contract version is compatible only with 0.1.0's wide
-    # range, so the newest published version (0.2.0, narrow future range) is
-    # passed over in favor of the newest COMPATIBLE one.
+    # range, so the highest published version (0.2.0, narrow future range) is
+    # passed over in favor of the highest COMPATIBLE one.
     running = importlib.metadata.version("tai42-contract")
     resolved = await api.post(resolve_path(ZETA_REF, contract=running))
     assert resolved["version"] == ZETA_COMPAT_VERSION
@@ -56,7 +56,7 @@ async def test_resolve_pins_newest_contract_compatible_version(
     assert resolved["package"] == ZETA_PACKAGE
 
     # A core inside the narrow future range (one major above the running
-    # contract) pins the newest version — the same listing resolves differently
+    # contract) pins the highest version — the same listing resolves differently
     # per caller contract, which is the mechanism.
     resolved = await api.post(resolve_path(ZETA_REF, contract=f"{RUNNING_CONTRACT_MAJOR + 1}.5.0"))
     assert resolved["version"] == ZETA_INCOMPAT_VERSION
@@ -69,7 +69,7 @@ async def test_resolve_refuses_when_no_version_is_compatible(
     # A contract version beyond every declared range (two majors above the
     # narrow future range): the refusal is a typed 409 (the listing and its
     # versions exist; every declared range refuses this pin) whose message names
-    # the newest published version and its range, so a caller can see exactly how
+    # the highest published version and its range, so a caller can see exactly how
     # far ahead (or behind) its core is.
     response = await marketplace_service.api.request_raw(
         "POST", resolve_path(ZETA_REF, contract=f"{RUNNING_CONTRACT_MAJOR + 3}.0.0")
@@ -78,7 +78,7 @@ async def test_resolve_refuses_when_no_version_is_compatible(
     body = response.json()
     message = body["error"]
     assert isinstance(message, str)
-    assert ZETA_INCOMPAT_VERSION in message, f"refusal does not name the newest version: {message!r}"
+    assert ZETA_INCOMPAT_VERSION in message, f"refusal does not name the highest version: {message!r}"
     assert ZETA_NARROW_CONTRACT_RANGE in message, f"refusal does not name the required range: {message!r}"
 
 

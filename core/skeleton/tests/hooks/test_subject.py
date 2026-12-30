@@ -29,7 +29,7 @@ def _record_at_dispatch[T](app, read: Callable[[], T]) -> list[T]:
     seen: list[T] = []
     original = app.tools.run_tool
 
-    async def recording_run_tool(name, tool_input, *, offload_sync=False, extras=None):
+    async def recording_run_tool(name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
         seen.append(read())
         return await original(name, tool_input, offload_sync=offload_sync)
 

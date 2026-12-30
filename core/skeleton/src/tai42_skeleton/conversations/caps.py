@@ -2,7 +2,7 @@
 
 * a GLOBAL in-flight-turn ceiling of ``max_concurrent_turns``;
 * a token bucket per ``bucket_key`` — an opaque key its door composes — refilling at
-  ``per_address_turns_per_hour``, whose over-limit verdict pays ONE slow-down reply per
+  ``per_address_turns_per_hour`` or the rate its door gives, whose over-limit verdict pays ONE slow-down reply per
   refill window and then drops silently. The buckets live in a cache bounded on both size
   and idle time;
 * a per-thread FIFO of depth ``thread_queue_depth``, serialized in arrival order, refusing
@@ -260,14 +260,14 @@ class TurnCaps:
         """Consume one token for ``bucket_key`` and answer whether its turn is admitted.
 
         If not, the verdict says whether this hit still owes a paid slow-down reply. The key
-        is opaque here: each door composes one naming the party its cap holds accountable.
+        is opaque here: each door composes one naming what its cap counts on.
 
         ``per_hour`` is the effective per-hour rate this key runs at: ``None`` uses the
-        global ``per_address_turns_per_hour``, a value is a per-route override of it. The
+        global ``per_address_turns_per_hour``, a value is the key's own rate. The
         rate is (re-)applied lazily on each call, so a bucket a settings reload re-rated to
-        the global value has its RATE restored to its override on its next message — its
+        the global value has its RATE restored to its own on its next message — its
         clamped token BALANCE is not refunded (the never-refund invariant: tokens are only
-        ever clamped down) — and one whose override changed adopts the new rate in place
+        ever clamped down) — and one whose own rate changed adopts the new rate in place
         using the same clamp a reload does.
         """
         rate = self.effective_rate(per_hour)

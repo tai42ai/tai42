@@ -54,7 +54,6 @@ from ._claude_support import (
     sent_turn,
     signal_engine_daemon,
     turn_ended,
-    wake,
 )
 
 pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
@@ -372,7 +371,7 @@ async def test_a_life_that_ends_without_its_shutdown_is_redacted_by_the_next_sta
     slow_engine_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
     stack = slow_engine_stack
-    llm_stub.script([{"content": "done"}])
+    llm_stub.script([{"content": "done"}, {"content": "awake again"}])
     api, _, session_id, home = await _engine_up_after_a_turn(stack, uniq)
     signal_engine_daemon(stack, session_id, signal.SIGSTOP)
     assert await _failed_at_the_sleep(api, session_id, 1) == (
@@ -383,7 +382,8 @@ async def test_a_life_that_ends_without_its_shutdown_is_redacted_by_the_next_sta
     assert (engine_lives(home), record.exists()) == (False, True)
 
     transcript, in_the_way = leave_unwritable_transcript(home)
-    await wake(api, session_id)
+    # A failed session's engine starts at its next turn; the input is dropped where the start fails.
+    await api.post(f"/api/sessions/{session_id}/input", json={"text": "hello again"})
     refused = await event(api, session_id, "session.failed", count=2)
     assert refused["data"] == {
         "code": "engine_start_failed",
@@ -396,14 +396,16 @@ async def test_a_life_that_ends_without_its_shutdown_is_redacted_by_the_next_sta
     assert record.exists()
 
     in_the_way.rmdir()
-    await file_put(api, session_id, "notes.txt", b"awake")
-
-    async def redacted() -> bool:
-        return not record.exists()
-
-    await wait_for_async(redacted, deadline=30, message=f"{record} was never removed")
+    llm_stub.hold()
+    turn = await sent_turn(api, session_id, "hello once more")
+    # A session whose turn runs does not sleep: its model call held, the start alone has redacted.
+    await model_held(llm_stub)
     assert transcript.read_text(encoding="utf-8") == "[REDACTED]"
-    await event(api, session_id, "session.asleep")
+    slept = (await event_names(api, session_id)).count("session.asleep")
+    llm_stub.release()
+    await turn_ended(api, session_id, turn)
+    await event(api, session_id, "session.asleep", count=slept + 1)
+    assert not record.exists()
     assert not (home / credentials.CREDENTIALS_DIRECTORY).exists()
     assert (await event_names(api, session_id)).count("session.failed") == 2
     await close(api, session_id)

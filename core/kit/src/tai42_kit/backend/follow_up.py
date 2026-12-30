@@ -66,7 +66,7 @@ def pop_followed_end(kwargs: dict[str, Any]) -> FollowedEnd | None:
 
 
 async def run_followed_end(end: FollowedEnd) -> Any:
-    """Run ``end``'s callback over its result, or nothing where another job already started it."""
+    """Run ``end``'s callback over its result, or nothing where another job already started it or the call failed."""
     if not await tai42_app.interactions.claim_follow_up(end.completion_id):
         return None
     return await run_callback(end.result, end.callback)

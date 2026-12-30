@@ -11,7 +11,7 @@ import logging
 from typing import Any, Literal, NamedTuple
 
 from tai42_contract.access_control import acting_principal
-from tai42_contract.conversations import AnswerPart, ConversationRoute
+from tai42_contract.conversations import ConversationRoute
 from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
@@ -32,7 +32,12 @@ from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
 from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _ResolvedOutcome, _SilentOutcome
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
-from tai42_skeleton.conversations.turn.route_reply import _reply_parts, _tool_reply, rebuild_late_reply_turn
+from tai42_skeleton.conversations.turn.route_reply import (
+    _reply_parts,
+    _tool_reply,
+    log_unmapped_result,
+    rebuild_late_reply_turn,
+)
 from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread
 from tai42_skeleton.conversations.turn.standing_locales import standing_locales
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_unseen
@@ -60,7 +65,7 @@ async def _parked_turn(message_id: str | None) -> ConversationRecord | None:
     """The originating intake record of the parked turn the completion binding names.
 
     ``None`` when no id was carried or the record has aged out of retention. Read for the reply's
-    ``$turn`` mapping (:func:`_resumed_tool_parts`) and the message's language hint only; the completion's target is
+    ``$turn`` mapping (:func:`_resumed_tool_outcome`) and the message's language hint only; the completion's target is
     bound on the completion itself, so a record past retention never costs the completion its target.
     """
     if not message_id:
@@ -140,7 +145,7 @@ async def _tool_mapping_routes(route_name: str, client_address: str) -> tuple[Co
     return await resolve_completion_target(route_name, client_address), await _live_route(route_name)
 
 
-async def _resumed_tool_parts(
+async def _resumed_tool_outcome(
     result: Any,
     *,
     mapping_route: ConversationRoute,
@@ -150,26 +155,40 @@ async def _resumed_tool_parts(
     locales: tuple[str, ...],
     target: TurnTarget,
     parked: ConversationRecord | None,
-) -> list[AnswerPart] | None:
-    """The ordered parts a resumed tool's successful ``result`` delivers, or ``None`` for a silent outcome.
+) -> _ResolvedOutcome | _SilentOutcome | _FailedOutcome:
+    """The outcome of a resumed tool's successful ``result``.
 
     ``$turn`` is rebuilt from the originating record ``parked`` with the tool target's read of ``thread_id``
     (:func:`rebuild_late_reply_turn`, :func:`_parked_unseen`), null without a parked record, and ``result`` maps
     through ``mapping_route``'s reply_expr with the same ordered-parts shape a live tool turn
-    delivers. A failed rebuild or mapping raises; :func:`_resumed_tool_failure` is its text.
+    delivers: null/blank is silent. A failed rebuild or mapping is a failed outcome rather than a crashed
+    resumer or a dropped outcome; :func:`_resumed_tool_failure` is its text.
     """
     turn = None
     if parked is not None:
-        turn = await rebuild_late_reply_turn(
-            parked,
-            mapping_route,
-            thread_id=thread_id,
-            unseen=await _parked_unseen(parked, thread_id, target),
-            delivery_route=delivery_route,
-            client_address=client_address,
-            locales=locales,
-        )
-    return _reply_parts(await _tool_reply(mapping_route, result, turn=turn, asks=[], parked=[]))
+        try:
+            turn = await rebuild_late_reply_turn(
+                parked,
+                mapping_route,
+                thread_id=thread_id,
+                unseen=await _parked_unseen(parked, thread_id, target),
+                delivery_route=delivery_route,
+                client_address=client_address,
+                locales=locales,
+            )
+        except Exception as exc:
+            logger.exception(
+                "conversations: rebuilding the turn a resumed tool result answers for route %r failed",
+                mapping_route.route_name,
+                exc_info=exc,
+            )
+            return _FailedOutcome(error=_resumed_tool_failure(exc), reply=None, failure_kind="reply_failed")
+    try:
+        parts = _reply_parts(await _tool_reply(mapping_route, result, turn=turn, asks=[], parked=[]))
+    except Exception as exc:
+        log_unmapped_result(mapping_route, result, exc)
+        return _FailedOutcome(error=_resumed_tool_failure(exc), reply=None, failure_kind="reply_failed")
+    return _SilentOutcome() if parts is None else _ResolvedOutcome(parts=parts)
 
 
 def _resumed_tool_failure(exc: Exception) -> str:
@@ -402,7 +421,7 @@ async def deliver_tool_completion(
     gone still raises — that one can come back (a route can be restored), so it is the resumer's to retry.
 
     ``message_id`` is the originating turn's intake record id, carried on the completion binding so a
-    ``reply_expr`` rebuilds ``$turn`` from that record (:func:`_resumed_tool_parts`). ``inbound_kind`` is
+    ``reply_expr`` rebuilds ``$turn`` from that record (:func:`_resumed_tool_outcome`). ``inbound_kind`` is
     who sent the originating turn, carried on the same binding: a failure of a turn the participant
     sent (``"message"``) delivers the delivery route's fixed text when the run gave no reply, and
     one the participant did not send (``"event"``) delivers nothing then — its record carries the
@@ -453,32 +472,18 @@ async def deliver_tool_completion(
     )
     outcome: _ResolvedOutcome | _FailedOutcome | _SilentOutcome
     if kind == "succeeded":
-        try:
-            parts = await _resumed_tool_parts(
-                result,
-                mapping_route=mapping_route,
-                delivery_route=delivery.route,
-                client_address=delivery.client_address,
-                thread_id=delivered_on,
-                locales=locales,
-                target=target,
-                parked=parked,
-            )
-        except Exception as exc:
-            # A terminal whose ``$turn`` cannot be rebuilt (the reply-window read failed) or that
-            # the route's reply_expr cannot map is a failed outcome rather than a crashed resumer or
-            # a dropped outcome. Its line resolves through the DELIVERY route (where the record is
-            # filed and the participant is conversing), so that route's ``reply_texts.error`` applies.
-            logger.exception(
-                "conversations: mapping a resumed tool result for route %r failed",
-                mapping_route.route_name,
-                exc_info=exc,
-            )
-            outcome = _FailedOutcome(error=_resumed_tool_failure(exc), reply=None, failure_kind="reply_failed")
-        else:
-            # A resumed tool reply carries the same ordered-parts shape a live tool turn does
-            # (null/blank → silent, a string → one message, an array → ordered messages).
-            outcome = _SilentOutcome() if parts is None else _ResolvedOutcome(parts=parts)
+        # A failure's line resolves through the DELIVERY route (where the record is filed and the
+        # participant is conversing), so that route's ``reply_texts.error`` applies.
+        outcome = await _resumed_tool_outcome(
+            result,
+            mapping_route=mapping_route,
+            delivery_route=delivery.route,
+            client_address=delivery.client_address,
+            thread_id=delivered_on,
+            locales=locales,
+            target=target,
+            parked=parked,
+        )
     else:
         # A non-success terminal: the route carries no error mapping, so the record keeps the run's
         # detail and the line is the target's reply when the failure carries one, else what the

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import binascii
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import fakeredis
@@ -11,6 +12,7 @@ import pytest
 from rq import Queue, SimpleWorker
 from rq.job import Job, JobStatus
 from rq.results import Result
+from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import SecretValue
 
 from tai42_backend_rq.job_loop import PrivateLoopJob
@@ -24,8 +26,21 @@ from tai42_backend_rq.job_outcome import (
     read_job_outcome,
     wait_for_job_outcome,
 )
+from tai42_backend_rq.settings import rq_settings
+from tai42_backend_rq.task_door import RqTaskDoor
+from tai42_backend_rq.tasks import tool_execution
 
-from .conftest import count_job_reads, failed_job, finish, finished_job, finished_job_result_gone, job_in, queued_job
+from .conftest import (
+    StubApp,
+    backend_tools,
+    count_job_reads,
+    failed_job,
+    finish,
+    finished_job,
+    finished_job_result_gone,
+    job_in,
+    queued_job,
+)
 
 
 @pytest.fixture
@@ -128,3 +143,50 @@ def test_a_job_whose_result_could_not_be_stored_reads_as_failed_and_its_follower
     assert "SecretValue refuses serialization transport" in outcome.reason
     assert "shown-once" not in outcome.reason
     assert follower.get_status(refresh=True) == JobStatus.DEFERRED
+
+
+def _work(conn: Any) -> None:
+    queue = Queue(rq_settings().queue_name, connection=conn)
+    SimpleWorker([queue], connection=conn, job_class=PrivateLoopJob).work(burst=True, with_scheduler=False)
+
+
+def _failed_run(app: StubApp, conn: Any) -> Job:
+    """A tool's job whose run failed with an outcome and a reply."""
+    app.tools.run_error = RunTerminalFailed(
+        {"status": "error", "code": 7}, reply="Try again tomorrow.", run_delivery_id="run-1"
+    )
+    job = Queue(rq_settings().queue_name, connection=conn).enqueue(tool_execution, kwargs={"backend_tool_name": "t"})
+    _work(conn)
+    return job
+
+
+def _reads(job: Job) -> list[Callable[[], Coroutine[Any, Any, Any]]]:
+    """The two reads of a job's end: the door's wait and the result tool."""
+    return [
+        lambda: RqTaskDoor().wait(Job(job.id, connection=job.connection), 5),
+        lambda: backend_tools().backend_task_result(job.id),
+    ]
+
+
+def test_a_failed_run_is_read_back_with_its_outcome_and_its_reply(app: StubApp, rq_server: Any) -> None:
+    job = _failed_run(app, rq_server)
+
+    assert job.get_status(refresh=True) == JobStatus.FAILED
+    for read in _reads(job):
+        with pytest.raises(RunTerminalFailed) as raised:
+            asyncio.run(read())
+        assert raised.value.outcome == {"status": "error", "code": 7}
+        assert raised.value.reply == "Try again tomorrow."
+        assert raised.value.run_delivery_id == "run-1"
+        assert f"{job.id} failed: Traceback" in str(raised.value.__cause__)
+
+
+def test_a_failed_run_s_job_run_again_reads_as_its_new_failure(app: StubApp, rq_server: Any) -> None:
+    job = _failed_run(app, rq_server)
+    app.tools.run_error = ValueError("boom")
+    job.requeue()
+    _work(rq_server)
+
+    for read in _reads(job):
+        with pytest.raises(RuntimeError, match="ValueError: boom"):
+            asyncio.run(read())

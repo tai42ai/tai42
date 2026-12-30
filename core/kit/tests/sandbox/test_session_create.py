@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Sequence
 from datetime import timedelta
 from ipaddress import ip_network
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from pydantic import SecretStr
@@ -106,12 +106,27 @@ def _put_a_list_in_force() -> None:
             "this provider runs one disk class; a disk class is not a facet it can honour",
         ),
         (
+            {"caps": False, "disk_classes": False},
+            {"cpu": 1.0, "memory_mb": 64, "disk_class": "fast"},
+            "this provider does not enforce the resource caps cpu, memory_mb",
+        ),
+        (
             {},
             {"image": None, "prepared_environment": _UNPREPARED},
             "provider cannot honor prepared_environment: it prepares no environment",
         ),
     ],
-    ids=["tier", "allow-list", "isolation", "one-cap", "both-caps", "env", "disk-class", "environment"],
+    ids=[
+        "tier",
+        "allow-list",
+        "isolation",
+        "one-cap",
+        "both-caps",
+        "env",
+        "disk-class",
+        "caps-before-disk-class",
+        "environment",
+    ],
 )
 async def test_a_facet_the_provider_does_not_offer_is_refused_before_anything_is_written(
     lacking: dict[str, object], facet: dict[str, object], refusal: str
@@ -124,6 +139,26 @@ async def test_a_facet_the_provider_does_not_offer_is_refused_before_anything_is
     assert str(refused.value) == refusal
     assert sandbox.acts == []
     assert await sandbox.session_ledger.list_rows() == []
+
+
+@pytest.mark.parametrize(
+    ("caps", "refusal"),
+    [
+        ({"cpu": 1.0, "memory_mb": None}, "this provider does not enforce the resource caps cpu"),
+        ({"cpu": 1.0, "memory_mb": 64}, "this provider does not enforce the resource caps cpu, memory_mb"),
+    ],
+    ids=["one-cap", "both-caps"],
+)
+async def test_the_question_of_the_caps_alone_is_refused_as_the_create_is(caps: dict[str, Any], refusal: str) -> None:
+    with pytest.raises(SandboxSpecRejectedError) as refused:
+        await FakeSandbox(reject_caps=True).refuse_unheld_caps(**caps)
+    assert str(refused.value) == refusal
+    await FakeSandbox(reject_caps=False).refuse_unheld_caps(**caps)
+
+
+@pytest.mark.parametrize("reject_caps", [True, False])
+async def test_the_question_of_no_cap_is_refused_by_no_provider(reject_caps: bool) -> None:
+    await FakeSandbox(reject_caps=reject_caps).refuse_unheld_caps(cpu=None, memory_mb=None)
 
 
 async def test_a_disk_class_reaches_a_provider_offering_the_facet_on_the_spec_it_creates_from() -> None:

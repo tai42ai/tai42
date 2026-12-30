@@ -11,9 +11,10 @@ The job (de)serializers define this backend's JSON wire format. A result payload
 may carry values JSON cannot encode (above all the exception arq stores as a
 failed job's result), so the serializer describes such a value in place as a
 tagged mapping and the deserializer revives a failed result's tag into an
-exception (``asyncio.CancelledError`` for a stored abort, :class:`TaskFailedError`
-otherwise). A result that is a park signal, which the platform tells by its type, is stored
-beside that type's name and revived as it. Job payloads stay strict: an unserializable argument raises.
+exception (``asyncio.CancelledError`` for a stored abort, ``RunTerminalFailed`` for a run that
+failed with an outcome, stored beside the tag, :class:`TaskFailedError` otherwise). A result that is
+a run's typed end is stored beside that type's name and revived as it. Job payloads stay strict: an
+unserializable argument raises.
 
 The key helpers cover only this backend's own Redis namespace (schedule hashes
 and locks); arq's own keys use its public constants and ``Job`` API.
@@ -24,19 +25,20 @@ from __future__ import annotations
 import asyncio
 import traceback
 from collections.abc import Callable
-from typing import Any, get_args
+from typing import Any
 
-import meteorjson
 from arq.constants import default_queue_name
-from pydantic import BaseModel, Field
+from pydantic import Field
 from pydantic_core import to_jsonable_python
 from pydantic_settings import SettingsConfigDict
-from tai42_contract.interactions import ParkSignal
+from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import SecretValue
 from tai42_kit.backend import BackendDispatchSettings
+from tai42_kit.backend.job_end import revived_end, revived_failure, stored_failure, typed_end_name
 from tai42_kit.clients import RedisConnectionSettingsBase
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 from tai42_kit.utils.json_bytes import json_bytes
+from tai42_kit.utils.json_loads import platform_json_loads
 
 # Marker key of the tagged in-place description an unserializable value serializes to.
 UNSERIALIZABLE_KEY = "__tai_unserializable__"
@@ -48,11 +50,10 @@ _TAG_FIELDS = frozenset({"type", "repr", "cancelled", "traceback"})
 # carries only a subset, so the full set identifies the result-store path.
 _RESULT_PAYLOAD_KEYS = frozenset({"t", "f", "a", "k", "et", "s", "r", "st", "ft", "q", "id"})
 
-# The key of a stored result payload naming the park signal its result is. It lies beside the result,
-# never in it, so no value a tool returns can pose as one.
-_PARK_SIGNAL_KEY = "park_signal"
-
-_PARK_SIGNALS: dict[str, type[BaseModel]] = {signal.__name__: signal for signal in get_args(ParkSignal)}
+# The keys of a stored result payload naming the typed end its result is, and holding the failed end of a
+# run that failed with one. They lie beside the result, never in it, so no value a tool returns can pose as one.
+_TYPED_END_KEY = "typed_end"
+_RUN_FAILURE_KEY = "run_failure"
 
 
 class TaskFailedError(Exception):
@@ -108,23 +109,33 @@ def _revive_failure(tag: dict[str, Any]) -> BaseException:
     return TaskFailedError(tag["type"], tag["repr"], tag["traceback"])
 
 
-def stored_json(value: Any, *, fallback: Callable[[Any], Any] | None = None) -> bytes:
-    """``value`` as the JSON bytes this backend stores, pydantic-aware; a value with no JSON form raises."""
-    return json_bytes(to_jsonable_python(value, fallback=fallback))
+def stored_json(value: Any, *, fallback: Callable[[Any], Any] | None = None, any_int: bool = False) -> bytes:
+    """``value`` as the JSON bytes this backend stores, pydantic-aware; a value with no JSON form raises.
+
+    So does an integer outside 64 bits, unless ``any_int``.
+    """
+    return json_bytes(to_jsonable_python(value, fallback=fallback), any_int=any_int)
 
 
 def job_serializer(payload: Any) -> bytes:
     """Serialize a job payload to JSON bytes (pydantic-aware).
 
-    In a result payload, a value JSON cannot encode serializes to its tagged
-    description instead of failing the whole payload, and a park signal is named
-    beside it. Job payloads stay strict: an unserializable argument raises (arq's
+    In a result payload, a failed job's exception and any value JSON cannot encode
+    serialize to their tagged description, an integer of any size is written whole,
+    and beside the result a run's typed end is named and the outcome of a failed run
+    stored. Job payloads stay strict: an unserializable argument raises (arq's
     ``SerializationError`` at enqueue).
     """
     if _is_result_payload(payload):
-        if isinstance(payload["r"], ParkSignal):
-            payload = {**payload, _PARK_SIGNAL_KEY: type(payload["r"]).__name__}
-        return stored_json(payload, fallback=_describe_unserializable)
+        result = payload["r"]
+        if (name := typed_end_name(result)) is not None:
+            payload = {**payload, _TYPED_END_KEY: name}
+        elif not payload["s"] and isinstance(result, BaseException):
+            # Described by hand: the encoder writes an exception of a type it knows, a dataclass, as bare fields.
+            payload = {**payload, "r": _describe_unserializable(result)}
+            if isinstance(result, RunTerminalFailed):
+                payload[_RUN_FAILURE_KEY] = stored_failure(result)
+        return stored_json(payload, fallback=_describe_unserializable, any_int=True)
     return stored_json(payload)
 
 
@@ -133,17 +144,22 @@ def job_deserializer(data: bytes) -> Any:
 
     A failed result whose stored result is a tagged description is revived into
     an exception (``asyncio.CancelledError`` for a stored abort,
-    :class:`TaskFailedError` otherwise); a malformed tag raises. A tagged
+    :class:`TaskFailedError` otherwise); a malformed tag raises. A failed run's is
+    its ``RunTerminalFailed``, with the :class:`TaskFailedError` as its cause. A tagged
     description inside a successful result is left as the mapping itself. A result
-    stored as a park signal is revived as that signal.
+    stored as a run's typed end is revived as that end.
     """
-    payload = meteorjson.loads(data)
+    payload = platform_json_loads(data)
     if not _is_result_payload(payload):
         return payload
     if not payload["s"] and _is_tagged(payload["r"]):
         payload["r"] = _revive_failure(payload["r"])
-    elif _PARK_SIGNAL_KEY in payload:
-        payload["r"] = _PARK_SIGNALS[payload[_PARK_SIGNAL_KEY]].model_validate(payload["r"])
+        if _RUN_FAILURE_KEY in payload:
+            failure = revived_failure(payload[_RUN_FAILURE_KEY])
+            failure.__cause__ = payload["r"]
+            payload["r"] = failure
+    elif _TYPED_END_KEY in payload:
+        payload["r"] = revived_end(payload[_TYPED_END_KEY], payload["r"])
     return payload
 
 
@@ -183,6 +199,7 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
 
     # The Redis connection both sides use, composed from the kit (a field, not a base).
     redis: ArqRedisSettings = Field(default_factory=ArqRedisSettings)
+    # A running worker consumes the queue it started on.
     queue_name: str = Field(
         default=default_queue_name,
         description=(
@@ -190,6 +207,7 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
             "labelled queue is <queue_name>.<label>. Deployments sharing one Redis database set distinct values, none "
             "another's value followed by .<label>."
         ),
+        json_schema_extra={"reload": "recycle"},
     )
     callback_timeout: int = Field(
         default=5, description="Seconds a callback task waits for the task before it to complete."
@@ -204,11 +222,6 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
     )
 
     @property
-    def arq_prefix(self) -> str:
-        """The Redis key prefix arq itself uses."""
-        return "arq:"
-
-    @property
     def arq_queue_registry_key(self) -> str:
         """The Redis set of derived queues this deployment has sent tasks to; the settings queue is implied."""
         return f"{self.queue_name}:queues"
@@ -218,7 +231,7 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
     @property
     def arq_schedule_hash(self) -> str:
         """The Redis hash key prefix for this plugin's schedule entries."""
-        return f"{self.arq_prefix}schedule:"
+        return f"{self.queue_name}:schedule:"
 
     def arq_schedule_key(self, name: str) -> str:
         """The Redis key for the schedule entry named ``name``."""
@@ -231,7 +244,7 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
 
     def arq_schedule_lock_key(self, name: str) -> str:
         """The Redis lock key serializing writers of the schedule named ``name``."""
-        return f"{self.arq_prefix}lock:schedule:{name}"
+        return f"{self.queue_name}:lock:schedule:{name}"
 
 
 @settings_cache

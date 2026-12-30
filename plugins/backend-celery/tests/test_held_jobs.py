@@ -6,6 +6,7 @@ The scheduler ticks on a clock the test moves; the broker is a Redis one with a 
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -321,7 +322,11 @@ async def test_a_held_job_keeps_its_options_its_callback_and_its_expiry(beat: Be
         "expires": _in(600).isoformat(),
         "kwargsrepr": SHOWN,
     }
-    assert (link["task"], link["args"], link["options"]["queue"]) == (CALLBACK_TASK, [callback], "celery.gpu")
+    assert (link["task"], link["args"], link["options"]["queue"]) == (
+        CALLBACK_TASK,
+        [callback.model_dump(mode="json")],
+        "celery.gpu",
+    )
 
 
 async def test_an_argument_with_a_type_key_reaches_the_job_as_it_was_given(beat: Beat, sends: _Sends) -> None:
@@ -391,8 +396,11 @@ async def test_a_held_call_the_beat_cannot_read_stops_no_other_run(
     beat: Beat, sends: _Sends, workers: _Workers, store: CeleryScheduleStore
 ) -> None:
     await store.write(record("hourly", HOURLY))
-    unreadable = {"n": "bad", "doc": {"__module_path__": "no_such_module.Thing"}}
-    bad = await CeleryTaskDoor().submit((), unreadable, {"countdown": float(LIMIT)}, None)
+    client: Any = celery_app.redbeat_redis  # type: ignore[attr-defined]
+    bad = await _submit(countdown=float(LIMIT))
+    definition = json.loads(client.hget(f"redbeat::{bad}", "definition"))
+    definition["held_call"][2] = "cut short"
+    client.hset(f"redbeat::{bad}", "definition", json.dumps(definition))
     good = await _submit(countdown=LIMIT + 5.0)
 
     beat.run_until(3700)
@@ -401,8 +409,7 @@ async def test_a_held_call_the_beat_cannot_read_stops_no_other_run(
     assert [n for n, _ in beat.sent] == ["job", "hourly"]
     assert sends.calls[0][1]["task_id"] == good
     assert await _scheduled() == {bad: beat.at(LIMIT)}
-    client: Any = celery_app.redbeat_redis  # type: ignore[attr-defined]
-    assert "no_such_module" in client.hget(f"redbeat::{bad}", "fire_error")
+    assert "Couldn't read the call of the held job" in client.hget(f"redbeat::{bad}", "fire_error")
     assert (await store.read_all())[0].error is None
 
     assert await _cancel(bad) == f"Task {bad} revoked"

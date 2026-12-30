@@ -14,6 +14,7 @@ from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleReco
 
 from tai42_backend_arq import schedule_store, scheduler
 from tai42_backend_arq.schedule_store import ArqScheduleStore
+from tai42_backend_arq.settings import arq_settings
 
 from .conftest import SCHEDULE_OWNERSHIP, SETTINGS_QUEUE, built_worker, unlocked_schedule
 
@@ -39,7 +40,7 @@ async def _stored(cadence: IntervalCadence | CrontabCadence, *, paused: bool, ne
 
 async def _pending(redis: Any) -> str:
     """The id of the job the schedule waits on."""
-    return (await redis.hget(f"arq:schedule:{_NAME}", "job_id")).decode()
+    return (await redis.hget(arq_settings().arq_schedule_key(_NAME), "job_id")).decode()
 
 
 @pytest.mark.parametrize(
@@ -252,7 +253,7 @@ async def test_a_resume_waits_for_the_schedule_s_lock(arq_redis: Any) -> None:
         resume = asyncio.ensure_future(store.set_paused(_NAME, False))
         await asyncio.sleep(0.3)
         assert not resume.done()
-        assert (await arq_redis.hget(f"arq:schedule:{_NAME}", "paused")) == b"true"
+        assert (await arq_redis.hget(arq_settings().arq_schedule_key(_NAME), "paused")) == b"true"
     assert await resume is True
 
 

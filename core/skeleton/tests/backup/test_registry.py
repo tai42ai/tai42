@@ -76,10 +76,20 @@ def test_register_duplicate_name_raises():
         registry.register_section("dup", lambda: 2, lambda _p: {})
 
 
-def test_export_section_runs_exporter():
+async def test_export_section_runs_exporter():
     registry = BackupRegistry()
     registry.register_section("s", lambda: {"value": 42}, lambda _p: {})
-    assert registry.export_section("s") == {"value": 42}
+    assert await registry.export_section("s") == {"value": 42}
+
+
+async def test_export_section_awaits_async_exporter_and_returns_its_payload():
+    registry = BackupRegistry()
+
+    async def _exporter() -> dict[str, int]:
+        return {"value": 42}
+
+    registry.register_section("s", _exporter, lambda _p: {})
+    assert await registry.export_section("s") == {"value": 42}
 
 
 async def test_import_section_runs_importer_with_payload():
@@ -168,10 +178,10 @@ async def test_an_importer_that_raises_before_it_made_a_report_raises_whatever_r
         await registry.import_section("s", {})
 
 
-def test_export_unknown_section_raises():
+async def test_export_unknown_section_raises():
     registry = BackupRegistry()
     with pytest.raises(KeyError, match="unknown backup section"):
-        registry.export_section("nope")
+        await registry.export_section("nope")
 
 
 async def test_import_unknown_section_raises():

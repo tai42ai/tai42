@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from tai42_channel_web.settings import web_settings
+from tai42_channel_web.chat_settings import chat_settings
+from tai42_channel_web.settings import WebSettings, web_settings
 from tai42_channel_web.store.connection import _now_iso, _redis
 
 
@@ -75,13 +76,15 @@ async def register_session(token: str, visitor_id: str, identity: str, params: d
         )
 
 
-async def update_session_params(token: str, registration: SessionRegistration, params: dict[str, str]) -> None:
+async def update_session_params(
+    token: str, registration: SessionRegistration, params: dict[str, str], settings: WebSettings
+) -> None:
     """Rewrite a live visitor's captured params — same token, same visitor id, new params — at the FULL TTL.
 
-    The full session TTL, because the cookie came back and this is a real visitor. A plain SET, so a key
-    that expired mid-flight is simply recreated under the token the visitor presented; no special casing.
+    The full session TTL of ``settings``, the chat's, because the cookie came back and this is a real visitor.
+    A plain SET, so a key that expired mid-flight is simply recreated under the token the visitor presented;
+    no special casing.
     """
-    settings = web_settings()
     async with _redis() as redis:
         await redis.set(
             _session_key(token),
@@ -90,18 +93,23 @@ async def update_session_params(token: str, registration: SessionRegistration, p
         )
 
 
-async def resolve_session(token: str) -> SessionRegistration | None:
+async def resolve_session(token: str, identity: str, settings: WebSettings) -> SessionRegistration | None:
     """The registration a cookie token stands for, or ``None`` — non-registered and expired both mean no session.
 
-    Promotes it to the full session TTL (the cookie came back, so this is a real visitor). One ``GETEX``:
-    read and TTL in a single round trip.
+    Promotes it to the full session TTL (the cookie came back, so this is a real visitor) of the chat the
+    session was minted on. ``settings`` are those of the chat ``identity`` the caller names; a session of
+    another chat takes that chat's own.
     """
-    settings = web_settings()
     async with _redis() as redis:
-        raw = await redis.getex(_session_key(token), ex=settings.session_ttl_seconds)
+        raw = await redis.get(_session_key(token))
     if raw is None:
         return None
-    return _decode_session(raw)
+    registration = _decode_session(raw)
+    if registration.identity != identity:
+        settings = await chat_settings(registration.identity)
+    async with _redis() as redis:
+        await redis.expire(_session_key(token), settings.session_ttl_seconds)
+    return registration
 
 
 async def drop_session(token: str) -> None:

@@ -153,7 +153,8 @@ def test_scopes_route_write_under_json_prints_the_raw_answer_alone(
     [
         (
             "add",
-            "Map a URL to a scope (optionally with a dynamic match pattern). A URL mapped again leaves its old scope; "
+            "Map a URL to a scope (optionally with a dynamic match pattern). A URL mapped again leaves its old scope "
+            "and keeps no pattern it had unless ``--pattern`` gives one; "
             "a scope left with no URL is removed from every key that holds it.",
         ),
         (
@@ -164,7 +165,8 @@ def test_scopes_route_write_under_json_prints_the_raw_answer_alone(
         ("delete", "Delete a scope: its URLs are unmapped and the scope is removed from every key that holds it."),
         (
             "public-pin",
-            "A URL pinned public leaves its scope; a scope left with no URL is removed from every key that holds it.",
+            "A URL pinned public leaves its scope and keeps no pattern it had unless ``--pattern`` gives one; "
+            "a scope left with no URL is removed from every key that holds it.",
         ),
     ],
 )

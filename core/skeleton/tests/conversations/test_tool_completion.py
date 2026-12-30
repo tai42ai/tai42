@@ -138,6 +138,45 @@ async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(conv
     assert len(channel.sends) == sends_before
 
 
+@pytest.mark.parametrize("inbound_kind", ["message", "event"])
+async def test_a_resumed_result_that_maps_to_no_reply_leaves_none_of_its_content_in_the_log(
+    conversations_env, monkeypatch, caplog, inbound_kind
+):
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".")), FakeChannel())
+    secret = "PRIVATE-zulu"
+
+    with caplog.at_level(logging.DEBUG):
+        await _fire_tool(
+            thread_id="bridge:tool-line:+15550002222",
+            completion_id="c1",
+            inbound_kind=inbound_kind,
+            result=[{"message": "hello", "note": secret}],
+            status=PARK_COMPLETION_SUCCEEDED,
+        )
+        await _settle()
+
+    record = await _store().get_record("c1")
+    assert record is not None
+    assert record.answer_status == "error"
+    assert record.error is not None
+    assert secret in record.error
+    # The formatted log, tracebacks included.
+    assert secret not in caplog.text
+    mapping, *unsent = [logged.getMessage() for logged in caplog.records if logged.levelno == logging.ERROR]
+    assert mapping == (
+        "conversations: mapping the run's result to a reply for route 'tool-line' failed with _ReplyArrayError; "
+        "the result had shape: type=list len=1 first=dict"
+    )
+    assert unsent == (
+        []
+        if inbound_kind == "message"
+        else [
+            "conversations: the event turn c1 on route 'tool-line' failed and owes the participant no line; "
+            "nothing is sent to them and the record carries the error: reply_failed"
+        ]
+    )
+
+
 async def test_deliver_tool_completion_non_success_delivers_error_notice(conversations_env, monkeypatch, caplog):
     # A non-success terminal (the route carries no error mapping) delivers the uniform
     # client-safe notice — the DELIVERY route's ``reply_texts.error`` when set, never the raw

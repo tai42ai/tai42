@@ -66,3 +66,7 @@ set_person_limits = register_operation_route(
     context_extractor=_extract_patch,
     action="fenced",
 )
+
+# A person's id may hold a slash: these doors match on the raw path, so an encoded ``%2F``
+# stays inside its one segment.
+tai42_app.http.use_raw_path_key("/api/limits/{person}")

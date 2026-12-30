@@ -114,17 +114,18 @@ async def hand_off_roll(
         writer_exits=writer_exits,
         holds=tuple(holds),
     )
-    member = bus.member_identity.name
+    addressee = bus.member_identity
+    member = addressee.name
     app = _member_app(op, member) if bus.identity.member else None
     owed = _OwedRelease(
-        _release_in_this_member(app, op) if app is not None else _release_over_bus(bus, member, op, bound)
+        _release_in_this_member(app, op) if app is not None else _release_over_bus(bus, addressee, op, bound)
     )
     bound.once_ended(owed)
     try:
         if app is not None:
             payload = await _carry_in_this_member(app, op, member)
         else:
-            payload = await _send_to_member(bus, op, member)
+            payload = await _send_to_member(bus, op, addressee)
         reply = _carry_reply(payload, member, op)
         if reply.kind == "already_leaving":
             _raise_member_leaving(member, op, reply.reason)
@@ -209,10 +210,12 @@ def _release_in_this_member(app: TaiMCP, op: CarryRoll) -> Callable[[], Awaitabl
     return release
 
 
-def _release_over_bus(bus: WorkerBus, member: str, op: CarryRoll, bound: RunBound) -> Callable[[], Awaitable[None]]:
-    """The release of the roll ``op`` handed to ``member`` over the bus, owed to the run's ``bound``.
+def _release_over_bus(
+    bus: WorkerBus, addressee: WorkerIdentity, op: CarryRoll, bound: RunBound
+) -> Callable[[], Awaitable[None]]:
+    """The release of the roll ``op`` handed to ``addressee`` over the bus, owed to the run's ``bound``.
 
-    It sends ``member`` the :class:`ReleaseRoll` op and waits for its answer within what is left
+    It sends that member the :class:`ReleaseRoll` op and waits for its answer within what is left
     of ``bound``: a bounded run never waits past its bound. The answer is logged at INFO when the
     member started the roll on it or had started it by the run's bound; any other end — the
     member refused it, gave no answer, or the bus failed, or the wait reached the bound — is one
@@ -221,9 +224,12 @@ def _release_over_bus(bus: WorkerBus, member: str, op: CarryRoll, bound: RunBoun
     roll, or may, which stays true, since a member holding the roll starts it by the run's bound
     at the latest.
     """
+    member = addressee.name
 
     async def release() -> None:
-        why = await _release_answer(bus, member, ReleaseRoll(op="release_roll", roll=op.roll, change=op.change), bound)
+        why = await _release_answer(
+            bus, addressee, ReleaseRoll(op="release_roll", roll=op.roll, change=op.change), bound
+        )
         if why is not None:
             logger.error(
                 "fleet recycle: the release of the roll %s for %s could not be confirmed by %r — %s. %r, when it "
@@ -238,12 +244,19 @@ def _release_over_bus(bus: WorkerBus, member: str, op: CarryRoll, bound: RunBoun
     return release
 
 
-async def _release_answer(bus: WorkerBus, member: str, op: ReleaseRoll, bound: RunBound) -> str | None:
-    """Send ``op`` to ``member`` within what is left of ``bound``; ``None`` once it confirmed, else why not."""
+async def _release_answer(bus: WorkerBus, addressee: WorkerIdentity, op: ReleaseRoll, bound: RunBound) -> str | None:
+    """Send ``op`` to ``addressee`` within what is left of ``bound``; ``None`` once it confirmed, else why not.
+
+    The member is expected at ``addressee``'s generation: when a newer life holds its slot and has
+    not joined, its answer reads ``departed``.
+    """
+    member = addressee.name
     window = asyncio.timeout(bound.seconds_left())
     try:
         async with window:
-            result = await bus.publish(op, targets=[member], local=None)
+            result = await bus.publish(
+                op, targets=[member], local=None, expected_at_start={member: addressee.generation}
+            )
     except Exception as error:
         if window.expired():
             return "the wait for its answer reached the run's bound"
@@ -268,14 +281,17 @@ async def _release_answer(bus: WorkerBus, member: str, op: ReleaseRoll, bound: R
     return None
 
 
-async def _send_to_member(bus: WorkerBus, op: CarryRoll, member: str) -> object:
-    """Send ``op`` over the bus to ``member``; return its ``applied`` payload, raising on any other answer.
+async def _send_to_member(bus: WorkerBus, op: CarryRoll, addressee: WorkerIdentity) -> object:
+    """Send ``op`` over the bus to ``addressee``; return its ``applied`` payload, raising on any other answer.
 
-    A publish that raises (a Redis error reply, say) may have sent the op before it did, so it
-    reads as an answer not known, chained to what the publish raised.
+    The member is expected at ``addressee``'s generation: when a newer life holds its slot and has
+    not joined, its answer reads ``departed``. A publish that raises (a Redis error reply, say)
+    may have sent the op before it did, so it reads as an answer not known, chained to what the
+    publish raised.
     """
+    member = addressee.name
     try:
-        result = await bus.publish(op, targets=[member], local=None)
+        result = await bus.publish(op, targets=[member], local=None, expected_at_start={member: addressee.generation})
     except Exception as error:
         _raise_unknown(member, op, f"the bus failed: {named_error_text(error)}", cause=error)
     if not result.reachable:

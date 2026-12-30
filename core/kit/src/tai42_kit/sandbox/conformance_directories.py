@@ -2,8 +2,9 @@
 
 A listing names each entry of a workspace directory with its kind. A directory moves as one form of tar, its members
 named from inside it, and lands as it was: every kind, mode, link and byte; a get carries a second name of a file as
-a hard link, which a put does not carry. A put whose tar holds a member landing outside the workspace, or of a kind a
-put does not carry, writes nothing. A verb the config names refused is asserted refused in its check's place.
+a hard link, which a put lands as a copy of the file. A put whose tar holds a member landing outside the workspace, of a
+kind a put does not carry, or a hard link to no member before it, writes nothing. A verb the config names refused is
+asserted refused in its check's place.
 """
 
 from __future__ import annotations
@@ -102,20 +103,18 @@ _TREE_MEMBERS = {
     "./sub": _Member("directory", 0o755),
     "./sub/.inner": _Member("file", 0o600, b"inner"),
 }
-# The directory put back: the shared file by one name, as a put carries no hard link.
-_TREE_PUT_BACK_MEMBERS = {
-    name: replace(member, shared_by=frozenset()) for name, member in _TREE_MEMBERS.items() if name != "./same-note"
-}
+# The directory put back: each name of the shared file a file of its own, as a put lands a hard link as a copy.
+_TREE_PUT_BACK_MEMBERS = {name: replace(member, shared_by=frozenset()) for name, member in _TREE_MEMBERS.items()}
 
 
 async def check_directory_transfer(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A directory's get carries it whole, its members named from inside it; put back at its path, it lands as it was.
 
     The directory holds two names of one file, a symbolic link to a path outside the workspace, a fifo, an empty
-    directory and a hidden file. The second name of the file goes before the directory is got again to be put back,
-    as a put carries no hard link; the directory goes before it is put back, so what is read after is what the put
-    wrote. Put once more over itself, each member taking the place of what stands at its name, it lands as it was
-    again.
+    directory and a hidden file. The put back lands the two names as two files of the same bytes and mode, as a put
+    lands a hard link as a copy of the file. The directory goes before it is put back, so what is read after is what
+    the put wrote. Put once more over itself, each member taking the place of what stands at its name, it lands as it
+    was again.
     """
     session = await sandbox.create_session(conformance_spec(config, workspace_key="conf-dir"))
     try:
@@ -128,9 +127,8 @@ async def check_directory_transfer(sandbox: ManagedSandbox, config: SandboxConfo
             await session.put_file(f"{_TREE}/{name}", data)
         for argv in _TREE_COMMANDS:
             await _run_in_the_workspace(session, argv)
-        _expect_the_tree(await session.get_file(_TREE, directory=True), _TREE_MEMBERS, "a directory get")
-        await _run_in_the_workspace(session, ("rm", f"{_TREE}/same-note"))
         got = await session.get_file(_TREE, directory=True)
+        _expect_the_tree(got, _TREE_MEMBERS, "a directory get")
         await _run_in_the_workspace(session, ("rm", "-r", _TREE))
         for what in ("a directory got and put back at its path", "a directory got and put once more over itself"):
             await session.put_file(_TREE, got, directory=True)
@@ -200,16 +198,23 @@ _ESCAPING_TARS: dict[str, tuple[tuple[str, str, bytes | str], ...]] = {
     "through the tar's link": (("sym", "out", "/"), ("file", "out/conf-escape.txt", b"escape")),
 }
 
-# Tars whose last entry is of a kind a put does not carry, each with what its refusal calls it.
+# Tars whose last entry a put does not carry, each with its refusal's text.
 _UNCARRIED_MEMBERS: dict[str, tuple[tuple[str, str, bytes | str | None], str]] = {
-    "a device": (("chr", "device", None), "a character device"),
-    "a hard link": (("hard", "same", "held.txt"), "a hard link"),
+    "a device": (
+        ("chr", "device", None),
+        "tar member device is a character device, which a directory put does not carry",
+    ),
+    "a hard link to no member before it": (
+        ("hard", "same", "held.txt"),
+        "tar member same is a hard link to held.txt, which no file, link or fifo of the tar before it lays",
+    ),
 }
 
 
 async def check_directory_put_containment(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A directory put of a member landing outside, a device, a hard link or a link named at a directory writes nothing.
+    """A directory put of a member landing outside, or of one a put does not carry, writes nothing.
 
+    A put does not carry a device, a hard link to no member before it, or a link named where a directory stands.
     Each tar opens with a file ahead of its refused member, so a put that judges each member as it lands has
     written that file.
     """
@@ -229,12 +234,12 @@ async def check_directory_put_containment(sandbox: ManagedSandbox, config: Sandb
                 f"tar member {entries[-1][1]} leaves the workspace",
                 refusal=SandboxTarMemberOutsideWorkspaceError,
             )
-        for shape, (entry, named) in _UNCARRIED_MEMBERS.items():
+        for shape, (entry, text) in _UNCARRIED_MEMBERS.items():
             await _expect_put_refused(
                 session,
                 (entry,),
                 f"a directory put with {shape}",
-                f"tar member {entry[1]} is {named}, which a directory put does not carry",
+                text,
                 refusal=SandboxRefusedError,
             )
         await _expect_put_refused(

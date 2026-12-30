@@ -12,6 +12,7 @@ exists to close (a replacement takes the freed name at a higher generation).
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any, cast
 
@@ -20,6 +21,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ResponseError as RedisResponseError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 from tai42_contract.errors import ClientDisconnectedError
+from tai42_kit.time_testing import in_virtual_time
 
 from tai42_skeleton.app.bus import (
     FleetResult,
@@ -43,9 +45,12 @@ from tai42_skeleton.app.recycle import (
     RecycleRow,
     RecycleStop,
     RecycleTimeoutError,
+    _recycle_one,
     orchestrate_recycle,
 )
 from tai42_skeleton.config.recycle_policy import RecycleDecision, ReportedKeys
+
+from .._fakes.restarted_worker import FIRST_LIFE_READ_S, restarted_worker
 
 _NOW = "2026-01-01T00:00:00+00:00"
 _TTL = 15.0
@@ -175,7 +180,9 @@ class _ScriptedBus:
                 self._pending = (target, remaining)
         return list(self._rows)
 
-    async def publish(self, op: FleetOp, targets: list[str] | None, local: Any) -> FleetResult:
+    async def publish(
+        self, op: FleetOp, targets: list[str] | None, local: Any, *, expected_at_start: dict[str, int] | None = None
+    ) -> FleetResult:
         target = (targets or [None])[0]
         assert target is not None
         self.published.append((op.op, tuple(targets or ())))
@@ -332,14 +339,16 @@ class _DeferringTargetBus(_ScriptedBus):
         super().__init__(rows)
         self._deferring = deferring
 
-    async def publish(self, op: FleetOp, targets: list[str] | None, local: Any) -> FleetResult:
+    async def publish(
+        self, op: FleetOp, targets: list[str] | None, local: Any, *, expected_at_start: dict[str, int] | None = None
+    ) -> FleetResult:
         if op.op == "recycle" and targets == [self._deferring]:
             self.published.append((op.op, (self._deferring,)))
             payload = {"recycling": "serve", "exit_deferred": "the env change"}
             return FleetResult(
                 op=op.op, results=[WorkerResult(name=self._deferring, outcome=OpOutcome.applied, payload=payload)]
             )
-        return await super().publish(op, targets, local)
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
 
 
 async def test_a_target_whose_exit_is_deferred_to_its_own_change_is_recorded_self_deferred_and_not_awaited() -> None:
@@ -374,8 +383,10 @@ class _OwnRestartBus(_DeferringTargetBus):
         self._after_recycle = after_recycle
         self._dead_rows = [] if dead_row_ms is None else [_row("serve-2", WorkerKind.serve, pttl_ms=dead_row_ms)]
 
-    async def publish(self, op: FleetOp, targets: list[str] | None, local: Any) -> FleetResult:
-        answer = await super().publish(op, targets, local)
+    async def publish(
+        self, op: FleetOp, targets: list[str] | None, local: Any, *, expected_at_start: dict[str, int] | None = None
+    ) -> FleetResult:
+        answer = await super().publish(op, targets, local, expected_at_start=expected_at_start)
         if op.op == "recycle" and targets == ["serve-3"]:
             self._rows = [
                 _row("serve-1", WorkerKind.serve),
@@ -736,7 +747,9 @@ class _PinnedReturnsMidRollBus(_ScriptedBus):
             self._rows = [*self._rows, _row("backend-1", WorkerKind.backend, generation=2)]
         return list(self._rows)
 
-    async def publish(self, op: FleetOp, targets: list[str] | None, local: Any) -> FleetResult:
+    async def publish(
+        self, op: FleetOp, targets: list[str] | None, local: Any, *, expected_at_start: dict[str, int] | None = None
+    ) -> FleetResult:
         target = (targets or [None])[0]
         assert target is not None
         self.published.append((op.op, (target,)))
@@ -933,3 +946,25 @@ async def test_a_pinned_target_absent_from_the_census_is_waited_back_while_a_con
 
     assert [(r.name, r.status) for r in report.rows] == [("backend-1", RECYCLED)]
     assert report.converged
+
+
+@in_virtual_time
+async def test_a_recycle_of_a_target_restarted_into_a_life_that_has_not_joined_is_departed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with restarted_worker(monkeypatch, WorkerKind.serve) as worker:
+        target = worker.identity
+        await worker.restart()
+        report = RecycleReport()
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+
+        row, verdict = await _recycle_one(
+            worker.asker, target.name, target.generation, WorkerKind.serve, [_KEY], None, report
+        )
+
+        assert verdict is not None
+        assert verdict.outcome is OpOutcome.departed, verdict
+        assert verdict.detail == f"replaced by generation {worker.identity.generation} mid-apply"
+        assert loop.time() - start == pytest.approx(FIRST_LIFE_READ_S)
+        assert report.rows == [row]

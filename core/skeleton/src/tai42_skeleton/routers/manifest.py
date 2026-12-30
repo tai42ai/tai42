@@ -73,8 +73,8 @@ from tai42_skeleton.operations.manifest import update_manifest as _update_manife
 API_MANIFEST_DOOR = DoorDeclaration(
     name="api:manifest",
     identity="caller",
-    thread="one-shot",
-    may_start=("tool-run",),
+    thread="none",
+    may_start=(),
     studio_page="manifest",
     owner=__name__,
 )

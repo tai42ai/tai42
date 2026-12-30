@@ -2,7 +2,7 @@
 
 Block for the reply on a fresh connection within the remaining budget, prune on cancel/timeout, and
 return the :class:`~tai42_contract.interactions.AskAnswer` (a sensitive answer wrapped), or raise the
-timeout.
+timeout or the question's cancel.
 """
 
 from __future__ import annotations
@@ -16,10 +16,11 @@ from tai42_kit.clients.impl.redis import RedisClient, blocking_read_settings
 from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.interactions.withdrawal import CANCELLED_CAUSE, ask_withdrawn_text, is_cancel
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
 from .delivery import prune, prune_and_complete
-from .errors import InteractionTimeoutError, no_answer_text
+from .errors import InteractionCancelledError, InteractionTimeoutError, no_answer_text
 from .timing import DeadlineWindow
 
 
@@ -48,7 +49,7 @@ async def await_answer(
     ``sensitive`` answer wrapped in ``SecretValue``; ``reply_to`` resolved from the ask's
     conversation thread when the reply quoted a message, else ``None``. The settle an answer owes the
     delivering channel is this wait's to complete: before the answer is returned, or where a cancel
-    finds it recorded.
+    finds it recorded. A question cancelled while this waits raises ``InteractionCancelledError`` at once.
 
     On timeout or cancel the question is pruned (else it inflates the group count and stays claimable
     by a late callback); a timeout then raises ``InteractionTimeoutError`` naming which end state the
@@ -96,6 +97,8 @@ async def await_answer(
         )
     # The channel's hold ends before the run goes on, so its next question finds the conversation free.
     await _complete_settle(store, interaction_id)
+    if is_cancel(response):
+        raise InteractionCancelledError(ask_withdrawn_text(interaction_id, CANCELLED_CAUSE))
     reply_to = (
         None
         if response.reply_to_medium_message_id is None

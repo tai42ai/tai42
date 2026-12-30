@@ -1,4 +1,4 @@
-"""RQ schedule import/export tools: ``ScheduleRecord`` round trips, upsert/skip modes, and the
+"""RQ schedules read as and written from ``ScheduleRecord``: the round trips, upsert/skip modes, and the
 malformed/paused/relative-interval error reporting.
 
 The backend's tool-name key is set to a NON-default value here, so the round trip proves the
@@ -12,8 +12,8 @@ from typing import Any
 
 import pytest
 from rq.job import Job
+from tai42_kit.backend.stored_schedules import stored_schedule_records
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.utils.schedule_export import platform_schedule_export
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
 
 from tai42_backend_rq import schedule_store
@@ -44,13 +44,6 @@ _CRON = {
 def platform_write() -> Iterator[None]:
     """Each import dispatched inside the platform's own schedule write, as the backup restore enters it."""
     with platform_schedule_write():
-        yield
-
-
-@pytest.fixture(autouse=True)
-def platform_export() -> Iterator[None]:
-    """Each export dispatched inside the platform's own export, as the backup export enters it."""
-    with platform_schedule_export():
         yield
 
 
@@ -97,7 +90,7 @@ async def test_import_export_round_trip_interval(monkeypatch):
         _TOOL_ARG: "do_thing",
     }
 
-    assert await tools.backend_export_schedules() == [entry]
+    assert [record.model_dump(mode="json") for record in await stored_schedule_records()] == [entry]
 
 
 async def test_import_export_round_trip_cron(monkeypatch):
@@ -110,7 +103,7 @@ async def test_import_export_round_trip_cron(monkeypatch):
     # The cron string was mirrored into the job meta by the shared create logic.
     assert store["sched-cron"].meta == {"cron_string": "0 9 * * 1", "ownership": SCHEDULE_OWNERSHIP_JSON}
 
-    assert await tools.backend_export_schedules() == [entry]
+    assert [record.model_dump(mode="json") for record in await stored_schedule_records()] == [entry]
 
 
 async def test_import_upsert_overwrites_existing(monkeypatch):
@@ -179,7 +172,7 @@ async def test_export_raises_when_meta_lacks_schedule(monkeypatch):
     bind_stored_schedules(monkeypatch, store)
 
     with pytest.raises(ValueError, match="cannot reconstruct its schedule"):
-        await tools.backend_export_schedules()
+        await stored_schedule_records()
 
 
 async def test_export_raises_when_the_job_carries_no_tool_key(monkeypatch):
@@ -189,7 +182,7 @@ async def test_export_raises_when_the_job_carries_no_tool_key(monkeypatch):
     bind_stored_schedules(monkeypatch, store)
 
     with pytest.raises(ValueError, match="schedule 'sched-orphan' carries no 'custom_target'"):
-        await tools.backend_export_schedules()
+        await stored_schedule_records()
 
 
 async def test_import_paused_schedule_is_skipped_and_reported(monkeypatch):

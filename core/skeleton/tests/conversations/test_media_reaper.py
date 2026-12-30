@@ -341,7 +341,7 @@ class _IdentityProbeProvider(_FakeProvider):
 
         identity = get_execution_identity()
         assert identity is not None
-        await authorize_execution_tool_call(identity, "probe", {}, tool_registry=None, preset_manager=None)
+        await authorize_execution_tool_call(identity, "probe", {}, tools=None, preset_manager=None)
         self.seen.append((identity, acting_principal()))
         await super().delete(path)
 
@@ -358,8 +358,12 @@ async def test_a_pass_runs_as_the_internal_principal_whose_dispatch_every_check_
     set_execution_gate(monkeypatch, enable=access_control)
     # The dispatch resolves to an operation (the full edge decision) or to a capability tool (the
     # liveness question); the internal principal is admitted on both without a store read.
-    resolved = SimpleNamespace(operation=object(), call_arguments={}) if dispatch == "operation" else None
-    monkeypatch.setattr(execution_module, "resolve_dispatch", lambda *_args, **_kwargs: resolved)
+    resolved = SimpleNamespace(operation=object(), calls=[{}]) if dispatch == "operation" else None
+
+    async def resolve(*_args: object, **_kwargs: object) -> SimpleNamespace | None:
+        return resolved
+
+    monkeypatch.setattr(execution_module, "resolve_dispatch", resolve)
     fixed_now(2000.0)
     provider = _IdentityProbeProvider({media_blob("due")})
     _install_provider(monkeypatch, provider)

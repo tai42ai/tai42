@@ -38,7 +38,6 @@ _SCHEDULE_TOOLS = [
     "backend_list_schedules",
     "backend_get_schedule",
     "backend_delete_schedule",
-    "backend_export_schedules",
 ]
 _SKILL_FILE = f"{version_folder('1.0.0')}/SKILL.md"
 _REFUSAL = "Error: stored files cannot be deleted here: what holds them is read only by a running server\n"

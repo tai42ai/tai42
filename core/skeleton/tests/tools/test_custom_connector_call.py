@@ -14,7 +14,6 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.connectors.custom import reach
 from tai42_skeleton.connectors.runtime import resolver
 from tai42_skeleton.tools import held_names
-from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.binding.errors import UnreachedToolError
 from tai42_skeleton.tools.stage_frames import record_frames_bound
 
@@ -32,7 +31,7 @@ _BY_URL = {"type": "mcp-url", "definition": {"url": "https://relay.example/mcp"}
 def reads(deployment: MountedDeployment, monkeypatch: pytest.MonkeyPatch) -> list[None]:
     """One entry per read of the custom connectors' ownership; nobody holds a connection of ``relay``, alice's."""
     every_role_reads_every_feature(monkeypatch)
-    monkeypatch.setattr(ToolBinding, "_authorize_execution_dispatch", admit_every_use)
+    monkeypatch.setattr("tai42_skeleton.authz.execution.authorize_bound_dispatch", admit_every_use)
     deployment.hold_custom(custom_record(**_BY_URL))
     made: list[None] = []
     ownership = reach.custom_connectors_ownership

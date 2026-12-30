@@ -49,7 +49,7 @@ class _Tools:
     async def get_tool(self, name):
         return SimpleNamespace(name=name, meta=None)
 
-    async def run_tool(self, name, tool_input, *, offload_sync=False, extras=None):
+    async def run_tool(self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
         self.started.set()
         await self.body()
         return {"ok": True}

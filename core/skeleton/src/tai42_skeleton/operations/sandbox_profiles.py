@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import ValidationError
+from tai42_contract.app import tai42_app
+from tai42_contract.errors import UnavailableError
 from tai42_contract.ownership import (
     OwnerEndedError,
     OwnershipAct,
@@ -14,7 +16,7 @@ from tai42_contract.ownership import (
     RecordOutOfReachError,
     created_ownership,
 )
-from tai42_contract.sandbox import SandboxNetwork
+from tai42_contract.sandbox import SandboxError, SandboxNetwork, SandboxSpecRejectedError, SandboxUnavailableError
 from tai42_contract.sandbox_profiles import SANDBOX_PROFILE_KIND, ProfileView, SandboxProfile
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.unset import without_unset
@@ -83,6 +85,25 @@ def _refuse_above_ceiling(network: SandboxNetwork | None) -> None:
         raise BadRequestError(refusal, extra={"field": "network"})
 
 
+async def _refuse_unheld_caps(cpu: float | None, memory_mb: int | None) -> None:
+    """Refuse a cap given that the sandbox provider cannot hold, in its own words.
+
+    With no provider registered there is none to ask, and a session's create asks the one bound later.
+    """
+    if cpu is None and memory_mb is None:
+        return
+    try:
+        sandbox = tai42_app.sandboxes.require_sandbox()
+    except SandboxUnavailableError:
+        return
+    try:
+        await sandbox.refuse_unheld_caps(cpu=cpu, memory_mb=memory_mb)
+    except SandboxSpecRejectedError as exc:
+        raise BadRequestError(str(exc)) from exc
+    except SandboxError as exc:
+        raise UnavailableError(str(exc)) from exc
+
+
 @operation(
     summary="Create a sandbox profile",
     tags=["sandbox"],
@@ -94,6 +115,7 @@ def _refuse_above_ceiling(network: SandboxNetwork | None) -> None:
         NotSupportedError,
         OwnerEndedError,
         OwnerUnboundError,
+        UnavailableError,
     ],
     request_model=SandboxProfileCreate,
     response_model=ProfileView,
@@ -130,6 +152,7 @@ async def create_sandbox_profile(
             }
         )
         _refuse_above_ceiling(network)
+        await _refuse_unheld_caps(cpu, memory_mb)
         await check_share_with(share_with)
         created = await create_profile(profile.reshared(share_with))
     if created is None:
@@ -142,7 +165,7 @@ async def create_sandbox_profile(
     tags=["sandbox"],
     destructive=True,
     authority_changing=True,
-    errors=[BadRequestError, NotSupportedError, RecordOutOfReachError],
+    errors=[BadRequestError, NotSupportedError, RecordOutOfReachError, UnavailableError],
     request_model=SandboxProfileEdit,
     response_model=ProfileView,
 )
@@ -166,6 +189,9 @@ async def edit_sandbox_profile(
     standing = await stored_profile(name)
     _checked({**standing.model_dump(), **values})
     _refuse_above_ceiling(values.get("network"))
+    # A cap sent back as it stands is not this edit's.
+    changed = {field: value for field, value in values.items() if value != getattr(standing, field)}
+    await _refuse_unheld_caps(changed.get("cpu"), changed.get("memory_mb"))
     edited = await edit_profile(name, values)
     if edited is None:
         raise RecordOutOfReachError(SANDBOX_PROFILE_KIND, name)

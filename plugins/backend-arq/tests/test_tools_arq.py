@@ -11,17 +11,25 @@ from unittest.mock import AsyncMock
 import meteorjson
 import pytest
 from arq.constants import abort_jobs_ss, in_progress_key_prefix, job_key_prefix, result_key_prefix
-from arq.jobs import JobResult, JobStatus, ResultNotFound, SerializationError, serialize_result
+from arq.jobs import (
+    JobResult,
+    JobStatus,
+    ResultNotFound,
+    SerializationError,
+    deserialize_result,
+    serialize_result,
+)
 from tai42_contract.backend import IntervalCadence, ScheduledTask, ScheduleRecord, UnsupportedScheduleError
+from tai42_contract.interactions import RunTerminalFailed
 from tai42_kit.backend.job_context import running_job
+from tai42_kit.backend.stored_schedules import stored_schedule_records
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.utils.schedule_export import platform_schedule_export
 
 from tai42_backend_arq import inspection, pool, scheduler
 from tai42_backend_arq.jobs import register_queue
 from tai42_backend_arq.schedule_store import ArqScheduleStore
-from tai42_backend_arq.settings import TaskFailedError, arq_settings, job_serializer
+from tai42_backend_arq.settings import TaskFailedError, arq_settings, job_deserializer, job_serializer
 
 from .conftest import (
     SCHEDULE_OWNERSHIP,
@@ -264,7 +272,7 @@ async def test_scheduled_tasks_leave_out_each_schedules_pending_run(arq_redis) -
             ownership=SCHEDULE_OWNERSHIP,
         )
     )
-    pending_run = (await arq_redis.hget("arq:schedule:hourly", "job_id")).decode()
+    pending_run = (await arq_redis.hget(arq_settings().arq_schedule_key("hourly"), "job_id")).decode()
     assert await arq_redis.zscore(SETTINGS_QUEUE, pending_run) is not None
 
     assert set(await backend_tools().backend_scheduled_tasks()) == {deferred.job_id}
@@ -408,7 +416,7 @@ async def test_a_finished_task_of_this_deployment_cannot_be_cancelled(arq_redis)
 
 async def test_no_list_shows_a_schedule_s_own_job(arq_redis) -> None:
     await _due_schedule()
-    own_job = (await arq_redis.hget("arq:schedule:hourly", "job_id")).decode()
+    own_job = (await arq_redis.hget(arq_settings().arq_schedule_key("hourly"), "job_id")).decode()
     assert await arq_redis.zscore(SETTINGS_QUEUE, own_job) <= datetime.now(UTC).timestamp() * 1000
 
     assert await backend_tools().backend_reserved_tasks() == {SETTINGS_QUEUE: []}
@@ -421,7 +429,7 @@ async def test_no_list_shows_a_schedule_s_own_job(arq_redis) -> None:
 @pytest.mark.parametrize("state", ["due", "running", "failed"])
 async def test_a_schedule_s_own_job_is_not_found_and_not_cancelled(arq_redis, state) -> None:
     await _due_schedule()
-    own_job = (await arq_redis.hget("arq:schedule:hourly", "job_id")).decode()
+    own_job = (await arq_redis.hget(arq_settings().arq_schedule_key("hourly"), "job_id")).decode()
     if state == "running":
         await arq_redis.set(in_progress_key_prefix + own_job, b"1")
     if state == "failed":
@@ -438,7 +446,7 @@ async def test_an_edited_schedule_leaves_nothing_on_the_failed_list(queue, bind_
     bind_pool(queue)
     monkeypatch.setattr(scheduler, "schedule_lock", unlocked_schedule)
     await _due_schedule(next_run_in=3600)
-    replaced = (await queue.hget("arq:schedule:hourly", "job_id")).decode()
+    replaced = (await queue.hget(arq_settings().arq_schedule_key("hourly"), "job_id")).decode()
     assert await ArqScheduleStore().update("hourly", cadence=IntervalCadence(every=7200), next_run_at_ts=None)
     assert await _marked(queue, replaced)
 
@@ -711,6 +719,41 @@ async def test_cancel_task_revived_failure_replay_reports_failed_on_its_own(monk
 
 
 @pytest.mark.usefixtures("queued_j1")
+async def test_cancel_task_whose_run_failed_meanwhile_reports_failed_on_its_own(monkeypatch, arq_redis) -> None:
+    data = serialize_result(
+        "tool_execution",
+        (),
+        {},
+        1,
+        0,
+        False,
+        RunTerminalFailed({"code": 7}, reply="Try again tomorrow."),
+        0,
+        0,
+        "ref",
+        "arq:queue",
+        "j1",
+        serializer=job_serializer,
+    )
+    assert data is not None
+    stored = deserialize_result(data, deserializer=job_deserializer).result
+    jobs = _StatusJob(
+        {
+            "j1": [JobStatus.in_progress, JobStatus.complete],
+            "verdict:j1": stored,
+            "result:j1": _job_result("j1", success=False, result=stored),
+        }
+    )
+    monkeypatch.setattr(inspection, "job_handle", handle_of(jobs))
+
+    out = await backend_tools().backend_cancel_task("j1", terminate=True)
+    assert out == (
+        "Task j1 failed on its own before the abort could take effect: "
+        "RunTerminalFailed('run reached a terminal to deliver FAILED')"
+    )
+
+
+@pytest.mark.usefixtures("queued_j1")
 @pytest.mark.parametrize(
     ("replay", "stored", "detail"),
     [
@@ -828,7 +871,7 @@ async def test_cancel_task_real_wait_error_propagates(monkeypatch, arq_redis) ->
 
 
 def _seed_schedule(redis: Any, name: str = "s1", paused: bool = False) -> str:
-    key = f"arq:schedule:{name}"
+    key = arq_settings().arq_schedule_key(name)
     redis._store[key] = {
         b"target": b"tool_execution",
         b"args": meteorjson.dumps([]),
@@ -886,11 +929,8 @@ async def test_an_un_reset_store_is_loud_on_list_export_and_get(fake_redis, bind
     key = _seed_schedule(fake_redis)
     fake_redis._store[key][b"schedule"] = _OLD_FORMAT
 
-    for read in (backend_tools().backend_list_schedules, backend_tools().backend_export_schedules):
-        with (
-            platform_schedule_export(),
-            pytest.raises(ScheduleStoreFormatError, match="delete the keys matching 'arq:schedule:\\*'"),
-        ):
+    for read in (backend_tools().backend_list_schedules, stored_schedule_records):
+        with pytest.raises(ScheduleStoreFormatError, match="delete the keys matching 'arq:queue:schedule:\\*'"):
             await read()
     with pytest.raises(ScheduleStoreFormatError):
         await backend_tools().backend_get_schedule("s1")
@@ -1019,7 +1059,7 @@ async def test_get_schedule_and_run_now_skip_schedule_deleted_mid_read(fake_redi
     hash is never empty): get must not fabricate a row and run-now must not
     enqueue an empty-target job."""
     bind_pool(fake_redis)
-    fake_redis._store["arq:schedule:vanished"] = {}
+    fake_redis._store[arq_settings().arq_schedule_key("vanished")] = {}
 
     assert await backend_tools().backend_get_schedule("vanished") == {"status": "not_found", "name": "vanished"}
     assert await backend_tools().backend_run_schedule_now("vanished") == {"status": "not_found", "name": "vanished"}
@@ -1031,7 +1071,9 @@ async def test_run_schedule_now_enqueues_target(fake_redis, bind_pool) -> None:
     _seed_schedule(fake_redis)
 
     assert await backend_tools().backend_run_schedule_now("s1") == {"status": "queued", "name": "s1"}
-    assert fake_redis.enqueued == [("tool_execution",)]
+    assert fake_redis.enqueued == [
+        ("tool_execution", {"backend_tool_name": "t", "backend_schedule_target_kind": "tool"})
+    ]
     assert await backend_tools().backend_run_schedule_now("nope") == {"status": "not_found", "name": "nope"}
 
 
@@ -1042,7 +1084,9 @@ async def test_run_schedule_now_runs_a_paused_schedule_once_and_leaves_it_paused
 
     assert await backend_tools().backend_run_schedule_now("s1") == {"status": "queued", "name": "s1"}
 
-    assert fake_redis.enqueued == [("tool_execution",)]
+    assert fake_redis.enqueued == [
+        ("tool_execution", {"backend_tool_name": "t", "backend_schedule_target_kind": "tool"})
+    ]
     assert fake_redis._store[key] == before
 
 
@@ -1060,7 +1104,7 @@ async def test_run_schedule_now_raises_when_the_run_was_not_confirmed_as_queued(
 async def test_run_schedule_now_enqueues_on_the_settings_queue(arq_redis) -> None:
     arq_redis.default_queue_name = f"{SETTINGS_QUEUE}.gpu"
     await arq_redis.hset(
-        "arq:schedule:s1",
+        arq_settings().arq_schedule_key("s1"),
         mapping={
             "target": "tool_execution",
             "args": "[]",

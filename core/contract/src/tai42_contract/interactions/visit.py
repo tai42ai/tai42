@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Protocol, fina
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from tai42_contract.errors import ErrorKind
+from tai42_contract.interactions.continuation import RunTerminalFailed
 from tai42_contract.interactions.models import ResumeBuffered, SuspendedInteraction
 
 if TYPE_CHECKING:
@@ -41,9 +42,9 @@ class VisitRequestError(ValueError):
 
     The one raise for every rule the pre-check enforces on the resolved cancel/resume request;
     ``rule`` names the violated rule so a caller can branch on it: ``cancel_resume_overlap`` (an id
-    named in both ``cancel`` and ``resume``), ``multi_run`` (resume items spanning two steps or two
-    held runs, or mixing a live resume with a settled take), ``finished_payload`` (a resume payload
-    given on a ``finished``/``failed`` entry), ``user_ask_in_resume`` (a ``to="user"`` id named in
+    named in both ``cancel`` and ``resume``), ``multi_run`` (resume items spanning two held runs,
+    two takes among them, or mixing a live resume with a settled take), ``finished_payload`` (a
+    resume payload given on a ``finished``/``failed`` entry), ``user_ask_in_resume`` (a ``to="user"`` id named in
     ``resume``), or ``resume_extras`` (a resume carrying non-empty ``extras`` — extras are for a
     start only). Raised with NOTHING cancelled and NOTHING resumed.
     """
@@ -68,19 +69,27 @@ class ParkedEntryGoneError(RuntimeError):
     __tai_error_kind__ = ErrorKind.CONFLICT
 
 
-class ParkableRunFailedError(RuntimeError):
+class ParkableRunFailedError(RunTerminalFailed):
     """A ``take`` of a ``failed`` waiting outcome — the resolved run had failed while it waited.
 
-    Raised by a take of a ``failed`` entry, carrying the stored failure, so the caller taking it
-    fails exactly as if the run had failed while it waited rather than receiving a value.
+    Raised by a take of a ``failed`` entry, carrying the stored failure as its ``outcome``, so the caller
+    taking it fails exactly as if the run had failed while it waited rather than receiving a value.
     """
 
     __tai_error_kind__ = ErrorKind.UPSTREAM_ERROR
 
     def __init__(self, error: Any) -> None:
         """Carry the stored failure ``error`` the resolved run recorded."""
-        super().__init__("the taken parkable run had failed while it waited")
-        self.error = error
+        super().__init__(error)
+
+    def __str__(self) -> str:
+        """Say the run had failed before it was taken."""
+        return "the taken parkable run had failed while it waited"
+
+    @property
+    def error(self) -> Any:
+        """The stored failure: the ``outcome``."""
+        return self.outcome
 
 
 class UndeclaredExtrasKeyError(ValueError):

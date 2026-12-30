@@ -54,15 +54,16 @@ async def start_oauth_flow(flow: Flow) -> StartConnectResult:
     cannot mint a deployment-signed state pointing off-list.
     The authorization and the client are resolved before the flow record is written, which records
     the issuer of the validated metadata; a discovered sign-in of a connector with a client of its
-    own is bound to one issuer (:func:`_bound_issuer`). A record's own grant asks for its scopes again, and
-    for its client where that may ask for them.
+    own is bound to one issuer (:func:`_bound_issuer`). A sign-in reads the service's documents afresh,
+    where a renewal uses the remembered ones. A record's own grant asks for its scopes again, and for its
+    client where that may ask for them.
     """
     descriptor = flow.entry.descriptor
     redirect.validate_origin_allowed(flow.origin)
     flow_redirect_uri = oauth_client.validate_redirect_uri(redirect.callback_uri(flow.origin))
     granted = flow.record if flow.record is not None and flow.record.kind == "oauth" else None
     bound_issuer = await _bound_issuer(descriptor.id)
-    resolved = await authorization.resolve_authorization(descriptor, bound_issuer=bound_issuer)
+    resolved = await authorization.resolve_authorization(descriptor, bound_issuer=bound_issuer, fresh=True)
     enabled = set() if flow.record is None else set(flow.record.enabled_sub_services)
     scopes = authorization.requested_scopes(descriptor, sorted(enabled.union(flow.turned_on)), resolved, record=granted)
     client = await authorization.resolve_client(

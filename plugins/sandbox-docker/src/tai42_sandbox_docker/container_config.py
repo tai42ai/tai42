@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import secrets
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, NamedTuple
 
 from tai42_contract.sandbox import SandboxDisk, SandboxDurability, SandboxSessionSpec, SandboxSpecRejectedError
 from tai42_kit.sandbox import ComputeMarkers, ReadyEnvironment, image_of, workspace_key_of
@@ -77,12 +78,17 @@ def build_container_config(
     spec: SandboxSessionSpec,
     *,
     image: str,
+    image_user: str,
     markers: ComputeMarkers,
     mac_address: str,
     default_cpu: float | None = None,
     default_memory_mb: int | None = None,
 ) -> dict[str, Any]:
     """Map a policy-resolved :class:`SandboxSessionSpec` onto the engine ContainerCreate payload running ``image``.
+
+    The container names ``image_user``, the image's own; where that is ``""`` it names root, whom the engine runs it as
+    anyway, since the engine gives an archive's entries only to a user the container names. Root is named by number: an
+    image may hold no ``/etc/passwd``.
 
     Rejects what the provider cannot enforce. Hardening is stamped on EVERY container
     (``no-new-privileges``, all capabilities dropped, never privileged, a writable rootfs only so
@@ -93,6 +99,7 @@ def build_container_config(
     network = TIER_NETWORKS[spec.network].name
     return {
         "Image": image,
+        "User": image_user or "0",
         "Entrypoint": list(IDLE_COMMAND),
         "Cmd": [],
         "WorkingDir": WORKSPACE_PATH,
@@ -107,6 +114,39 @@ def refuse_unenforceable(
 ) -> None:
     """Raise the refusal of what in ``spec`` the engine cannot enforce, as :func:`build_container_config` would."""
     _host_config(spec, workspace_key_of(spec), TIER_NETWORKS[spec.network].name, default_cpu, default_memory_mb)
+
+
+class EngineCaps(NamedTuple):
+    """Which caps an engine applies to a container."""
+
+    cpu: bool
+    memory: bool
+
+
+def engine_caps(info: Mapping[str, Any]) -> EngineCaps:
+    """The caps the engine whose ``info`` answer is given applies; an answer that does not say raises."""
+    return EngineCaps(cpu=bool(info["CpuCfsQuota"]), memory=bool(info["MemoryLimit"]))
+
+
+def effective_caps(
+    cpu: float | None, memory_mb: int | None, default_cpu: float | None, default_memory_mb: int | None
+) -> tuple[float | None, int | None]:
+    """The caps a session runs under: each asked value, else its default."""
+    return (cpu if cpu is not None else default_cpu, memory_mb if memory_mb is not None else default_memory_mb)
+
+
+def refuse_unheld_by_engine(cpu: float | None, memory_mb: int | None, *, held: EngineCaps) -> None:
+    """Raise the refusal naming each of the effective caps ``held`` lacks.
+
+    The engine takes a cap it does not hold, applies nothing and reports it back as asked.
+    """
+    unheld = []
+    if cpu is not None and not held.cpu:
+        unheld.append(f"cpu {cpu!r} (CpuCfsQuota false)")
+    if memory_mb is not None and not held.memory:
+        unheld.append(f"memory_mb {memory_mb!r} (MemoryLimit false)")
+    if unheld:
+        raise SandboxSpecRejectedError(f"the Docker engine cannot enforce {', '.join(unheld)}")
 
 
 def reported_caps(host_config: dict[str, Any]) -> tuple[float | None, float | None]:
@@ -144,10 +184,9 @@ def _host_config(
         # leaves behind once it ends.
         "Init": True,
     }
-    cpu = spec.cpu if spec.cpu is not None else default_cpu
+    cpu, memory_mb = effective_caps(spec.cpu, spec.memory_mb, default_cpu, default_memory_mb)
     if cpu is not None:
         host_config["NanoCpus"] = _nanocpus(cpu)
-    memory_mb = spec.memory_mb if spec.memory_mb is not None else default_memory_mb
     if memory_mb is not None:
         host_config["Memory"] = _memory_bytes(memory_mb)
     return host_config

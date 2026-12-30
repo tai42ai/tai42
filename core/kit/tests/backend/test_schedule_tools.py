@@ -34,10 +34,10 @@ from tai42_contract.ownership import (
 )
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SESSION_KIND
 
-from tai42_kit.backend import SCHEDULE_TOOLS, UnsupportedBackendTool, register_schedule_tools, worker_fire
-from tai42_kit.backend.schedule_tools import NO_CHANGES, split_fired_target
+from tai42_kit.backend import SCHEDULE_TOOLS, UnsupportedBackendTool, register_schedule_tools, stored_schedules
+from tai42_kit.backend.schedule_tools import NO_CHANGES
+from tai42_kit.backend.schedule_writes import split_fired_target
 from tai42_kit.utils.lc.signature_util import resolved_type_hints
-from tai42_kit.utils.schedule_export import DirectScheduleExportError, platform_schedule_export
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
     SCHEDULE_RUNS_AS_ARG,
@@ -73,12 +73,12 @@ def store() -> FakeStore:
 
 
 @pytest.fixture
-def tools(store: FakeStore, app: SurfaceApp, monkeypatch: pytest.MonkeyPatch) -> SurfaceTools:
-    monkeypatch.setattr(worker_fire._FIRE_STORE, "store", None)
-    return _register(store, app)
+def tools(store: FakeStore, app: SurfaceApp) -> Iterator[SurfaceTools]:
+    with stored_schedules.registrations_fresh():
+        yield _register(store, app)
 
 
-def test_the_thirteen_tools_are_registered_as_the_owning_backends_tagged_backend(tools: SurfaceTools) -> None:
+def test_the_twelve_tools_are_registered_as_the_owning_backends_tagged_backend(tools: SurfaceTools) -> None:
     assert set(tools.registered) == set(SCHEDULE_TOOLS)
     for name, registered in tools.registered.items():
         assert registered.tags == {"backend"}, name
@@ -149,8 +149,8 @@ async def test_a_stored_schedule_without_its_target_raises(
         await tools["backend_list_schedules"]()
 
 
-def test_the_store_the_tools_read_records_a_refused_fire(tools: SurfaceTools, store: FakeStore) -> None:
-    assert worker_fire._FIRE_STORE.store is store
+def test_the_store_the_tools_read_is_the_registered_schedule_store(tools: SurfaceTools, store: FakeStore) -> None:
+    assert stored_schedules.schedule_store() is store
 
 
 def test_split_fired_target_leaves_out_what_the_writer_derives_and_the_kwargs_untouched() -> None:
@@ -325,32 +325,16 @@ def platform_write() -> Iterator[None]:
         yield
 
 
-@pytest.fixture
-def platform_export() -> Iterator[None]:
-    """The export dispatched inside the platform's own export, as the backup export enters it."""
-    with platform_schedule_export():
-        yield
+async def _exported() -> list[dict[str, Any]]:
+    """Every stored schedule's record, as a backup holds it."""
+    return [record.model_dump(mode="json") for record in await stored_schedules.stored_schedule_records()]
 
 
-async def test_an_export_outside_the_platform_s_export_is_refused(tools: SurfaceTools, store: FakeStore) -> None:
-    store.seed("s1", text="hi")
-    with pytest.raises(DirectScheduleExportError, match="dispatched directly"):
-        await tools["backend_export_schedules"]()
-
-
-async def test_export_is_ordered_by_name_whatever_order_the_store_answers_in(
-    tools: SurfaceTools, store: FakeStore, platform_export: None
-) -> None:
-    for name in ("c", "a", "b"):
-        store.seed(name, paused=name == "a")
-    assert [record["name"] for record in await tools["backend_export_schedules"]()] == ["a", "b", "c"]
-
-
-async def test_export_replies_records_import_takes_back(
-    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
+async def test_import_takes_back_the_records_of_the_stored_schedules(
+    tools: SurfaceTools, store: FakeStore, platform_write: None
 ) -> None:
     store.seed("s1", text="hi")
-    exported = await tools["backend_export_schedules"]()
+    exported = await _exported()
     assert exported == [
         {
             "name": "s1",
@@ -370,10 +354,10 @@ async def test_export_replies_records_import_takes_back(
 
 
 async def test_import_skips_or_overwrites_an_existing_name(
-    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
+    tools: SurfaceTools, store: FakeStore, platform_write: None
 ) -> None:
     store.seed("s1")
-    (record,) = await tools["backend_export_schedules"]()
+    (record,) = await _exported()
     skipped = await tools["backend_import_schedules"]([record])
     assert skipped == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [0], "errors": []}
     assert store.writes == []
@@ -444,10 +428,10 @@ _BOBS_DISABLED = ScheduleOwnership(owner="bob", visibility="private", enabled=Fa
 
 
 async def test_an_import_outside_the_platform_s_schedule_write_is_refused_and_writes_nothing(
-    tools: SurfaceTools, store: FakeStore, platform_export: None
+    tools: SurfaceTools, store: FakeStore
 ) -> None:
     store.seed("s1")
-    (record,) = await tools["backend_export_schedules"]()
+    (record,) = await _exported()
     store.schedules.clear()
     with pytest.raises(ReservedScheduleKeyError, match="not the platform's own schedule write"):
         await tools["backend_import_schedules"]([record], "overwrite")
@@ -456,10 +440,10 @@ async def test_an_import_outside_the_platform_s_schedule_write_is_refused_and_wr
 
 
 async def test_the_import_writes_the_ownership_and_runs_as_pair_it_was_given(
-    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
+    tools: SurfaceTools, store: FakeStore, platform_write: None
 ) -> None:
     store.seed("bobs", ownership=_BOBS_DISABLED)
-    (record,) = await tools["backend_export_schedules"]()
+    (record,) = await _exported()
     record["kwargs"] = {**record["kwargs"], SCHEDULE_RUNS_AS_ARG: "bobs-key", SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp"}
     report = await tools["backend_import_schedules"]([record], "overwrite")
     assert report["updated"] == 1
@@ -472,10 +456,10 @@ async def test_the_import_writes_the_ownership_and_runs_as_pair_it_was_given(
 
 
 async def test_a_row_whose_runs_as_pair_the_check_cannot_read_is_an_error_row(
-    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
+    tools: SurfaceTools, store: FakeStore, platform_write: None
 ) -> None:
     store.seed("s1")
-    (record,) = await tools["backend_export_schedules"]()
+    (record,) = await _exported()
     store.schedules.clear()
     lone = {**record, "kwargs": {**record["kwargs"], SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp"}}
     report = await tools["backend_import_schedules"]([lone])
@@ -487,10 +471,10 @@ async def test_a_row_whose_runs_as_pair_the_check_cannot_read_is_an_error_row(
 
 
 async def test_import_writes_each_records_arguments_as_json_data(
-    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
+    tools: SurfaceTools, store: FakeStore, platform_write: None
 ) -> None:
     store.seed("s1")
-    (record,) = await tools["backend_export_schedules"]()
+    (record,) = await _exported()
     store.schedules.clear()
     at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
     record = {**record, "args": [at], "kwargs": {**record["kwargs"], "window": IntervalCadence(every=5)}}
@@ -502,10 +486,10 @@ async def test_import_writes_each_records_arguments_as_json_data(
 
 
 async def test_import_refuses_a_record_whose_argument_has_no_faithful_json_form(
-    tools: SurfaceTools, store: FakeStore, platform_write: None, platform_export: None
+    tools: SurfaceTools, store: FakeStore, platform_write: None
 ) -> None:
     store.seed("s1")
-    (record,) = await tools["backend_export_schedules"]()
+    (record,) = await _exported()
     store.schedules.clear()
     record = {**record, "kwargs": {**record["kwargs"], "token": SecretStr("plain-value")}}
     report = await tools["backend_import_schedules"]([record])

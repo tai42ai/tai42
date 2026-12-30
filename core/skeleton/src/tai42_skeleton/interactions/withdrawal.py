@@ -65,6 +65,16 @@ def _withdrawal(interaction_id: str, withdrawn_by: str) -> InteractionResponse:
     )
 
 
+def cancel_response(interaction_id: str) -> InteractionResponse:
+    """The reply that tells an ask's asker a person's cancel withdrew it."""
+    return _withdrawal(interaction_id, CANCEL_ANSWERED_BY)
+
+
+def is_cancel(response: InteractionResponse) -> bool:
+    """Whether ``response`` is the platform's own, written as a cancel withdrew the ask."""
+    return response.answered_by == CANCEL_ANSWERED_BY
+
+
 async def withdraw_session_ask(interaction_id: str, cause: str, *, expiry_at: datetime) -> bool:
     """Close the session's pending ask ``interaction_id`` as withdrawn for ``cause``, firing nothing.
 
@@ -108,7 +118,7 @@ async def cancel_session_ask(r: Any, store: InteractionStore, interaction_id: st
         )
         state = None
     fingerprint = await store.continuation_fingerprint(r, interaction_id)
-    response = _withdrawal(interaction_id, CANCEL_ANSWERED_BY)
+    response = cancel_response(interaction_id)
     due_horizon, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
     withdrawn = await store.record_withdrawal(
         r,
@@ -130,7 +140,9 @@ __all__ = [
     "CANCELLED_CAUSE",
     "SESSION_WITHDRAWN_BY",
     "ask_withdrawn_text",
+    "cancel_response",
     "cancel_session_ask",
+    "is_cancel",
     "lost_claim_refusal",
     "withdraw_session_ask",
     "withdrawn_mark_refusal",

@@ -23,7 +23,7 @@ from tai42_contract.access_control import (
     caller_may_read_secrets,
 )
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRowError, StoredSchedule
+from tai42_contract.backend import IntervalCadence, ScheduleOwnership, StoredSchedule
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.states import StateContext, SubjectCandidates
@@ -32,9 +32,9 @@ from tai42_kit.backend import (
     callback_execution,
     carry_forwarded_fire,
     prepare_backend_kwargs,
-    worker_fire,
 )
 from tai42_kit.backend.settings import BackendDispatchSettings
+from tai42_kit.backend.testing import RecordingFireStore, schedule_store_on
 from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
 from tai42_kit.ownership.testing import AccessOffOwnership
 from tai42_kit.utils.schedule_subject import (
@@ -205,35 +205,25 @@ def test_a_task_s_job_and_its_callback_run_under_the_records_of_their_submitter(
     assert worker_app.tools.frames_seen == [frames, frames]
 
 
-class _RecordingSchedules:
-    def __init__(self) -> None:
-        self.fire_errors: list[tuple[str, ScheduleRowError | None]] = []
-
-    async def read(self, name: str) -> StoredSchedule:
-        return StoredSchedule(
-            name=name,
-            cadence=IntervalCadence(every=60),
-            paused=False,
-            ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
-        )
-
-    async def set_fire_outcome(
-        self, name: str, outcome: ScheduleRowError | None, *, read: ScheduleRowError | None
-    ) -> bool:
-        self.fire_errors.append((name, outcome))
-        return True
-
-
 def test_gate_on_a_schedule_job_with_no_pair_is_refused_as_the_schedule_door_onto_its_row(
     monkeypatch: pytest.MonkeyPatch, worker_app
 ) -> None:
     set_execution_gate(monkeypatch, enable=True)
-    schedules = _RecordingSchedules()
-    monkeypatch.setattr(worker_fire._FIRE_STORE, "store", schedules)
+    schedules = RecordingFireStore(
+        StoredSchedule(
+            name="nightly",
+            cadence=IntervalCadence(every=60),
+            paused=False,
+            ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
+        )
+    )
     kwargs: dict[str, Any] = {SCHEDULE_DOOR_ARG: "nightly", SCHEDULE_TARGET_KIND_ARG: "tool", "m": "hi"}
 
     async def run() -> None:
-        with pytest.raises(IdentityBindError) as refused:
+        with (
+            schedule_store_on(schedules, BackendDispatchSettings),
+            pytest.raises(IdentityBindError) as refused,
+        ):
             await backend_fire("greet", kwargs, pop_job_signals(kwargs), job_id="job-1")
         assert str(refused.value) == "the schedule door's identity cannot be bound: it names no key"
 

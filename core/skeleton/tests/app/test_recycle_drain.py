@@ -109,7 +109,9 @@ class _DrainingBus:
         self.seen.extend(row.state for row in self._rows)
         return list(self._rows)
 
-    async def publish(self, op: FleetOp, targets: list[str] | None, local: Any) -> FleetResult:
+    async def publish(
+        self, op: FleetOp, targets: list[str] | None, local: Any, *, expected_at_start: dict[str, int] | None = None
+    ) -> FleetResult:
         assert targets == [_TARGET]
         self.published.append(op.op)
         if op.op == "reload_config":

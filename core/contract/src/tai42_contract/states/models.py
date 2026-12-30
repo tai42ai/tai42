@@ -305,7 +305,7 @@ class StateDeclaration(BaseModel):
     attribute ``schema_``), the ``subject_kinds`` it serves (≥1, unique, each matching
     :data:`SUBJECT_KIND_RE`), the ``default_subject_kind`` a door's ambient subject resolves
     to (one of ``subject_kinds``), and an optional ``retention_days`` (a positive INT4, or
-    unset to keep records forever).
+    unset for the deployment's default retention; with no default, records are kept forever).
 
     ``effective_schema`` is the base ``schema`` composed with every attached template's
     fragment, and ``regimes`` are the absolute write-regime rules composed over the
@@ -615,8 +615,8 @@ class ApplyResult(BaseModel):
 
     ``applied`` reports whether it took (a replayed op-id or an empty batch is ``False``; a batch
     whose every op guard-skips still reports ``applied=True`` with the ops in ``skipped``); the
-    resulting ``data`` and ``seq`` are set when it did, and ``skipped`` lists the ops (each a reason
-    record) a guard held back.
+    resulting ``data`` and ``seq`` are set when it did, and ``skipped`` lists the ops a guard
+    held back, each as ``{index, op, path, reason}``, ``index`` its place in the batch, counted from 0.
     """
 
     model_config = ConfigDict(extra="forbid")

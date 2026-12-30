@@ -1,8 +1,8 @@
 """The scheduling protocol every scheduling backend implements: names and data.
 
 A scheduling backend registers the marker tools (:data:`SCHEDULE_LIST_TOOL`,
-:data:`SCHEDULE_DELETE_TOOL`) plus the backup pair (:data:`SCHEDULE_EXPORT_TOOL`,
-:data:`SCHEDULE_IMPORT_TOOL`), and a ``schedule_task`` tool extension
+:data:`SCHEDULE_DELETE_TOOL`) plus the backup restore's write
+(:data:`SCHEDULE_IMPORT_TOOL`), and a ``schedule_task`` tool extension
 (:data:`SCHEDULE_EXTENSION`) that branches a tool into ``<tool>_schedule_task``
 (:data:`SCHEDULE_BRANCH_SUFFIX`). The create door dispatches that branch with the
 schedule's name under :data:`SCHEDULE_NAME_KEY` and its typed cadence, dumped, under
@@ -11,7 +11,7 @@ schedule's name under :data:`SCHEDULE_NAME_KEY` and its typed cadence, dumped, u
 A cadence is a :data:`ScheduleCadence`: an :class:`IntervalCadence` or a
 :class:`CrontabCadence`, discriminated by ``kind``, validated by
 :data:`SCHEDULE_CADENCE_ADAPTER`. The marker tools speak
-:class:`ScheduleListRow` (list), :class:`ScheduleRecord` (export/import) and
+:class:`ScheduleListRow` (list), :class:`ScheduleRecord` (import) and
 :class:`ScheduleImportReport` (import); a schedule's read speaks
 :class:`ScheduleDetail`. The models are data only; parsing friendly cadence specs is the
 kit's.
@@ -34,7 +34,6 @@ from tai42_contract.states import StateBinding, StateSubject
 SCHEDULE_LIST_TOOL: Final = "backend_list_schedules"
 SCHEDULE_GET_TOOL: Final = "backend_get_schedule"
 SCHEDULE_DELETE_TOOL: Final = "backend_delete_schedule"
-SCHEDULE_EXPORT_TOOL: Final = "backend_export_schedules"
 SCHEDULE_IMPORT_TOOL: Final = "backend_import_schedules"
 #: The write of a recurring schedule whose target is a session or an agent: no tool, so no ``schedule_task`` branch.
 SCHEDULE_INPUT_WRITE_TOOL: Final = "backend_write_input_schedule"

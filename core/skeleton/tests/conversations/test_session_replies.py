@@ -464,9 +464,9 @@ async def test_a_reply_program_s_failure_on_a_turn_no_participant_sent_sends_not
     channel = FakeChannel()
     _wire(monkeypatch, _programmed(".text | error"), channel)
 
-    with caplog.at_level(logging.ERROR):
-        await send_session_reply(_reply(**opened_by))
-    await _settle()
+    with caplog.at_level(logging.DEBUG):
+        await send_session_reply(_reply(text="PRIVATE-zulu", **opened_by))
+        await _settle()
 
     record = await _store().get_record("session-s1-7")
     assert record is not None
@@ -474,12 +474,15 @@ async def test_a_reply_program_s_failure_on_a_turn_no_participant_sent_sends_not
     assert (record.delivery_status, record.answer_status, record.answer) == (DeliveryStatus.SILENT, "error", None)
     assert record.error is not None
     assert record.error.startswith("reply_expr error:")
-    mapping, shape, unsent = [logged.getMessage() for logged in caplog.records if logged.levelno == logging.ERROR]
-    assert mapping == "conversations: mapping the run's reply for route 'line' failed"
-    assert shape.startswith("conversations: the run's result that failed to map for route 'line' had shape:")
+    assert "PRIVATE-zulu" in record.error
+    # The formatted log, tracebacks included.
+    assert "PRIVATE-zulu" not in caplog.text
+    mapping, unsent = [logged.getMessage() for logged in caplog.records if logged.levelno == logging.ERROR]
+    assert mapping.startswith("conversations: mapping the run's result to a reply for route 'line' failed with ")
+    assert mapping.endswith("; the result had shape: type=dict keys=['text'] {text: type=str len=12}")
     assert unsent == (
         "conversations: session reply session-s1-7 on route 'line' failed and owes the participant no line; nothing "
-        f"is sent to them and the record carries the error: {record.error}"
+        "is sent to them and the record carries the error: reply_failed"
     )
     assert TURN_FAILED_EVENT_TOPIC not in [event.topic for event in hooks.events]
 

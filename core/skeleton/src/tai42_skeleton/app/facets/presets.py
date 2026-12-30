@@ -388,9 +388,9 @@ class BackupFacet(_Facet):
         """Return the info for every registered backup section."""
         return self._app._backup_registry.sections()
 
-    def export_section(self, name: str) -> Any:
-        """Export the backup section named ``name``."""
-        return self._app._backup_registry.export_section(name)
+    async def export_section(self, name: str) -> Any:
+        """Export the backup section named ``name``, returning its payload."""
+        return await self._app._backup_registry.export_section(name)
 
     async def import_section(self, name: str, payload: Any) -> BackupSectionReport:
         """Import ``payload`` into the backup section named ``name``, returning the validated report."""

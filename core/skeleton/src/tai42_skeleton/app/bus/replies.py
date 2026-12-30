@@ -94,6 +94,20 @@ class _Collection:
         return expected.keys() - self.terminal.keys() - self.gone.keys()
 
 
+def _op_and_what_it_names(op: dict[str, Any]) -> str:
+    """The wire ``op``'s name with every text, and every list of texts, it carries: ``reload_tool (kind='preset')``."""
+    names = {
+        field: value
+        for field, value in op.items()
+        if field != "op"
+        and value
+        and (isinstance(value, str) or (isinstance(value, list) and all(isinstance(item, str) for item in value)))
+    }
+    if not names:
+        return op["op"]
+    return f"{op['op']} ({', '.join(f'{field}={value!r}' for field, value in names.items())})"
+
+
 class WorkerBusRepliesMixin:
     """Reply collection for :class:`WorkerBus`: gather each expected worker's replies, then its verdict."""
 
@@ -110,10 +124,10 @@ class WorkerBusRepliesMixin:
         gaps: dict[str, WorkerResult],
         mid_resync: set[str],
         op_id: str,
-        op_name: str,
+        op: dict[str, Any],
     ) -> dict[str, WorkerResult]:
         apply_deadline = asyncio.get_running_loop().time() + self._settings.apply_timeout
-        collection = await self._collect_replies(r, pubsub, link, expected, op_id, op_name, apply_deadline)
+        collection = await self._collect_replies(r, pubsub, link, expected, op_id, op, apply_deadline)
         return await self._finalize_verdicts(r, expected, gaps, mid_resync, collection)
 
     async def _collect_replies(
@@ -123,7 +137,7 @@ class WorkerBusRepliesMixin:
         link: _ReplyLink,
         expected: dict[str, int],
         op_id: str,
-        op_name: str,
+        op: dict[str, Any],
         apply_deadline: float,
     ) -> _Collection:
         """Gather terminal/ack replies until every expected worker is answered or gone, or the apply deadline.
@@ -142,8 +156,13 @@ class WorkerBusRepliesMixin:
         subscription that the retry hid inside a read does not, as the replies sent after it
         still arrive. Either is recorded on the collection, logged, and named on every worker
         left without a terminal reply, since a reply sent across it is lost.
+
+        The first life read that leaves workers awaited writes one WARNING: which workers, for
+        which op, and the time left to the deadline.
         """
+        op_name = op["op"]
         collection = _Collection()
+        wait_told = False
         loop = asyncio.get_running_loop()
         interval = heartbeat_interval(self._settings.heartbeat_ttl)
         next_life_read = loop.time() + interval
@@ -155,6 +174,15 @@ class WorkerBusRepliesMixin:
             if now >= next_life_read:
                 await self._read_gone_lives(r, expected, op_name, collection)
                 next_life_read = loop.time() + interval
+                awaited = collection.outstanding(expected)
+                if awaited and not wait_told:
+                    wait_told = True
+                    logger.warning(
+                        "worker bus: still waiting for %s to confirm %s — for at most %.0fs more",
+                        sorted(awaited),
+                        _op_and_what_it_names(op),
+                        max(0.0, apply_deadline - loop.time()),
+                    )
                 continue
             timeout = max(0.01, min(apply_deadline, next_life_read) - now)
             if await self._receive(pubsub, link, expected, op_id, op_name, collection, timeout) == "broken":

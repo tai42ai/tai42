@@ -8,7 +8,6 @@ import pytest
 from starlette.responses import StreamingResponse
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
-from tai42_channel_web.store.registrations import resolve_session
 
 from .conftest import (
     _ANSWER,
@@ -31,9 +30,11 @@ from .conftest import (
     _close_body,
     _handler,
     _refusal,
+    _resolved,
     _rotate_request,
     _seed_question,
     _set_cookie,
+    _set_own,
     _stream_request,
     build_request,
 )
@@ -52,7 +53,7 @@ async def test_the_chat_page_replaces_a_session_minted_on_another_route(
 
     minted = _set_cookie(resp)[OTHER_COOKIE].value
     assert minted != SESSION_TOKEN
-    registration = await resolve_session(minted)
+    registration = await _resolved(minted)
     assert registration is not None
     assert registration.identity == OTHER_IDENTITY
     assert registration.visitor_id != VISITOR_ID
@@ -146,7 +147,7 @@ async def test_a_rotation_binds_the_fresh_session_to_the_route_it_names(
     resp = await _handler(stub_app, _ROTATE)(_rotate_request(OTHER_IDENTITY, token=SESSION_TOKEN))
 
     assert resp.status_code == 200
-    registration = await resolve_session(_set_cookie(resp)[OTHER_COOKIE].value)
+    registration = await _resolved(_set_cookie(resp)[OTHER_COOKIE].value)
     assert registration is not None
     assert registration.identity == OTHER_IDENTITY
 
@@ -160,7 +161,7 @@ async def test_a_rotation_without_a_usable_route_is_422(web_env, stub_app, regis
     assert resp.status_code == 422
     assert "identity" in _body(resp)["error"]
     # The session it was asked to replace is untouched.
-    registration = await resolve_session(SESSION_TOKEN)
+    registration = await _resolved(SESSION_TOKEN)
     assert registration is not None
     assert registration.visitor_id == VISITOR_ID
 
@@ -184,7 +185,21 @@ async def test_two_chats_in_one_browser_keep_two_sessions(web_env, stub_app, fak
 
     rotated = _set_cookie(await _handler(stub_app, _ROTATE)(_rotate_request(OTHER_IDENTITY, cookie=jar)))
     assert list(rotated) == [OTHER_COOKIE]
-    assert await resolve_session(opened_b[OTHER_COOKIE].value) is None
-    kept = await resolve_session(token_a)
+    assert await _resolved(opened_b[OTHER_COOKIE].value) is None
+    kept = await _resolved(token_a)
     assert kept is not None
     assert kept.visitor_id == to_a["client_address"]
+
+
+async def test_a_session_presented_on_another_chat_keeps_its_own_chat_s_life(
+    web_env, stub_app, registered_session: FakeRedis
+):
+    await _set_own(IDENTITY, session_ttl_seconds=7200)
+    await _set_own(OTHER_IDENTITY, session_ttl_seconds=60)
+    resp = await _handler(stub_app, _MESSAGES)(
+        build_request(
+            json_body={"identity": OTHER_IDENTITY, "text": "x"}, token=SESSION_TOKEN, cookie_name=OTHER_COOKIE
+        )
+    )
+    assert resp.status_code == 401
+    assert registered_session.ttls[f"channel:web:session:{SESSION_TOKEN}"] == 7200

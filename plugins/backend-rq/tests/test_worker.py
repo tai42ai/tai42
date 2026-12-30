@@ -22,7 +22,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from rq import Queue
 from rq.scheduler import RQScheduler
 from rq.worker.base import BaseWorker
-from tai42_kit.backend import fork_safety
+from tai42_kit.backend import fork_safety, stored_schedules
 from tai42_kit.fork_gate import JOB_SPAN_WAIT_SECONDS, fork_gate
 from tai42_kit.fork_guard import ForkGuard
 from tai42_kit.plugins.testing import package_reimport, registrations_kept
@@ -685,7 +685,7 @@ async def test_the_redis_url_flag_is_the_address_of_every_setting_reader_across_
     assert (built["url"], built["retry_attempts"]) == ("redis://given:6391/3", 2)
 
     monkeypatch.setenv("RQ_REDIS_URL", "redis://reloaded:6392/4")
-    with registrations_kept(app), package_reimport(tai42_backend_rq) as reimport:
+    with registrations_kept(app), stored_schedules.registrations_kept(), package_reimport(tai42_backend_rq) as reimport:
         reset_all_settings()
         reimport()
         reloaded = sys.modules[settings_module.__name__]

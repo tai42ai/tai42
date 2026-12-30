@@ -1,37 +1,27 @@
 /**
  * The web channel's one route panel (the host holds one panel per channel): a web route's
- * drill-in draws the entry-gate section and the words section, each where the caller's
- * projection reaches that section's routes under the mount base, so a session that may
- * reach only one of them meets no refused request from the other. A full projection
- * reaches both. Where the web channel's routes are not mounted, both sections show their
- * unavailable cards.
+ * drill-in draws the entry-gate, the words and the settings sections, each where the
+ * caller's projection reaches that section's routes under the mount base, so a session that
+ * may reach only one of them meets no refused request from the others. A full projection
+ * reaches them all. Where the web channel's routes are not mounted, every section shows its
+ * unavailable card.
  */
 import {
   coversAnyRoute,
   isFullProjection,
   type RoutePanelProps,
+  Stack,
   useCapabilities,
 } from '@tai42/studio-sdk';
-import type { CSSProperties, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
+import { settingsPrefix } from './chat-settings-client';
+import { ChatSettingsPanel } from './ChatSettingsPanel';
 import { EntryGatePanel } from './EntryGatePanel';
+import { gatePrefix } from './gate-client';
 import { getMountBase } from './mount-base';
+import { wordsPrefix } from './words-client';
 import { WordsPanel } from './WordsPanel';
-
-/** The route prefixes each section's doors live under. */
-export function gatePrefix(base: string): string {
-  return `${base}/gates`;
-}
-
-export function wordsPrefix(base: string): string {
-  return `${base}/words`;
-}
-
-const stackStyle: CSSProperties = {
-  display: 'flex',
-  flexDirection: 'column',
-  gap: 'var(--tai-space-4)',
-};
 
 export function WebRoutePanel(props: RoutePanelProps): ReactNode {
   const base = getMountBase();
@@ -44,10 +34,12 @@ export function WebRoutePanel(props: RoutePanelProps): ReactNode {
     isFullProjection(projection) || coversAnyRoute(projection, [prefix]);
   const showGate = base === null || reaches(gatePrefix(base));
   const showWords = base === null || reaches(wordsPrefix(base));
+  const showSettings = base === null || reaches(settingsPrefix(base));
   return (
-    <div style={stackStyle}>
+    <Stack>
       {showGate ? <EntryGatePanel {...props} /> : null}
       {showWords ? <WordsPanel {...props} /> : null}
-    </div>
+      {showSettings ? <ChatSettingsPanel {...props} /> : null}
+    </Stack>
   );
 }

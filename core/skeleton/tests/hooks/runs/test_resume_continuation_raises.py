@@ -61,8 +61,8 @@ async def test_a_sibling_fault_after_the_first_commit_records_the_first(
     manager = hook_runs.use(backend.manager())
     resume = '[{id: "i1", payload: {value: 1}}, {id: "i2", payload: {value: 2}}]'
     await manager.register(real_hook("a", resume_expr=TemplatedText(content=resume)))
-    await real_world.park("i1")
-    await real_world.park("i2")
+    await real_world.park("i1", run="rd-1")
+    await real_world.park("i2", run="rd-1")
     committed: list = flaky(monkeypatch, InteractionStore, "record_answer", [])
     real_get_state = InteractionStore.get_state
 

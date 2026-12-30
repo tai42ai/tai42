@@ -44,6 +44,7 @@ from tai42_kit.access_control.registry import get_identity_provider_factory
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.store import (
+    KeepPattern,
     RouteChange,
     RouteRow,
     access_control_store,
@@ -238,9 +239,9 @@ class RoutePatternError(ValueError):
     """A route's dynamic ``pattern`` is no regular expression."""
 
 
-def _refuse_uncompilable(pattern: str | None) -> None:
+def _refuse_uncompilable(pattern: str | KeepPattern | None) -> None:
     """Raise :class:`RoutePatternError` where ``pattern`` does not compile."""
-    if pattern is None:
+    if not isinstance(pattern, str):
         return
     try:
         re.compile(pattern)
@@ -268,11 +269,11 @@ def _refuse_declared_public(scope_id: str, url: str) -> None:
         )
 
 
-def checked_route(value: str, url: str, pattern: str | None) -> RouteRow:
+def checked_route(value: str, url: str, pattern: str | KeepPattern | None) -> RouteRow:
     """The row that gives ``url`` the ``value`` a route mapping holds, by every check of the writer it belongs to.
 
-    The public marker makes it a public pin, any other value a scope's mapping. A refused one raises
-    ``ValueError``.
+    The public marker makes it a public pin, any other value a scope's mapping; ``KEEP_PATTERN`` passes
+    through as the pattern. A refused one raises ``ValueError``.
     """
     _refuse_uncompilable(pattern)
     if value == _settings().public_resource_id:
@@ -288,8 +289,10 @@ async def place_routes(routes: Sequence[RouteRow]) -> RouteChange:
     return change
 
 
-async def add_url_to_scope(scope_id: str, url: str, pattern: str | None = None) -> RouteChange:
+async def add_url_to_scope(scope_id: str, url: str, pattern: str | KeepPattern | None = None) -> RouteChange:
     """Map ``url`` to ``scope_id`` (optionally with a dynamic ``pattern``); the policy cache is invalidated.
+
+    ``KEEP_PATTERN`` as the pattern keeps the one the url's row holds.
 
     Mapping a url to the universal grant ``"*"`` raises ``ValueError`` with nothing written, as do a
     ``pattern`` that does not compile (:class:`RoutePatternError`) and a url a route public by its own
@@ -327,8 +330,10 @@ async def get_public_route_pins() -> list[str]:
     return await access_control_store().get_public_route_pins()
 
 
-async def pin_route_public(url: str, pattern: str | None = None) -> RouteChange:
+async def pin_route_public(url: str, pattern: str | KeepPattern | None = None) -> RouteChange:
     """Pin ``url`` public (optionally with a dynamic ``pattern``), re-pointing it off any prior scope.
+
+    ``KEEP_PATTERN`` as the pattern keeps the one the url's row holds.
 
     The policy cache is invalidated. A url under a reserved management prefix and a ``pattern`` that
     does not compile (:class:`RoutePatternError`) raise ``ValueError`` with nothing written.

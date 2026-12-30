@@ -91,10 +91,9 @@ describe('adding a file', () => {
 
     await waitFor(() => expect(result.current.items[0]?.status).toBe('ready'));
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('/api/channels/web/uploads');
+    expect(url).toBe('/api/channels/web/uploads/site-alpha');
     expect(init.method).toBe('POST');
     expect(init.body).toBeInstanceOf(FormData);
-    expect((init.body as FormData).get('identity')).toBe('site-alpha');
     expect((init.body as FormData).get('file')).toBeInstanceOf(File);
     expect(result.current.readyMediaIds).toEqual([MEDIA_ID]);
     expect(result.current.anyInFlight).toBe(false);

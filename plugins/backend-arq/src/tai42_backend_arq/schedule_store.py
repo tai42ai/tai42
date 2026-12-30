@@ -1,6 +1,6 @@
 """The arq schedule store: each schedule a Redis hash plus the pending job that fires it.
 
-A schedule is the hash ``arq:schedule:{name}``: the fired target, its args and kwargs (JSON),
+A schedule is the hash ``<ARQ_QUEUE_NAME>:schedule:{name}``: the fired target, its args and kwargs (JSON),
 the cadence dump (``schedule``), its compact ``cron_or_interval`` form, the ``paused`` flag,
 the pending job (``job_id``, its due time ``last_scheduled_ts``), its ownership fields
 (``ownership``, a ``ScheduleOwnership`` dump), and the words of its failed fire or of its removed
@@ -245,7 +245,7 @@ class ArqScheduleStore:
             args = meteorjson.loads(data.get(b"args", b"[]"))
             kwargs = meteorjson.loads(data.get(b"kwargs", b"{}"))
             job = await arq_redis.enqueue_job(
-                data.get(b"target", b"").decode(), *args, _queue_name=settings.queue_name, **kwargs
+                data.get(b"target", b"").decode(), kwargs, *args, _queue_name=settings.queue_name
             )
             assert_queued(job, f"a run of schedule {name!r}")
         return True

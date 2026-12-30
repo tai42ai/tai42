@@ -113,5 +113,8 @@ class CeleryTaskDoor:
         return handle
 
     async def wait(self, handle: str, timeout: float) -> Any:
-        """Block off the loop on the task's result; the task's own exception propagates unwrapped."""
+        """Block off the loop on the task's result; the task's own exception propagates unwrapped.
+
+        A run that failed with an outcome raises its ``RunTerminalFailed``, whole.
+        """
         return await wait_off_loop(_await_result, handle, timeout)

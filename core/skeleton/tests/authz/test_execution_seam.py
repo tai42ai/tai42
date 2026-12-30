@@ -14,9 +14,12 @@ import asyncio
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
+from tai42_contract.backend import SCHEDULE_CADENCE_KEY, SCHEDULE_NAME_KEY
 from tai42_contract.hooks import HookParams
 from tai42_contract.states import StateContext
 from tai42_contract.tools import ClientToolError
@@ -38,9 +41,11 @@ from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import api_keys as api_keys_ops
+from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_tool
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.states.context import state_context
+from tai42_skeleton.tools.binding import door_call
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.memory_versioned_store import MemoryVersionedStore
@@ -49,9 +54,14 @@ from ..access_control.conftest import (
     FakeRedis,
     install_access_control_stores,
 )
+from ._caller_decision import bound_caller
 
 pytestmark = pytest.mark.usefixtures(
-    "preset_use_admitted", "door_context", "preset_manager_restored", "unbound_with_registries_restored"
+    "preset_use_admitted",
+    "every_preset_has_an_owner",
+    "door_context",
+    "preset_manager_restored",
+    "unbound_with_registries_restored",
 )
 
 _PROBE_ROUTER = "tests.authz._fixtures.execution_probe"
@@ -61,20 +71,32 @@ _FENCED_PATH = "/api/exec-probe/deploy/fenced"
 _FENCED_PATH_ALT = "/api/exec-probe/rollback/fenced"  # same operation, other path argument
 _GRANTABLE_OP = "exec_probe_read"
 _GRANTABLE_PATH = "/api/exec-probe/read"
+_ITEM_OP = "exec_probe_item"
 _CAPABILITY_TOOL = "shout"  # a manifest tool, not an operation
 
 _PROBE_SCOPE = "probe"  # the scope both probe routes are mapped to
+_OTHER_SCOPE = "other"  # the scope one target of the item route is mapped to, held by no narrowed key
 _KEPT_SCOPE = "misc"  # kept through every reduction, so a narrowed policy stays non-empty
 
 
-def _manifest() -> Manifest:
+def _manifest(*combos: list[str], preset_branches: bool = False) -> Manifest:
+    """The probe surface, the item operation extended by each of ``combos``.
+
+    ``preset_branches`` loads the ``argswrap`` and ``schedule_task`` extensions a preset's own combos name.
+    """
+    extensions = ["tai42_toolbox.extensions.batch", "tests.presets._ext_fixtures"] if combos else []
+    tools = [
+        {"title": "fxt", "module": "tests.app._fixtures.extended_tools", "include": ["shout"]},
+        {"title": "nested", "module": "tests.authz._mid_call_dispatch_tools", "include": ["nested_tools"]},
+    ]
+    if preset_branches:
+        extensions += ["tests.app._fixtures.ext_kinds", "tests.app._fixtures.schedule_ext"]
+        tools.append({"title": "sched", "module": "tests.app._fixtures.schedule_tools", "include": ["plain_task"]})
     return Manifest.model_validate(
         {
-            "api_tools": {"enabled": True},
-            "tools": [
-                {"title": "fxt", "module": "tests.app._fixtures.extended_tools", "include": ["shout"]},
-                {"title": "nested", "module": "tests.authz._mid_call_dispatch_tools", "include": ["nested_tools"]},
-            ],
+            "api_tools": {"enabled": True, "extensions": {_ITEM_OP: list(combos)} if combos else {}},
+            "extensions_modules": extensions,
+            "tools": tools,
             # Probe router only: it carries both action-classes the matrix needs.
             "routers_modules": [_PROBE_ROUTER],
             "default_routers": "none",
@@ -97,6 +119,8 @@ def ac(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     pg.add_route(_FENCED_PATH, _PROBE_SCOPE)
     pg.add_route(_FENCED_PATH_ALT, _PROBE_SCOPE)
     pg.add_route(_GRANTABLE_PATH, _PROBE_SCOPE)
+    pg.add_route("/api/exec-probe/deploy/item", _PROBE_SCOPE)
+    pg.add_route("/api/exec-probe/rollback/item", _OTHER_SCOPE)
     pg.add_policy("k-admin", scopes=["*"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-admin"})
     pg.add_policy("k-scoped", scopes=[_PROBE_SCOPE, _KEPT_SCOPE], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-scoped"})
     pg.add_policy("k-narrow", scopes=[_KEPT_SCOPE], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-narrow"})
@@ -225,6 +249,228 @@ def test_a_key_that_no_longer_exists_never_reaches_a_capability_tool(ac) -> None
         async with app.app_context(_manifest()):
             with pytest.raises(PermissionDeniedError, match="has no policy"):
                 await _run_as("ghost", _CAPABILITY_TOOL, {"text": "hi"})
+
+    asyncio.run(run())
+
+
+# -- a branch that runs its tool several times ----------------------------------
+
+_BATCH = f"{_ITEM_OP}_batch"
+# The target whose path the scope of ``k-scoped`` does not reach.
+_REFUSED = "rollback"
+
+
+def _items(*targets: str) -> dict[str, list[dict[str, str]]]:
+    """The arguments of a batched call running the item probe once per target."""
+    return {"params": [{"target": target, "mark": "m"} for target in targets]}
+
+
+def test_a_batched_call_runs_for_a_key_that_may_make_each_of_its_calls(ac) -> None:
+    async def run() -> None:
+        async with app.app_context(_manifest(["batch"])):
+            assert await _run_as("k-scoped", _BATCH, _items("deploy", "deploy")) == [
+                "item:deploy:m",
+                "item:deploy:m",
+            ]
+
+    asyncio.run(run())
+
+
+def test_a_batched_call_is_refused_before_any_item_runs_when_one_item_is_not_permitted(ac) -> None:
+    async def run() -> None:
+        async with app.app_context(_manifest(["batch"])):
+            from tests.authz._fixtures import execution_probe
+
+            assert await _run_as("k-scoped", _BATCH, _items("deploy")) == ["item:deploy:m"]
+            execution_probe.calls.clear()
+            with pytest.raises(PermissionDeniedError, match="insufficient scope"):
+                await _run_as("k-scoped", _BATCH, _items("deploy", _REFUSED))
+            assert execution_probe.calls == []
+
+    asyncio.run(run())
+
+
+def test_a_submitted_batched_call_is_decided_on_each_of_its_calls(ac) -> None:
+    # The background-run and schedule doors decide for the request caller before anything runs.
+    async def run() -> None:
+        async with app.app_context(_manifest(["batch"])):
+            with bound_caller("k-scoped", (_PROBE_SCOPE,)):
+                await authorize_submitted_tool(_BATCH, _items("deploy", "deploy"))
+                with pytest.raises(PermissionDeniedError, match="insufficient scope"):
+                    await authorize_submitted_tool(_BATCH, _items("deploy", _REFUSED))
+
+    asyncio.run(run())
+
+
+def test_the_items_of_a_batched_call_are_decided_through_every_layer_and_preset_around_it(ac) -> None:
+    async def run() -> None:
+        async with app.app_context(_manifest(["exta", "batch", "extb"], ["batch", "batch"])):
+            await app.preset_manager.register("probe_fixed", _ITEM_OP, {"target": _REFUSED}, [["batch"]], "d")
+            await app.preset_manager.register("probe_items", _BATCH, _items(_REFUSED), [], "d")
+            with bound_caller("k-scoped", (_PROBE_SCOPE,)):
+                stacked, nested = f"{_ITEM_OP}_exta_batch_extb", f"{_BATCH}_batch"
+                await authorize_submitted_tool(stacked, _items("deploy"))
+                await authorize_submitted_tool(nested, {"params": [_items("deploy"), _items("deploy")]})
+                for name, arguments in (
+                    (stacked, _items("deploy", _REFUSED)),
+                    (nested, {"params": [_items("deploy"), _items(_REFUSED)]}),
+                    ("probe_fixed_batch", {"params": [{"mark": "m"}]}),
+                    ("probe_items", {}),
+                ):
+                    with pytest.raises(PermissionDeniedError, match="insufficient scope"):
+                        await authorize_submitted_tool(name, arguments)
+
+    asyncio.run(run())
+
+
+def test_a_batched_call_of_no_items_is_decided_on_its_own_arguments(ac) -> None:
+    # No item names a target, so no path of the operation is there to allow.
+    async def run() -> None:
+        async with app.app_context(_manifest(["batch"])):
+            with pytest.raises(PermissionDeniedError, match="missing path argument 'target'"):
+                await _run_as("k-scoped", _BATCH, _items())
+
+    asyncio.run(run())
+
+
+# -- a preset that rearranges its inputs ----------------------------------------
+
+
+async def _register_probe_move(*combos: list[str]) -> None:
+    """The preset ``probe_move``, which names the fenced probe's ``target`` from its own input ``where``."""
+    await app.preset_manager.register(
+        "probe_move",
+        _FENCED_OP,
+        {},
+        list(combos),
+        "d",
+        input_schema={
+            "type": "object",
+            "properties": {"where": {"type": "string"}},
+            "required": ["where"],
+            "additionalProperties": False,
+        },
+        input_map="{target: .where}",
+    )
+
+
+def _scheduled(**arguments: str) -> dict[str, Any]:
+    """``arguments`` with the schedule branch's own: a name and a cadence."""
+    return {**arguments, SCHEDULE_NAME_KEY: "nightly", SCHEDULE_CADENCE_KEY: {"kind": "crontab", "minute": "0"}}
+
+
+def test_a_preset_that_rearranges_its_inputs_is_decided_on_the_arguments_it_makes(ac) -> None:
+    async def run() -> None:
+        async with app.app_context(_manifest()):
+            await _register_probe_move()
+
+            assert await _run_as("k-admin", "probe_move", {"where": "deploy"}) == "fenced:deploy:"
+
+            with pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"):
+                await _run_as("k-scoped", "probe_move", {"where": "deploy"})
+
+    asyncio.run(run())
+
+
+def test_an_input_named_as_an_address_part_is_not_what_a_rearranging_preset_is_decided_on(ac) -> None:
+    # The caller's ``target`` is one ``k-scoped`` may reach; the preset hands it on as the mark and ``where`` as the
+    # target, which that key may not reach.
+    async def run() -> None:
+        async with app.app_context(_manifest()):
+            from tests.authz._fixtures import execution_probe
+
+            await app.preset_manager.register(
+                "probe_swap",
+                _ITEM_OP,
+                {},
+                [],
+                "d",
+                input_schema={
+                    "type": "object",
+                    "properties": {"target": {"type": "string"}, "where": {"type": "string"}},
+                },
+                input_map="{target: .where, mark: .target}",
+            )
+            allowed, refused = {"target": _REFUSED, "where": "deploy"}, {"target": "deploy", "where": _REFUSED}
+            execution_probe.calls.clear()
+            with pytest.raises(PermissionDeniedError, match="insufficient scope"):
+                await _run_as("k-scoped", "probe_swap", refused)
+            assert execution_probe.calls == []
+
+            assert await _run_as("k-scoped", "probe_swap", allowed) == f"item:deploy:{_REFUSED}"
+
+            with bound_caller("k-scoped", (_PROBE_SCOPE,)):
+                await authorize_submitted_tool("probe_swap", allowed)
+                with pytest.raises(PermissionDeniedError, match="insufficient scope"):
+                    await authorize_submitted_tool("probe_swap", refused)
+
+    asyncio.run(run())
+
+
+def test_a_client_tool_handle_answers_the_denial_a_preset_s_body_meets_in_the_same_words(ac) -> None:
+    async def run() -> None:
+        async with app.app_context(_manifest()):
+            await _register_probe_move()
+
+            assert await _invoke_client_tool_as("k-admin", "probe_move", {"where": "deploy"}) == "fenced:deploy:"
+
+            with pytest.raises(ClientToolError, match=f"POST {_FENCED_PATH} is not permitted") as caught:
+                await _invoke_client_tool_as("k-scoped", "probe_move", {"where": "deploy"})
+            assert isinstance(caught.value.__cause__, PermissionDeniedError)
+
+    asyncio.run(run())
+
+
+def test_a_wrapped_preset_is_decided_on_the_arguments_it_makes_before_the_wrapper_runs(ac) -> None:
+    async def run() -> None:
+        async with app.app_context(_manifest(preset_branches=True)):
+            await _register_probe_move(["argswrap"])
+
+            assert await _run_as("k-admin", "probe_move_argswrap", {"where": "deploy"}) == "fenced:deploy:"
+
+            with (
+                patch.object(door_call, "in_process_body") as body,
+                pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"),
+            ):
+                await _run_as("k-scoped", "probe_move_argswrap", {"where": "deploy"})
+            assert body.call_count == 0
+
+    asyncio.run(run())
+
+
+def test_a_wrapped_preset_whose_inputs_cannot_be_made_is_decided_on_what_was_typed(ac) -> None:
+    async def run() -> None:
+        async with app.app_context(_manifest(preset_branches=True)):
+            await _register_probe_move(["argswrap"])
+            with (
+                patch.object(door_call, "in_process_body") as body,
+                pytest.raises(PermissionDeniedError, match="missing path argument 'target'"),
+            ):
+                await _run_as("k-admin", "probe_move_argswrap", {})
+            assert body.call_count == 0
+
+    asyncio.run(run())
+
+
+def test_a_scheduled_preset_is_decided_on_the_arguments_it_makes_before_the_schedule_is_stored(ac) -> None:
+    async def run() -> None:
+        async with app.app_context(_manifest(preset_branches=True)):
+            from tests.app._fixtures.schedule_ext import captured_schedules
+
+            captured_schedules.clear()
+            await _register_probe_move(["schedule_task"])
+            await app.preset_manager.register(
+                "probe_deploy", _FENCED_OP, {"target": "deploy"}, [["schedule_task"]], "d"
+            )
+            for tool, arguments in (("probe_move", {"where": "deploy"}), ("probe_deploy", {"mark": "m"})):
+                branch = f"{tool}_schedule_task"
+                assert await _run_as("k-admin", branch, _scheduled(**arguments)) == {"scheduled": "nightly"}
+                assert captured_schedules[-1]["kwargs"] == arguments
+
+                stored = len(captured_schedules)
+                with pytest.raises(PermissionDeniedError, match=f"POST {_FENCED_PATH} is not permitted"):
+                    await _run_as("k-scoped", branch, _scheduled(**arguments))
+                assert len(captured_schedules) == stored
 
     asyncio.run(run())
 

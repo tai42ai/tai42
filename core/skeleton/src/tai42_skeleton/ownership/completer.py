@@ -1,9 +1,10 @@
 """The ownership completer: once per interval, every act owed a step or a tell, completed from its record.
 
 A tick passes only while the skeleton store, which holds the acts' records, is configured, read at the
-tick. Its lock, a Redis ``SET NX PX`` of the interval's length, spares a second worker's loop a pass inside
-one interval and holds nothing once a tick outlasts it: each act's hold and its fence keep two completers
-from both writing one record. It takes, one at a time and each once a pass, every transfer not yet told
+tick. Its lock, a Redis ``SET NX PX`` of the interval's length under the bus key root, so each installation
+on one Redis has its own, spares a second worker's loop a pass inside one interval and holds nothing
+once a tick outlasts it: each act's hold and its fence keep two completers from both writing one
+record. It takes, one at a time and each once a pass, every transfer not yet told
 and every ended principal's record owed a step or a tell whose hold has lapsed, holding each only while
 it completes it from where it stopped: a transfer settled where its owner rewrite was cut and its
 former owner told, an end's steps run and its readers told. A failure on one act is that act's,
@@ -15,14 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Final, Protocol
+from typing import Protocol
 
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import component_store_configured
 
+from tai42_skeleton.app.interval_lock import take_interval_lock
 from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.ownership.end_rows import take_owed_end
 from tai42_skeleton.ownership.end_steps import complete_end
@@ -33,12 +32,9 @@ from tai42_skeleton.ownership.transfer_rows import take_untold_transfer
 
 logger = logging.getLogger(__name__)
 
-_LOCK_KEY: Final = "tai42:ownership:complete"
-
 
 async def _complete_lock(interval: int) -> bool:
-    async with client_ctx(RedisClient, ownership_complete_settings().redis) as redis:
-        return bool(await redis.set(_LOCK_KEY, secrets.token_hex(8), nx=True, px=interval * 1000))
+    return await take_interval_lock("ownership:complete", interval, ownership_complete_settings().redis)
 
 
 class _Act(Protocol):

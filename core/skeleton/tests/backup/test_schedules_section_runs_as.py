@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import SCHEDULE_EXPORT_TOOL
+from tai42_contract.backend import ScheduleRecord
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
@@ -22,23 +22,18 @@ from tai42_skeleton.backup import schedules_section
 from tai42_skeleton.backup.registry import import_mode
 
 from .._fakes.binding_save_seam import patch_binding_save
+from .._fakes.schedule_store import FakeScheduleStore
 
 _UNEVALUABLE = '.identity.description == "ops"'
 
 
 class _ImportTool:
-    """The backend's schedule tools: the export answers the stored rows, the import records each forwarded batch.
-
-    The import runs only inside the platform's schedule write.
-    """
+    """The backend's import tool: records each forwarded batch, run only inside the platform's schedule write."""
 
     def __init__(self) -> None:
-        self.stored: list[dict[str, Any]] = []
         self.forwarded: list[list[Any]] = []
 
     async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
-        if key == SCHEDULE_EXPORT_TOOL:
-            return self.stored
         assert in_platform_schedule_write()
         self.forwarded.append(arguments["schedules"])
         return {
@@ -48,6 +43,9 @@ class _ImportTool:
             "skipped_existing": [],
             "errors": [],
         }
+
+
+pytestmark = pytest.mark.usefixtures("schedule_store")
 
 
 @pytest.fixture
@@ -98,9 +96,9 @@ async def test_a_row_naming_a_key_is_refused_with_access_control_off(import_tool
 
 
 async def test_a_row_naming_a_standing_schedule_is_left_unjudged_and_the_others_keep_their_places(
-    import_tool: _ImportTool,
+    import_tool: _ImportTool, schedule_store: FakeScheduleStore
 ) -> None:
-    import_tool.stored = [_row("standing")]
+    schedule_store.records = [ScheduleRecord.model_validate(_row("standing"))]
     rows = [_row("standing", "k", "f"), _row("keyed", "k", "f"), _row("new")]
 
     report = await schedules_section._import_schedules(rows)
@@ -110,8 +108,10 @@ async def test_a_row_naming_a_standing_schedule_is_left_unjudged_and_the_others_
     assert (report.created, report.skipped, report.details["skipped_existing"]) == (1, 1, 1)
 
 
-async def test_an_overwriting_restore_judges_a_row_naming_a_standing_schedule(import_tool: _ImportTool) -> None:
-    import_tool.stored = [_row("standing")]
+async def test_an_overwriting_restore_judges_a_row_naming_a_standing_schedule(
+    import_tool: _ImportTool, schedule_store: FakeScheduleStore
+) -> None:
+    schedule_store.records = [ScheduleRecord.model_validate(_row("standing"))]
 
     with import_mode("overwrite"):
         report = await schedules_section._import_schedules([_row("standing", "k", "f")])

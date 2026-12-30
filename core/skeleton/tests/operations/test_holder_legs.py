@@ -151,7 +151,7 @@ async def test_the_live_configuration_reads_the_deployment_settings_and_the_live
         walked.append(dict(env))
         return []
 
-    monkeypatch.setattr(reference_graph, "settings_references", walk)
+    monkeypatch.setattr(reference_graph, "deployment_settings_references", walk)
 
     config = await JudgedConfig.live("test_live_configuration")
 

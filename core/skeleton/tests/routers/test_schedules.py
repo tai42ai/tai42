@@ -49,10 +49,13 @@ class _FakeTools:
     async def get_tools(self):
         return {name: SimpleNamespace(name=name) for name in self._registered}
 
+    def base_of(self, name: str) -> str:
+        return name
+
     async def has_tool(self, key):
         return key in self._registered
 
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         from tai42_kit.utils.state_context import current_state_context
 
         if key == "backend_get_schedule":
@@ -105,6 +108,7 @@ def install(monkeypatch, serve_tools):
             "_impl",
             SimpleNamespace(
                 tools=fake_tools,
+                preset_manager=None,
                 interactions=_FakeScheduleInteractions(),
                 storage=SimpleNamespace(resource_manager=None),
             ),
@@ -371,7 +375,7 @@ async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_50
     # name, and never an unstructured propagation out of the door.
     fake = install(_FakeTools(_MARKERS | {"send_report"}))
 
-    async def _run_tool(key, arguments, *, offload_sync=False, extras=None):
+    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         raise UnknownToolError("some_inner_tool")
 
     monkeypatch.setattr(fake, "run_tool", _run_tool)

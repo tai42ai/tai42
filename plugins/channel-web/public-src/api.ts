@@ -62,7 +62,7 @@ export function servedMediaSrc(source: string): string {
  * a fresh session for the route it belongs to). */
 export const SESSION_MISSING_CODE = 'session_missing';
 
-/** The deployment runs no transcript store, so the stream can only ever refuse. */
+/** The deployment runs no store, so the stream can only ever refuse. */
 export const STORE_OFF_CODE = 'web_transcript_store_off';
 
 /** The answer door refused the answer's content and the question may be answered again. */
@@ -94,7 +94,7 @@ export function isSessionMissing(error: unknown): boolean {
   return error instanceof ChatApiError && error.code === SESSION_MISSING_CODE;
 }
 
-/** True when the deployment has no transcript store — a terminal refusal, so the
+/** True when the deployment has no store — a terminal refusal, so the
  * stream must stop reconnecting rather than replay it on every backoff. */
 export function isStoreOff(error: unknown): boolean {
   return error instanceof ChatApiError && error.code === STORE_OFF_CODE;
@@ -355,8 +355,8 @@ function uploadString(data: UploadResponseData, key: 'media_id' | 'kind' | 'mime
 
 /**
  * Upload one file to the visitor's PENDING media store and resolve with the door's
- * typed record. The file rides as a multipart part alongside the `identity` field
- * the door serves the session on; there is NO credential header — the chat's session
+ * typed record. The path names the chat the door serves the session on, and the file
+ * rides as the one multipart part; there is NO credential header — the chat's session
  * cookie rides the same-origin request on its own, exactly as {@link sendMessage}.
  *
  * `signal` aborts the in-flight request (the compose tray's cancel), which rejects
@@ -370,9 +370,8 @@ export async function uploadAttachment(
   signal: AbortSignal,
 ): Promise<UploadedAttachment> {
   const form = new FormData();
-  form.append('identity', identity);
   form.append('file', file, file.name);
-  const response = await fetch(`${apiBase()}/uploads`, {
+  const response = await fetch(`${apiBase()}/uploads/${encodeURIComponent(identity)}`, {
     method: 'POST',
     headers: { accept: 'application/json' },
     body: form,

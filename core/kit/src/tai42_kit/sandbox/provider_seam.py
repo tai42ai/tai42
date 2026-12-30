@@ -100,6 +100,10 @@ class ProviderPrimitives(ABC):
         """The facets this provider offers; none unless the provider declares them."""
         return ProviderCapabilities()
 
+    def _effective_caps(self, spec: SandboxSessionSpec) -> tuple[float | None, int | None]:
+        """The cpu and memory caps a session of ``spec`` runs under: the spec's, unless the provider has defaults."""
+        return spec.cpu, spec.memory_mb
+
     async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:
         """Ready what the disks of the persistent ``spec`` need before any is made, refusing what it cannot honour.
 

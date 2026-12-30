@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.backend import ScheduleRowError, UnsupportedScheduleError
-from tai42_kit.utils.schedule_export import platform_schedule_export
+from tai42_kit.backend.stored_schedules import stored_schedule_records
 from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
 
 import tai42_backend_celery.core.schedule_store as schedule_store
@@ -39,6 +39,11 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     monkeypatch.setattr(tool_execution, "apply_async", apply_async)
     return jobs
+
+
+async def _exported() -> list[dict[str, Any]]:
+    """Every stored schedule's record, as a backup holds it."""
+    return [record.model_dump(mode="json") for record in await stored_schedule_records()]
 
 
 # --- narrowed schedule error handling ------------------------------------
@@ -284,8 +289,8 @@ async def test_list_schedules_omits_entry_deleted_after_snapshot(stub_app, tools
     assert [row["name"] for row in out] == ["live"]
 
 
-async def test_export_schedules_omits_entry_deleted_after_snapshot(stub_app, tools):
-    """Same concurrent-delete semantics for the export marker tool."""
+async def test_export_schedules_omits_entry_deleted_after_snapshot(stub_app):
+    """Same concurrent-delete semantics for the read of every schedule's record."""
     live_definition = {
         "name": "live",
         "task": "celery.tool_execution",
@@ -299,7 +304,7 @@ async def test_export_schedules_omits_entry_deleted_after_snapshot(stub_app, too
         hashes={"redbeat:live": {"definition": json.dumps(live_definition), "ownership": SCHEDULE_OWNERSHIP_JSON}},
         zset={"redbeat:live": 10.0, "redbeat:victim": 20.0},
     )
-    exported = await tools.backend_export_schedules()
+    exported = await _exported()
     assert [rec["name"] for rec in exported] == ["live"]
 
 
@@ -350,7 +355,7 @@ async def test_list_schedules_tolerates_delete_then_recreate_around_the_read(stu
     assert [row["name"] for row in out] == ["live"]
 
 
-async def test_export_includes_a_paused_entry(stub_app, tools):
+async def test_export_includes_a_paused_entry(stub_app):
     """A paused schedule is resumable, so the export carries it, marked paused."""
     running_def = {
         "name": "running-one",
@@ -375,7 +380,7 @@ async def test_export_includes_a_paused_entry(stub_app, tools):
         },
         zset={"redbeat:running-one": 100.0, "redbeat:paused-one": 100.0},
     )
-    exported = await tools.backend_export_schedules()
+    exported = await _exported()
     by_name = {rec["name"]: rec for rec in exported}
     assert set(by_name) == {"running-one", "paused-one"}
     assert by_name["paused-one"]["paused"] is True
@@ -383,8 +388,8 @@ async def test_export_includes_a_paused_entry(stub_app, tools):
     assert by_name["paused-one"]["kwargs"] == {}
 
 
-async def test_export_schedules_tolerates_delete_then_recreate_around_the_read(stub_app, tools):
-    """Same delete-plus-re-create semantics for the export marker tool."""
+async def test_export_schedules_tolerates_delete_then_recreate_around_the_read(stub_app):
+    """Same delete-plus-re-create semantics for the read of every schedule's record."""
     live_definition = {
         "name": "live",
         "task": "celery.tool_execution",
@@ -400,7 +405,7 @@ async def test_export_schedules_tolerates_delete_then_recreate_around_the_read(s
         hashes={"redbeat:live": {"definition": json.dumps(live_definition), "ownership": SCHEDULE_OWNERSHIP_JSON}},
         zset={"redbeat:live": 10.0},
     )
-    exported = await tools.backend_export_schedules()
+    exported = await _exported()
     assert [rec["name"] for rec in exported] == ["live"]
 
 
@@ -465,13 +470,6 @@ def platform_write() -> Iterator[None]:
         yield
 
 
-@pytest.fixture(autouse=True)
-def platform_export() -> Iterator[None]:
-    """Each export dispatched inside the platform's own export, as the backup export enters it."""
-    with platform_schedule_export():
-        yield
-
-
 async def test_import_then_export_round_trips_interval_and_crontab(fake_redis, tools, platform_write):
     """Interval + crontab records survive an import/export cycle through ``ScheduleRecord``:
     the tool (stored under the backend's own non-default key), kwargs, cadence, and paused
@@ -487,7 +485,7 @@ async def test_import_then_export_round_trips_interval_and_crontab(fake_redis, t
         _TOOL_ARG: "my_tool",
     }
 
-    exported = await tools.backend_export_schedules()
+    exported = await _exported()
     by_name = {rec["name"]: rec for rec in exported}
     assert by_name["nightly-sync"] == _INTERVAL_RECORD
     assert by_name["weekday-report"] == _CRONTAB_RECORD
@@ -502,7 +500,7 @@ async def test_import_overwrite_replaces_existing(fake_redis, tools, platform_wr
     second = await tools.backend_import_schedules([changed], "overwrite")
     assert second == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": _EMPTY_ERRORS}
 
-    exported = await tools.backend_export_schedules()
+    exported = await _exported()
     assert len(exported) == 1  # upsert, not a duplicate
     assert exported[0]["cadence"]["every"] == 99.0  # the replacement applied
 
@@ -517,7 +515,7 @@ async def test_import_skip_leaves_existing_untouched(fake_redis, tools, platform
     second = await tools.backend_import_schedules([changed], "skip")
     assert second == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [0], "errors": _EMPTY_ERRORS}
 
-    exported = await tools.backend_export_schedules()
+    exported = await _exported()
     assert len(exported) == 1
     assert exported[0]["cadence"]["every"] == 30.0  # the original is untouched
 
@@ -581,18 +579,18 @@ async def test_import_keeps_a_relative_interval(fake_redis, tools, platform_writ
     assert result["errors"] == []
     stored = json.loads(fake_redis.hashes["redbeat:nightly-sync"]["definition"])
     assert stored["schedule"] == {"__type__": "interval", "every": 30.0, "relative": True}
-    (exported,) = await tools.backend_export_schedules()
+    (exported,) = await _exported()
     assert exported["cadence"]["relative"] is True
 
 
-async def test_export_raises_when_definition_missing(fake_redis, tools):
+async def test_export_raises_when_definition_missing(fake_redis):
     """A zset member with no backing definition is an error, never skipped."""
     fake_redis.zset["redbeat:ghost"] = 0.0  # listed but no hash written
     with pytest.raises(KeyError, match="ghost"):
-        await tools.backend_export_schedules()
+        await stored_schedule_records()
 
 
-async def test_export_raises_on_an_entry_without_the_tool_key(fake_redis, tools):
+async def test_export_raises_on_an_entry_without_the_tool_key(fake_redis):
     definition = {
         "name": "orphan",
         "task": "celery.tool_execution",
@@ -609,7 +607,7 @@ async def test_export_raises_on_an_entry_without_the_tool_key(fake_redis, tools)
     with pytest.raises(
         ValueError, match="schedule 'orphan' carries no 'backend_tool_name' or no 'backend_schedule_target_kind'"
     ):
-        await tools.backend_export_schedules()
+        await stored_schedule_records()
 
 
 async def test_update_schedule_not_found(stub_app, tools):

@@ -82,23 +82,11 @@ async def _argument_holders(
 async def _schedules_targeting(kind: ConversationTargetKind) -> list[ScheduleRecord]:
     """Every schedule that fires a target of ``kind``, a paused one too: it is resumable, so it still holds its target.
 
-    Read from the cross-backend export surface (``backend_export_schedules``), so a schedule is found
-    by its target whatever its own name is.
+    A schedule is found by its target whatever its own name is.
     """
     from tai42_skeleton.operations.schedules import stored_schedules
-    from tai42_skeleton.tools.binding import UnknownToolError
 
-    try:
-        records = await stored_schedules()
-    except UnknownToolError as exc:
-        # Markers present but the backend registers no export tool: its schedules' dispatch
-        # targets cannot be read, so a stranding rename or delete cannot be ruled out — block loudly,
-        # never a silent miss.
-        raise RuntimeError(
-            f"schedule referee: scheduling backend registers no {exc.tool_name!r}; schedule holders "
-            "cannot be verified, the rename or delete is blocked"
-        ) from exc
-    return [record for record in records if record.target_kind == kind]
+    return [record for record in await stored_schedules() if record.target_kind == kind]
 
 
 def _schedule_target_holders(
@@ -468,6 +456,10 @@ async def _states_referee(names: frozenset[str]) -> dict[str, list[ReferenceHold
     return holders
 
 
+#: The referees of the schedules and the hooks that call a tool or name it in their arguments.
+AUTOMATION_TOOL_REFEREES = (_schedule_referee, _hook_referee)
+
+
 def register_platform_tool_referees() -> None:
     """Arm the platform-internal referees on the live app's referee collections.
 
@@ -476,8 +468,7 @@ def register_platform_tool_referees() -> None:
     owned kind's names on the delete seam, for that kind.
     """
     for referee in (
-        _schedule_referee,
-        _hook_referee,
+        *AUTOMATION_TOOL_REFEREES,
         _conversation_route_referee,
         _conversation_config_referee,
         _agent_referee,

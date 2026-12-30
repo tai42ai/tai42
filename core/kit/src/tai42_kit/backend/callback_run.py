@@ -1,8 +1,9 @@
 """A task's callback: its spec, rendered against the live app, and its run over an end.
 
 :class:`CallbackSchema` completes the contract field shape with render methods that reach the host's
-resource manager. :func:`run_callback` gates an end on the rendered condition, transforms it with the
-rendered expression, and optionally runs a follow-up tool, inside whatever job its caller opened.
+resource manager. :func:`run_callback` runs over a good end alone: it gates the end on the rendered
+condition, transforms it with the rendered expression, and optionally runs a follow-up tool, inside
+whatever job its caller opened.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from tai42_contract.template import TemplatedText
 
 from tai42_kit.backend.worker_fire import fire_in_job_frame, job_frame, pop_job_signals
 from tai42_kit.presets import given_text_owner
-from tai42_kit.utils.data import run_jq_first
+from tai42_kit.utils.data import failed_result, run_jq_first
 from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.render import render_templated_text
 
@@ -37,7 +38,12 @@ class CallbackSchema(CallbackFields):
 
 
 async def run_callback(result: Any, callback: CallbackSchema) -> Any:
-    """Run ``callback`` over ``result`` as its task's identity: gate on the condition, transform, fire the follow-up."""
+    """Run ``callback`` over ``result`` as its task's identity: gate on the condition, transform, fire the follow-up.
+
+    A failed call's result is no good end: nothing of the callback is rendered or run over it, and ``None`` is returned.
+    """
+    if failed_result(result) is not None:
+        return None
     # The callback is the ``continuation`` door's run, bound to the identity its task carried
     # before anything renders: its condition and expression are that identity's use, and its
     # follow-up tool runs under the same bind. Its door signals are what it carried from its task.

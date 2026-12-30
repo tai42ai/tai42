@@ -1,5 +1,6 @@
 """The turns of a channel's route over a model call that asks its caller: the question said to the address and answered
-by it where the route carries both programs, and a call that names ``ask`` ended at its start where it lacks one.
+by it where the route carries both programs, and a call that names ``ask`` ended at its start where it lacks one. The
+end of a run that asked another person reaches the address after that person's answer.
 
 The model call, the builtin ``ask`` and the resume run as they do live, every store in process.
 """
@@ -24,8 +25,10 @@ from tai42_skeleton.conversations.turn import route_identity as route_identity_m
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 
 from .._fakes.scripted_chat import answer
+from .._fakes.worker_task_door import serve_task_branches
 from .._held_door import held_door
 from ..operations.model_call._asking_platform import (
+    ALICE,
     AskingPlatform,
     ask_call,
     asking_platform,
@@ -205,3 +208,25 @@ async def test_a_turn_that_names_ask_where_no_answer_comes_back_ends_at_its_star
     assert await platform.questions() == [question]
     assert await platform.standing() == [question]
     assert await pause_index().live_steps(entry["thread_key"]) == [entry["superstep_id"]]
+
+
+async def test_the_end_of_a_waited_background_run_reaches_the_address_after_another_persons_answer(
+    conversations_env: Any, platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversations_env.seed_route("line")
+    serve_task_branches(monkeypatch, ALICE)
+    fixed = {"tools": ["ask"], "checkpoint_provider": DURABLE, "thread": "line"}
+    await platform.app.preset_manager.register("assistant", "model_call", fixed, [["sync_task"]], "The saved call.")
+    channel = _serve_route(
+        monkeypatch, platform, "assistant_sync_task", start_expr="{input: {text: .message}}", reply_expr="."
+    )
+    platform.stores.script(step(ask_call(question="which colour?")))
+    await _turn("paint it", "P1")
+    [question] = await platform.standing()
+    said = len(channel.sends)
+    platform.stores.script(answer("painted blue"))
+
+    await platform.answer(question, "blue")
+    await _settle()
+
+    assert [sent.message for sent in channel.sends[said:]] == ["painted blue"]

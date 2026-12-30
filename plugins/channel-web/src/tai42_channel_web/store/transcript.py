@@ -15,7 +15,8 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from tai42_channel_web.settings import web_settings
+from tai42_channel_web.chat_settings import chat_settings
+from tai42_channel_web.settings import WebSettings
 from tai42_channel_web.store.connection import _as_str, _mint_id, _now_iso, _redis
 
 if TYPE_CHECKING:
@@ -102,13 +103,14 @@ async def transcript_order(identity: str, address: str) -> AsyncIterator[None]:
             del _transcript_locks[key]
 
 
-def _queue_append(pipe: Pipeline, identity: str, address: str, event: str, data: dict[str, Any]) -> None:
+def _queue_append(
+    pipe: Pipeline, settings: WebSettings, identity: str, address: str, event: str, data: dict[str, Any]
+) -> None:
     """Queue on ``pipe`` the XADD of one frame to the pair's transcript stream and the stream's TTL refresh.
 
-    Trims EXACTLY to the max-entries cap; the two commands travel together so the TTL cannot be
-    left behind by a lost second command.
+    Trims EXACTLY to the max-entries cap of ``settings``, the chat's; the two commands travel together so
+    the TTL cannot be left behind by a lost second command.
     """
-    settings = web_settings()
     key = transcript_key(identity, address)
     pipe.xadd(
         key,
@@ -119,11 +121,18 @@ def _queue_append(pipe: Pipeline, identity: str, address: str, event: str, data:
     pipe.expire(key, settings.transcript_ttl_seconds)
 
 
-async def _append(identity: str, address: str, event: str, data: dict[str, Any]) -> None:
-    """XADD one frame to the pair's transcript stream, trimmed to the cap with a refreshed TTL, in one round trip."""
+async def _append(
+    identity: str, address: str, event: str, data: dict[str, Any], settings: WebSettings | None = None
+) -> None:
+    """XADD one frame to the pair's transcript stream, trimmed to the cap with a refreshed TTL, in one round trip.
+
+    ``settings`` are the chat's; they are read first where the caller holds none.
+    """
+    if settings is None:
+        settings = await chat_settings(identity)
     async with _redis() as redis:
         pipe = redis.pipeline()
-        _queue_append(pipe, identity, address, event, data)
+        _queue_append(pipe, settings, identity, address, event, data)
         await pipe.execute()
 
 
@@ -135,6 +144,7 @@ async def append_message(
     entry_id: str | None = None,
     client_message_id: str | None = None,
     media: list[dict[str, Any]] | None = None,
+    settings: WebSettings | None = None,
 ) -> str:
     """Append one ``chat.message`` entry and return its id.
 
@@ -152,6 +162,8 @@ async def append_message(
     "filename"?}`` (the same shape a ``chat.media`` card carries so the page renders
     them with the same component), carried in the frame ONLY when non-empty; a
     text-only message carries no ``media`` key, so a reader tells absent from empty.
+
+    ``settings`` are the chat's, where the caller already read them.
     """
     message_id = entry_id if entry_id is not None else _mint_id()
     data: dict[str, Any] = {"id": message_id, "direction": direction, "text": text, "ts": _now_iso()}
@@ -159,7 +171,7 @@ async def append_message(
         data["client_message_id"] = client_message_id
     if media:
         data["media"] = media
-    await _append(identity, address, MESSAGE_EVENT, data)
+    await _append(identity, address, MESSAGE_EVENT, data, settings)
     return message_id
 
 
@@ -307,6 +319,7 @@ async def append_answered(
     *,
     sensitive: bool,
     entry_id: str | None = None,
+    settings: WebSettings | None = None,
 ) -> str:
     """Append one ``chat.answered`` entry (the UI settles the question's widget) and return its id.
 
@@ -314,6 +327,7 @@ async def append_answered(
     ``"sensitive": true`` and no ``answer`` key: the transcript records that the question was
     answered and never keeps the body. ``entry_id`` is supplied when the caller already named the
     answer by it (the answer door claims with it as the answer's medium id); otherwise one is minted.
+    ``settings`` are the chat's, where the caller already read them.
     """
     answered_id = entry_id if entry_id is not None else _mint_id()
     data: dict[str, Any] = {"id": answered_id, "interaction_id": interaction_id, "ts": _now_iso()}
@@ -321,7 +335,7 @@ async def append_answered(
         data["sensitive"] = True
     else:
         data["answer"] = answer
-    await _append(identity, address, ANSWERED_EVENT, data)
+    await _append(identity, address, ANSWERED_EVENT, data, settings)
     return answered_id
 
 
@@ -330,17 +344,27 @@ def _settled_data(interaction_id: str, end: str) -> dict[str, Any]:
     return {"id": _mint_id(), "interaction_id": interaction_id, "end": end, "ts": _now_iso()}
 
 
-def queue_settled(pipe: Pipeline, identity: str, address: str, interaction_id: str, end: str) -> str:
-    """Queue on ``pipe`` one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id."""
+def queue_settled(
+    pipe: Pipeline, settings: WebSettings, identity: str, address: str, interaction_id: str, end: str
+) -> str:
+    """Queue on ``pipe`` one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id.
+
+    ``settings`` are the chat's.
+    """
     data = _settled_data(interaction_id, end)
-    _queue_append(pipe, identity, address, SETTLED_EVENT, data)
+    _queue_append(pipe, settings, identity, address, SETTLED_EVENT, data)
     return data["id"]
 
 
-async def append_settled(identity: str, address: str, interaction_id: str, end: str) -> str:
-    """Append one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id."""
+async def append_settled(
+    identity: str, address: str, interaction_id: str, end: str, settings: WebSettings | None = None
+) -> str:
+    """Append one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id.
+
+    ``settings`` are the chat's, where the caller already read them.
+    """
     data = _settled_data(interaction_id, end)
-    await _append(identity, address, SETTLED_EVENT, data)
+    await _append(identity, address, SETTLED_EVENT, data, settings)
     return data["id"]
 
 

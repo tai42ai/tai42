@@ -20,8 +20,10 @@ from typing import Any, cast
 
 import pytest
 from fakeredis import aioredis
+from fastmcp.tools.base import ToolResult
+from mcp.types import TextContent
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import UnavailableError
+from tai42_contract.errors import ErrorKind, FailedCallResultError, UnavailableError, error_kind
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, RunTerminalFailed, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext, StateSubject, SubjectCandidates
@@ -29,10 +31,13 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets import MonitoringFacet
+from tai42_skeleton.connectors.token_injection import CONNECTOR_ERROR_PREFIX
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.decorator import operation_metadata_of
@@ -75,7 +80,9 @@ def _interactions_double() -> SimpleNamespace:
 
 def _bind_impl(monkeypatch, tools) -> None:
     """Bind a fake ``tai42_app`` exposing the tools double AND the interactions seam."""
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, interactions=_interactions_double()))
+    monkeypatch.setattr(
+        tai42_app, "_impl", SimpleNamespace(tools=tools, preset_manager=None, interactions=_interactions_double())
+    )
 
 
 def _wire_interactions_store(monkeypatch):
@@ -92,8 +99,10 @@ def _wire_interactions_store(monkeypatch):
     return fake, InteractionStore(settings.key_prefix)
 
 
-async def _seed_caller_ask(store: InteractionStore, fake, iid: str) -> None:
-    """Seed one live ``to="caller"`` ask on the ``_CANDIDATES`` subject, so the visit lists it."""
+async def _seed_caller_ask(
+    store: InteractionStore, fake, iid: str, candidates: SubjectCandidates | None = _CANDIDATES
+) -> None:
+    """Seed one live ``to="caller"`` ask on the ``candidates`` subject, so the visit lists it."""
     now = datetime.now(UTC)
     expiry = now + timedelta(minutes=60)
     request = InteractionRequest(
@@ -107,7 +116,7 @@ async def _seed_caller_ask(store: InteractionStore, fake, iid: str) -> None:
         mode="async",
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
-        continuation_state_context=StateContext(door="api:tools", candidates=_CANDIDATES, thread=None),
+        continuation_state_context=StateContext(door="api:tools", candidates=candidates, thread=None),
         expiry_at=expiry,
         asked_by=[],
     )
@@ -216,7 +225,7 @@ async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_co
     probe: contextvars.ContextVar[str] = contextvars.ContextVar("supervisor_probe", default="default")
     seen: dict = {}
 
-    async def _run_tool(key, arguments, *, offload_sync=False, extras=None):
+    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         seen["probe"] = probe.get()
         identity = get_execution_identity()
         seen["identity"] = identity.user_id if identity else None
@@ -260,7 +269,7 @@ async def test_a_background_submit_has_the_acting_value_of_its_submitter(wired):
     tools = wired.install()
     seen: list[str | None] = []
 
-    async def _run_tool(key, arguments, *, offload_sync=False, extras=None):
+    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         seen.append(acting_identity())
         return {"ok": 1}
 
@@ -396,7 +405,7 @@ async def test_hook_run_recorded_of_a_failed_terminal_records_the_outcome_and_re
     tools = wired.install()
     failure = RunTerminalFailed({"reason": "stopped", "items": [1, 2]})
 
-    async def _raise(key, arguments, *, offload_sync=False, extras=None):
+    async def _raise(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         raise failure
 
     tools.run_tool = _raise
@@ -410,6 +419,50 @@ async def test_hook_run_recorded_of_a_failed_terminal_records_the_outcome_and_re
     assert view["status"] == "failed"
     assert view["error"] == "tool run failed"
     assert view["outcome"] == {"reason": "stopped", "items": [1, 2]}
+
+
+@pytest.fixture
+async def refusing_tool(wired):
+    """The name of a tool of the real app that answers a failed call's result of the kind ``unavailable``."""
+    set_access_control(wired.monkeypatch, enable=False)
+    payload = json.dumps({"code": "down", "message": "the relay is down", "error_kind": "unavailable"})
+    async with instance.app.app_context(Manifest.model_validate({})):
+
+        @instance.app.tools.tool(force=True)
+        async def refusing_probe() -> ToolResult:
+            """Answer a failed call's result."""
+            text = f"{CONNECTOR_ERROR_PREFIX}{payload}"
+            return ToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+
+        yield "refusing_probe"
+
+
+async def test_a_submitted_tool_that_answers_an_error_result_is_recorded_failed_with_its_text(wired, refusing_tool):
+    out = await ops.submit_run(refusing_tool, {})
+    await _drain()
+
+    view = await ops.get_run(out["run_id"])
+    assert (view["status"], view.get("error")) == ("failed", "the relay is down")
+    assert "result" not in view
+
+
+async def test_a_recorded_run_whose_tool_answers_an_error_result_fails_and_raises_the_failure(wired, refusing_tool):
+    with pytest.raises(FailedCallResultError, match=r"^the relay is down$") as raised:
+        await ops.run_recorded(refusing_tool, {}, crash_resume_eligible=False)
+    assert error_kind(raised.value) is ErrorKind.UNAVAILABLE
+
+    [entry] = await ops.list_tool_runs(refusing_tool)
+    view = await ops.get_run(entry["run_id"])
+    assert (view["status"], view.get("error")) == ("failed", "the relay is down")
+    assert "result" not in view
+
+
+async def test_an_unrecorded_run_whose_tool_answers_an_error_result_raises_the_failure(wired, refusing_tool):
+    wired.monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL")
+    with pytest.raises(FailedCallResultError, match=r"^the relay is down$") as raised:
+        await ops.run_recorded(refusing_tool, {}, crash_resume_eligible=False)
+    assert error_kind(raised.value) is ErrorKind.UNAVAILABLE
+    assert await wired.store.recent_run_ids(wired.fake, refusing_tool, 10) == []
 
 
 async def test_crash_resume_re_drive_records_caller_asks_under_the_fires_own_subject(wired):
@@ -426,7 +479,7 @@ async def test_crash_resume_re_drive_records_caller_asks_under_the_fires_own_sub
     seen: dict = {}
     original = tools.run_tool
 
-    async def _capturing(key, arguments, *, offload_sync=False, extras=None):
+    async def _capturing(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         ctx = current_state_context()
         seen["door"] = ctx.door if ctx is not None else None
         return await original(key, arguments, offload_sync=offload_sync, extras=extras)
@@ -452,6 +505,33 @@ async def test_crash_resume_re_drive_records_caller_asks_under_the_fires_own_sub
     assert seen["door"] == "hook"
 
 
+@pytest.mark.parametrize("started_by", ["submit", "hook", "re-drive"])
+async def test_a_background_run_without_a_subject_records_its_caller_ask_with_the_question(wired, started_by):
+    from tai42_skeleton.operations.tool_runs import reconcile
+
+    ifake, istore = _wire_interactions_store(wired.monkeypatch)
+    await _seed_caller_ask(istore, ifake, "c1", candidates=None)
+    tools = wired.install()
+    tools.result = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
+    fire_context = StateContext(door="hook", candidates=None, thread=None, actor="svc-key")
+    if started_by == "submit":
+        await ops.submit_run("alpha", {})
+        await _drain()
+    elif started_by == "hook":
+        with state_context(fire_context):
+            await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
+    else:
+        stored_context = json.dumps(fire_context.model_dump(mode="json"))
+        record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}", "state_context": stored_context}
+        await reconcile._crash_resume("r-x", record)
+
+    [entry] = await ops.list_tool_runs("alpha")
+    assert entry["status"] == "parked"
+    answer = json.loads((await wired.store.get_run(wired.fake, entry["run_id"]))["result"])
+    assert answer["kind"] == "asks"
+    assert [(ask["id"], ask["question"]) for ask in answer["asks"]] == [("c1", "proceed?")]
+
+
 async def test_crash_resume_re_drive_of_a_failed_terminal_records_the_outcome(wired):
     # The re-drive enters the same terminal-record shaping as the fire it replays: a run that reaches a
     # failed terminal records the plain message and the outcome whole, and the raise reaches the caller.
@@ -459,7 +539,7 @@ async def test_crash_resume_re_drive_of_a_failed_terminal_records_the_outcome(wi
 
     tools = wired.install()
 
-    async def _raise(key, arguments, *, offload_sync=False, extras=None):
+    async def _raise(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         raise RunTerminalFailed({"reason": "aborted"})
 
     tools.run_tool = _raise
@@ -618,7 +698,7 @@ async def test_background_submit_of_an_unencodable_result_records_failed_read_at
 
     tools = wired.install()
 
-    async def _raise(key, arguments, *, offload_sync=False, extras=None):
+    async def _raise(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         raise ToolResultEncodingError(key, "$.token")
 
     tools.run_tool = _raise
@@ -745,7 +825,7 @@ async def test_run_binds_its_run_id_as_interaction_origin(wired):
     tools = wired.install()
     seen: dict[str, str | None] = {}
 
-    async def _run_tool(key, arguments, *, offload_sync=False, extras=None):
+    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         seen["origin"] = get_interaction_origin()
         return {"ok": 1}
 
@@ -1021,11 +1101,14 @@ async def test_a_runs_status_names_the_question_it_resumed_with_the_runs_list_on
     index = install_run_index_store(wired.monkeypatch, RecordingRunIndexStore())
     tools = wired.install()
     impl = SimpleNamespace(
-        tools=tools, interactions=_interactions_double(), monitoring=MonitoringFacet(cast(Any, None))
+        tools=tools,
+        preset_manager=None,
+        interactions=_interactions_double(),
+        monitoring=MonitoringFacet(cast(Any, None)),
     )
     wired.monkeypatch.setattr(tai42_app, "_impl", impl)
 
-    async def _resumes(key, arguments, *, offload_sync=False, extras=None):
+    async def _resumes(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         async with record_outermost_run(
             kind="tool", door="tool-submit", principal=None, key=None, tool=key, preset=None, arguments=arguments
         ) as run:
@@ -1105,7 +1188,7 @@ class _IdentityReadingTools(RunnableTools):
         super().__init__({"alpha"})
         self.seen_identities: list[object] = []
 
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         from tai42_skeleton.authz.execution_identity import get_execution_identity
 
         self.seen_identities.append(get_execution_identity())
@@ -1180,7 +1263,7 @@ async def test_a_background_run_of_a_turn_door_during_a_reload_records_the_refus
     async def _never_connected() -> bool:
         return False
 
-    async def _turn_door_tool(key, arguments, *, offload_sync=False, extras=None):
+    async def _turn_door_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
         try:
             return await api_door.submit_api_message(
                 "synthetic-route", "user-1", "hello", "caller-1", 0, client_connected=_never_connected

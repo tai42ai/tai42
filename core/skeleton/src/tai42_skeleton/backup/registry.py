@@ -1,12 +1,11 @@
 """Concrete ``AppBackup`` registry behind the ``app.backup`` facet.
 
 A section is a named ``(exporter, importer)`` pair plus a ``secret`` flag, stored
-in registration order. An exporter may be sync or async; :meth:`export_section`
-returns its result verbatim (a coroutine for an async section) without awaiting —
-pure name-to-callable dispatch, and the caller awaits. An importer is awaited and
-its result VALIDATED against :class:`BackupSectionReport`: a wrong shape, or content
-with no JSON, raises :class:`BackupSectionReportError` naming the section rather than
-reaching the platform as an opaque object it digs keys out of. An importer keeps the
+in registration order. Each may be sync or async, an async one awaited here. An
+exporter's payload is returned as it is; an importer's result is VALIDATED against
+:class:`BackupSectionReport`: a wrong shape, or content with no JSON, raises
+:class:`BackupSectionReportError` naming the section rather than reaching the platform
+as an opaque object it digs keys out of. An importer keeps the
 report it is filling (:func:`~tai42_kit.backup.report.section_report`), so one that raises part-way still
 answers what it had done, its error added.
 
@@ -158,9 +157,10 @@ class BackupRegistry:
         """Every registered section as a ``BackupSectionInfo``, in registration order."""
         return [BackupSectionInfo(name=section.name, secret=section.secret) for section in self._sections.values()]
 
-    def export_section(self, name: str) -> Any:
-        """Run ``name``'s exporter and return its payload. Unknown name raises."""
-        return self._require(name).exporter()
+    async def export_section(self, name: str) -> Any:
+        """Run ``name``'s exporter and return its payload, awaiting an async one. Unknown name raises."""
+        payload = self._require(name).exporter()
+        return await payload if inspect.isawaitable(payload) else payload
 
     async def import_section(self, name: str, payload: Any) -> BackupSectionReport:
         """Run ``name``'s importer over ``payload`` and return its validated report.

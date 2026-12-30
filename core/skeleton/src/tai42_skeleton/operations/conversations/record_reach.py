@@ -1,14 +1,16 @@
 """Who reads a conversation route's records and a linked person, and how much of each.
 
 A route's records are read by its readers through the one check and, on an api-door route, by
-the principal a record's address names. The route's owner reads a record whole; every other
-reader reads the caller projection. A linked person spans several routes: it is read by the
-readers of its routes, each reading the addresses on the routes it reads.
+the principal a record's address names: in a route-keyed thread by the address the thread is
+keyed to, in a linked person's thread, on that route's leg, by the addresses the person holds
+on the route. The route's owner reads a record whole; every other reader reads the caller
+projection. A linked person spans several routes: it is read by the readers of its routes, each
+reading the addresses on the routes it reads.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 from tai42_contract.access_control import acting_principal
 from tai42_contract.conversations import ConversationRoute, Person, PersonAddress, conversation_door_kind
@@ -21,18 +23,25 @@ from tai42_skeleton.conversations.turn.keys import _api_address_principal
 from tai42_skeleton.ownership import acting_owns, check_act, records_in_reach
 
 
-async def assert_record_reader(route: ConversationRoute, address: str | None) -> None:
-    """Assert the acting principal reads ``route``'s records addressed to ``address``.
+async def reads_route(route: ConversationRoute, addressed: Collection[str]) -> bool:
+    """Whether the acting principal reads every record of ``route``, or only those addressed to it.
 
-    A reader of the route through the one check reads every record of it; on an api-door route
-    the principal ``address`` names reads the records addressed to it. Anyone else meets the one
-    check's refusal as it raised it. ``address`` ``None`` admits the route's readers alone.
+    ``True`` for a reader of the route through the one check; ``False`` where, on an api-door
+    route, one of the ``addressed`` addresses names the acting principal. Anyone else meets the one
+    check's refusal as it raised it. An empty ``addressed`` admits the route's readers alone.
     """
     try:
         await check_act(route, OwnershipAct.READ, name=route.route_name)
     except (RecordOutOfReachError, RecordDisabledError):
-        if address is None or not _address_names_the_acting_principal(route, address):
+        if not any(_address_names_the_acting_principal(route, address) for address in addressed):
             raise
+        return False
+    return True
+
+
+def addressed_to_the_acting_principal(route: ConversationRoute) -> Callable[[ConversationRecord], bool]:
+    """The predicate that keeps the records of ``route`` whose address names the acting principal."""
+    return lambda record: _address_names_the_acting_principal(route, record.client_address)
 
 
 def _address_names_the_acting_principal(route: ConversationRoute, address: str) -> bool:

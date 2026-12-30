@@ -1,6 +1,6 @@
 /**
  * The compose tray's upload engine: one hook that holds the attachments being
- * prepared for the next message and drives each one's `POST /uploads` on its own.
+ * prepared for the next message and drives each one's `POST /uploads/{identity}` on its own.
  *
  * A file is uploaded the moment it is added — not on send — so it is already a
  * PENDING seam item, with its `media_id` in hand, by the time the visitor sends;

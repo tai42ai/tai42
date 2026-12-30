@@ -7,8 +7,8 @@ own ``local`` self entry plus one ``applied`` entry per configured remote worker
 the payload ``remote_payloads`` names for it (a clean reload's ``{"awaiting_respawn": []}``
 for a remote left out) —
 so a publisher's per-worker response can be asserted without a real Redis.
-``validate_targets`` reproduces the census-membership raise so the
-validate-before-apply order is exercised, and ``publish`` records each call's
+``validate_targets`` reproduces the census-membership raise and answers with the named
+remotes' lives, so the validate-before-apply order is exercised, and ``publish`` records each call's
 ``expected_at_start`` snapshot so the same ordering is assertable for the publisher's
 op-start census (taken from ``census``, so mutating a row mid-apply is observable).
 
@@ -282,14 +282,15 @@ class FakeBus(GracefulExit):
             and presence_fresh(row.pttl_ms, self.ttl)
         }
 
-    async def validate_targets(self, targets: list[str] | None) -> None:
+    async def validate_targets(self, targets: list[str] | None) -> dict[str, int]:
         self.validate_calls.append(targets)
         if targets is None:
-            return
+            return {}
         known = {self._identity.name, *(row.name for row in self._remote_rows)}
         unknown = sorted(set(targets) - known)
         if unknown:
             raise UnknownFleetTargetsError(f"worker bus: unknown fleet targets (not on the census): {unknown}")
+        return {row.name: row.generation for row in self._remote_rows if row.name in targets}
 
     async def publish(
         self,
@@ -298,6 +299,7 @@ class FakeBus(GracefulExit):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         # Recorded as the wire dict the real bus publishes, so a publisher's assertion reads the bytes.
         self.publish_calls.append((fleet_op_wire(op), targets, local))
@@ -305,6 +307,8 @@ class FakeBus(GracefulExit):
         if local is not None and not self._identity.member:
             # The real bus's contract: a non-member is never a target, so it carries no self entry.
             raise ValueError("publish: a local result was supplied but targets exclude the publisher")
+        if sent is not None and not self._busless:
+            sent.set_result(None)
         results: list[WorkerResult] = []
         if local is not None:
             results.append(
@@ -346,10 +350,11 @@ class OutageBus(FakeBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         if self.down:
             return FleetResult(op=op.op, reachable=False, error="ClientDisconnectedError: bus down")
-        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
 
 
 def fork_child_bus() -> FakeBus:
@@ -361,7 +366,10 @@ def fork_child_bus() -> FakeBus:
 
 
 class UnreachableBus(FakeBus):
-    """A bus whose broadcast hits a transport fault: it records the op, and its report holds no worker row."""
+    """A bus whose broadcast hits a transport fault before its send.
+
+    It records the op, leaves ``sent`` pending, and its report holds no worker row.
+    """
 
     async def publish(
         self,
@@ -370,6 +378,7 @@ class UnreachableBus(FakeBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         await super().publish(op, targets, local, expected_at_start=expected_at_start)
         return FleetResult(op=op.op, reachable=False, error="ConnectionError: bus down")

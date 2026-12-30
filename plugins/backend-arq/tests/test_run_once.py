@@ -47,8 +47,7 @@ pytestmark = pytest.mark.filterwarnings("ignore:Call to deprecated close:Depreca
 async def _dispatch(queue: ArqRedis, **arguments: Any) -> Job:
     job = await queue.enqueue_job(
         "tool_execution",
-        **{arq_settings().tool_name_arg: "echo"},
-        **arguments,
+        {arq_settings().tool_name_arg: "echo", **arguments},
     )
     assert job is not None
     return job

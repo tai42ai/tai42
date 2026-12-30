@@ -31,7 +31,6 @@ from tai42_contract.backend.scheduling import (
     SCHEDULE_CADENCE_ADAPTER,
     SCHEDULE_CADENCE_KEY,
     SCHEDULE_DELETE_TOOL,
-    SCHEDULE_EXPORT_TOOL,
     SCHEDULE_EXTENSION,
     SCHEDULE_IMPORT_TOOL,
     SCHEDULE_LIST_TOOL,
@@ -83,6 +82,12 @@ from tai42_kit.backend.schedule_writes import (
 )
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.shared_loop import SharedLoop
+from tai42_kit.backend.stored_schedules import (
+    register_schedule_store,
+    schedule_store,
+    schedule_store_registered,
+    stored_schedule_records,
+)
 from tai42_kit.backend.task_options import (
     BACKEND_TASK_OPTS,
     SCHEDULE_OPTS,
@@ -99,6 +104,7 @@ from tai42_kit.backend.tool_surface import (
     SCHEDULE_TOOLS,
     UnsupportedBackendTool,
 )
+from tai42_kit.backend.worker_address import at_worker_url, serve_worker_url
 from tai42_kit.backend.worker_fire import backend_fire
 
 __all__ = [
@@ -118,7 +124,6 @@ __all__ = [
     "SCHEDULE_CADENCE_ADAPTER",
     "SCHEDULE_CADENCE_KEY",
     "SCHEDULE_DELETE_TOOL",
-    "SCHEDULE_EXPORT_TOOL",
     "SCHEDULE_EXTENSION",
     "SCHEDULE_IMPORT_TOOL",
     "SCHEDULE_LIST_TOOL",
@@ -145,6 +150,7 @@ __all__ = [
     "ScheduleRowError",
     "SharedLoop",
     "UnsupportedBackendTool",
+    "at_worker_url",
     "backend_fire",
     "bind_future_chaining",
     "callback_execution",
@@ -169,9 +175,14 @@ __all__ = [
     "recorded_job_kwargs",
     "register_follow_up",
     "register_inspection_tools",
+    "register_schedule_store",
     "register_schedule_tools",
     "register_task_branches",
     "rekeyed_kwargs",
+    "schedule_store",
+    "schedule_store_registered",
+    "serve_worker_url",
     "split_task_options",
+    "stored_schedule_records",
     "take_callback",
 ]

@@ -11,12 +11,12 @@ from tai42_contract.conversations import ConversationEventSubmission, Conversati
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
-from tai42_skeleton.conversations.caps import AddressAdmission, AddressRateLimitedError, get_turn_caps
+from tai42_skeleton.conversations.caps import get_turn_caps
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.person_thread import _held_addresses, newest_person_route_record
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id, person_thread_id
-from tai42_skeleton.conversations.turn.admission import refuse_turn_while_reloading
+from tai42_skeleton.conversations.turn.admission import admit_caller, refuse_turn_while_reloading
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult, _api_wait_or_callback
 from tai42_skeleton.conversations.turn.errors import (
     ConversationRouteResolutionError,
@@ -24,7 +24,7 @@ from tai42_skeleton.conversations.turn.errors import (
     ThreadNotFoundError,
     UnauthenticatedApiCallerError,
 )
-from tai42_skeleton.conversations.turn.keys import _api_address_principal, _api_bucket_key
+from tai42_skeleton.conversations.turn.keys import _api_address_principal
 from tai42_skeleton.conversations.turn.record import _new_record
 from tai42_skeleton.conversations.turn.redrive import _resolve_stranded_intake
 from tai42_skeleton.conversations.turn.routing import (
@@ -158,8 +158,9 @@ async def submit_event(
     While a config reload holds the reload gate it refuses first with
     :class:`~tai42_contract.errors.ServerReloadingError` (retriable), before any read or write.
 
-    ``caller_principal`` is MANDATORY: it is the accountable party the rate cap buckets on
-    and the authorizing principal recorded on the event (``submitted_by``). Admission runs
+    ``caller_principal`` is MANDATORY: it is the authorizing principal recorded on the event
+    (``submitted_by``) and, outside a deferred call of a pending save, the accountable party the
+    rate cap buckets on; a deferred call is counted on the conversation it enters. Admission runs
     in the channel door's order — a cheap owner read-check, the rate cap, the thread slot,
     the durable record, and the idempotency claim LAST — so a refused admission (an unknown
     thread, a rate cap, a full queue) writes nothing and never burns the ``event_id`` key: a
@@ -188,15 +189,7 @@ async def submit_event(
 
     message_id = str(uuid4())
     caps = get_turn_caps()
-    admission = caps.admit_address(_api_bucket_key(route.route_name, caller_principal), route.turns_per_hour_override)
-    if admission is not AddressAdmission.ADMIT:
-        effective_rate = caps.effective_rate(route.turns_per_hour_override)
-        raise AddressRateLimitedError(
-            f"caller {caller_principal!r} is over its rate cap of "
-            f"{effective_rate}/hour on route {route.route_name!r}; "
-            "retry after a short wait"
-        )
-
+    admit_caller(caps, route, caller_principal, thread_id)
     caps.reserve_thread_slot(thread_id)
     intake_token = uuid4().hex
     intake = _new_record(
