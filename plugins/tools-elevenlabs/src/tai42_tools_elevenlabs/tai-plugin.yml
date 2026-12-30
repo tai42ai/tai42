@@ -2,7 +2,7 @@ spec_version: 1
 namespace: tai42
 name: tools-elevenlabs
 package: tai42-tools-elevenlabs
-version: 1.0.0
+version: 1.0.1
 display_name: ElevenLabs
 description: >-
   ElevenLabs speech-to-text tool for the TAI ecosystem: one manifest-loaded REST
