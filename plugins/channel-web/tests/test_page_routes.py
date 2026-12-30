@@ -19,7 +19,6 @@ from tai42_channel_web.page import PAGE_CSP
 from tai42_channel_web.routes.entry_admission import _ENTRY_REFUSED_MESSAGE
 from tai42_channel_web.session import session_cookie_name
 from tai42_channel_web.store.entry_gate import mint_entry_code, revoke_entry_code, set_gate
-from tai42_channel_web.store.registrations import resolve_session
 from tai42_channel_web.store.words import set_words
 from tai42_channel_web.words import WebWords
 
@@ -44,10 +43,13 @@ from .conftest import (
     _chat_request,
     _handler,
     _refusal,
+    _resolved,
     _rotate_request,
     _seed_old_shape_record,
     _sent_body,
     _set_cookie,
+    _set_own,
+    _settings_reads,
     build_request,
     register,
     write_manifest,
@@ -91,7 +93,7 @@ async def test_chat_page_mints_and_registers_a_session_when_absent(
     # The cookie is a session only because a registration stands behind it; the
     # address it resolves to is NOT the cookie value, and it is bound to the web route
     # the page was opened on.
-    registration = await resolve_session(morsel.value)
+    registration = await _resolved(morsel.value)
     assert registration is not None
     assert registration.visitor_id != morsel.value
     assert registration.identity == IDENTITY
@@ -114,7 +116,7 @@ async def test_chat_page_never_adopts_an_unregistered_token(
     resp = await _handler(stub_app, _CHAT)(_chat_request(token=SESSION_TOKEN))
     minted = _set_cookie(resp)[SECURE_COOKIE].value
     assert minted != SESSION_TOKEN
-    assert await resolve_session(minted) is not None
+    assert await _resolved(minted) is not None
 
 
 async def test_chat_page_replaces_a_malformed_session_cookie(
@@ -159,7 +161,7 @@ async def test_chat_page_cookie_naming_follows_the_secure_setting(
     assert morsel["secure"] == ""
     assert morsel["path"] == "/api/channels/web"
     # …and it reads that name back, minting nothing for a returning visitor.
-    registration = await resolve_session(morsel.value)
+    registration = await _resolved(morsel.value)
     assert registration is not None
     assert registration.identity == IDENTITY
     kept = await _handler(stub_app, _CHAT)(_chat_request(token=morsel.value, cookie_name=PLAIN_COOKIE))
@@ -210,7 +212,7 @@ async def test_chat_page_refuses_to_mint_for_a_subresource_load(
 async def test_chat_page_mints_for_a_declared_navigation(web_env, stub_app, fake_redis: FakeRedis, public_build: Path):
     resp = await _handler(stub_app, _CHAT)(_chat_request(extra_headers=_NAVIGATION))
     assert resp.status_code == 200
-    assert await resolve_session(_set_cookie(resp)[SECURE_COOKIE].value) is not None
+    assert await _resolved(_set_cookie(resp)[SECURE_COOKIE].value) is not None
 
 
 async def test_chat_page_still_serves_a_registered_session_to_a_subresource_load(
@@ -327,7 +329,7 @@ async def test_the_manifest_is_parsed_once_per_process(web_env, stub_app, public
 async def test_chat_page_captures_link_params_at_mint(web_env, stub_app, fake_redis: FakeRedis, public_build: Path):
     resp = await _handler(stub_app, _CHAT)(_chat_request(query="ref=spring&n=3"))
     assert resp.status_code == 200
-    registration = await resolve_session(_set_cookie(resp)[SECURE_COOKIE].value)
+    registration = await _resolved(_set_cookie(resp)[SECURE_COOKIE].value)
     assert registration is not None
     assert registration.params == {"ref": "spring", "n": "3"}
 
@@ -336,7 +338,7 @@ async def test_a_fresh_mint_with_no_params_stores_the_empty_map(
     web_env, stub_app, fake_redis: FakeRedis, public_build: Path
 ):
     resp = await _handler(stub_app, _CHAT)(_chat_request())
-    registration = await resolve_session(_set_cookie(resp)[SECURE_COOKIE].value)
+    registration = await _resolved(_set_cookie(resp)[SECURE_COOKIE].value)
     assert registration is not None
     assert registration.params == {}
 
@@ -346,7 +348,7 @@ async def test_reserved_query_names_are_stripped_never_stored(
 ):
     # ``tai_pair`` (client-consumed) and ``tai_entry`` (gate code) never become params.
     resp = await _handler(stub_app, _CHAT)(_chat_request(query="tai_pair=LINK-ABCD1234&tai_entry=code&ref=spring"))
-    registration = await resolve_session(_set_cookie(resp)[SECURE_COOKIE].value)
+    registration = await _resolved(_set_cookie(resp)[SECURE_COOKIE].value)
     assert registration is not None
     assert registration.params == {"ref": "spring"}
 
@@ -359,7 +361,7 @@ async def test_a_navigation_with_new_params_rewrites_a_live_session(
     )
     assert resp.status_code == 200
     assert _set_cookie(resp)[SECURE_COOKIE].value == SESSION_TOKEN
-    registration = await resolve_session(SESSION_TOKEN)
+    registration = await _resolved(SESSION_TOKEN)
     assert registration is not None
     assert registration.params == {"ref": "summer"}
 
@@ -370,7 +372,7 @@ async def test_a_navigation_without_params_preserves_stored_params(
     register(fake_redis, SESSION_TOKEN, VISITOR_ID, IDENTITY, {"ref": "keep"})
     resp = await _handler(stub_app, _CHAT)(_chat_request(token=SESSION_TOKEN, extra_headers=_NAVIGATION))
     assert resp.status_code == 200
-    registration = await resolve_session(SESSION_TOKEN)
+    registration = await _resolved(SESSION_TOKEN)
     assert registration is not None
     assert registration.params == {"ref": "keep"}
 
@@ -385,7 +387,7 @@ async def test_a_subresource_with_params_never_rewrites_a_live_session(
         _chat_request(token=SESSION_TOKEN, query="ref=evil", extra_headers=_SUBRESOURCE)
     )
     assert resp.status_code == 200
-    registration = await resolve_session(SESSION_TOKEN)
+    registration = await _resolved(SESSION_TOKEN)
     assert registration is not None
     assert registration.params == {"ref": "keep"}
 
@@ -393,7 +395,7 @@ async def test_a_subresource_with_params_never_rewrites_a_live_session(
 async def test_a_rotation_mints_a_clean_registration_with_no_params(web_env, stub_app, fake_redis: FakeRedis):
     register(fake_redis, SESSION_TOKEN, VISITOR_ID, IDENTITY, {"ref": "old"})
     resp = await _handler(stub_app, _ROTATE)(_rotate_request(token=SESSION_TOKEN))
-    registration = await resolve_session(_set_cookie(resp)[SECURE_COOKIE].value)
+    registration = await _resolved(_set_cookie(resp)[SECURE_COOKIE].value)
     assert registration is not None
     assert registration.params == {}
 
@@ -434,7 +436,7 @@ async def test_page_door_re_mints_over_an_old_shape_record(
     assert resp.status_code == 200
     minted = _set_cookie(resp)[SECURE_COOKIE].value
     assert minted != SESSION_TOKEN
-    registration = await resolve_session(minted)
+    registration = await _resolved(minted)
     assert registration is not None
     assert registration.params == {}
     assert any("record was refused" in record.getMessage() for record in caplog.records)
@@ -451,7 +453,7 @@ async def test_gated_route_admits_a_navigation_with_a_valid_code(
     resp = await _handler(stub_app, _CHAT)(_chat_request(query=f"tai_entry={raw_code}"))
     assert resp.status_code == 200
     # A valid code consumes nothing — codes are multi-use.
-    assert await resolve_session(_set_cookie(resp)[SECURE_COOKIE].value) is not None
+    assert await _resolved(_set_cookie(resp)[SECURE_COOKIE].value) is not None
 
 
 async def test_gated_route_refuses_missing_and_wrong_codes_identically(
@@ -680,7 +682,7 @@ async def test_a_name_with_a_slash_keeps_the_mount_base_and_is_carried_whole(
     assert 'data-api-base="/api/channels/web"' in html
     assert 'data-deployment-root=""' in html
     minted = _set_cookie(resp)[session_cookie_name(True, "alerts/eu")].value
-    registration = await resolve_session(minted)
+    registration = await _resolved(minted)
     assert registration is not None
     assert registration.identity == "alerts/eu"
 
@@ -705,3 +707,41 @@ async def test_the_mount_base_is_read_from_the_decoded_path_where_the_server_sen
     del request.scope["raw_path"]
     resp = await _handler(stub_app, _CHAT)(request)
     assert 'data-api-base="/api/channels/web"' in bytes(resp.body).decode()
+
+
+async def test_the_page_draws_the_chat_s_own_title_attachments_cap_and_session_life(
+    web_env, stub_app, registered_session: FakeRedis, public_build: Path
+):
+    await _set_own(page_title="Ask <us>", max_attachments_per_message=3, session_ttl_seconds=7200)
+    registered_session.events.clear()
+
+    resp = await _handler(stub_app, _CHAT)(_chat_request(token=SESSION_TOKEN))
+
+    html = bytes(resp.body).decode()
+    assert "<title>Ask &lt;us&gt;</title>" in html
+    assert 'data-max-attachments="3"' in html
+    assert _set_cookie(resp)[SECURE_COOKIE]["max-age"] == "7200"
+    assert registered_session.ttls[_SESSION_KEY] == 7200
+    assert len(_settings_reads(registered_session)) == 1
+
+
+async def test_a_minted_cookie_and_a_params_rewrite_take_the_chat_s_own_session_life(
+    web_env, stub_app, fake_redis: FakeRedis, public_build: Path
+):
+    await _set_own(session_ttl_seconds=7200)
+    minted = _set_cookie(await _handler(stub_app, _CHAT)(_chat_request()))[SECURE_COOKIE]
+    assert minted["max-age"] == "7200"
+
+    await _handler(stub_app, _CHAT)(_chat_request(token=minted.value, query="ref=new"))
+    key = f"channel:web:session:{minted.value}"
+    assert json.loads(fake_redis.store[key])["params"] == {"ref": "new"}
+    assert fake_redis.ttls[key] == 7200
+
+
+async def test_the_page_of_a_chat_with_no_settings_of_its_own_draws_the_installation_s(
+    web_env, stub_app, fake_redis: FakeRedis, public_build: Path
+):
+    await _set_own("site-beta", page_title="Elsewhere", max_attachments_per_message=3)
+    html = bytes((await _handler(stub_app, _CHAT)(_chat_request())).body).decode()
+    assert "<title>Chat</title>" in html
+    assert 'data-max-attachments="10"' in html

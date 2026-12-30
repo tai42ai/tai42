@@ -9,12 +9,18 @@ the response has started, and — the load-bearing regression — its escape is 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from dataclasses import replace
 
 import pytest
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 from tests._route_door import TEST_ROUTES_DOOR
 
+from tai42_skeleton.app.raw_path_route import RawPathRoute
 from tai42_skeleton.app.route_registry import RouteMetadata
 from tai42_skeleton.middleware import body_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware, _BodyTooLargeError
@@ -281,6 +287,77 @@ async def test_per_route_bound_honoured_for_declared_route(monkeypatch):
         assert inner2.completed is True
     finally:
         body_limit._reset_body_limit_route_matchers_cache()
+
+
+_BOUND_BY_BOX = {"small": 15, "large": 40, "a/b c": 25}
+
+
+async def _bound_of_box(path_params: Mapping[str, str]) -> int:
+    return _BOUND_BY_BOX[path_params["box"]]
+
+
+@pytest.fixture
+def boxes_surface(monkeypatch):
+    """One route whose bound is resolved from its ``box``, matched on the raw path, under a 10-byte app cap."""
+    _patch_cap(monkeypatch, 10)
+    boxes = replace(_route("/boxes/{box}", None), resolve_max_body_bytes=_bound_of_box, raw_path_matched=True)
+    monkeypatch.setattr(body_limit.route_registry, "serving_routes", lambda: [boxes])
+    body_limit._reset_body_limit_route_matchers_cache()
+    yield
+    body_limit._reset_body_limit_route_matchers_cache()
+
+
+@pytest.mark.usefixtures("boxes_surface")
+@pytest.mark.parametrize(("box", "bound"), [("small", 15), ("large", 40)])
+async def test_a_bound_resolved_from_the_path_drives_both_guards(box, bound):
+    path = f"/boxes/{box}"
+    # The running total: the bound itself is accepted, one byte past it is refused.
+    inner = _Recorder()
+    sent = await _run(BodyLimitMiddleware(inner), _scope_for(path), [(b"x" * bound, False)])
+    assert _status(sent) == 200
+    assert inner.completed is True
+    inner = _Recorder()
+    sent = await _run(BodyLimitMiddleware(inner), _scope_for(path), [(b"x" * bound, True), (b"x", False)])
+    assert _status(sent) == 413
+    assert inner.completed is False
+    assert json.loads(sent[-1]["body"]) == {
+        "error": f"request body exceeds this route's declared limit ({bound} bytes)"
+    }
+
+    # The declared length: refused up front past the bound, passed on within it.
+    inner = _Recorder()
+    sent = await _run(BodyLimitMiddleware(inner), _scope_for(path, str(bound + 1).encode()), [])
+    assert _status(sent) == 413
+    assert inner.called is False
+    sent = await _run(BodyLimitMiddleware(_Recorder()), _scope_for(path, str(bound).encode()), [(b"x" * bound, False)])
+    assert _status(sent) == 200
+
+
+@pytest.mark.usefixtures("boxes_surface")
+async def test_a_bound_is_resolved_from_the_parameter_the_handler_gets():
+    seen: list[str] = []
+
+    async def handler(request: Request) -> Response:
+        seen.append(request.path_params["box"])
+        return JSONResponse({"read": len(await request.body())})
+
+    app = Starlette(
+        routes=[RawPathRoute("/boxes/{box}", handler, methods=["POST"])],
+        middleware=[Middleware(BodyLimitMiddleware)],
+    )
+    scope = {**_scope_for("/boxes/a/b c"), "raw_path": b"/boxes/a%2Fb%20c"}
+    sent = await _run(app, dict(scope), [(b"x" * 25, False)])
+    assert _status(sent) == 200
+    assert seen == ["a/b c"]
+    assert _status(await _run(app, dict(scope), [(b"x" * 26, False)])) == 413
+
+
+@pytest.mark.usefixtures("boxes_surface")
+async def test_a_resolver_that_fails_fails_the_request_before_the_handler():
+    inner = _Recorder()
+    with pytest.raises(KeyError):
+        await _run(BodyLimitMiddleware(inner), _scope_for("/boxes/unknown"), [(b"x", False)])
+    assert inner.called is False
 
 
 async def test_per_route_bound_matched_under_a_prefix_stripping_proxy(monkeypatch):

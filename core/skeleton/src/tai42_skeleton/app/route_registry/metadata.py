@@ -5,7 +5,7 @@ The self-describing shape each registered route carries and the loud failures it
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -182,10 +182,14 @@ class RouteMetadata:
     # matched route — both the up-front Content-Length reject and the running-total guard — instead of
     # the global default; ``None`` = the global default applies.
     max_body_bytes: int | None = None
+    # The route's body bound resolved per request from its path parameters, in place of
+    # ``max_body_bytes``, mirrored from the route's
+    # :attr:`DeclaredRouteMetadata.resolve_max_body_bytes`; ``None`` = not resolved per request.
+    resolve_max_body_bytes: Callable[[Mapping[str, str]], Awaitable[int]] | None = None
     # The media types the request body is published under, mirrored from the route's
     # :attr:`DeclaredRouteMetadata.request_media_types`; ``None`` = ``application/json``.
     request_media_types: tuple[str, ...] | None = None
-    # The ``413`` text ``BodyLimitMiddleware`` answers past ``max_body_bytes``, mirrored from the route's
+    # The ``413`` text ``BodyLimitMiddleware`` answers past the route's own bound, mirrored from its
     # :attr:`DeclaredRouteMetadata.max_body_refusal`; ``None`` = the middleware's own text.
     max_body_refusal: str | None = None
     # A per-route override of the rate-limit family the door charges, mirrored from the route's

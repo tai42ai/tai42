@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, cast
 from starlette.routing import compile_path
 from starlette.types import Scope
 
-from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_request_path
+from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_path_params, sent_request_path
 from tai42_skeleton.app.route_registry.generation_view import GenerationView
 from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 from tai42_skeleton.app.route_registry.serving_order import served_methods
@@ -55,6 +55,11 @@ class RouteMatcher[T]:
     control_plane_excluded: bool
     # Whether its serving router matches it on the raw request path, so the table matches it there too.
     raw_path_matched: bool
+
+    def path_params(self, scope: Scope, matched: re.Match[str]) -> dict[str, str]:
+        """The path parameters of the request ``scope`` that ``matched`` this route, each its decoded text."""
+        params = matched.groupdict()
+        return sent_path_params(scope, params) if self.raw_path_matched else params
 
 
 def build_route_matchers[T](
@@ -93,7 +98,12 @@ class RouteMatcherTable[T]:
         )
 
     def matcher_for(self, scope: Scope) -> RouteMatcher[T] | None:
-        """The matcher of the route the router answers the request ``scope`` with, or ``None``.
+        """The matcher of the route the router answers the request ``scope`` with, or ``None``."""
+        found = self.match_for(scope)
+        return None if found is None else found[0]
+
+    def match_for(self, scope: Scope) -> tuple[RouteMatcher[T], re.Match[str]] | None:
+        """The matcher of the route the router answers the request ``scope`` with, and its path match.
 
         ``None`` for a scope with no method, a request no route covers, and one answered by a route
         the projection has nothing to say of. Each route is matched on the path its serving router
@@ -107,11 +117,11 @@ class RouteMatcherTable[T]:
         decoded_path, sent_path = decoded_request_path(scope), sent_request_path(scope)
         for matcher in self._view.current():
             path = sent_path if matcher.raw_path_matched else decoded_path
-            if path is None or method not in matcher.methods or not matcher.pattern.fullmatch(path):
+            if path is None or method not in matcher.methods or not (matched := matcher.pattern.fullmatch(path)):
                 continue
             if self._registry.holds_out(path, control_plane_excluded=matcher.control_plane_excluded):
                 continue
-            return None if matcher.payload is None else cast("RouteMatcher[T]", matcher)
+            return None if matcher.payload is None else (cast("RouteMatcher[T]", matcher), matched)
         return None
 
     def reset(self) -> None:

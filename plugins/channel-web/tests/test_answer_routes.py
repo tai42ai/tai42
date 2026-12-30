@@ -42,6 +42,8 @@ from .conftest import (
     _body,
     _handler,
     _seed_question,
+    _set_own,
+    _settings_reads,
     make_delivery,
     register,
 )
@@ -673,3 +675,31 @@ async def test_an_answer_with_no_platform_callback_prefix_is_refused(
         await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
     assert stub_app.channels.claim_calls == []
     assert any("public_base_unset" in r.getMessage() for r in caplog.records)
+
+
+async def test_a_chat_s_own_retries_are_the_ones_counted(web_env, stub_app, registered_session: FakeRedis):
+    await _set_own(max_answer_retries=1)
+    await _seed_question()
+    handler = _handler(stub_app, _ANSWER)
+    stub_app.channels.claim_result = _refused("answer does not match a select question")
+
+    codes = [_body(await handler(_answer_request(answer="nope")))["code"] for _ in range(3)]
+
+    assert codes == ["answer_refused", "answer_refused", "answer_retries_spent"]
+
+
+@pytest.mark.parametrize(
+    "outcome", [AnswerClaimOutcome.ANSWERED, AnswerClaimOutcome.ALREADY_ANSWERED, AnswerClaimOutcome.WITHDRAWN]
+)
+async def test_the_frame_of_an_answer_lives_as_long_as_the_chat_s_own_transcript_on_one_settings_read(
+    web_env, stub_app, registered_session: FakeRedis, outcome: AnswerClaimOutcome
+):
+    await _set_own(transcript_ttl_seconds=3600)
+    await _seed_question()
+    stub_app.channels.claim_result = AnswerClaim(outcome)
+    registered_session.events.clear()
+
+    await _handler(stub_app, _ANSWER)(_answer_request(answer="x"))
+
+    assert registered_session.ttls[TRANSCRIPT_KEY] == 3600
+    assert len(_settings_reads(registered_session)) == 1

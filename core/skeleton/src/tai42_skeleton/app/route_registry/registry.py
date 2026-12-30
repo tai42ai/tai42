@@ -204,6 +204,7 @@ class RouteRegistry:
             no_body_reason=no_body_reason,
             enveloped=enveloped,
             max_body_bytes=behaviour.max_body_bytes,
+            resolve_max_body_bytes=behaviour.resolve_max_body_bytes,
             max_body_refusal=behaviour.max_body_refusal,
             request_media_types=behaviour.request_media_types,
             rate_limit_family=behaviour.rate_limit_family,
@@ -571,6 +572,11 @@ def _route_behaviour(path: str, declared: DeclaredRouteMetadata | None) -> Decla
     """
     if declared is None:
         return _UNDECLARED_BEHAVIOUR
+    if declared.max_body_bytes is not None and declared.resolve_max_body_bytes is not None:
+        raise ValueError(
+            f"route {path} declares both max_body_bytes and resolve_max_body_bytes — "
+            "a route's body bound is fixed OR resolved per request, never both"
+        )
     if declared.rate_limit_budget is not None:
         _check_rate_limit_budget(path, declared.rate_limit_budget)
     return replace(declared, answers_leaving=declared.holds_writer_exit or declared.answers_leaving)

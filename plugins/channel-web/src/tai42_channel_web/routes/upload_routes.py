@@ -10,7 +10,7 @@ served-media id + same-origin reference; every ingest failure is a loud typed
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
@@ -26,47 +26,60 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
-from tai42_kit.interactions import media_ingest_settings
+from tai42_kit.interactions import MediaIngestOwn, media_ingest_over
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
-from tai42_channel_web.routes.dtos import UploadAcceptedResponse
+from tai42_channel_web.chat_settings import settings_over
+from tai42_channel_web.routes.dtos import UploadAcceptedResponse, _clean_identity
 from tai42_channel_web.routes.envelope import _error, _ok
 from tai42_channel_web.routes.limits import UPLOAD_RATE_LIMIT_BUDGET, UPLOAD_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.session_access import (
     _CROSS_ORIGIN,
     _CROSS_ORIGIN_CODE,
-    _named_session,
+    _session_missing,
+    _store_configured,
     _store_off,
+    _token_session,
 )
-from tai42_channel_web.session import is_cross_origin
+from tai42_channel_web.session import is_cross_origin, session_token
 from tai42_channel_web.settings import web_settings
+from tai42_channel_web.store.chat_settings import get_chat_settings
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
-# The multipart framing around the file part — the boundary lines, the part headers
-# carrying the filename, the ``identity`` field — so a file of exactly the largest kind's
-# cap still reaches the seam instead of tripping the body-limit backstop first.
+# The multipart framing around the file part, its boundary lines and headers, so a file of exactly
+# the largest kind's cap still reaches the seam.
 _UPLOAD_MULTIPART_OVERHEAD_BYTES = 16 * 1024
-
-# The route's declared request-body bound = the seam's largest per-kind cap plus that
-# framing allowance, read once at import (re-read on every epoch build, whose settings
-# reset precedes this module's re-import). ``BodyLimitMiddleware`` honours this bound
-# for the matched door, and the door hands the SAME int to Starlette's multipart
-# ``max_part_size`` so a field part is never rejected under it. The seam enforces the
-# DERIVED kind's own cap on the file bytes mid-stream — the route bound only admits up
-# to the worst case.
-_UPLOAD_MAX_BODY_BYTES = media_ingest_settings().max_cap + _UPLOAD_MULTIPART_OVERHEAD_BYTES
 
 # Bytes read per ``UploadFile.read`` chunk streamed into the seam — the file is never
 # read whole into memory.
 _UPLOAD_READ_CHUNK_BYTES = 64 * 1024
 
+
+def _uploads_chat(path_params: Mapping[str, str]) -> str:
+    """The chat an upload's path names, in the form its session is bound to."""
+    identity = path_params["identity"]
+    return _clean_identity(identity) or identity
+
+
+async def _upload_max_body_bytes(path_params: Mapping[str, str]) -> int:
+    """The largest body the upload door reads for the chat its path names.
+
+    The largest cap of any kind, the chat's own over the installation's, plus the framing; the seam
+    holds the file to its own kind's cap. It is the installation's where no store holds the chat's
+    settings: the door refuses that upload.
+    """
+    own = await get_chat_settings(_uploads_chat(path_params)) if _store_configured() else None
+    media = media_ingest_over(None if own is None else own.media)
+    return media.max_cap + _UPLOAD_MULTIPART_OVERHEAD_BYTES
+
+
 _UPLOAD_DECLARED = DeclaredRouteMetadata(
     reload_gated=False,
     reads_body=True,
-    error_statuses=(400, 401, 403, 413, 415, 422, 501, 503),
+    error_statuses=(400, 401, 403, 413, 415, 501, 503),
     success_status=200,
-    max_body_bytes=_UPLOAD_MAX_BODY_BYTES,
+    resolve_max_body_bytes=_upload_max_body_bytes,
     # Its own family, disjoint from the chat doors': an upload is a heavier cost class.
     rate_limit_family=UPLOAD_RATE_LIMIT_FAMILY,
     rate_limit_budget=UPLOAD_RATE_LIMIT_BUDGET,
@@ -107,15 +120,16 @@ def _single_upload(form: FormData) -> UploadFile | None:
     return uploads[0] if uploads else None
 
 
-async def _ingest_upload(upload: UploadFile, address: str) -> IngestedMedia | Response:
+async def _ingest_upload(upload: UploadFile, address: str, own: MediaIngestOwn | None) -> IngestedMedia | Response:
     """Stream the file through the seam as PENDING media, or a mapped typed refusal.
 
     The item is ingested with no owning message (``message_id=None``), owned by
     ``(channel_id="web", participant_identity=address)`` and held under the seam's
-    pending TTL until the send binds it. Each seam error maps to its loud typed status:
-    over-cap → 413, disallowed type → 415, no store → 503, unreadable source → 400.
+    pending TTL until the send binds it. ``own`` is the chat's own media
+    settings. Each seam error maps to its loud typed status: over-cap → 413,
+    disallowed type → 415, no store → 503, unreadable source → 400.
     """
-    origin = MediaOrigin(channel_id="web", participant_identity=address, message_id=None)
+    origin = MediaOrigin(channel_id="web", participant_identity=address)
     try:
         return await tai42_app.media.ingest_media(
             source=_read_in_chunks(upload),
@@ -124,6 +138,7 @@ async def _ingest_upload(upload: UploadFile, address: str) -> IngestedMedia | Re
             filename=upload.filename,
             declared_size=upload.size,
             origin=origin,
+            own=own,
         )
     except MediaTooLargeError:
         return _error(_TOO_LARGE, 413, _TOO_LARGE_CODE)
@@ -136,7 +151,7 @@ async def _ingest_upload(upload: UploadFile, address: str) -> IngestedMedia | Re
 
 
 @tai42_app.http.custom_route(
-    "/uploads",
+    "/uploads/{identity}",
     door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Upload one file the visitor attaches to a web chat message",
@@ -148,30 +163,35 @@ async def web_uploads(request: Request) -> Response:
     """Ingest one uploaded file as PENDING media and return its served-media reference.
 
     Same session model as the message door: a cross-origin POST is 403, an unconfigured
-    store 501, and a missing session on the chat the body's ``identity`` names 401, once
-    the body is read. The multipart body carries one file part and the ``identity`` field; a
-    part-parse failure or a request with no file part is 400 ``invalid_upload``. The
-    file streams through the ingest seam PENDING (``message_id=None``); on success the
-    door returns ``{media_id, kind, mime, size, filename, url}`` via ``_ok``, and each
-    ingest failure is its own loud typed ``{error, code}`` refusal.
+    store 501, and a missing session on the chat the path names 401, before the body is
+    read. The multipart body carries one file part; a part-parse failure or a request with
+    no file part is 400 ``invalid_upload``. The file streams through the ingest
+    seam PENDING (``message_id=None``); on success the door returns
+    ``{media_id, kind, mime, size, filename, url}`` via ``_ok``, and each ingest failure is
+    its own loud typed ``{error, code}`` refusal.
     """
     if is_cross_origin(request):
         return _error(_CROSS_ORIGIN, 403, _CROSS_ORIGIN_CODE)
     off = _store_off()
     if off is not None:
         return off
+    identity = _uploads_chat(request.path_params)
+    token = session_token(request, web_settings(), identity)
+    if token is None:
+        return _session_missing()
+    own = await get_chat_settings(identity)
+    registration = await _token_session(token, settings_over(own), identity)
+    if isinstance(registration, Response):
+        return registration
     try:
-        form = await request.form(max_part_size=_UPLOAD_MAX_BODY_BYTES, max_files=1, max_fields=8)
+        form = await request.form(max_files=1, max_fields=8)
     except (MultiPartException, HTTPException):
         return _error(_INVALID_UPLOAD, 400, _INVALID_UPLOAD_CODE)
     try:
-        registration = await _named_session(request, web_settings(), {"identity": form.get("identity")})
-        if isinstance(registration, Response):
-            return registration
         upload = _single_upload(form)
         if upload is None:
             return _error(_INVALID_UPLOAD, 400, _INVALID_UPLOAD_CODE)
-        result = await _ingest_upload(upload, registration.visitor_id)
+        result = await _ingest_upload(upload, registration.visitor_id, None if own is None else own.media)
         if isinstance(result, Response):
             return result
         return _ok(
@@ -186,3 +206,7 @@ async def web_uploads(request: Request) -> Response:
         )
     finally:
         await form.close()
+
+
+# A chat's name may hold a ``/``: it travels as ``%2F`` in its one segment.
+tai42_app.http.use_raw_path_key(f"{tai42_app.http.mount_base()}/uploads")

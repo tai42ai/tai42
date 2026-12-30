@@ -536,8 +536,8 @@ class WebChannel:
         submission token. A form part's per-send ``data`` (prefilled values + per-send
         option lists) and ``pages`` (step layout) ride the same card, so the widget opens
         already filled in. The token's record (the transcript pair, the schema, the
-        message) is stored for the transcript TTL, so the card is submittable exactly as
-        long as it can replay; the submission door reads it, renders the ``label: value``
+        message) is stored for the chat's transcript TTL, so the card is submittable exactly
+        as long as it can replay; the submission door reads it, renders the ``label: value``
         text from the STORED schema, and bridges the values as a participant message.
         """
         if notification.template is not None:

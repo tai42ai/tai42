@@ -20,12 +20,10 @@ never a form the router did not match.
 
 from __future__ import annotations
 
-from urllib.parse import unquote
-
 from starlette.routing import Match, Route
 from starlette.types import Scope
 
-from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_request_path
+from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_path_params, sent_request_path
 from tai42_skeleton.app.route_registry import route_registry
 
 
@@ -53,9 +51,9 @@ class RawPathRoute(Route):
         if not match:
             return Match.NONE, {}
 
-        matched_params = {
-            key: unquote(self.param_convertors[key].convert(value)) for key, value in match.groupdict().items()
-        }
+        matched_params = sent_path_params(
+            scope, {key: self.param_convertors[key].convert(value) for key, value in match.groupdict().items()}
+        )
         path_params = dict(scope.get("path_params", {}))
         path_params.update(matched_params)
         child_scope = {"endpoint": self.endpoint, "path_params": path_params}

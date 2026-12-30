@@ -26,8 +26,6 @@ from functools import lru_cache
 from html import escape
 from pathlib import Path
 
-from tai42_channel_web.settings import web_settings
-
 PUBLIC_MANIFEST_FILENAME = "public-manifest.json"
 HTML_CONTENT_TYPE = "text/html; charset=utf-8"
 
@@ -223,6 +221,7 @@ def render_page(
     build: PublicBuild,
     mount_base: str,
     deployment_root: str,
+    max_attachments: int,
     words: dict[str, str] | None = None,
 ) -> str:
     """The chat page shell around the built bundle.
@@ -236,8 +235,8 @@ def render_page(
     ``mount_base``), so a remapped mount is followed there too rather than a default
     assumed. ``data-deployment-root`` carries ``deployment_root``, the path the deployment is
     mounted under (empty at the host's root), which the bundle puts before every picture the
-    deployment serves. ``data-max-attachments`` carries the operator's
-    ``max_attachments_per_message`` so the bundle refuses an over-cap selection in the
+    deployment serves. ``data-max-attachments`` carries ``max_attachments``, the chat's
+    ``max_attachments_per_message``, so the bundle refuses an over-cap selection in the
     compose tray before it is sent; the messages door's 422 stays the authoritative
     backstop. ``data-reaction-endpoint`` carries the reaction-door URL template the form
     widget posts a reacting form's on-change round-trip to (its ``{interaction_id}``
@@ -247,10 +246,9 @@ def render_page(
     ``WebWords.transport`` members) as JSON, written only when the route set any, and the
     bundle draws its built-in sentence for every member absent from it. Every
     interpolated value is HTML-escaped — the identity is a URL segment, the title is
-    operator config and the words are the route's, none of which may break out of its
+    the chat's setting and the words are the route's, none of which may break out of its
     attribute or element.
     """
-    max_attachments = web_settings().max_attachments_per_message
     head = [
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">',

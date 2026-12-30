@@ -146,6 +146,17 @@ def sent_request_path(scope: Mapping[str, Any]) -> str | None:
     return strip_root_path(target, scope.get("root_path", ""))
 
 
+def sent_path_params(scope: Mapping[str, Any], params: Mapping[str, str]) -> dict[str, str]:
+    """The path parameters ``params`` matched in :func:`sent_request_path`, each percent-decoded once.
+
+    Kept as they are when the ASGI server supplies no ``raw_path``: the path they were matched in
+    is decoded already.
+    """
+    if scope.get("raw_path") is None:
+        return dict(params)
+    return {name: unquote(value) for name, value in params.items()}
+
+
 def request_canonical_path(scope: Mapping[str, Any]) -> str:
     """The canonical form of the CURRENT request's path, refused where :func:`request_routed_path` refuses."""
     return canonicalize_path(request_routed_path(scope))

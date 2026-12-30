@@ -1,4 +1,4 @@
-"""The plugin-owned Redis store: the chats' records, and each web route's entry gate, entry codes and words.
+"""The plugin-owned Redis store: the chats' records, and each web route's entry gate, entry codes, words and settings.
 
 The store is split by the record family it owns, each submodule reaching Redis
 through the shared connection helpers in :mod:`connection`:
@@ -12,9 +12,13 @@ through the shared connection helpers in :mod:`connection`:
   never become a conversation address; and the identity is what binds one session to
   one route — a door refuses a session minted elsewhere exactly as it refuses an
   unknown token. A fresh mint gets only ``session_pending_ttl_seconds``;
-  ``resolve_session`` promotes it to the full ``session_ttl_seconds`` (one ``GETEX``),
-  so a cookie that comes back never ages out mid-conversation while a mint nobody
-  returns with expires in minutes.
+  ``resolve_session`` reads it and promotes it to the full ``session_ttl_seconds`` of
+  the chat it was minted on, so a cookie that comes back never ages out mid-conversation
+  while a mint nobody returns with expires in minutes.
+* :mod:`route_records` — how one record per web route is held: the string key of its kind's
+  prefix and the route's identity, read, replaced, cleared and listed.
+* :mod:`chat_settings` — one web chat's own settings, the string key
+  ``channel:web:settings:{identity}``; a member it leaves unset has the installation's value.
 * :mod:`entry_gate` — the route entry gate: the explicit gate flag, the hashed
   multi-use entry codes, and the per-client guess throttle. A route with no flag is
   ungated, so clearing the store opens every gated page.
@@ -25,7 +29,7 @@ through the shared connection helpers in :mod:`connection`:
   ready-to-emit SSE frame: an ``event`` name and a ``data`` field already
   ``json.dumps``'d at write, so replay re-emits it verbatim (the JSON encoding is what
   stops a newline in a message body from injecting extra frames). XADD trims to
-  exactly ``transcript_max_entries`` and every append refreshes the key's TTL (one
+  exactly the chat's ``transcript_max_entries`` and every append refreshes the key's TTL (one
   pipeline) — the durable record of a turn is the conversation bridge's; this stream
   is a bounded replay buffer only. ``transcript_order`` is the write-order gate: the
   message door holds a conversation's lock from ``accept`` until the visitor's own
@@ -55,7 +59,7 @@ through the shared connection helpers in :mod:`connection`:
   ``channel:web:form:{token}`` holding the transcript pair its card was appended to,
   the form's answer schema, and the prompt message. Unlike a question record it is
   READ, never claimed: a form may be submitted again and again (each submission is its
-  own participant message), and its TTL is the transcript TTL — the card ages out of
+  own participant message), and its TTL is the chat's transcript TTL — the card ages out of
   the replay buffer and its answerability with it.
 * :mod:`working` — the live working-on-it frame, one Redis STREAM per conversation
   ``channel:web:working:{identity}:{address}`` holding only the latest ``chat.working``

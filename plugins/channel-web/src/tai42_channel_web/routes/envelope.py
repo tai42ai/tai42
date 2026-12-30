@@ -83,6 +83,11 @@ async def _json_body(request: Request, settings: WebSettings) -> tuple[Any, JSON
         return None, _error("invalid JSON body", 400)
 
 
+def _invalid_body(reason: str) -> str:
+    """The refusal of a body that parsed but was not taken, for ``reason``."""
+    return f"invalid request body: {reason}"
+
+
 def _body_refusal(model: type[BaseModel], exc: ValidationError) -> str:
     """Each reason ``model`` refused a body, at its declared field path, never the value sent."""
-    return f"invalid request body: {refusals_text(model, exc)}"
+    return _invalid_body(refusals_text(model, exc))

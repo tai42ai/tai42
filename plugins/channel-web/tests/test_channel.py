@@ -43,6 +43,7 @@ from .conftest import (
     VISITOR_ID,
     FakePipeline,
     FakeRedis,
+    _set_own,
     make_delivery,
     make_notification,
     only_transcript_entry,
@@ -1179,3 +1180,11 @@ async def test_notify_refuses_template(fake_redis: FakeRedis):
     )
     with pytest.raises(NotImplementedError, match="no vendor templates"):
         await WebChannel().notify(notification)
+
+
+async def test_a_form_record_lives_as_long_as_the_chat_s_own_transcript(fake_redis: FakeRedis):
+    await _set_own(transcript_ttl_seconds=3600)
+    await WebChannel().notify(make_notification(schema=_FORM_SCHEMA))
+    token, _ = _only_form_record(fake_redis)
+    assert fake_redis.ttls[f"channel:web:form:{token}"] == 3600
+    assert fake_redis.ttls[TRANSCRIPT_KEY] == 3600

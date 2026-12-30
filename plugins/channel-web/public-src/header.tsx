@@ -2,7 +2,7 @@
  * The page header: the conversation's name, a live connection light, and the
  * control that starts a fresh conversation.
  *
- * The title is the operator's `CHANNEL_WEB_PAGE_TITLE`, which the shell already
+ * The title is the chat's `page_title`, which the shell already
  * put in the document title — read from there rather than re-plumbed through the
  * bundle, so the tab and the header can never disagree.
  */

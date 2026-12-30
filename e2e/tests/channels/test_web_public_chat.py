@@ -22,15 +22,17 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Callable
+from typing import cast
 
 import pytest
+import redis as redis_lib
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.asks import ask_over
 from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.webchat import mint_unregistered_token, session_cookie_name
+from tai42_e2e.webchat import SESSION_KEY_PREFIX, get_chat_page, mint_unregistered_token, session_cookie_name
 
 from ._support import WebChannelCase, await_true, count_correlation_keys, post_callback, tool_content_text
 
@@ -72,6 +74,16 @@ async def web_case(channel_stack: TaiStack) -> WebChannelCase:
     """A fresh page-minted visitor session per spec, so no spec reads another's
     transcript."""
     return await WebChannelCase.open(channel_stack)
+
+
+def _ttl_seconds(stack: TaiStack, key: str) -> int:
+    """The seconds ``key`` has left in the web channel's store."""
+    client = redis_lib.Redis.from_url(stack.resources.redis_url)
+    try:
+        # redis-py types every command as the sync/async union; this client is sync.
+        return cast(int, client.ttl(key))
+    finally:
+        client.close()
 
 
 def _ask_over_web(case: WebChannelCase, question: str, **extra: object) -> asyncio.Task:
@@ -407,3 +419,57 @@ async def test_stream_door_refuses_over_the_per_visitor_cap(web_case: WebChannel
         async with case.web.hold_stream() as refused:
             assert refused.status_code == 503, refused.text
             assert "too many open chat streams for this session" in refused.json()["error"]
+
+
+async def test_a_chats_own_settings_win_over_the_installations_until_cleared(
+    channel_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    """Settings PUT on replica B shape the page, the session and the attachments cap B serves and the
+    transcript replica A writes, and a DELETE brings the installation's values back."""
+    stack = channel_stack
+    api = stack.api(stack.port_b)
+    base_url = stack.origin(stack.port_b)
+    identity = uniq("own-settings").replace("_", "-")
+    door = f"/api/channels/web/settings/{identity}"
+    own = {
+        "page_title": uniq("own-title"),
+        "transcript_ttl_seconds": 1800,
+        "session_ttl_seconds": 3600,
+        "max_attachments_per_message": 1,
+    }
+    title = f"<title>{own['page_title']}</title>"
+
+    await api.get(door, expect=404)
+    assert title not in (await get_chat_page(base_url, identity)).text
+    assert await api.put(door, json=own) == own
+    assert await api.get(door) == own
+
+    case = await WebChannelCase.open(stack, identity)
+    page = await get_chat_page(base_url, identity, cookies=case.web.cookies)
+    assert page.status_code == 200, page.text
+    assert title in page.text
+    assert 'data-max-attachments="1"' in page.text
+    assert "max-age=3600;" in f"{page.headers['set-cookie']};".lower()
+    # The cookie came back, so its registration holds the chat's full session life.
+    assert 3500 < _ttl_seconds(stack, f"{SESSION_KEY_PREFIX}{case.web.token}") <= 3600
+
+    over = await case.web.send("two files", attachment_ids=["a" * 43, "b" * 43])
+    assert over.status_code == 422, over.text
+    assert "at most 1 attachments" in over.json()["error"]
+
+    # The chat's settings are read on every append; the frame still reaches the open stream at once.
+    message = uniq("own_settings_note")
+    tail = asyncio.create_task(case.web.frames(until=lambda _event, data: data.get("text") == message))
+    try:
+        await _notify_over_web(case, message)
+        await asyncio.wait_for(tail, timeout=5.0)
+    finally:
+        await cancel_and_wait(tail)
+    assert 1700 < _ttl_seconds(stack, case.web.transcript_key) <= 1800
+
+    assert await api.delete(door) == {"status": "cleared"}
+    await api.get(door, expect=404)
+    cleared = await get_chat_page(base_url, identity, cookies=case.web.cookies)
+    assert title not in cleared.text
+    assert 'data-max-attachments="1"' not in cleared.text
+    assert _ttl_seconds(stack, f"{SESSION_KEY_PREFIX}{case.web.token}") > 3600

@@ -4,8 +4,8 @@ Importing this package registers every door as a side effect: each door submodul
 carries its ``@tai42_app.http.custom_route`` declaration, and the imports at the foot
 of this module load them all.
 
-The chat routes are PUBLIC; the entry-gate and words management routes are AUTHED — they
-carry the platform api key and declare an explicit action-class.
+The chat routes are PUBLIC; the entry-gate, words and settings management routes are
+AUTHED — they carry the platform api key and declare an explicit action-class.
 
 * ``GET /api/channels/web/chat/{identity}`` — the standalone chat page for one web
   route: the HTML shell around the built bundle. Mints AND registers the visitor's
@@ -19,12 +19,12 @@ carry the platform api key and declare an explicit action-class.
   conversation. The address comes from the session registration, never the body; the
   message is bridged through ``conversations.accept`` and, on success, appended to
   the transcript so the visitor's SSE stream replays it.
-* ``POST /api/channels/web/uploads`` — the visitor uploads one file (multipart, one
-  file per part) AHEAD of the send. The bytes stream through the ONE ``app.media``
+* ``POST /api/channels/web/uploads/{identity}`` — the visitor uploads one file (multipart, one
+  file per part) AHEAD of the send, on the chat the path names. The bytes stream through the ONE ``app.media``
   ingest chokepoint as PENDING media (no owning message yet), and the door returns the
   minted served-media id + reference the next message references in ``attachment_ids``.
-  The door declares its own rate-limit family and its per-kind body bound, disjoint
-  from the message door's.
+  The door declares its own rate-limit family, and its body bound is the largest file that
+  chat takes.
 * ``GET /api/channels/web/stream`` — the SSE feed of the session's own conversation
   (backlog then live tail), keyed by ``(identity, visitor id)``.
 * ``POST /api/channels/web/questions/{interaction_id}/answer`` — answer a pending
@@ -94,6 +94,8 @@ expiring; the raw code is returned once at mint and never read back. A gate refu
 uniformly. The words doors (``GET`` / ``PUT`` / ``DELETE /api/channels/web/words/{identity}``)
 read, replace and clear a web route's own words: its refusal pages, drawn by the chat page
 door, and the widget's refusal sentences, handed to the bundle on ``#root``'s ``data-words``.
+The settings doors (``GET`` / ``PUT`` / ``DELETE /api/channels/web/settings/{identity}``) read,
+replace and clear a web route's own settings; a member left unset has the installation's value.
 
 Flood control on these doors is NOT this plugin's: the platform's public-route limiter
 bounds requests per caller ahead of them, and the operator's ingress bounds what
@@ -114,6 +116,7 @@ from tai42_channel_web.routes import (  # noqa: F401  (route registration side-e
     page_routes,
     reaction_routes,
     session_routes,
+    settings_routes,
     stream_routes,
     upload_routes,
     words_routes,

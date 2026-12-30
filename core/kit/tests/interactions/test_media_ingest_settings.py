@@ -214,6 +214,6 @@ def test_an_unknown_key_and_a_zero_cap_are_refused(values: dict[str, int]) -> No
         MediaIngestOwn.model_validate(values)
 
 
-def test_every_field_is_marked_as_a_channel_connection_s_own() -> None:
+def test_every_field_is_marked_as_a_channel_connection_s_or_a_web_chat_s_own() -> None:
     marks = {name: field.own_of for name, field in registered_fields("MediaIngestSettings").items()}
-    assert marks == dict.fromkeys(MediaIngestSettings.model_fields, "channel connection")
+    assert marks == dict.fromkeys(MediaIngestSettings.model_fields, "channel connection or web chat")

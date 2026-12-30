@@ -4,7 +4,7 @@ every route of theirs served, after boot and after a fleet reload.
 - ``plugin_doors_users_stack`` mounts the accounts plugin's ``routes_users`` alone: its caller door
   ``plugin:tai42/accounts-postgres`` is served and its public door, whose routes are not mounted,
   is not. The web channel plugin's caller door ``plugin:tai42/channel-web`` is served beside its
-  ``channel:web`` door, over its entry-gate and words route modules.
+  ``channel:web`` door, over its entry-gate, words and settings route modules.
 - ``accounts_stack`` mounts both of the accounts plugin's route modules: its caller door and its
   public door ``plugin:tai42/accounts-postgres:public`` are both served.
 
@@ -74,12 +74,16 @@ async def _assert_login_route_served(stack: TaiStack, uniq: Callable[[str], str]
 
 
 async def _assert_web_routes_served(api: ApiClient, uniq: Callable[[str], str]) -> None:
-    """Both web management route modules answer from their own handlers for a fresh identity."""
+    """Each web management route module answers from its own handlers for a fresh identity."""
     identity = slug(uniq, "doors-site")
     gate = await api.get(f"/api/channels/web/gates/{identity}")
     assert gate == {"enabled": False, "codes": []}, gate
     words = await api.request_raw("GET", f"/api/channels/web/words/{identity}")
     assert (words.status_code, words.json()) == (404, {"error": "no words are set for this web route"}), words.text
+    settings = await api.request_raw("GET", f"/api/channels/web/settings/{identity}")
+    assert (settings.status_code, settings.json()) == (404, {"error": "no settings are set for this web route"}), (
+        settings.text
+    )
 
 
 async def _assert_users_mount_serves(api: ApiClient, uniq: Callable[[str], str]) -> None:

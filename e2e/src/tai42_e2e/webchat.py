@@ -26,6 +26,7 @@ import secrets
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
 from dataclasses import dataclass
 from typing import cast
+from urllib.parse import quote
 
 import httpx
 import redis as redis_lib
@@ -228,16 +229,15 @@ class WebChatClient:
         identity: str | None = None,
         cookies: dict[str, str] | None = None,
     ) -> httpx.Response:
-        """POST one file to the upload door as multipart — the ``file`` part plus the ``identity``
-        field, exactly as the page's composer does. The address is the cookie's registration; the
-        body's ``identity`` names the route the session was minted on. Returns the raw response —
+        """POST one file to the upload door as multipart — the ``file`` part alone, exactly
+        as the page's composer does. The address is the cookie's registration; the path's
+        identity names the route the session was minted on. Returns the raw response —
         200 carries ``data.{media_id, kind, mime, size, filename, url}``, a rejection its typed
         ``{error, code}``."""
         target = self.identity if identity is None else identity
         files = {"file": (filename, file_bytes, content_type)}
-        data = {"identity": target}
         async with self._client(15.0, cookies) as client:
-            return await client.post(self._url("/uploads"), files=files, data=data)
+            return await client.post(self._url(f"/uploads/{quote(target, safe='')}"), files=files)
 
     async def get_media(self, url: str, *, cookies: dict[str, str] | None = None) -> httpx.Response:
         """GET a served-media reference (``/api/interactions/media/<id>``, an absolute path off the

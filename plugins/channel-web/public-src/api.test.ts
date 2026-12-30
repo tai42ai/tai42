@@ -252,17 +252,17 @@ describe('uploadAttachment', () => {
     return new File(['x'], 'photo.png', { type: 'image/png' });
   }
 
-  it('posts the file and identity as multipart and returns the door record', async () => {
+  it('posts the file as multipart on the chat its path names and returns the door record', async () => {
     fetchMock.mockResolvedValue(uploaded());
 
-    const record = await uploadAttachment('site-alpha', png(), new AbortController().signal);
+    const record = await uploadAttachment('site/alpha', png(), new AbortController().signal);
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('/api/channels/web/uploads');
+    expect(url).toBe('/api/channels/web/uploads/site%2Falpha');
     expect(init.method).toBe('POST');
     expect(init.body).toBeInstanceOf(FormData);
     const form = init.body as FormData;
-    expect(form.get('identity')).toBe('site-alpha');
+    expect([...form.keys()]).toEqual(['file']);
     expect(form.get('file')).toBeInstanceOf(File);
     // No content-type header: the browser writes the multipart boundary itself.
     const headers = init.headers as Record<string, string>;

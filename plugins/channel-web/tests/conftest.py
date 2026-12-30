@@ -33,9 +33,12 @@ from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_web import page, stream
+from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.page import REFUSAL_CODE_META, REFUSAL_CSP
 from tai42_channel_web.session import session_cookie_name
+from tai42_channel_web.store.chat_settings import WebChatSettings, set_chat_settings
 from tai42_channel_web.store.questions import QuestionRecord, reserve_question
+from tai42_channel_web.store.registrations import SessionRegistration, resolve_session
 
 #: The mount base the stub platform resolves for the plugin.
 MOUNT_BASE = "/api/channels/web"
@@ -320,7 +323,7 @@ class FakePipeline:
 
 class FakeRedis:
     """In-memory stand-in for the async redis commands the session, transcript,
-    question, and entry-gate stores use: strings (set nx/ex, get, getex, getdel,
+    question, and entry-gate stores use: strings (set nx/ex, get, getdel,
     delete, incr), key TTLs (expire), a glob-honoring ``scan_iter``, streams (xadd
     with MAXLEN, xrange, xrevrange, xread), and pipelines. Responses are decoded
     strings, matching the ``decode_responses=True`` the store connects with. ``ttls`` holds a
@@ -348,14 +351,8 @@ class FakeRedis:
         return True
 
     async def get(self, key: str) -> str | None:
+        self.events.append(("redis_get", key))
         return self.store.get(key)
-
-    async def getex(self, key: str, ex: int | None = None) -> str | None:
-        self.events.append(("redis_getex", key))
-        value = self.store.get(key)
-        if value is not None and ex is not None:
-            self.ttls[key] = ex
-        return value
 
     async def getdel(self, key: str) -> str | None:
         self.events.append(("redis_getdel", key))
@@ -398,6 +395,7 @@ class FakeRedis:
         return entry_id
 
     async def expire(self, key: str, ttl: int, nx: bool = False) -> bool:
+        self.events.append(("redis_expire", key))
         if key not in self.store and key not in self.streams:
             return False
         if nx and key in self.ttls:
@@ -552,6 +550,21 @@ def register(fake: FakeRedis, token: str, visitor_id: str, identity: str, params
             "params": params or {},
         }
     )
+
+
+async def _resolved(token: str, identity: str = IDENTITY) -> SessionRegistration | None:
+    """What ``token`` is registered as, resolved the way a door of the chat ``identity`` does."""
+    return await resolve_session(token, identity, await chat_settings(identity))
+
+
+async def _set_own(identity: str = IDENTITY, **members: Any) -> None:
+    """Give the chat ``identity`` its own ``members`` over the installation's settings."""
+    await set_chat_settings(identity, WebChatSettings.model_validate(members))
+
+
+def _settings_reads(fake: FakeRedis) -> list[str]:
+    """The keys of the chats' own settings read from ``fake``, in order."""
+    return [key for name, key in fake.events if name == "redis_get" and key.startswith("channel:web:settings:")]
 
 
 def _deadline(seconds: float = 300) -> datetime:

@@ -20,7 +20,7 @@ from tai42_channel_web.store.transcript import (
     read_backlog_batch,
 )
 
-from .conftest import CALLBACK, IDENTITY, TRANSCRIPT_KEY, VISITOR_ID, FakeRedis, _deadline
+from .conftest import CALLBACK, IDENTITY, TRANSCRIPT_KEY, VISITOR_ID, FakeRedis, _deadline, _set_own
 
 pytestmark = pytest.mark.usefixtures("web_env")
 
@@ -377,3 +377,15 @@ async def test_read_backlog_stops_at_the_end_bound(fake_redis: FakeRedis):
     assert start is None
     assert len(frames) == 1
     assert '"text": "before"' in frames[0]
+
+
+async def test_a_chat_s_own_life_and_size_bound_its_transcript_alone(fake_redis: FakeRedis):
+    await _set_own(transcript_ttl_seconds=3600, transcript_max_entries=2)
+    for i in range(3):
+        await append_message(IDENTITY, VISITOR_ID, "in", f"m{i}")
+        await append_message("site-beta", VISITOR_ID, "in", f"m{i}")
+    assert [_data(e)["text"] for e in _entries(fake_redis)] == ["m1", "m2"]
+    assert fake_redis.ttls[TRANSCRIPT_KEY] == 3600
+    other = f"channel:web:transcript:site-beta:{VISITOR_ID}"
+    assert len(fake_redis.streams[other]) == 3
+    assert fake_redis.ttls[other] == 30 * 86400
