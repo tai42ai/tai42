@@ -35,7 +35,7 @@ from ..access_control.conftest import (
 
 
 @pytest.fixture
-def wired(monkeypatch):
+def wired(monkeypatch, process_app_bound):
     """The key routes over faked stores and a spy identity provider, access control on."""
     set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()

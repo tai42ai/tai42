@@ -21,6 +21,7 @@ from tai42_contract.interactions import (
     ParkableRunFailedError,
     ParkedEntryGoneError,
     ResumeItem,
+    RunTerminalFailed,
     SuspendedInteraction,
     TakeItem,
     VisitAct,
@@ -40,6 +41,7 @@ from tai42_skeleton.interactions import parked_runs as parked_runs_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.interactions.store.writes_base import AskTo
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
 
 from .._interactions_store import configure_interactions_store
@@ -51,7 +53,7 @@ def _candidates(target_name: str = "a", **by_kind: str) -> SubjectCandidates:
     return SubjectCandidates(target_kind="agent", target_name=target_name, by_kind=dict(by_kind or {"person": "pA"}))
 
 
-def _context(candidates: SubjectCandidates) -> StateContext:
+def _context(candidates: SubjectCandidates | None) -> StateContext:
     return StateContext(
         door="api:conversations-messages",
         candidates=candidates,
@@ -72,6 +74,7 @@ def _park(
     asked_by: list[str] | None = None,
     continuation_tool: str = "resume_tool",
     expiry_at: datetime | None = None,
+    run_delivery_id: str | None = None,
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     expiry = expiry_at or now + timedelta(minutes=60)
@@ -89,6 +92,7 @@ def _park(
         continuation_state_context=_context(candidates) if candidates is not None else None,
         expiry_at=expiry,
         asked_by=asked_by or [],
+        run_delivery_id=run_delivery_id,
     )
 
 
@@ -449,9 +453,21 @@ async def test_a_resume_answer_the_store_cannot_hold_is_refused_before_anything_
     assert [entries[iid]["status"] for iid in ("k1", "i1", "i2")] == ["asking", "asking", "asking"]
 
 
-async def test_multi_run_across_two_steps_raises(store, fake_redis):
-    await _seed_caller(store, fake_redis, "i1", gid="g1", asked_by=["main"])
-    await _seed_caller(store, fake_redis, "i2", gid="g2", asked_by=["other"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ({"run_delivery_id": "rid-1"}, {"run_delivery_id": "rid-2"}),
+        (
+            {"run_delivery_id": "rid-1", "asked_by": ["main", "left"]},
+            {"run_delivery_id": "rid-1", "asked_by": ["main", "right"]},
+        ),
+    ],
+    ids=["two-runs", "two-nested-runs"],
+)
+async def test_answers_of_two_runs_in_one_visit_raise_with_nothing_claimed(store, fake_redis, first, second):
+    # The questions share a group: a group is a thread's, never the name of a run.
+    await _seed_caller(store, fake_redis, "i1", gid="g1", **first)
+    await _seed_caller(store, fake_redis, "i2", gid="g1", **second)
     with state_context(_context(_candidates())), pytest.raises(VisitRequestError) as exc:
         await visit_module.visit(
             target_name="t",
@@ -461,6 +477,8 @@ async def test_multi_run_across_two_steps_raises(store, fake_redis):
             extras={},
         )
     assert exc.value.rule == "multi_run"
+    entries = {entry["id"]: entry for entry in await store.list_parked_for(fake_redis, _candidates())}
+    assert [entries[iid]["status"] for iid in ("i1", "i2")] == ["asking", "asking"]
 
 
 async def test_payload_on_finished_entry_raises(store, fake_redis):
@@ -526,6 +544,22 @@ async def test_take_failed_raises_into_the_door(store, fake_redis):
     with state_context(_context(_candidates())), pytest.raises(ParkableRunFailedError) as exc:
         await visit_module.visit(target_name="t", cancel=[], resume=[TakeItem(id="cid")], start=None, extras={})
     assert exc.value.error == {"error": "boom"}
+    # Every door reads the failure a run raises, so the take is that failure, its stored outcome whole.
+    assert isinstance(exc.value, RunTerminalFailed)
+    assert exc.value.outcome == {"error": "boom"}
+
+
+@pytest.mark.parametrize("second", ["finished", "failed"])
+async def test_two_takes_in_one_visit_raise_multi_run_with_both_still_waiting(store, fake_redis, second):
+    await _seed_outcome(store, fake_redis, "c1", "finished", {"v": 1})
+    await _seed_outcome(store, fake_redis, "c2", second, {"v": 2})
+    with state_context(_context(_candidates())), pytest.raises(VisitRequestError) as exc:
+        await visit_module.visit(
+            target_name="t", cancel=[], resume=[TakeItem(id="c1"), TakeItem(id="c2")], start=None, extras={}
+        )
+    assert exc.value.rule == "multi_run"
+    assert await store.outcome_waiting(fake_redis, "c1")
+    assert await store.outcome_waiting(fake_redis, "c2")
 
 
 # --- the resumed-interaction record note -----------------------------------------------
@@ -624,3 +658,80 @@ async def test_cancel_parked_tears_down(store, fake_redis):
         outcome = await parked_runs_module.cancel_parked(["i1"])
     assert outcome.cancelled == ["i1"]
     assert not await _is_parked(store, fake_redis, "i1")
+
+
+# --- a visit that addresses no subject ---------------------------------------------------
+
+
+async def _seed_without_subject(store: InteractionStore, fake_redis, iid: str, to: AskTo = "caller", **over) -> None:
+    """Seed ``iid``, asked of ``to`` by a run whose door resolved no subject."""
+    request = _park(store, iid).model_copy(update={"continuation_state_context": _context(None), "to": to, **over})
+    await store.add(fake_redis, request, idle_ttl=86400, to=to)
+
+
+async def _act_on(act: str, iid: str) -> None:
+    """Cancel or resume ``iid``, as ``act`` names, under the context in force."""
+    await visit_module.visit(
+        target_name="t",
+        cancel=[iid] if act == "cancel" else [],
+        resume=[ResumeItem(id=iid, payload="x")] if act == "resume" else [],
+        start=None,
+        extras={},
+    )
+
+
+async def test_a_start_without_a_subject_answers_its_caller_ask_with_the_question(store, fake_redis):
+    await _seed_without_subject(store, fake_redis, "c1")
+
+    async def _start(extras):
+        return SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
+
+    with state_context(_context(None)):
+        outcome = await visit_module.visit(target_name="t", cancel=[], resume=[], start=_start, extras={})
+    assert outcome.kind == "asks"
+    assert [(entry.id, entry.question, entry.to) for entry in outcome.asks] == [("c1", "proceed?", "caller")]
+
+
+async def test_a_visit_without_a_subject_cancels_the_caller_ask_it_names(store, fake_redis):
+    await _seed_without_subject(store, fake_redis, "c1")
+    with state_context(_context(None)):
+        outcome = await visit_module.visit(target_name="t", cancel=["c1"], resume=[], start=None, extras={})
+    assert outcome.cancelled == ["c1"]
+    assert await store.get_state(fake_redis, "c1") is None
+
+
+@pytest.mark.parametrize("act", ["cancel", "resume"])
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"to": "user"},
+        {
+            "to": "user",
+            "mode": "sync",
+            "continuation_tool": None,
+            "continuation_identity": None,
+            "continuation_state_context": None,
+            "expiry_at": None,
+        },
+        {"to": "user", "session": "s1", "continuation_tool": "session_answer"},
+    ],
+    ids=["async", "blocking", "session"],
+)
+async def test_a_visit_without_a_subject_never_reaches_a_persons_question(store, fake_redis, asked, act):
+    await _seed_without_subject(store, fake_redis, "u1", **asked)
+    with state_context(_context(None)), pytest.raises(ParkedEntryGoneError, match="is not parked"):
+        await _act_on(act, "u1")
+    assert await store.question_pending(fake_redis, "u1")
+
+
+@pytest.mark.parametrize("on_subject", [True, False], ids=["a-subjects-ask", "an-ask-on-none"])
+@pytest.mark.parametrize("act", ["cancel", "resume"])
+async def test_a_subject_and_no_subject_never_reach_each_others_asks(store, fake_redis, on_subject, act):
+    if on_subject:
+        await _seed_caller(store, fake_redis, "c1")
+    else:
+        await _seed_without_subject(store, fake_redis, "c1")
+    visitor = _context(None if on_subject else _candidates())
+    with state_context(visitor), pytest.raises(ParkedEntryGoneError, match="is not parked"):
+        await _act_on(act, "c1")
+    assert await store.question_pending(fake_redis, "c1")

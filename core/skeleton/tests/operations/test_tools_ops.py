@@ -24,7 +24,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import CompletionOwedError, OperationError
-from tai42_contract.interactions import RunResultAnswer
+from tai42_contract.interactions import RunAsksAnswer, RunResultAnswer
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext
@@ -34,6 +34,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
 from tai42_skeleton.app.lifecycle.errors import UnknownToolKindError
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
+from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -51,7 +52,10 @@ from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.bus import FakeBus
 from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._fakes.scripted_chat import answer
 from .._log_assertions import assert_nothing_logged, assert_one_error_logged, assert_one_warning_naming
+from .model_call._asking_platform import ALICE, ANSWERING_TOOLS, ask_call, asking_platform, step
+from .model_call._rig import DURABLE
 
 pytestmark = pytest.mark.usefixtures("ownership_gate_off")
 
@@ -861,3 +865,40 @@ async def test_run_tool_deposits_the_api_subject_context(monkeypatch: pytest.Mon
 
     assert seen["door"] == API_TOOLS_DOOR.name
     assert seen["by_kind"] == {"thread": "t-1"}
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+async def test_a_tool_run_without_a_subject_answers_with_its_question_and_goes_on_with_the_answer(
+    monkeypatch: pytest.MonkeyPatch, fake_redis: Any
+) -> None:
+    async with asking_platform(monkeypatch, fake_redis, builtins=ANSWERING_TOOLS) as platform:
+        with execution_identity_scope(ALICE):
+            await platform.saved_call("helper", tools=["ask"], thread="t", checkpoint_provider=DURABLE)
+            platform.stores.script(step(ask_call("c1", to="caller")))
+            asked = await tools_ops.run_tool("helper", {"input": {"text": "go"}})
+            assert isinstance(asked, RunAsksAnswer)
+            [question] = asked.asks
+            assert (question.question, question.status) == ("c1?", "asking")
+
+            platform.stores.script(answer("went on"))
+            answered = await tools_ops.run_tool("resume_parked", {"interaction_id": question.id, "payload": "blue"})
+    assert isinstance(answered, RunResultAnswer)
+    assert (answered.result["kind"], answered.result["result"]) == ("result", "went on")
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
+async def test_a_tool_run_without_a_subject_is_cancelled_by_its_questions_id(
+    monkeypatch: pytest.MonkeyPatch, fake_redis: Any
+) -> None:
+    async with asking_platform(monkeypatch, fake_redis, builtins=ANSWERING_TOOLS) as platform:
+        with execution_identity_scope(ALICE):
+            await platform.saved_call("helper", tools=["ask"], thread="t", checkpoint_provider=DURABLE)
+            platform.stores.script(step(ask_call("c1", to="caller")))
+            asked = await tools_ops.run_tool("helper", {"input": {"text": "go"}})
+            assert isinstance(asked, RunAsksAnswer)
+            [asked_id] = asked.suspended.caller_interaction_ids
+
+            cancelled = await tools_ops.run_tool("cancel_parked", {"ids": [asked_id]})
+            assert isinstance(cancelled, RunResultAnswer)
+            assert cancelled.result["cancelled"] == [asked_id]
+            assert await platform.standing() == []

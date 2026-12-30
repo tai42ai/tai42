@@ -5,7 +5,12 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
-from tai42_contract.interactions import PARK_COMPLETION_FAILED
+from tai42_contract.interactions import (
+    PARK_COMPLETION_FAILED,
+    RunFailed,
+    current_deferred_binding,
+    current_follow_up,
+)
 
 from .base import _Facet
 
@@ -239,11 +244,19 @@ class InteractionsFacet(_Facet):
         """``result`` with the chained stages the current drive holds under ``chain_key`` applied.
 
         Delegates to :func:`tai42_skeleton.tools.stage_frames.settle_chained_terminal`: a stage's
-        refusal is returned as the preset's ``RunFailed``; a ``RunFailed`` passes through.
+        refusal is returned as the preset's ``RunFailed``; a ``RunFailed`` passes through. The call's own state
+        binding and what follows the call, where they are in force, are applied and started over its good end.
         """
+        from tai42_skeleton.interactions.delivery_ladder import start_follow_up
+        from tai42_skeleton.interactions.run_completion import apply_deferred_binding
+        from tai42_skeleton.interactions.run_end import binding_of, follow_up_of
         from tai42_skeleton.tools.stage_frames import settle_chained_terminal
 
-        return await settle_chained_terminal(chain_key, result)
+        settled = await settle_chained_terminal(chain_key, result)
+        if not isinstance(settled, RunFailed):
+            await apply_deferred_binding(binding_of(current_deferred_binding(), chain_key), settled)
+            await start_follow_up(follow_up_of(current_follow_up(), chain_key), settled)
+        return settled
 
     def capture_run_end_record(self) -> RunEndRecord:
         """The end record of the run that parks here.

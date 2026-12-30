@@ -1,4 +1,4 @@
-"""The platform's json/jsonb read loader returns exactly what ``json.loads`` returns.
+"""The platform's JSON reader returns exactly what ``json.loads`` returns.
 
 The loader parses with meteorjson, and sends to ``json.loads`` every input with a run of
 19 or more digits (meteorjson turns integers outside 64 bits into floats) and every input
@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from tai42_kit.clients.impl.postgres_json import platform_json_loads
+from tai42_kit.utils.json_loads import platform_json_loads
 
 
 def _record(size: int) -> dict[str, Any]:
@@ -130,7 +130,7 @@ def test_the_loader_is_a_closure_free_module_function() -> None:
     # psycopg caches its loader subclass by the function's code object only when the
     # function closes over nothing.
     assert platform_json_loads.__closure__ is None
-    assert platform_json_loads.__module__ == "tai42_kit.clients.impl.postgres_json"
+    assert platform_json_loads.__module__ == "tai42_kit.utils.json_loads"
 
 
 def test_a_text_input_parses_like_its_bytes() -> None:

@@ -280,24 +280,20 @@ async def test_a_held_tool_keeps_its_connectors_name_and_its_place_in_the_pick(
 
     for port in replicas(stack):
         on = as_key(stack, maker, port)
-        for body, head, clears in (
+        for body, opening, closing in (
             (
                 {"name": uniq("new")},
-                f"connector {connector.name} cannot be renamed",
-                "remove those references first",
+                f"connector {connector.name} cannot be renamed — held by:",
+                ["remove those references first; the others need their owners"],
             ),
-            (
-                {"exclude_tools": ["ping"]},
-                f"Server {connector.name}: {connector.ping} is used",
-                "remove those references first, or keep those tools offered",
-            ),
+            ({"exclude_tools": ["ping"]}, f"Server {connector.name}: {connector.ping} is used by:", []),
         ):
             status, text = await refusal_of(on, "PUT", connector.path, json=body)
-            opening, *lines, tail = text.splitlines()
-            assert (status, opening) == (409, f"{head} — held by:")
+            first, *lines = text.splitlines()
+            assert (status, first) == (409, opening)
             # A holder out of the maker's reach refuses too, counted and not named.
-            assert sorted(lines) == sorted([line, withheld])
-            assert tail == f"{clears}; the others need their owners"
+            assert sorted(lines[:2]) == sorted([line, withheld])
+            assert lines[2:] == closing
             assert theirs not in text
 
     # A tool nothing holds leaves the pick, and the pick is the maker's to read.

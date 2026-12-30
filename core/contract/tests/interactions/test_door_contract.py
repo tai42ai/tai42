@@ -73,7 +73,13 @@ def test_parkable_door_jqs_declare_the_parked_variable():
         annotation = cast("dict[str, Any]", extra[EXPRESSION_ANNOTATION_KEY])
         variables = cast("list[dict[str, Any]]", annotation["variables"])
         assert [v["name"] for v in variables] == ["parked"], field
-        assert variables[0]["blurb"]  # a non-empty gloss for the editor
+        # The gloss names the fields an entry of each status is sure to carry.
+        assert variables[0]["blurb"] == (
+            "the run's currently parked interactions on the door's subject, the entries list_parked() carries — "
+            "each with its id and status; an asking one also with its to, asked_by, question and answer-format "
+            "fields, a finished one with its result, a failed one with its error; a running one may carry its id "
+            "and status alone"
+        ), field
         assert variables[0]["sample"]  # a representative sample document
 
 

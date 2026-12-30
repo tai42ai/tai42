@@ -99,6 +99,7 @@ from tai42_kit.backend.tool_surface import (
     SCHEDULE_TOOLS,
     UnsupportedBackendTool,
 )
+from tai42_kit.backend.worker_address import at_worker_url, serve_worker_url
 from tai42_kit.backend.worker_fire import backend_fire
 
 __all__ = [
@@ -145,6 +146,7 @@ __all__ = [
     "ScheduleRowError",
     "SharedLoop",
     "UnsupportedBackendTool",
+    "at_worker_url",
     "backend_fire",
     "bind_future_chaining",
     "callback_execution",
@@ -172,6 +174,7 @@ __all__ = [
     "register_schedule_tools",
     "register_task_branches",
     "rekeyed_kwargs",
+    "serve_worker_url",
     "split_task_options",
     "take_callback",
 ]

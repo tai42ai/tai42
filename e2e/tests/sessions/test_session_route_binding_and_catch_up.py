@@ -226,9 +226,9 @@ async def _marked(api: ApiClient, state_name: str, note: str) -> str:
     return path
 
 
-async def _held_saves(stack: TaiStack, state_name: str) -> list[str]:
-    """The statuses of the outstanding saves that write ``state_name``."""
-    page = await stack.api().get("/api/state-pending-saves")
+async def _held_saves(api: ApiClient, state_name: str) -> list[str]:
+    """The statuses of the outstanding saves that write ``state_name``, listed to ``api``'s caller, its owner."""
+    page = await api.get("/api/state-pending-saves")
     return [item["status"] for item in page["items"] if state_name in item["states"]]
 
 
@@ -376,7 +376,7 @@ async def test_an_update_held_for_the_reply_s_outcome_applies_at_its_landing_whe
         # at every read before it. The worker's own sweep may re-drive the reply once its claim lapses, so a status
         # that landed meanwhile proves nothing of the moment before the landing. The records' own doors wait for that
         # landing, so none is read before it.
-        held = await _held_saves(ownership_stack, state_name)
+        held = await _held_saves(api, state_name)
         noticed = len(channel_acts(ownership_stack, sender, "notify"))
         status = (await api.get(reply_path))["delivery_status"]
         notices = await _swept_until_noticed(ownership_stack, sender, 2)
@@ -465,7 +465,7 @@ async def test_an_update_held_for_the_reply_s_outcome_is_dropped_where_the_turn_
         session_id = await route_session(api, route, target_kind, target)
         ended = await event(api, session_id, "turn.ended")
         await wait_channel_acts(ownership_stack, sender, "notify")
-        dropped = (await _writes_of(api, state_name), await _held_saves(ownership_stack, state_name))
+        dropped = (await _writes_of(api, state_name), await _held_saves(api, state_name))
         await post_channel_message(
             ownership_stack, RECORDING_CHANNEL, our_identity=identity, client_address=sender, text="b"
         )
@@ -496,7 +496,7 @@ async def test_an_update_held_for_the_reply_s_outcome_is_dropped_where_the_route
         await api.delete(f"/api/conversations/{route}")
         release_held_call(tmp_path)
         ended = await event(api, session_id, "turn.ended")
-        dropped = (await _writes_of(api, state_name), await _held_saves(ownership_stack, state_name))
+        dropped = (await _writes_of(api, state_name), await _held_saves(api, state_name))
         # The route back under its name and identity: the address's next turn reads what the first one left.
         body = recording_route_body(
             channel=RECORDING_CHANNEL,

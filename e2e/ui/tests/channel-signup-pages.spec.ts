@@ -6,7 +6,7 @@
  * The vendors' side is played by request interception. Meta's script is a stand-in whose dialog is a
  * frame of Meta's own origin, so the page's origin check meets a real one. The Telegram page's first
  * read of its status is the deployment's own answer; the steps made in the chat are played over it.
- * The callback page is never answered: the page that leaves for it stays drawn, its last line readable.
+ * The leaving for the callback page is aborted: the page stays drawn, its last line readable.
  */
 import { expect, type Frame, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
@@ -36,7 +36,7 @@ test.describe('', { tag: declared }, () => {
   const statusLine = (page: Page) => page.getByRole('status');
   const controls = (page: Page) => page.locator('a, button, input, select, textarea');
 
-  /** Leave the callback page unanswered; the answer waits for the address the browser is sent to. */
+  /** Abort the leaving for the callback page; the answer waits for the address it leaves for. */
   async function holdCallbackPage(page: Page): Promise<() => Promise<URL>> {
     let arrive: (address: URL) => void = () => undefined;
     const sentTo = new Promise<URL>((resolve) => {
@@ -44,8 +44,10 @@ test.describe('', { tag: declared }, () => {
     });
     await page.route(
       ({ pathname }) => pathname === CALLBACK_PATH,
-      (route) => {
+      async (route) => {
         arrive(new URL(route.request().url()));
+        // Playwright reads nothing from a page whose navigation is still open.
+        await route.abort('aborted');
       },
     );
     return () => sentTo;

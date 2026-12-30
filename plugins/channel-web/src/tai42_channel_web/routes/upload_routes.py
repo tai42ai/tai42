@@ -26,7 +26,7 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
-from tai42_kit.interactions import media_ingest_settings
+from tai42_kit.interactions import MediaIngestOwn, media_ingest_settings
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.routes.dtos import UploadAcceptedResponse
@@ -40,6 +40,7 @@ from tai42_channel_web.routes.session_access import (
 )
 from tai42_channel_web.session import is_cross_origin
 from tai42_channel_web.settings import web_settings
+from tai42_channel_web.store.chat_settings import get_chat_settings
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
@@ -107,13 +108,14 @@ def _single_upload(form: FormData) -> UploadFile | None:
     return uploads[0] if uploads else None
 
 
-async def _ingest_upload(upload: UploadFile, address: str) -> IngestedMedia | Response:
+async def _ingest_upload(upload: UploadFile, address: str, own: MediaIngestOwn | None) -> IngestedMedia | Response:
     """Stream the file through the seam as PENDING media, or a mapped typed refusal.
 
     The item is ingested with no owning message (``message_id=None``), owned by
     ``(channel_id="web", participant_identity=address)`` and held under the seam's
-    pending TTL until the send binds it. Each seam error maps to its loud typed status:
-    over-cap → 413, disallowed type → 415, no store → 503, unreadable source → 400.
+    pending TTL until the send binds it. ``own`` is the chat's own media
+    settings. Each seam error maps to its loud typed status: over-cap → 413,
+    disallowed type → 415, no store → 503, unreadable source → 400.
     """
     origin = MediaOrigin(channel_id="web", participant_identity=address, message_id=None)
     try:
@@ -124,6 +126,7 @@ async def _ingest_upload(upload: UploadFile, address: str) -> IngestedMedia | Re
             filename=upload.filename,
             declared_size=upload.size,
             origin=origin,
+            own=own,
         )
     except MediaTooLargeError:
         return _error(_TOO_LARGE, 413, _TOO_LARGE_CODE)
@@ -171,7 +174,8 @@ async def web_uploads(request: Request) -> Response:
         upload = _single_upload(form)
         if upload is None:
             return _error(_INVALID_UPLOAD, 400, _INVALID_UPLOAD_CODE)
-        result = await _ingest_upload(upload, registration.visitor_id)
+        own = await get_chat_settings(registration.identity)
+        result = await _ingest_upload(upload, registration.visitor_id, None if own is None else own.media)
         if isinstance(result, Response):
             return result
         return _ok(

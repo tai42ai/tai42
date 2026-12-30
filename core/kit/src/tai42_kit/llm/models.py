@@ -43,6 +43,7 @@ from tai42_kit.llm._vendor_class import with_hooks
 from tai42_kit.llm.image_blocks import image_handing_class
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.replay import replay_chat_model_class
+from tai42_kit.llm.request_end import request_ending_class
 from tai42_kit.utils.data.json_schema_util import (
     adapt_native_schema,
     count_optional_properties,
@@ -109,8 +110,11 @@ def _cached_llm(provider: str, kwargs_key: KwargsCacheKey) -> BaseChatModel:
 
 
 def _chat_model_class[M: BaseChatModel](provider: str, vendor: type[M]) -> type[M]:
-    """The class to build ``vendor`` models from; a recording holds the messages as they were written."""
-    return replay_chat_model_class(image_handing_class(provider, vendor))
+    """The class to build ``vendor`` models from.
+
+    A recording holds the messages as they were written, and no request that did not end with an answer.
+    """
+    return replay_chat_model_class(request_ending_class(provider, image_handing_class(provider, vendor)))
 
 
 def _build_llm(provider: str, **kwargs) -> BaseChatModel:

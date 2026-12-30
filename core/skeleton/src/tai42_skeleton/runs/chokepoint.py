@@ -190,7 +190,7 @@ _resumed_collectors: ContextVar[tuple[list[str], ...]] = ContextVar("tai42_runs_
 def note_resumed_interaction(interaction_id: str) -> None:
     """Append ``interaction_id`` to the collector of every record open around the caller.
 
-    Called by the shared visit after it has resumed or taken a parked entry. With no
+    Called by the shared visit once it has claimed the answer or the outcome of a parked entry. With no
     collector armed (a door driving a visit outside any recorded run) nothing is recorded —
     the designed no-record case, never an error.
     """

@@ -131,8 +131,8 @@ from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, v
 API_HOOKS_DOOR = DoorDeclaration(
     name="api:hooks",
     identity="caller",
-    thread="none",
-    may_start=(),
+    thread="one-shot",
+    may_start=("tool-run",),
     studio_page=None,
     owner=__name__,
 )

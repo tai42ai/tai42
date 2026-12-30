@@ -479,7 +479,7 @@ class RealWorld:
     settings: Any
     reads: dict[str, Any]
 
-    async def park(self, iid: str, *, gid: str = "g1", to: str = "caller") -> None:
+    async def park(self, iid: str, *, gid: str = "g1", to: str = "caller", run: str | None = None) -> None:
         """Seed an async caller ask ``iid`` whose continuation is ``resume_tool``."""
         from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
@@ -501,7 +501,7 @@ class RealWorld:
                 door="api:conversations-messages", candidates=park_candidates(), thread=None, actor="u-1", turn_id="t-1"
             ),
             expiry_at=expiry,
-            run_delivery_id=f"rd-{iid}",
+            run_delivery_id=run or f"rd-{iid}",
         )
         await self.store.add(self.redis, request, idle_ttl=86400, to=to)
 

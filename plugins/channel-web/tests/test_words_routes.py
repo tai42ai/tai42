@@ -96,7 +96,7 @@ async def test_words_doors_answer_the_store_off_refusal(no_web_env, stub_app, me
     )
     assert resp.status_code == 501
     assert _body(resp) == {
-        "error": "web channel transcript store is not configured",
+        "error": "web channel store is not configured",
         "code": "web_transcript_store_off",
     }
 

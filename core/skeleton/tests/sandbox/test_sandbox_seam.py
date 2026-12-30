@@ -246,12 +246,12 @@ async def test_sandbox_info_reports_the_allow_list_fact_in_force_not_the_setting
     monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({}))
     sandbox = _Declaring()
     monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", sandbox)
-    await apply_reach(sandbox, dict, tick=False)
+    await apply_reach(sandbox, dict)
     monkeypatch.setenv("TAI_SANDBOX_EGRESS_ALLOW", '["gone.example.com"]')
     reset_all_settings()
     assert (await sandbox_info())["egress_allow_list"] is False
 
-    await apply_reach(sandbox, dict, tick=False)
+    await apply_reach(sandbox, dict)
 
     assert [entry.error is None for entry in reach_in_force().allow_list] == [False]
     assert (await sandbox_info())["egress_allow_list"] is True

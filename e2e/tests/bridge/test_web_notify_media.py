@@ -2,13 +2,11 @@
 
 ``notify_user(channel="web", media=[data:image])`` decodes the inline image once, holds
 the bytes under a random capability id, and appends ONE ``chat.media`` card to the visitor's
-transcript whose media url is the ABSOLUTE served reference
-(``<public_base_url>/api/interactions/media/<id>``) — a vendor (or the visitor's browser)
-fetches it from that url, never the inline bytes. The served-media door returns the exact
+transcript whose media url is the served reference as the platform keeps it
+(``/api/interactions/media/<id>``) — the visitor's browser fetches it from the deployment that
+serves the page, never the inline bytes. The served-media door returns the exact
 bytes with the right mime. The web channel is driven because its own public routes ARE the
-medium — the visitor's SSE stream is the card surface. The stack pins
-``TAI_PUBLIC_BASE_URL`` to replica B's origin (``replica_b_origin_env_keys``), which
-is what the seam mints the absolute url from.
+medium — the visitor's SSE stream is the card surface.
 """
 
 from __future__ import annotations
@@ -37,7 +35,6 @@ def _base_url(bridge: BridgeHarness) -> str:
 pytestmark = pytest.mark.needs(
     "kind:channels:web",
     "kind:identity",
-    "setting:TAI_PUBLIC_BASE_URL",
     "setting:router:notifications",
     "setting:seeded-access-control",
     "store:redis",
@@ -54,7 +51,7 @@ async def test_web_notify_data_image_stored_by_reference_and_served(
 
     message = uniq("l26-shot")
     # The agent-initiated notify carries an inline data:image; the notify seam stores it by
-    # reference and swaps the url for an ABSOLUTE served reference before the card is built.
+    # reference and swaps the url for that served reference before the card is built.
     await bridge.api().post(
         "/api/notifications",
         json={
@@ -73,16 +70,15 @@ async def test_web_notify_data_image_stored_by_reference_and_served(
     media_item = card["media"][0]
     assert media_item["kind"] == "image"
     assert media_item.get("caption") == "chart"
-    # The delivered url is the ABSOLUTE served reference on replica B's public base url —
-    # never the inline data: bytes.
+    # The delivered url is the served reference as the platform keeps it — never the inline
+    # data: bytes.
     served_url = media_item["url"]
-    assert served_url.startswith(_base_url(bridge) + "/api/interactions/media/"), served_url
-    assert MEDIA_REFERENCE.search(served_url), served_url
+    assert MEDIA_REFERENCE.fullmatch(served_url), served_url
 
     # The served-media door returns the exact bytes with the right mime (the id IS the
     # secret; no auth needed).
     async with httpx.AsyncClient(timeout=5.0) as client:
-        served = await client.get(served_url)
+        served = await client.get(_base_url(bridge) + served_url)
     assert served.status_code == 200, served.text
     assert served.headers["content-type"] == "image/png"
     assert served.content == _PNG_BYTES

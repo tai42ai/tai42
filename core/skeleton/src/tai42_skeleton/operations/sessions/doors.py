@@ -19,7 +19,7 @@ API_SESSIONS_DOOR = DoorDeclaration(
     name="api:sessions",
     identity="caller",
     thread="session",
-    may_start=(),
+    may_start=("tool-run",),
     studio_page="sessions",
     owner=__name__,
 )

@@ -27,6 +27,7 @@ from tai42_kit.interactions import entered_form
 
 from tai42_channel_web.channel import _media_frame_item
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
+from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.routes.dtos import (
     FormSubmissionBody,
     MessageAcceptedResponse,
@@ -43,7 +44,7 @@ from tai42_channel_web.routes.session_access import (
     _store_off,
 )
 from tai42_channel_web.session import is_cross_origin
-from tai42_channel_web.settings import web_settings
+from tai42_channel_web.settings import WebSettings, web_settings
 from tai42_channel_web.store.forms import read_form_record
 from tai42_channel_web.store.registrations import SessionRegistration
 from tai42_channel_web.store.transcript import append_message, transcript_order
@@ -171,6 +172,7 @@ def _turn_text_and_params_for_media(
 
 async def _bridge_inbound_message(
     request: Request,
+    settings: WebSettings,
     identity: str,
     address: str,
     cap_key: str,
@@ -197,8 +199,8 @@ async def _bridge_inbound_message(
     ``accept`` and the append so a shed message's slow-down reply cannot land ahead of
     the message that caused it.
 
-    ``reply_to_medium_message_id`` is the id of the message this one quotes, handed to ``accept``
-    as is.
+    ``settings`` are the chat's. ``reply_to_medium_message_id`` is the id of the message this one
+    quotes, handed to ``accept`` as is.
 
     ``attachment_ids`` are the served-media ids the message references (the messages
     door only — the form door carries no attachments). The provider message id is
@@ -255,6 +257,7 @@ async def _bridge_inbound_message(
             entry_id=message_id,
             client_message_id=client_message_id,
             media=[_media_frame_item(item.item) for item in bound] or None,
+            settings=settings,
         )
     return _ok({"message_id": message_id})
 
@@ -291,15 +294,15 @@ async def web_messages(request: Request) -> Response:
     off = _store_off()
     if off is not None:
         return off
-    settings = web_settings()
-    raw, refusal = await _json_body(request, settings)
+    raw, refusal = await _json_body(request, web_settings())
     if refusal is not None:
         return refusal
     try:
         body = MessageBody.model_validate(raw)
     except ValidationError as exc:
         return _error(_body_refusal(MessageBody, exc), 422)
-    # The per-message attachment COUNT is the operator's setting, enforced here before any
+    settings = await chat_settings(body.identity)
+    # The per-message attachment COUNT is the chat's setting, enforced here before any
     # bind (the pure wire layer bounds only each id's shape); an over-count list is the
     # same 422 body refusal as a malformed one.
     if body.attachment_ids is not None and len(body.attachment_ids) > settings.max_attachments_per_message:
@@ -324,6 +327,7 @@ async def web_messages(request: Request) -> Response:
     cap_key = _client_bucket(request)
     return await _bridge_inbound_message(
         request,
+        settings,
         body.identity,
         address,
         cap_key,
@@ -375,8 +379,7 @@ async def web_form_submit(request: Request) -> Response:
     off = _store_off()
     if off is not None:
         return off
-    settings = web_settings()
-    raw, refusal = await _json_body(request, settings)
+    raw, refusal = await _json_body(request, web_settings())
     if refusal is not None:
         return refusal
     try:
@@ -387,6 +390,7 @@ async def web_form_submit(request: Request) -> Response:
         validate_bounded_object(body.values, what="values")
     except ValueError as exc:
         return _error(str(exc), 422)
+    settings = await chat_settings(body.identity)
     registration = await _session(request, settings, body.identity)
     if isinstance(registration, JSONResponse):
         return registration
@@ -401,6 +405,7 @@ async def web_form_submit(request: Request) -> Response:
     entered = entered_form(body.values, record.schema, record.time_zone)
     return await _bridge_inbound_message(
         request,
+        settings,
         record.identity,
         address,
         cap_key,

@@ -19,6 +19,7 @@ from typing import Any
 from arq import ArqRedis
 from redis.asyncio import ConnectionPool
 from redis.asyncio import Redis as AsyncRedis
+from tai42_kit.backend import at_worker_url
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -30,10 +31,10 @@ def enqueue_client_kwargs() -> dict[str, Any]:
 
     The URL carries the host, port, database, credentials and TLS (``rediss://``); the
     connection cap, the socket timeouts and the connection retry ride beside it, all from
-    :class:`~tai42_backend_arq.settings.ArqRedisSettings`. Responses stay bytes, the shape
-    arq reads.
+    :class:`~tai42_backend_arq.settings.ArqRedisSettings`, but the URL of a worker given its
+    own (:func:`~tai42_kit.backend.serve_worker_url`). Responses stay bytes, the shape arq reads.
     """
-    return {**arq_settings().redis.client_kwargs(), "decode_responses": False}
+    return at_worker_url({**arq_settings().redis.client_kwargs(), "decode_responses": False})
 
 
 def arq_redis_over(client: AsyncRedis, *, queue_name: str) -> ArqRedis:

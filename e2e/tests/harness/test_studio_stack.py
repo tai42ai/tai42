@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 import pytest
 from tai42_contract.manifest import Manifest
 
+from tai42_e2e.child_env import child_path
 from tai42_e2e.manifests import build_studio_stack
 from tai42_e2e.manifests.connectors import (
     CONNECTOR_TYPE_MODULE,
@@ -73,3 +77,9 @@ def test_the_kinds_run_over_a_sandbox_that_isolates_and_the_command_image_is_a_s
     assert (config.manifest["sandbox_module"], config.env[ISOLATION_SETTING]) == (SANDBOX_FAKE_MODULE, "container")
     assert {CONNECTOR_TYPE_MODULE, CONNECTORS_TYPE_MODULE} <= set(config.manifest["lifecycle_modules"])
     assert "CONNECTORS_COMMAND_IMAGE" not in config.env
+
+
+def test_the_stack_s_path_holds_the_dir_of_the_host_s_uv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "uv").touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert str(tmp_path) in _config().env.get("PATH", child_path()).split(os.pathsep)

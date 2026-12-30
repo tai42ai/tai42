@@ -132,17 +132,6 @@ provides:
             url: https://api.githubcopilot.com/mcp/
             extra_headers:
               X-MCP-Toolsets: dependabot
-        notifications:
-          id: notifications
-          display_name: Notifications
-          description: Notification threads and subscriptions.
-          scopes:
-            - notifications
-          mcp_server:
-            type: http
-            url: https://api.githubcopilot.com/mcp/
-            extra_headers:
-              X-MCP-Toolsets: notifications
         orgs:
           id: orgs
           display_name: Orgs

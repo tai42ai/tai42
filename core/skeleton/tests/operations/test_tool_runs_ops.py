@@ -92,8 +92,10 @@ def _wire_interactions_store(monkeypatch):
     return fake, InteractionStore(settings.key_prefix)
 
 
-async def _seed_caller_ask(store: InteractionStore, fake, iid: str) -> None:
-    """Seed one live ``to="caller"`` ask on the ``_CANDIDATES`` subject, so the visit lists it."""
+async def _seed_caller_ask(
+    store: InteractionStore, fake, iid: str, candidates: SubjectCandidates | None = _CANDIDATES
+) -> None:
+    """Seed one live ``to="caller"`` ask on the ``candidates`` subject, so the visit lists it."""
     now = datetime.now(UTC)
     expiry = now + timedelta(minutes=60)
     request = InteractionRequest(
@@ -107,7 +109,7 @@ async def _seed_caller_ask(store: InteractionStore, fake, iid: str) -> None:
         mode="async",
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
-        continuation_state_context=StateContext(door="api:tools", candidates=_CANDIDATES, thread=None),
+        continuation_state_context=StateContext(door="api:tools", candidates=candidates, thread=None),
         expiry_at=expiry,
         asked_by=[],
     )
@@ -450,6 +452,33 @@ async def test_crash_resume_re_drive_records_caller_asks_under_the_fires_own_sub
     assert answer["asks"][0]["to"] == "caller"
     # The deposited context is the FIRE's hook door, never the reader door's ambient one.
     assert seen["door"] == "hook"
+
+
+@pytest.mark.parametrize("started_by", ["submit", "hook", "re-drive"])
+async def test_a_background_run_without_a_subject_records_its_caller_ask_with_the_question(wired, started_by):
+    from tai42_skeleton.operations.tool_runs import reconcile
+
+    ifake, istore = _wire_interactions_store(wired.monkeypatch)
+    await _seed_caller_ask(istore, ifake, "c1", candidates=None)
+    tools = wired.install()
+    tools.result = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
+    fire_context = StateContext(door="hook", candidates=None, thread=None, actor="svc-key")
+    if started_by == "submit":
+        await ops.submit_run("alpha", {})
+        await _drain()
+    elif started_by == "hook":
+        with state_context(fire_context):
+            await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
+    else:
+        stored_context = json.dumps(fire_context.model_dump(mode="json"))
+        record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}", "state_context": stored_context}
+        await reconcile._crash_resume("r-x", record)
+
+    [entry] = await ops.list_tool_runs("alpha")
+    assert entry["status"] == "parked"
+    answer = json.loads((await wired.store.get_run(wired.fake, entry["run_id"]))["result"])
+    assert answer["kind"] == "asks"
+    assert [(ask["id"], ask["question"]) for ask in answer["asks"]] == [("c1", "proceed?")]
 
 
 async def test_crash_resume_re_drive_of_a_failed_terminal_records_the_outcome(wired):

@@ -131,9 +131,9 @@ def _reset_process_state(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _no_worker_address_served(monkeypatch: pytest.MonkeyPatch) -> None:
     """Drop, as each test ends, the address a runtime's build with ``--redis-url`` made its process's."""
-    from tai42_backend_rq.settings import _WORKER_REDIS_URL_ENV
+    from tai42_kit.backend.worker_address import WORKER_URL_ENV
 
-    monkeypatch.setenv(_WORKER_REDIS_URL_ENV, "")
+    monkeypatch.setenv(WORKER_URL_ENV, "")
 
 
 @pytest.fixture(autouse=True)

@@ -1794,30 +1794,30 @@ async def test_multi_value_visible_when_fields_answer_from_the_shown_case_and_an
         # Each field is one control per case, each under its own ``If`` on one value.
         assert flow_json["data_api_version"] == "3.0"
         for name, condition in (
-            ("target__a", "${form.kind} == ${data.target__when_0}"),
-            ("target__b", "${form.kind} == ${data.target__when_1}"),
-            ("day__a", "${form.kind} == ${data.day__when_0}"),
-            ("day__c", "${form.kind} == ${data.day__when_1}"),
+            ("target__0", "${form.kind} == ${data.target__when_0}"),
+            ("target__1", "${form.kind} == ${data.target__when_1}"),
+            ("day__0", "${form.kind} == ${data.day__when_0}"),
+            ("day__1", "${form.kind} == ${data.day__when_1}"),
         ):
             assert _if_conditions_of(children, name) == (condition,), name
         compared = ("target__when_0", "target__when_1", "day__when_0", "day__when_1")
         assert [screen_data[key] for key in compared] == ["a", "b", "a", "c"]
-        for case in ("target__a", "target__b"):
+        for case in ("target__0", "target__1"):
             assert _component_by_name(flow_json, "Dropdown", case)["required"] is True
-        for case in ("day__a", "day__c"):
+        for case in ("day__0", "day__1"):
             assert _component_by_name(flow_json, "CalendarPicker", case)["required"] is True
 
-        # ``kind`` b draws ``target__b`` and hides both days; the undrawn cases carry stale values the
+        # ``kind`` b draws ``target__1`` and hides both days; the undrawn cases carry stale values the
         # endpoint must ignore. The person leaves the shown target empty and taps submit: the
         # platform's check keeps them on the screen naming the empty shown field only, in the
         # caller's ``required`` sentence when the ask set one.
-        undrawn = {"target__a": "t1", "day__a": "2026-01-05", "day__c": "2026-01-06"}
+        undrawn = {"target__0": "t1", "day__0": "2026-01-05", "day__1": "2026-01-06"}
         refused = await bridge.whatsapp_flow_exchange(
             whatsapp_flow_action_request(
                 flow_json,
                 screen="SCREEN_A",
                 flow_token=flow_token,
-                form={"kind": "b", "target__b": "", **undrawn},
+                form={"kind": "b", "target__1": "", **undrawn},
                 data=screen_data,
             )
         )
@@ -1834,7 +1834,7 @@ async def test_multi_value_visible_when_fields_answer_from_the_shown_case_and_an
                 flow_json,
                 screen="SCREEN_A",
                 flow_token=flow_token,
-                form={"kind": "b", "target__b": "t2", **undrawn},
+                form={"kind": "b", "target__1": "t2", **undrawn},
                 data=refused["data"],
             ),
             wa_id,

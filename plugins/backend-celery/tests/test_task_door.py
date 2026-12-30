@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -13,8 +14,18 @@ from unittest.mock import MagicMock
 
 import pytest
 from celery.exceptions import TimeoutError as CeleryTimeoutError
+from kombu.serialization import dumps, loads
 from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
+from tai42_contract.interactions import (
+    DeferredBinding,
+    SuspendedInteraction,
+    current_run_door,
+    deferred_binding_scope,
+)
+from tai42_contract.secrets import SECRET_PLACEHOLDER
+from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.utils.schedule_subject import WAITING_RUN_ARG
 
 from tai42_backend_celery.core import inspection, task_door
 from tai42_backend_celery.core.app import celery_app
@@ -282,6 +293,54 @@ async def test_an_expires_given_as_text_seconds_sends_an_expiry_that_many_second
     [message] = sent.messages
     expiry = datetime.fromisoformat(message.headers["expires"])
     assert timedelta(seconds=89) <= expiry - before <= timedelta(seconds=91)
+
+
+@pytest.fixture
+def worker_in_process(sent: _SentMessages, stored_results: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each task sent runs at once in this process, its message written and read as the queue carries it."""
+
+    def run(producer: Any, name: str, message: Any, **options: Any) -> None:
+        content_type, encoding, body = dumps(message.body, serializer=celery_app.conf.task_serializer)
+        args, kwargs, _embed = loads(body, content_type, encoding, accept=celery_app.conf.accept_content)
+        # The worker shares nothing with the sender but the message.
+        contextvars.Context().run(task_door.tool_execution.apply, args, kwargs, task_id=message.headers["id"])
+
+    monkeypatch.setattr(celery_app.amqp, "send_task_message", run)
+
+
+async def test_a_waited_task_that_asks_runs_under_the_waiting_run_and_hands_it_the_pause(
+    worker_in_process: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pause = SuspendedInteraction(interaction_id="i-1", interaction_ids=["i-1"])
+    doors: list[Any] = []
+
+    async def asks(key: str, arguments: dict[str, Any]) -> SuspendedInteraction:
+        doors.append(current_run_door())
+        return pause
+
+    monkeypatch.setattr(stub_app_instance.tools, "reply", asks)
+    _kind, sync_task = stub_app_instance.extensions.registered["sync_task"]
+
+    with run_delivery(RunDelivery("run-1", None)):
+        waited = await sync_task(sample_tool, "sample_tool", "doc")(text="hi")
+
+    assert waited == pause
+    assert [door and door.run_delivery_id for door in doors] == ["run-1"]
+
+
+async def test_a_message_shows_the_placeholder_for_the_input_of_the_run_that_waits(
+    sent: _SentMessages, plain_tool: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binding = DeferredBinding(attaches=[], run_input={"value": "s3cr3t"}, door_id="line", run_delivery_id="run-1")
+    monkeypatch.setattr(task_door, "AsyncResult", _FakeResults(value="done"))
+    _kind, sync_task = stub_app_instance.extensions.registered["sync_task"]
+
+    with run_delivery(RunDelivery("run-1", None)), deferred_binding_scope(binding):
+        await sync_task(sample_tool, plain_tool, "doc")(text="hi")
+
+    [message] = sent.messages
+    assert "s3cr3t" in str(message.body[1])
+    assert f"'{WAITING_RUN_ARG}': '{SECRET_PLACEHOLDER}'" in message.headers["kwargsrepr"]
 
 
 async def test_a_message_shows_the_placeholder_for_a_secret_argument_and_carries_its_value(

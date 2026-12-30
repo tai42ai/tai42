@@ -1,5 +1,5 @@
-"""The sessions door at the dispatch seam: its declaration starts nothing, so an outermost ``model-call`` under it is
-refused with the seam's words, and a dispatch nested in an open run — a turn's bridge call — meets no door check.
+"""The sessions door at the dispatch seam: its declaration names no model call, so an outermost ``model-call`` under
+it is refused with the seam's words, and a dispatch nested in an open run — a turn's bridge call — meets no door check.
 """
 
 from __future__ import annotations

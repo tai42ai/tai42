@@ -14,6 +14,7 @@ from fastmcp.utilities.types import File, Image
 from mcp.types import EmbeddedResource, ImageContent, TextContent
 from pydantic_core import to_jsonable_python
 from tai42_contract.errors import ErrorKind
+from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 from tai42_contract.tools import ToolRetryPolicy
 
@@ -114,6 +115,46 @@ def test_an_answer_its_declared_schema_does_not_carry_is_refused_after_one_run_o
 
     _serving(body, mapping, retry=retry_policy(retryable=(ErrorKind.BAD_INPUT,)))
     assert (ran, sleeps) == ([1], [])
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf")], ids=str)
+@pytest.mark.parametrize("name", ["mean", "summary"])
+def test_a_result_holding_a_number_json_cannot_carry_is_refused_and_its_run_failed(
+    runs: Any, name: str, number: float
+) -> None:
+    async def mean() -> float:
+        """Answer the number itself."""
+        return number
+
+    async def summary() -> dict:
+        """Answer the number deep in an object."""
+        return {"columns": [{"mean": number}]}
+
+    async def body() -> None:
+        result = await _called(app._fast_mcp, name)
+        assert (result.is_error, result.structured_content) == (True, None)
+        assert result.content[0].text == (
+            f"Error calling tool {name!r}: the result holds a number JSON cannot carry ({number})"
+        )
+
+    _serving(body, mean, summary)
+    assert runs.outcomes == ["error"]
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf")], ids=str)
+def test_a_failed_outcome_holding_a_number_json_cannot_carry_is_refused(number: float) -> None:
+    async def failing() -> dict:
+        """Fail with an outcome holding the number."""
+        raise RunTerminalFailed({"status": "failed", "scores": [number]})
+
+    async def body() -> None:
+        result = await _called(app._fast_mcp, "failing")
+        assert (result.is_error, result.structured_content) == (True, None)
+        assert result.content[0].text == (
+            f"Error calling tool 'failing': the failed outcome holds a number JSON cannot carry ({number})"
+        )
+
+    _serving(body, failing)
 
 
 @pytest.mark.parametrize("name", ["listing", "listed_preset"])

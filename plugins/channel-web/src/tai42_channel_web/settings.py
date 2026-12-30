@@ -4,17 +4,20 @@ A ``TaiBaseSettings`` subclass reading the ``CHANNEL_WEB_`` env group through
 accessors cached by ``tai42_kit.settings.settings_cache`` (dropped on a soft
 restart). This channel holds no vendor secret: its chat routes are public and
 authenticate the visitor by the session cookie alone, and the only backing store
-is a plugin-owned Redis holding the session registrations, the transcripts, and
-the pending-question records (``CHANNEL_WEB_REDIS_URL`` etc., falling back
-per-field to the shared ``TAI_DEFAULT_*`` namespace).
+is a plugin-owned Redis (``CHANNEL_WEB_REDIS_URL`` etc., falling back per-field
+to the shared ``TAI_DEFAULT_*`` namespace).
 """
 
 from __future__ import annotations
 
 from pydantic import Field, field_validator
+from pydantic.config import JsonDict
 from pydantic_settings import SettingsConfigDict
 from tai42_kit.clients import RedisConnectionSettings
 from tai42_kit.settings import TaiBaseSettings, settings_cache
+
+# The mark of a field a web chat may set its own value for.
+_OWN_OF_A_WEB_CHAT: JsonDict = {"own_of": "web chat"}
 
 
 class WebSettings(TaiBaseSettings):
@@ -29,6 +32,7 @@ class WebSettings(TaiBaseSettings):
             "Most entries a conversation's replay transcript keeps; older entries are dropped. The full record of a "
             "conversation is kept elsewhere."
         ),
+        json_schema_extra=_OWN_OF_A_WEB_CHAT,
     )
     backlog_batch_entries: int = Field(
         default=200, gt=0, description="Transcript entries read at a time when a reconnecting page replays the backlog."
@@ -37,6 +41,7 @@ class WebSettings(TaiBaseSettings):
         default=30 * 86400,
         gt=0,
         description="Seconds a transcript lives after its last new entry before it is deleted.",
+        json_schema_extra=_OWN_OF_A_WEB_CHAT,
     )
     blocking_grace_seconds: float = Field(
         default=5.0,
@@ -65,6 +70,7 @@ class WebSettings(TaiBaseSettings):
             "Seconds a visitor session lives; renewed each time the visitor comes back. A session may outlive its "
             "transcript."
         ),
+        json_schema_extra=_OWN_OF_A_WEB_CHAT,
     )
     session_pending_ttl_seconds: int = Field(
         default=600,
@@ -78,6 +84,7 @@ class WebSettings(TaiBaseSettings):
         default=5,
         gt=0,
         description="Times a visitor may answer one question again after their answer was refused, failed or lost.",
+        json_schema_extra=_OWN_OF_A_WEB_CHAT,
     )
     max_body_bytes: int = Field(
         default=65536,
@@ -97,7 +104,11 @@ class WebSettings(TaiBaseSettings):
         gt=0,
         description="Most live streams each worker process holds open in total; over it is refused with 503.",
     )
-    page_title: str = Field(default="Chat", description="Title of the chat page, shown to visitors.")
+    page_title: str = Field(
+        default="Chat",
+        description="Title of the chat page, shown to visitors.",
+        json_schema_extra=_OWN_OF_A_WEB_CHAT,
+    )
     store_off_title: str = Field(
         default="Chat is unavailable", description="Heading of the page shown when the chat has no store configured."
     )
@@ -119,7 +130,11 @@ class WebSettings(TaiBaseSettings):
     max_attachments_per_message: int = Field(
         default=10,
         gt=0,
-        description="Most attachments one visitor message may carry. The size limits are the MEDIA_INGEST_* settings.",
+        description=(
+            "Most attachments one visitor message may carry. The size limits are the MEDIA_INGEST_* settings, or the "
+            "chat's own."
+        ),
+        json_schema_extra=_OWN_OF_A_WEB_CHAT,
     )
 
     @field_validator("store_off_title", "store_off_text")
@@ -137,12 +152,12 @@ def web_settings() -> WebSettings:
 
 
 class WebRedisSettings(RedisConnectionSettings):
-    """Connection for the plugin-owned transcript store (``CHANNEL_WEB_REDIS_URL`` etc.)."""
+    """Connection for the plugin-owned store (``CHANNEL_WEB_REDIS_URL`` etc.)."""
 
     model_config = SettingsConfigDict(env_prefix="CHANNEL_WEB_")
 
 
 @settings_cache
 def web_redis_settings() -> WebRedisSettings:
-    """The cached web transcript-store Redis settings."""
+    """The cached Redis settings of the plugin-owned store."""
     return WebRedisSettings()

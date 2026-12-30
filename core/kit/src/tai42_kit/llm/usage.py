@@ -10,6 +10,7 @@ from langchain_core.messages.ai import UsageMetadata, add_usage
 from langchain_core.outputs import LLMResult
 
 from tai42_kit.llm.model_call_usage import generated_message
+from tai42_kit.llm.request_end import response_ended_in_error
 
 __all__ = ["RunUsageCallbackHandler", "UsageFiguresMissingError"]
 
@@ -48,6 +49,11 @@ class RunUsageCallbackHandler(UsageMetadataCallbackHandler):
         if not summed:
             with self._lock:
                 self._left_out += 1
+
+    def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
+        """Sum the figures of a response the provider ended in an error."""
+        if (response := response_ended_in_error(error)) is not None:
+            self.on_llm_end(response)
 
     def total(self) -> UsageMetadata:
         """The run's figures summed over every model it called.

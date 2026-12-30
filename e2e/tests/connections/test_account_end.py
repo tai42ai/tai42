@@ -64,6 +64,7 @@ from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.tai_cli import cli_text, run_tai
 from tai42_e2e.team_things import act_on_team_thing, team_things_page, team_things_rows
 from tai42_e2e.tool_calls import wait_served
+from tai42_e2e_fixtures.bind_refusal_names import BIND_REFUSAL_PROBE
 from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e_fixtures.sandbox_disks import home_disk, workspace_disk
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR
@@ -293,7 +294,7 @@ class Used:
 
     ``agent``, ``connector`` and ``preset`` are the account's, ``tool`` the connector's one the other's
     ``connection`` serves. The schedules ``on_preset``, ``on_tool`` and ``on_agent`` fire each; ``composer`` is the
-    preset over the account's, and ``route`` the route at its agent.
+    preset that composes the account's, and ``route`` the route at its agent.
     """
 
     account: Account
@@ -350,7 +351,12 @@ async def _used_by_another(
             _slug(uniq, "on-agent"),
             {"target_kind": "agent", "target_name": agent, "input": {"text": "fired"}},
         ),
-        composer=await _preset(api, _slug(uniq, "composer"), base_tool=preset),
+        composer=await _preset(
+            api,
+            _slug(uniq, "composer"),
+            base_tool=BIND_REFUSAL_PROBE,
+            fixed_kwargs={"tool": preset, "tool_kwargs": {}},
+        ),
         route=await _route(other, _slug(uniq, "at-agent"), {"target_kind": "agent", "target_name": agent}),
     )
     await _hook(other, _slug(uniq, "on-preset"), _tool(preset, payload="fired"))

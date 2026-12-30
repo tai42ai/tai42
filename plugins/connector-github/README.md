@@ -23,9 +23,9 @@ and no `mcp` entry is written.
   `tai connectors vendor-app set github` once the item is installed; nothing is read from the
   environment.
 - **Sub-services** — `repos`, `issues`, `pull_requests`, `actions`, `discussions`,
-  `code_security`, `secret_protection`, `dependabot`, `notifications`, `orgs`, `users`
-  and `gists`, each selecting the GitHub MCP toolset of its name through the
-  `X-MCP-Toolsets` header; `orgs` selects `context` too, which holds the team tools.
+  `code_security`, `secret_protection`, `dependabot`, `orgs`, `users` and `gists`, each
+  selecting the GitHub MCP toolset of its name through the `X-MCP-Toolsets` header;
+  `orgs` selects `context` too, which holds the team tools.
 
 ## Install
 

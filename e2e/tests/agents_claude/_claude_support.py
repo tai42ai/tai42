@@ -150,14 +150,6 @@ async def stored_folder(api: ApiClient, uniq: Callable[[str], str], files: dict[
     return source
 
 
-async def wake(api: ApiClient, session_id: str) -> None:
-    """Write a file through the files door, which wakes a session whose compute is down.
-
-    Its answer is not read: an engine's start that fails after the wake ends the compute under the write.
-    """
-    await api.request_raw("PUT", f"/api/sessions/{session_id}/files/notes.txt", content=b"awake")
-
-
 async def claude_session(api: ApiClient, uniq: Callable[[str], str], **fields: Any) -> str:
     """An opened session of a fresh template of the kind, ``fields`` the template's; its id."""
     return await opened(api, await template(api, uniq, kind=CLAUDE_CODE, **fields))

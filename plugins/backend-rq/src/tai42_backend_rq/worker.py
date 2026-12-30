@@ -52,12 +52,13 @@ from typing import Any, Self
 import click
 from redis import Redis
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, ProgressLiveness, ProgressReporter
+from tai42_kit.backend import serve_worker_url
 from tai42_kit.backend.queue_labels import derived_queue, queue_label_option
 from tai42_kit.clients.impl.redis import KitSyncRedis, redis_from_url_kwargs
 
 from tai42_backend_rq.job_loop import HostLoopJob
 from tai42_backend_rq.queue import TaskBudgetQueue
-from tai42_backend_rq.settings import rq_client_kwargs, rq_settings, serve_worker_redis_url
+from tai42_backend_rq.settings import rq_client_kwargs, rq_settings
 from tai42_backend_rq.worker_pools import (
     CustomRQGeventWorker,
     CustomRQSimpleWorker,
@@ -205,7 +206,7 @@ class RqWorkerRuntime(BackendRuntime):
         schedule store read it too.
         """
         if self._params["redis_url"]:
-            serve_worker_redis_url(self._params["redis_url"])
+            serve_worker_url(self._params["redis_url"])
         if self._params["pool"] == "gevent":
             HostLoopJob.share_loop(asyncio.get_running_loop())
         self._worker, self._redis_conn = _build_worker(

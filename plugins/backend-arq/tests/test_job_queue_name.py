@@ -125,7 +125,7 @@ async def test_the_callback_poll_resolves_its_predecessor_through_the_lookup(mon
     stub_app.tools.reply = AsyncMock(return_value="chained")
 
     callback = {"tool": "next_tool", "expr": {"content": "."}}
-    await tasks.callback_job({"redis": object()}, "job-1", callback)
+    await tasks.callback_job({"redis": object(), tasks.JOB_TIMEOUT_KEY: 300}, "job-1", callback)
 
     assert recorder.resolved == ["job-1"]
 

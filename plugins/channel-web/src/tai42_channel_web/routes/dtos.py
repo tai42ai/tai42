@@ -140,8 +140,8 @@ class MessageBody(IdentityBody):
     # ahead of the send through the upload door and referenced here so the send binds
     # them. Absent (``None``) on a text-only message; a present list is non-empty and
     # each id carries the served-media shape. The per-message COUNT is bounded in the
-    # messages door against the ``max_attachments_per_message`` operator setting, which
-    # this pure wire layer cannot read.
+    # messages door against the chat's ``max_attachments_per_message``, which this pure wire
+    # layer cannot read.
     attachment_ids: list[str] | None = None
 
     @field_validator("client_message_id")
@@ -172,7 +172,7 @@ class MessageBody(IdentityBody):
         # served-media shape, and no id repeated (a repeat would bind and deliver one
         # served object twice). A malformed list is refused at the body before any bind
         # is attempted; the per-message COUNT is bounded in the messages door against
-        # the operator setting this pure layer cannot read.
+        # the chat's setting, which this pure layer cannot read.
         if value is None:
             return None
         if not value:
@@ -317,6 +317,12 @@ class CodeRevokedResponse(BaseModel):
 
 class WordsClearedResponse(BaseModel):
     """Ack of a web route's words being cleared."""
+
+    status: Literal["cleared"]
+
+
+class SettingsClearedResponse(BaseModel):
+    """Ack of a web route's own settings being cleared."""
 
     status: Literal["cleared"]
 

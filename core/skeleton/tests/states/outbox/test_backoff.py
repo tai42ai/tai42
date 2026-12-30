@@ -36,19 +36,30 @@ def _set(value: int) -> list[dict[str, Any]]:
     return [{"op": "set", "path": ["n"], "value": value}]
 
 
-class _LostConnection:
-    """The service's record write, losing its connection the first ``times`` times."""
+class _FailingWrite:
+    """The service's record write, failing with ``error`` the first ``times`` times; by default its connection is lost.
 
-    def __init__(self, bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, *, times: int) -> None:
+    A lost connection closes the pool every reader of the process shares.
+    """
+
+    def __init__(
+        self,
+        bed: OutboxBed,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        times: int,
+        error: type[Exception] = OperationalError,
+    ) -> None:
         self.attempts = 0
         self._times = times
+        self._error = error
         self._write = bed.svc._commit_writes
         monkeypatch.setattr(bed.svc, "_commit_writes", self)
 
     async def __call__(self, *args: Any, **kwargs: Any) -> Any:
         self.attempts += 1
         if self.attempts <= self._times:
-            raise OperationalError("connection lost")
+            raise self._error("the write failed")
         return await self._write(*args, **kwargs)
 
 
@@ -61,7 +72,7 @@ async def test_an_apply_before_the_save_is_due_attempts_nothing_and_says_when_it
 ) -> None:
     set_states_env(monkeypatch, STATES_OUTBOX_RETRY_BASE_SECONDS="10")
     row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
-    write = _LostConnection(bed, monkeypatch, times=1)
+    write = _FailingWrite(bed, monkeypatch, times=1)
     failed = await apply_row(bed.svc, row)
     early = await apply_row(bed.svc, row)
     assert (failed.outcome, early.outcome) == ("retry", "retry")
@@ -83,7 +94,7 @@ async def test_readers_of_a_save_in_its_backoff_make_no_attempt_and_time_out_no_
         STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05",
     )
     row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
-    write = _LostConnection(bed, monkeypatch, times=1)
+    write = _FailingWrite(bed, monkeypatch, times=1)
     await apply_row(bed.svc, row)
 
     for _ in range(5):
@@ -99,7 +110,7 @@ async def test_a_reader_gets_the_record_of_a_save_that_recovers_inside_its_bound
 ) -> None:
     set_states_env(monkeypatch, STATES_OUTBOX_RETRY_BASE_SECONDS="0.2")
     row = await bed.enqueue(bed.write(bed.subject(), _set(7)))
-    write = _LostConnection(bed, monkeypatch, times=2)
+    write = _FailingWrite(bed, monkeypatch, times=2)
     record = await bed.svc.read(bed.state, bed.subject())
     assert record is not None
     assert record.data == {"n": 7}
@@ -112,7 +123,7 @@ async def test_a_newer_save_behind_one_in_its_backoff_spends_no_attempt_of_eithe
 ) -> None:
     set_states_env(monkeypatch, STATES_OUTBOX_RETRY_BASE_SECONDS="60")
     older, newer = await bed.enqueue_together([bed.write(bed.subject(), _set(1))], [bed.write(bed.subject(), _set(2))])
-    write = _LostConnection(bed, monkeypatch, times=1)
+    write = _FailingWrite(bed, monkeypatch, times=1)
     await apply_row(bed.svc, older)
     for _ in range(3):
         behind = await apply_row(bed.svc, newer)
@@ -134,7 +145,7 @@ async def test_five_readers_at_once_of_a_save_in_its_backoff_all_time_out_and_sp
 ) -> None:
     set_states_env(monkeypatch, STATES_OUTBOX_RETRY_BASE_SECONDS="60", STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3")
     row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
-    write = _LostConnection(bed, monkeypatch, times=1)
+    write = _FailingWrite(bed, monkeypatch, times=1)
     await apply_row(bed.svc, row)
     read = await _read_at_once(bed, 5)
     assert [type(outcome) for outcome in read] == [StatePendingSaveTimeoutError] * 5
@@ -161,7 +172,7 @@ async def test_readers_whose_sessions_end_while_they_wait_on_a_save_in_its_backo
 ) -> None:
     set_states_env(monkeypatch, STATES_OUTBOX_RETRY_BASE_SECONDS="60", STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="3")
     row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
-    write = _LostConnection(bed, monkeypatch, times=1)
+    write = _FailingWrite(bed, monkeypatch, times=1)
     await apply_row(bed.svc, row)
     counted = outbox_metrics().attempt_failures.labels("records", "transient")._value.get()
 
@@ -184,18 +195,20 @@ async def test_a_due_save_that_loses_its_connection_under_many_readers_records_o
 ) -> None:
     set_states_env(monkeypatch, STATES_OUTBOX_RETRY_BASE_SECONDS="60", STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="1")
     row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
-    _LostConnection(bed, monkeypatch, times=100)
+    _FailingWrite(bed, monkeypatch, times=100)
     read = await _read_at_once(bed, 30)
     assert [outcome for outcome in read if not isinstance(outcome, Exception)] == []
     assert [outcome for outcome in read if isinstance(outcome, StatePendingSaveFailedError)] == []
     assert (await _attempts(row), await bed.status(row)) == (1, "pending")
 
 
-async def _in_its_last_backoff(bed: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> int:
-    """A save every attempt of which loses its connection, waiting for its last one."""
+async def _in_its_last_backoff(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, *, error: type[Exception] = OperationalError
+) -> int:
+    """A save every attempt of which fails with ``error``, waiting for its last one."""
     set_states_env(monkeypatch, STATES_OUTBOX_MAX_ATTEMPTS="2", STATES_OUTBOX_RETRY_BASE_SECONDS="0.4")
     row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
-    _LostConnection(bed, monkeypatch, times=100)
+    _FailingWrite(bed, monkeypatch, times=100, error=error)
     assert (await apply_row(bed.svc, row)).outcome == "retry"
     return row
 
@@ -260,7 +273,8 @@ async def test_a_prune_keeps_the_expired_record_of_a_save_another_runner_fails_w
 async def test_eight_scans_at_once_over_a_save_that_fails_all_name_it(
     bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    row = await _in_its_last_backoff(bed, monkeypatch)
+    # An error that closes no pool: the scans at work beside a failed attempt keep their connections.
+    row = await _in_its_last_backoff(bed, monkeypatch, error=TimeoutError)
     scans = (bed.svc.drain_pending_saves(bed.state, held="skip", scan="a scan") for _ in range(8))
     named = await asyncio.gather(*scans)
     assert [[save.save_id for save in saves] for saves in named] == [[str(row)]] * 8
@@ -270,7 +284,7 @@ async def test_a_scan_whose_own_attempt_fails_after_another_runner_failed_the_sa
     bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     row = await bed.enqueue(bed.write(bed.subject(), _set(1)))
-    _LostConnection(bed, monkeypatch, times=1)
+    _FailingWrite(bed, monkeypatch, times=1)
     record = bed.svc._store.outbox_record_failure
 
     async def _after_another_runner(row_id: int, **kwargs: Any) -> Any:

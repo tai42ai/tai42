@@ -120,7 +120,8 @@ def session_token(request: Request, settings: WebSettings, identity: str) -> str
 def set_session_cookie(response: Response, token: str, settings: WebSettings, mount_base: str, identity: str) -> None:
     """Set (or refresh the ``Max-Age`` of) the visitor's session cookie of the chat ``identity``.
 
-    ``mount_base`` is this deployment's absolute mount prefix for the web channel; a
+    ``settings`` are the chat's: the cookie lives as long as its session. ``mount_base`` is
+    this deployment's absolute mount prefix for the web channel; a
     plain-http deployment scopes the cookie ``Path`` to it. ``httponly`` keeps the
     capability out of page script entirely; ``samesite=lax`` withholds it from
     cross-site POSTs while still arriving on a link-followed page load.

@@ -15,7 +15,6 @@ from pydantic import TypeAdapter, ValidationError
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.conversations.routes import ConversationRoute
 from tai42_contract.presets import PRESET_KIND, PresetBody
-from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.template.stored_names import stored_ids_named
@@ -25,6 +24,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.record_reach import names_in_reach
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
+from tai42_skeleton.presets.definition import preset_schema_refs
 from tai42_skeleton.template.stored_refs import StoredRefSetting, stored_ref_settings
 from tai42_skeleton.tools.template_slots import annotated_stored_refs
 
@@ -50,28 +50,15 @@ def base_reference(base_tool: str) -> RegistryReference:
     return RegistryReference("base tool", base_tool)
 
 
-_SCHEMA_SLOT: TypeAdapter[Any] = TypeAdapter(PresetBody.model_fields["output_schema"].rebuild_annotation())
-
-
-def schema_references(output_schema: Any, input_schema: Any) -> list[RegistryReference]:
-    """A preset's ``output_schema`` and ``input_schema`` stored ids, each at its own field.
-
-    Each value is read as the preset body reads it, so ``{"id": ...}`` names a stored template.
-    """
-    refs: list[RegistryReference] = []
-    for site, value in (("output_schema", output_schema), ("input_schema", input_schema)):
-        schema = _SCHEMA_SLOT.validate_python(value)
-        if isinstance(schema, TemplatedText):
-            refs += [
-                RegistryReference("stored id", resource_id, "template", site)
-                for resource_id in stored_ids_named(schema)
-            ]
-    return refs
-
-
 def body_head_references(body: PresetBody) -> list[RegistryReference]:
-    """A preset body's base tool and its schema ids: the references checked before any render."""
-    return [base_reference(body.base_tool), *schema_references(body.output_schema, body.input_schema)]
+    """A preset body's base tool and its schema ids: the references checked before any render.
+
+    A map is checked by its render alone, which passes over an absent file named under ``ignore missing``.
+    """
+    return [
+        base_reference(body.base_tool),
+        *(RegistryReference("stored id", ref.id, "template", ref.site) for ref in preset_schema_refs(body)),
+    ]
 
 
 def settled_target(name: str) -> str | None:

@@ -157,7 +157,7 @@ def test_non_bind_early_exit_propagates_unchanged(
     # failure must propagate untouched, with no re-allocation and no heal warning.
     with (
         caplog.at_level(logging.WARNING, logger="tai42_e2e.port_ownership"),
-        pytest.raises(RuntimeError, match="totally_unknown_op"),
+        pytest.raises(RuntimeError, match=r"api_tools\.include\.0: no operation face has this name"),
     ):
         fresh_stack(partial(build_projection_stack, api_tools={"enabled": True, "include": ["totally_unknown_op"]}))
     assert "did not own its port" not in caplog.text, caplog.text

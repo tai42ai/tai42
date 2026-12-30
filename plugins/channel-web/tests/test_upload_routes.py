@@ -20,7 +20,7 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
-from tai42_kit.interactions import media_ingest_settings
+from tai42_kit.interactions import MediaIngestOwn, media_ingest_settings
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.routes.limits import UPLOAD_RATE_LIMIT_BUDGET, UPLOAD_RATE_LIMIT_FAMILY
@@ -36,6 +36,7 @@ from .conftest import (
     FakeRedis,
     _body,
     _handler,
+    _set_own,
     build_request,
     make_ingested_media,
 )
@@ -373,3 +374,26 @@ def test_upload_route_declares_body_bound(no_web_env):
     assert _UPLOAD_DECLARED.reload_gated is False
     assert _UPLOAD_DECLARED.success_status == 200
     assert _UPLOAD_DECLARED.error_statuses == (400, 401, 403, 413, 415, 422, 501, 503)
+
+
+@pytest.mark.parametrize("members", [{}, {"page_title": "Assistant"}, {"media": {"max_image_bytes": 5}}])
+async def test_the_chat_s_own_media_is_handed_to_the_ingest(
+    web_env, stub_app, ingest_stub, registered_session: FakeRedis, members: dict[str, Any]
+):
+    if members:
+        await _set_own(**members)
+    ingest_stub.result = make_ingested_media()
+    assert (await _handler(stub_app, _UPLOADS)(_upload_request())).status_code == 200
+    (call,) = ingest_stub.ingest_calls
+    media = members.get("media")
+    assert call["own"] == (None if media is None else MediaIngestOwn.model_validate(media))
+
+
+async def test_an_upload_renews_the_session_to_the_chat_s_own_life(
+    web_env, stub_app, ingest_stub, registered_session: FakeRedis
+):
+    ingest_stub.result = make_ingested_media()
+    await _set_own(session_ttl_seconds=7200)
+    resp = await _handler(stub_app, _UPLOADS)(_upload_request())
+    assert resp.status_code == 200
+    assert registered_session.ttls[f"channel:web:session:{SESSION_TOKEN}"] == 7200

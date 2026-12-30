@@ -26,6 +26,7 @@ from tai42_contract.interactions import (
     ParkSignal,
     RunEnd,
     RunTerminalFailed,
+    SuspendedInteraction,
 )
 from tai42_contract.secrets import unwrap_secrets
 from tai42_kit.interactions.park_marker import carries_park_marker
@@ -37,6 +38,7 @@ from tai42_skeleton.tools.binding.preset_tool import base_tool_of
 from tai42_skeleton.tools.declared_listing import in_declared_schema_listing
 from tai42_skeleton.tools.run_value import content_form
 from tai42_skeleton.tools.tool_errors import refusal_words, tool_failure_words
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError, refuse_non_finite_floats
 
 if TYPE_CHECKING:
     from fastmcp.server.middleware import MiddlewareContext
@@ -79,8 +81,17 @@ def _mcp_call_subject(context: MiddlewareContext[Any]) -> StateSubject | None:
 # schema ROOT.
 _FASTMCP_WRAP_RESULT_KEY = "x-fastmcp-wrap-result"
 
+# The member a pause's questions to the caller stand under, beside the park marker, where the call names no subject.
+_ASKS_KEY = "asks"
+
 _PARK_MARKER_SCHEMAS = (
-    SUSPENDED_INTERACTION_MARKER_SCHEMA,
+    {
+        **SUSPENDED_INTERACTION_MARKER_SCHEMA,
+        "properties": {
+            **SUSPENDED_INTERACTION_MARKER_SCHEMA["properties"],
+            _ASKS_KEY: {"type": "array", "items": {"type": "object"}},
+        },
+    },
     RESUME_BUFFERED_MARKER_SCHEMA,
     RESUME_HANDED_OFF_MARKER_SCHEMA,
 )
@@ -104,7 +115,7 @@ def park_admitting_output_schema(declared: dict[str, Any]) -> dict[str, Any]:
         composed["$defs"] = declared["$defs"]
     if declared.get("properties"):
         markers = {key: {} for marker in _PARK_MARKER_SCHEMAS for key in marker["properties"]}
-        composed["properties"] = {**declared["properties"], **markers}
+        composed["properties"] = {**markers, **declared["properties"]}
         if declared.get("additionalProperties") is True:
             composed["additionalProperties"] = True
     if declared.get(_FASTMCP_WRAP_RESULT_KEY):
@@ -144,6 +155,27 @@ def wire_result(tool: Tool, returned: Any, value: Any) -> ToolResult:
             meta={"fastmcp": {"wrap_result": True}},
         )
     return ToolResult(content=result.content, structured_content=structured)
+
+
+async def _with_its_questions(result: ToolResult, returned: Any) -> ToolResult:
+    """``result``, the wire's pause of ``returned``, with the questions it puts to a caller that names no subject.
+
+    A caller that names one reads them off its subject's parked list.
+    """
+    if not isinstance(returned, SuspendedInteraction) or result.structured_content is None:
+        return result
+    from tai42_contract.states.context import current_state_context
+
+    from tai42_skeleton.interactions.visit import normalise_started
+
+    context = current_state_context()
+    if context is not None and context.addressed_subjects() is not None:
+        return result
+    asks = (await normalise_started(returned)).asks
+    if not asks:
+        return result
+    questions = [entry.model_dump(mode="json") for entry in asks]
+    return ToolResult(structured_content={**result.structured_content, _ASKS_KEY: questions})
 
 
 def _failure_error(name: str, exc: Exception) -> ToolError:
@@ -201,16 +233,19 @@ class _McpToolCall:
         return await self.tool_failure.make_answer(self._name, tool, returned)
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
-        """Make the client's result, refuse one that reads as a park no body signalled, and record the run.
+        """Make the client's result, refuse one the client would misread, and record the run.
 
         A park is recognised in process by its type, over the wire by the reserved marker alone. A result carrying
-        that marker from a tool that cannot pause would have the client resume a run that never paused.
+        that marker from a tool that cannot pause would have the client resume a run that never paused. A number JSON
+        cannot carry would reach the client as a ``null``.
         """
         result = wire_result(tool, returned, value)
         signalled = isinstance(returned, ParkSignal)
         await self._binding._refuse_an_undeclared_park(
             self._name, parked=not signalled and carries_park_marker(result.structured_content)
         )
+        refuse_non_finite_floats(result.structured_content, "the result")
+        result = await _with_its_questions(result, returned)
         scope.observe(returned, value)
         self.result = result
 
@@ -309,11 +344,16 @@ class McpToolEdgeMiddleware(Middleware):
                     raise ToolError(str(refusal)) from exc
                 # The SERVER-SIDE record keeps the capped detail; only the caller delivery is whole.
                 logger.exception("MCP tools/call %r failed on a terminal: %s", name, failed_outcome_detail(outcome))
-                return ToolResult(
+                failed = ToolResult(
                     content=[TextContent(type="text", text=FAILED_TERMINAL_MESSAGE)],
                     structured_content={"error": FAILED_TERMINAL_MESSAGE, "outcome": outcome},
                     is_error=True,
                 )
+                try:
+                    refuse_non_finite_floats(failed.structured_content, "the failed outcome")
+                except NonFiniteNumberError as non_finite:
+                    raise _failure_error(name, non_finite) from exc
+                return failed
             except (StatePendingSaveFailedError, StatePendingSaveTimeoutError) as exc:
                 # The run entry's drain refused before the tool ran (a held subject, or a save
                 # that did not finish in time): the client reads the message as a named refusal.

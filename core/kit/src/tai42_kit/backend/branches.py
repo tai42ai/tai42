@@ -50,10 +50,11 @@ from tai42_kit.backend.task_options import (
     split_task_options,
     take_callback,
 )
+from tai42_kit.backend.waiting_run import WaitingRun, waiting_run
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.data import failed_result, makefun_func_name
 from tai42_kit.utils.lc.signature_util import add_signature_params
-from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS
+from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS, WAITING_RUN_ARG
 
 #: The extension whose branch queues the call and waits for its result.
 SYNC_TASK_EXTENSION: Final = "sync_task"
@@ -76,9 +77,21 @@ def register_task_branches(
     """
     task_opts = {**BACKEND_TASK_OPTS, **door.task_opts}
 
-    async def submit(func: Callable[..., Any], name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        """Prepare the job's kwargs, split the task options out of them, read their timing, and queue the job."""
+    async def submit(
+        func: Callable[..., Any],
+        name: str,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+        *,
+        waiting: WaitingRun | None = None,
+    ) -> Any:
+        """Prepare the job's kwargs, split the task options out of them, read their timing, and queue the job.
+
+        ``waiting`` is the run that waits for the job, which carries it.
+        """
         kwargs = await prepare_backend_kwargs(func, settings().tool_name_arg, name, kwargs)
+        if waiting is not None:
+            kwargs[WAITING_RUN_ARG] = waiting.model_dump(mode="json")
         options = split_task_options(kwargs, task_opts)
         callback = take_callback(options, kwargs)
         job_args, job_kwargs = job_arguments(args, kwargs)
@@ -95,7 +108,7 @@ def register_task_branches(
 
         async def func_impl(*args: Any, **kwargs: Any) -> Any:
             assert_not_in_job(f"the {SYNC_TASK_EXTENSION} branch of '{name}'")
-            handle = await submit(func, name, args, kwargs)
+            handle = await submit(func, name, args, kwargs, waiting=waiting_run())
             timeout = settings().task_timeout
             try:
                 # The job's change may reload this process; the recorded wait keeps the reload from severing the caller.

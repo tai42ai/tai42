@@ -167,7 +167,8 @@ def test_webhook_verifiers_facet_forwarding():
 
 async def test_backup_facet_forwarding():
     app = _app()
-    # ``import_section`` is async on the registry, so the facet awaits it.
+    # ``export_section`` and ``import_section`` are async on the registry, so the facet awaits them.
+    app._backup_registry.export_section = AsyncMock(return_value="export-section-result")
     app._backup_registry.import_section = AsyncMock(return_value="import-section-result")
     f = BackupFacet(app)
 
@@ -178,7 +179,7 @@ async def test_backup_facet_forwarding():
     app._backup_registry.register_section.assert_called_once_with("n", _noop, _importer, secret=True)
     assert f.sections() is app._backup_registry.sections.return_value
     app._backup_registry.sections.assert_called_once_with()
-    assert f.export_section("n") is app._backup_registry.export_section.return_value
+    assert await f.export_section("n") == "export-section-result"
     app._backup_registry.export_section.assert_called_once_with("n")
     assert await f.import_section("n", {"p": 1}) == "import-section-result"
     app._backup_registry.import_section.assert_called_once_with("n", {"p": 1})

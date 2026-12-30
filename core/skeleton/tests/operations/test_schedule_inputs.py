@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -171,6 +171,24 @@ async def test_a_recurring_schedule_at_an_agent_writes_its_target_and_stored_inp
     assert written["kwargs"][SCHEDULE_INPUT_ARG] == {"text": "the morning digest", "attachments": ["m1"]}
     assert written["kwargs"][SCHEDULE_CONTRACT_ARG]["start_expr"]["content"] == "{text: .text}"
     assert world.hand_over.fires == []
+
+
+@pytest.mark.parametrize("target_kind", ["session", "agent"])
+async def test_a_recurring_schedule_whose_start_program_does_not_compile_is_refused_with_nothing_written(
+    world, target_kind: Literal["session", "agent"]
+) -> None:
+    with pytest.raises(BadRequestError, match=r"^invalid schedule: start_expr is refused: "):
+        await schedules_ops.create_schedule(
+            target_kind,
+            "helper",
+            {},
+            input=SessionInput(text="the digest", attachments=["m1"]),
+            cadence=_EVERY_MINUTE,
+            start_expr=TemplatedText(content="{"),
+        )
+
+    assert world.claimed == []
+    assert world.backend.written == []
 
 
 async def test_unnamed_schedules_at_one_agent_that_fire_differently_all_stay(

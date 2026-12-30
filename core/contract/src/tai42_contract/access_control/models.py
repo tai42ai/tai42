@@ -236,8 +236,6 @@ class RoleDefinition(ConditionMixin):
         for tag in value:
             if not tag:
                 raise ValueError("grant tag must be a non-empty feature-group name")
-            if any(char.isspace() for char in tag):
-                raise ValueError(f"grant tag must not contain whitespace: {tag!r}")
         return value
 
     @model_validator(mode="after")

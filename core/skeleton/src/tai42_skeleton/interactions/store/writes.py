@@ -24,7 +24,7 @@ from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 from . import events, records, scripts, serde, ttl
 from .address import AskAddress
-from .writes_base import AskTo, _StoreWritesBase
+from .writes_base import AskTo, CancelReply, _StoreWritesBase
 
 # The three end states ``prune_pending`` distinguishes: ``"pruned"`` deleted a
 # still-pending question; ``"answered"`` found an answered status (no writes);
@@ -524,9 +524,15 @@ class _StoreWrites(_StoreWritesBase):
         return bool(reserved)
 
     async def prune_pending(
-        self, r: Redis, interaction_id: str, group_id: str, *, reason: str | None = None
+        self,
+        r: Redis,
+        interaction_id: str,
+        group_id: str,
+        *,
+        reason: str | None = None,
+        cancel_reply: CancelReply | None = None,
     ) -> PruneResult:
-        """Remove a still-open question that is being abandoned (cancel-cleanup or the timeout path).
+        """Remove a still-open question that is being abandoned or cancelled.
 
         Status-gated exactly like ``record_answer``, INCLUDING its ``except WatchError:
         continue`` retry loop: an answer committing between the status read and EXEC fires
@@ -537,6 +543,10 @@ class _StoreWrites(_StoreWritesBase):
         rides the event so a live operator surface can distinguish a deliberate withdrawal
         from a timeout/expiry removal. It defaults to ``None`` — the timeout path and the
         thread-delete cascade emit an UNTAGGED removed event.
+
+        ``cancel_reply`` is what a cancel by anyone but the asker leaves on the question's reply list, in the
+        same MULTI, so the asker's wait ends at once; an asker pruning its own question reads no reply and
+        passes ``None``.
 
         WATCHes the state key AND the count key — the count WATCH for the same
         reason ``record_answer`` has it: a concurrent ``add()`` to the group INCRs
@@ -550,7 +560,7 @@ class _StoreWrites(_StoreWritesBase):
         still ``pending``, in one MULTI: the shared prune (the state, its group's entry, every pending index,
         the group count and, at zero, the group's index members, the ``interaction.removed``
         event, and the ``withdrawn`` settle a channel-delivered question owes before its
-        deadline) and the leave of its run's index; then return ``"pruned"``.
+        deadline), the ``cancel_reply`` and the leave of its run's index; then return ``"pruned"``.
         """
         state_key = self.state_key(interaction_id)
         count_key = self.count_key(group_id)
@@ -573,6 +583,13 @@ class _StoreWrites(_StoreWritesBase):
                     prune = await self._read_prune_fields(pipe, interaction_id, group_id, current)
                     pipe.multi()
                     self._queue_prune(pipe, interaction_id, group_id, prune, reason=reason)
+                    if cancel_reply is not None:
+                        self._queue_reply(
+                            pipe,
+                            interaction_id,
+                            serde.response_json(cancel_reply.response),
+                            ttl.reply_ttl_to(prune.timeout_at, cancel_reply.blocking_grace_seconds),
+                        )
                     self._queue_run_leave(pipe, prune.run_delivery_id, interaction_id)
                     await pipe.execute()
                 except WatchError:

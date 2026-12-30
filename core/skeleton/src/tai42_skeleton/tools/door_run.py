@@ -24,6 +24,7 @@ from tai42_contract.conversations import TurnSupersededError
 from tai42_contract.interactions import (
     DeferredBinding,
     ParkSignal,
+    current_deferred_binding,
     deferred_binding_scope,
 )
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
@@ -124,15 +125,15 @@ def _leaves_updates_to_close(in_force: BindingInForce) -> bool:
     return in_force.taken and deferred is not None and any(attach.updates for attach in deferred.attaches)
 
 
-async def _close_after_stop(app: TaiMCP, run_delivery_id: str) -> None:
-    """Close the update set of the failed or stopped run ``run_delivery_id``, logging a close that does not finish."""
+async def _close_after_stop(app: TaiMCP, update_set: str) -> None:
+    """Close the ``update_set`` of a failed or stopped run, logging a close that does not finish."""
     try:
-        await close_update_set(app, run_delivery_id)
+        await close_update_set(app, update_set)
     except (asyncio.CancelledError, Exception):
         logger.exception(
             "the state updates of run %s, which did not end well, are not closed; a question it left open may write "
             "them",
-            run_delivery_id,
+            update_set,
         )
         raise
 
@@ -149,12 +150,12 @@ async def _binding_held_for(app: TaiMCP, deferred: DeferredBinding, run: DoorRun
         try:
             yield
             if (run.succeeded or run.failed) and _leaves_updates_to_close(in_force):
-                await close_update_set(app, deferred.run_delivery_id)
+                await close_update_set(app, deferred.update_set)
         except (asyncio.CancelledError, TurnSupersededError, Exception) as stopped:
             if not _leaves_updates_to_close(in_force):
                 raise
             await finish_after_failure(
-                _close_after_stop(app, deferred.run_delivery_id),
+                _close_after_stop(app, deferred.update_set),
                 stopped,
                 timeout_seconds=_CLOSE_TIMEOUT_SECONDS,
                 what="the close of the run's state updates",
@@ -171,6 +172,7 @@ async def door_run(
     Arms the binding guard and opens the run's own stage frame stack for the span. With a
     ``binding``: it is settled and its injections write ``run_input`` in place before the drive, the
     settled attaches (with the post-injection input, ``door_id`` and the run) are deposited for the span,
+    around them the binding in force where it reads that run's end too,
     and their updates apply over the observed result after a clean terminal — one drive, one apply.
     Where a question took the binding and the run ended without pausing, the run's update set is closed
     before the updates apply and before a failure, a cancellation or a hand-over is raised: what the
@@ -195,10 +197,15 @@ async def door_run(
             if run_delivery_id is None:
                 yield run
             else:
+                around = current_deferred_binding()
                 # Built unvalidated: validation copies the input, and the dispatch still takes the argument
                 # that chooses a connection out of it.
                 deferred = DeferredBinding.model_construct(
-                    attaches=run.attaches, run_input=run_input, door_id=door_id, run_delivery_id=run_delivery_id
+                    attaches=run.attaches,
+                    run_input=run_input,
+                    door_id=door_id,
+                    run_delivery_id=run_delivery_id,
+                    around=around if around is not None and around.run_delivery_id == run_delivery_id else None,
                 )
                 async with _binding_held_for(app, deferred, run):
                     yield run

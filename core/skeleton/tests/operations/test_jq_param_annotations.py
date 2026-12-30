@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from tai42_contract.access_control import AccessPolicy
 from tai42_contract.conversations import ApiConversationRouteCreate
 from tai42_contract.hooks import HookSubject
+from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.presets import PRESET_INPUT_MAP_ANNOTATION, PRESET_OUTPUT_MAP_ANNOTATION
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TEMPLATED_TEXT_ANNOTATION_KEY
 
@@ -35,6 +36,7 @@ from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.operations.response_models.api_keys import TokenPayloadRow
 from tai42_skeleton.operations.response_models.presets import PresetRecordView
+from tai42_skeleton.operations.schedules import create_schedule
 
 # Operation parameters typed TemplatedText that hold something other than jq: a JSON Schema
 # document (a preset's input/output schema, a model call's response_format) or a Jinja template
@@ -72,6 +74,19 @@ def test_create_conversation_route_params_carry_the_route_annotations() -> None:
         assert _tool_annotation(create_conversation_route, param) == _model_annotation(
             ApiConversationRouteCreate, param
         ), param
+
+
+@pytest.mark.parametrize("param", ["start_expr", "cancel_expr", "resume_expr", "extras_expr"])
+@pytest.mark.parametrize("fn", [register_hook, create_schedule])
+def test_door_expression_params_describe_the_parked_variable_as_the_contract_does(fn: Any, param: str) -> None:
+    assert _tool_annotation(fn, param)["variables"] == _model_annotation(ParkableDoorMixin, param)["variables"]
+
+
+@pytest.mark.parametrize("fn", [register_hook, create_schedule])
+def test_resume_expression_params_say_what_the_contract_says_they_yield(fn: Any) -> None:
+    returns = _tool_annotation(fn, "resume_expr")["returns"]
+    assert returns == _model_annotation(ParkableDoorMixin, "resume_expr")["returns"]
+    assert "one bare id to take a waiting outcome" in returns
 
 
 def test_register_hook_subject_key_expr_carries_the_subject_annotation() -> None:

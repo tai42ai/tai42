@@ -14,7 +14,8 @@ job carries, once, through the interactions facade, as the job's door:
   what another writer put there meanwhile stands;
 * every other job — a background task's, and the callback after it — is the ``continuation`` door's
   run, bound to the identity its submitter had bound, under the state context its submitter had
-  deposited and the record frames it ran under (:func:`job_frame`); a job carrying a context is
+  deposited and the record frames it ran under (:func:`job_frame`), and, where a run waits for the task, as a
+  call of that run (:func:`~tai42_kit.backend.waiting_run.waited_job_frame`); a job carrying a context is
   driven receiver-less through ``visit`` (a park stays subject-tracked), one carrying none goes straight
   to ``run_tool``. The callback job opens the frame itself, before it renders, and fires its tool inside
   it (:func:`fire_in_job_frame`).
@@ -37,6 +38,7 @@ from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 
 from tai42_kit.backend.schedule_fire import fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_writes import owned_schedule
+from tai42_kit.backend.waiting_run import WaitingRun, pop_waiting_run, waited_job_frame
 from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.run_bound import run_bound
 from tai42_kit.utils.schedule_subject import (
@@ -72,7 +74,8 @@ class JobSignals:
     job that fires none; ``target_kind``, ``schedule_input``, ``subject``, ``state_binding`` and ``contract`` ride a
     schedule's job alone (its input a ``session`` or ``agent`` target's),
     ``context`` and ``record_frames`` (the records the job runs under, outermost first) a task's or a callback's
-    job alone, and ``follow_up``, what follows a run that pauses, a task's. ``runs_as`` and ``fingerprint``
+    job alone, and ``follow_up``, what follows a run that pauses, and ``waiting``, the run that waits for the job, a
+    task's. ``runs_as`` and ``fingerprint``
     are the identity the job binds, both ``None`` when it carries none.
     """
 
@@ -87,6 +90,7 @@ class JobSignals:
     context: StateContext | None
     record_frames: tuple[RecordFrame, ...]
     follow_up: RunFollowUp | None
+    waiting: WaitingRun | None
 
 
 def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
@@ -110,12 +114,16 @@ def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
         context=pop_forwarded_state_context(kwargs),
         record_frames=pop_forwarded_record_frames(kwargs),
         follow_up=pop_follow_up(kwargs),
+        waiting=pop_waiting_run(kwargs),
     )
     if signals.schedule is not None and (
-        signals.context is not None or signals.record_frames or signals.follow_up is not None
+        signals.context is not None
+        or signals.record_frames
+        or signals.follow_up is not None
+        or signals.waiting is not None
     ):
         raise TypeError(
-            "a schedule's job carries a forwarded state context, record frames or a follow-up; "
+            "a schedule's job carries a forwarded state context, record frames, a follow-up or a waiting run; "
             "only a task's job carries one"
         )
     if signals.schedule is None and (
@@ -150,7 +158,11 @@ async def backend_fire(tool_name: str, arguments: Any, signals: JobSignals, *, j
         return await _fire_schedule(tool_name, arguments, signals, signals.schedule, job_id)
 
     async with job_frame(signals):
-        with follow_up_scope(signals.follow_up):
+        with (
+            follow_up_scope(signals.follow_up)
+            if signals.waiting is None
+            else waited_job_frame(signals.waiting, signals.follow_up, signals.record_frames)
+        ):
             return await fire_in_job_frame(tool_name, arguments, signals)
 
 

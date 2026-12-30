@@ -14,6 +14,9 @@ under, that same gather over those tools (:func:`account_end_holders`). The refu
 preview and the account's end render the caller's view: a holder the caller may not read — under a feature tag the
 caller's role may not read, or a record of an owned kind outside the caller's reach — is shown
 as a count, never by name.
+
+A preset version that drops extension branches is refused on the presets, the hooks and the
+schedules that use them alone (:func:`dropped_branch_holders`).
 """
 
 from __future__ import annotations
@@ -159,13 +162,13 @@ async def holders_by_name(referees: Sequence[_ByNameReferee], names: Sequence[st
     return {name: _in_order(answers, [name]) for name in names}
 
 
-async def _composer_holders(tool: str, presets: StoredPresets, *, readable_only: bool) -> list[ReferenceHolder]:
-    """One preset holder per OTHER stored preset composing ``tool`` or a branch of it (``compositions_of``)."""
+def _composer_holders(compositions: Mapping[str, Sequence[str]]) -> list[ReferenceHolder]:
+    """One preset holder per composer in ``compositions``, each with the names it composes."""
     return [
         holder_kinds.PRESET.holder(
             name=composer, summary=f"preset {composer!r} composes {', '.join(repr(name) for name in composed)}"
         )
-        for composer, composed in (await presets.compositions_of(tool, readable_only=readable_only)).items()
+        for composer, composed in compositions.items()
     ]
 
 
@@ -188,7 +191,7 @@ async def _holders_by_tool(
     answers = await configuration_holders(names, config, referees)
     return {
         tool: [
-            *await _composer_holders(tool, config.presets, readable_only=readable_composers_only),
+            *_composer_holders(await config.presets.compositions_of(tool, readable_only=readable_composers_only)),
             *_in_order(answers, [tool, *branches]),
         ]
         for tool, branches in tools.items()
@@ -226,6 +229,23 @@ async def delete_holders(removed: Sequence[str], config: JudgedConfig) -> list[R
         tools, config, instance.app.tools.delete_referees(), readable_composers_only=clears_unreadable
     )
     return [holder for holders in by_tool.values() for holder in holders]
+
+
+async def dropped_branch_holders(name: str, dropped: Sequence[str]) -> list[ReferenceHolder]:
+    """The other stored presets, the hooks and the schedules that use one of ``dropped``, branches of preset ``name``.
+
+    A stored preset body the walk cannot read fails it.
+    """
+    from tai42_skeleton.app.tool_referees import AUTOMATION_TOOL_REFEREES
+
+    presets = await StoredPresets.read()
+    composed_by = {
+        composer: held
+        for composer, composed in (await presets.compositions_of(name)).items()
+        if (held := [branch for branch in composed if branch in dropped])
+    }
+    answers = await _asked_once(AUTOMATION_TOOL_REFEREES, dropped)
+    return [*_composer_holders(composed_by), *_in_order(answers, dropped)]
 
 
 async def served_names(kind: str, names: Sequence[str]) -> dict[str, list[str]]:

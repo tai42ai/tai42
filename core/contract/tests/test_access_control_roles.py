@@ -118,14 +118,9 @@ def test_empty_string_tag_raises():
         RoleDefinition(name="editor", description="", grants={"": "read"})
 
 
-def test_whitespace_in_tag_raises():
-    with pytest.raises(ValidationError, match="whitespace"):
-        RoleDefinition(name="editor", description="", grants={"pre sets": "read"})
-
-
-def test_whitespace_only_tag_raises():
-    with pytest.raises(ValidationError, match="whitespace"):
-        RoleDefinition(name="editor", description="", grants={"   ": "read"})
+def test_a_grant_key_holds_a_group_named_with_a_space():
+    role = RoleDefinition(name="editor", description="", grants={"My Plugin": "read"})
+    assert role.grants == {"My Plugin": "read"}
 
 
 def test_empty_name_raises():

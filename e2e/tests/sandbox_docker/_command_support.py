@@ -17,6 +17,7 @@ from tai42_kit.sandbox import MARKER_WORKSPACE
 from tai42_skeleton.connectors.command_server.session_identity import command_workspace_key
 
 from tai42_e2e.booting import boot_stack, connector_keys
+from tai42_e2e.child_env import child_path, host_program_dirs
 from tai42_e2e.connections import NO_CREDENTIAL
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import CHANNEL_CONNECTOR, KEYED_CONNECTOR, build_discovered_connectors_stack
@@ -113,9 +114,12 @@ def imageless_command_stack(res: StackResources, variants: Variants) -> StackCon
 
 
 def host_command_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The stack on the fixture provider, which runs a session on the host and isolates nobody."""
+    """The stack on the fixture provider, which runs a session on the host and isolates nobody.
+
+    A code tool is locked and served by the host's ``uv``."""
     module = "tai42_e2e_fixtures.sandbox_provider"
-    return _command_stack(res, variants, name="command-host", module=module, env={})
+    env = {"PATH": child_path(*host_program_dirs("uv"))}
+    return _command_stack(res, variants, name="command-host", module=module, env=env)
 
 
 @contextlib.asynccontextmanager

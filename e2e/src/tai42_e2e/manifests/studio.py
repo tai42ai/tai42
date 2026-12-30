@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from tai42_e2e.child_env import child_path, host_program_dirs
 from tai42_e2e.manifests.agent_templates import with_fake_kinds
 from tai42_e2e.manifests.auth import _SETUP_TOKEN
 from tai42_e2e.manifests.bridge import _bridge_whatsapp_env
@@ -157,7 +158,9 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     }
     # The fixture connector providers launch the managed stdio server.
     env = {**_base_env(res, variants), **MANAGED_SERVER_RELOAD_PROBE_ENV}
-    # The web channel's own transcript store + limiter windows, so the widget's chat page
+    # The fake sandbox provider runs on the host: a code tool is locked and served by the host's ``uv``.
+    env["PATH"] = child_path(*host_program_dirs("uv"))
+    # The web channel's own store + limiter windows, so the widget's chat page
     # mints a session and its stream/answer doors work under the browser origin.
     env.update(_web_channel_env(res))
     # The browser suite plays the vendors' side itself, so both vendors are stand-ins on every run.

@@ -53,7 +53,7 @@ from tai42_contract.backend.runtime import (
     ProgressLiveness,
     ProgressReporter,
 )
-from tai42_kit.backend import fork_safety
+from tai42_kit.backend import fork_safety, serve_worker_url
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.backend.queue_labels import derived_queue, queue_label_option
 from tai42_kit.clients.impl.redis import async_redis_from_url, redis_from_url_kwargs
@@ -63,7 +63,7 @@ from tai42_backend_arq.job_log import register_job_log_redaction
 from tai42_backend_arq.pool import arq_redis_over, enqueue_client_kwargs
 from tai42_backend_arq.scheduler import recover_stalled_schedules, task_scheduler
 from tai42_backend_arq.settings import arq_settings, job_deserializer, job_serializer
-from tai42_backend_arq.tasks import callback_job, tool_execution
+from tai42_backend_arq.tasks import JOB_TIMEOUT_KEY, callback_job, tool_execution
 
 logger = logging.getLogger(__name__)
 
@@ -189,13 +189,20 @@ class ArqWorkerRuntime(BackendRuntime):
     async def build(self) -> None:
         """Construct the arq ``Worker`` from settings and the parsed options, and guard the process's forks.
 
-        A tool job's arguments are hidden in the worker's log from here on (:mod:`tai42_backend_arq.job_log`).
+        An address given with ``--redis-url`` becomes the whole process's: its jobs and its schedule
+        store read it too. A tool job's arguments are hidden in the worker's log from here on
+        (:mod:`tai42_backend_arq.job_log`).
         The kit's fork safety is installed last (see the module docstring): a fork that waits on a
         re-import waits for up to ``JOB_SPAN_WAIT_SECONDS``.
         """
         settings = arq_settings()
         options = self._options
         queue_name = derived_queue(settings.queue_name, options["queue"])
+        # An unset ``--job-timeout`` falls to the dispatch job budget (``ARQ_TASK_TIMEOUT``),
+        # the one limit every backend reads; an explicit flag still wins.
+        job_timeout = options["job_timeout"] or settings.task_timeout
+        if options["redis_url"]:
+            serve_worker_url(options["redis_url"])
         self._worker = _ProgressReportingWorker(
             report_progress=self.report_progress,
             job_serializer=job_serializer,
@@ -217,19 +224,15 @@ class ArqWorkerRuntime(BackendRuntime):
             # arq runs no connect loop of its own over it. The pool is the worker's own and
             # ``Worker.close`` closes it.
             redis_pool=arq_redis_over(
-                async_redis_from_url(
-                    **redis_from_url_kwargs(
-                        {**enqueue_client_kwargs(), "url": options["redis_url"] or settings.redis.redis_url}
-                    )
-                ),
+                async_redis_from_url(**redis_from_url_kwargs(enqueue_client_kwargs())),
                 queue_name=queue_name,
             ),
             burst=options["burst"],
             keep_result=options["keep_result"],
             max_jobs=options["max_jobs"],
-            # An unset ``--job-timeout`` falls to the dispatch job budget (``ARQ_TASK_TIMEOUT``),
-            # the one limit every backend reads; an explicit flag still wins.
-            job_timeout=options["job_timeout"] or settings.task_timeout,
+            job_timeout=job_timeout,
+            # The job bodies bound their own run by the same limit arq cuts them at.
+            ctx={JOB_TIMEOUT_KEY: job_timeout},
             poll_delay=options["poll_delay"],
             # The at-most-once floor for a job function that declares no tries of its own:
             # arq refuses its later pickups with its own ``JobExecutionFailed``. Each function

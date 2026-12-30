@@ -19,8 +19,8 @@ from tai42_contract.interactions.models import MediaKind
 
 from tai42_kit.settings import TaiBaseSettings, own_model_of, own_over, settings_cache
 
-# The mark of a field a channel connection may set its own value for.
-_OWN_OF_A_CHANNEL_CONNECTION: JsonDict = {"own_of": "channel connection"}
+# The mark of a field a channel connection or a web chat may set its own value for.
+_OWN_OF_WHAT_RECEIVES_MEDIA: JsonDict = {"own_of": "channel connection or web chat"}
 
 # The ISO base media file format brands that name a MIME by all 4 bytes; ``M4V ``/``M4A ``/``qt  ``
 # carry a trailing space to a full 4 bytes.
@@ -87,25 +87,25 @@ class MediaIngestSettings(TaiBaseSettings):
         default=8 * 1024 * 1024,
         gt=0,
         description="Largest image, in bytes, accepted for ingestion; a larger body is refused mid-stream.",
-        json_schema_extra=_OWN_OF_A_CHANNEL_CONNECTION,
+        json_schema_extra=_OWN_OF_WHAT_RECEIVES_MEDIA,
     )
     max_audio_bytes: int = Field(
         default=16 * 1024 * 1024,
         gt=0,
         description="Largest audio file, in bytes, accepted for ingestion; a larger body is refused mid-stream.",
-        json_schema_extra=_OWN_OF_A_CHANNEL_CONNECTION,
+        json_schema_extra=_OWN_OF_WHAT_RECEIVES_MEDIA,
     )
     max_video_bytes: int = Field(
         default=25 * 1024 * 1024,
         gt=0,
         description="Largest video, in bytes, accepted for ingestion; a larger body is refused mid-stream.",
-        json_schema_extra=_OWN_OF_A_CHANNEL_CONNECTION,
+        json_schema_extra=_OWN_OF_WHAT_RECEIVES_MEDIA,
     )
     max_document_bytes: int = Field(
         default=25 * 1024 * 1024,
         gt=0,
         description="Largest document, in bytes, accepted for ingestion; a larger body is refused mid-stream.",
-        json_schema_extra=_OWN_OF_A_CHANNEL_CONNECTION,
+        json_schema_extra=_OWN_OF_WHAT_RECEIVES_MEDIA,
     )
 
     # Active/renderable content (svg/html/xhtml/xml/script) is ABSENT from every default and must
@@ -116,17 +116,17 @@ class MediaIngestSettings(TaiBaseSettings):
             "Image types accepted for upload, as MIME types; a value replaces the whole list. Never add "
             "active content such as SVG."
         ),
-        json_schema_extra=_OWN_OF_A_CHANNEL_CONNECTION,
+        json_schema_extra=_OWN_OF_WHAT_RECEIVES_MEDIA,
     )
     audio_mime_allowlist: frozenset[str] = Field(
         default=frozenset({"audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/amr"}),
         description="Audio types accepted for upload, as MIME types; a value replaces the whole list.",
-        json_schema_extra=_OWN_OF_A_CHANNEL_CONNECTION,
+        json_schema_extra=_OWN_OF_WHAT_RECEIVES_MEDIA,
     )
     video_mime_allowlist: frozenset[str] = Field(
         default=frozenset({"video/mp4", "video/3gpp", "video/quicktime"}),
         description="Video types accepted for upload, as MIME types; a value replaces the whole list.",
-        json_schema_extra=_OWN_OF_A_CHANNEL_CONNECTION,
+        json_schema_extra=_OWN_OF_WHAT_RECEIVES_MEDIA,
     )
     document_mime_allowlist: frozenset[str] = Field(
         default=frozenset(
@@ -143,7 +143,7 @@ class MediaIngestSettings(TaiBaseSettings):
             "Document types accepted for upload, as MIME types; a value replaces the whole list. "
             "Never add active content such as HTML or XML."
         ),
-        json_schema_extra=_OWN_OF_A_CHANNEL_CONNECTION,
+        json_schema_extra=_OWN_OF_WHAT_RECEIVES_MEDIA,
     )
     document_none_sniff_mime_allowlist: frozenset[str] = Field(
         default=frozenset({"text/plain", "text/csv"}),
@@ -151,7 +151,7 @@ class MediaIngestSettings(TaiBaseSettings):
             "Document types accepted even when the file's content cannot identify its type, such as plain text; every "
             "entry must also be on the document list."
         ),
-        json_schema_extra=_OWN_OF_A_CHANNEL_CONNECTION,
+        json_schema_extra=_OWN_OF_WHAT_RECEIVES_MEDIA,
     )
 
     def cap_for(self, kind: MediaKind) -> int:

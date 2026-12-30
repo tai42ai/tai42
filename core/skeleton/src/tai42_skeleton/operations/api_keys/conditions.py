@@ -11,6 +11,7 @@ from tai42_kit.utils.data import JqProgramError, current_user_of_record
 from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.jq_util import compile_check
 
+from tai42_skeleton.access_control.api_key_lifecycle import refuse_empty_render
 from tai42_skeleton.access_control.policy import ConditionVerdict, PolicyEnforcer, render_condition
 from tai42_skeleton.authz.identity import acting_account
 from tai42_skeleton.operations import BadRequestError, operation
@@ -63,15 +64,14 @@ async def validate_condition(
                     with current_user_of_record(account):
                         verdict = await PolicyEnforcer.evaluate(context.model_dump(), rendered)
                 result = verdict is ConditionVerdict.ALLOW
-        elif rendered.configured:
+        else:
             # A configured condition that renders to an EMPTY string denies at
             # enforcement (fail-closed), so reporting ``ok`` would tell the author a
-            # lock-out condition is safe — the exact footgun this guard exists to
-            # catch. Surface it as a loud validation failure instead.
-            raise BadRequestError(
-                "condition renders empty, which denies at enforcement and would lock the key out; "
-                "author a condition that renders to a non-empty jq expression"
-            )
+            # lock-out condition is safe.
+            try:
+                refuse_empty_render(rendered)
+            except ValueError as exc:
+                raise BadRequestError(str(exc)) from exc
     except (JqProgramError, TemplateRenderError) as exc:
         # AUTHOR errors only — the jq seam's ``JqProgramError`` (the condition does not
         # compile, raised while it ran, ran past its budget, is over the compiled cache's

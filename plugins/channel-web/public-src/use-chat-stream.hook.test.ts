@@ -59,7 +59,7 @@ describe('useChatStream', () => {
     expect(api.openChatStream).toHaveBeenCalledTimes(1);
   });
 
-  it('stops for good when the deployment runs no transcript store', async () => {
+  it('stops for good when the deployment runs no store', async () => {
     api.openChatStream.mockRejectedValue(
       new ChatApiError('store off', 501, 'web_transcript_store_off'),
     );

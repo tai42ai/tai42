@@ -71,9 +71,9 @@ async def _schedule_definition_refusal(
 
     ``save`` is the restore's open binding save region, ``None`` exactly when no row carries a
     binding. A binding or contract that breaks its model is named by its field paths and rules,
-    never its values, as is the archived ownership of a row with a binding, whose programs compile as its
-    owner's; a stored id the records lack and a binding the states store refuses are named by their own
-    text. Any other error propagates.
+    never its values, as is the archived ownership of a row with either, whose programs compile as its
+    owner's; a stored id the records lack, an expression that does not compile and a binding the states
+    store refuses are named by their own text. Any other error propagates.
     """
     raw = _row_binding(row)
     raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG)
@@ -88,7 +88,7 @@ async def _schedule_definition_refusal(
     except ValidationError as exc:
         return refusals_text(ParkableDoorMixin, exc)
     try:
-        owner = ScheduleOwnership.model_validate(row.get("ownership")).owner if binding is not None else None
+        owner = ScheduleOwnership.model_validate(row.get("ownership")).owner
     except ValidationError as exc:
         return refusals_text(ScheduleOwnership, exc)
     name = row.get("name")
@@ -117,8 +117,9 @@ async def _check_schedule_rows(
     a row of any other shape carries none in a form the platform can read and is forwarded
     untouched for the backend to judge (it refuses a row that is not a ``ScheduleRecord`` as a
     per-row error). A refusal (a key the write rule refuses or no fire could run under, a malformed
-    contract or binding, a stored id the records lack, a binding the states store refuses, a target or
-    stored input the create refuses) keeps the row from the backend; any other error fails the section.
+    contract or binding, a stored id the records lack, an expression that does not compile, a binding the
+    states store refuses, a target or stored input the create refuses) keeps the row from the backend; any
+    other error fails the section.
     """
     forwarded: list[Any] = []
     positions: list[int] = []

@@ -325,7 +325,7 @@ def marketplace_connectors_stack(
     package_index: FixturePackageIndex,
     oauth_idp: OAuthIdp,
 ) -> Iterator[TaiStack]:
-    """The marketplace stack with the connectors surface mounted — the home of the
+    """The marketplace stack with live connector keys — the home of the
     descriptor-only (``source='spec'``) connector install lifecycle (iota / kappa).
 
     Wired at the harness-run registry + fixture index like ``marketplace_stack`` so its

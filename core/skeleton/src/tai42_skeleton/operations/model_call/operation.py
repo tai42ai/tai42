@@ -63,7 +63,7 @@ API_MODEL_CALL_DOOR = DoorDeclaration(
     name="api:model-call",
     identity="caller",
     thread="one-shot",
-    may_start=(MODEL_CALL_RUN_KIND,),
+    may_start=("tool-run", MODEL_CALL_RUN_KIND),
     owner=__name__,
 )
 

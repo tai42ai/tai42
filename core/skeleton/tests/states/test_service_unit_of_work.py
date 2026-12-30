@@ -288,7 +288,7 @@ async def test_guard_skip_is_reported_and_matches_at_commit(pg_svc: StatesServic
     async with pg_svc.open_unit() as unit:
         # The guard expects n == 5 but the base is empty, so the op guard-skips.
         staged = await unit.stage([_write(_subject(), [_set("n", 1, guard={"path": ["n"], "expected": 5})])])
-        assert staged[0].skipped == [{"op": "set", "path": ["n"], "reason": "guard"}]
+        assert staged[0].skipped == [{"index": 0, "op": "set", "path": ["n"], "reason": "guard"}]
         result = await unit.commit()
     assert result.results[0].skipped == staged[0].skipped
 

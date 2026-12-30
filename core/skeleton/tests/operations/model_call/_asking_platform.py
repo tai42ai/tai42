@@ -7,7 +7,7 @@ The identity of the paused run is bound on a resume without authenticating its k
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -24,7 +24,7 @@ from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.execution import bind_execution_identity, execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import authorization, continuation_frame, parked_runs, reaper
+from tai42_skeleton.interactions import authorization, continuation_frame, follow_up_claim, parked_runs, reaper
 from tai42_skeleton.interactions import caller_questions as caller_questions_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.store import InteractionStore
@@ -41,7 +41,10 @@ from ._rig import DURABLE, RigStores, bind_rig_stores, on_the_platform
 #: The subject the platform's runs are bound to.
 PERSON = "p-1"
 
-_ASK_TOOL = {"title": "interactions", "module": "tai42_skeleton.tools.builtin.interactions", "include": ["ask"]}
+_INTERACTIONS_TOOLS = {"title": "interactions", "module": "tai42_skeleton.tools.builtin.interactions"}
+
+#: The builtin tools a caller answers and cancels a parked question with.
+ANSWERING_TOOLS = ("resume_parked", "cancel_parked")
 
 #: Who the platform's runs act as: an administrator, whose questions are the deployment's.
 ALICE = CallerIdentity(user_id="alice", principal="alice", key_fingerprint="", principal_is_admin=True)
@@ -218,7 +221,7 @@ def _bind_interactions(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> Simp
     configure_interactions_store(monkeypatch)
     ctx = client_ctx_yielding(fake_redis)
     wired = make_wired(monkeypatch, fake_redis, ctx)
-    for module in (authorization, caller_questions_module, parked_runs, visit_module):
+    for module in (authorization, caller_questions_module, follow_up_claim, parked_runs, visit_module):
         monkeypatch.setattr(module, "client_ctx", ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: wired.settings)
 
@@ -238,19 +241,26 @@ def _bind_interactions(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> Simp
 
 @contextlib.asynccontextmanager
 async def asking_platform(
-    monkeypatch: pytest.MonkeyPatch, fake_redis: Any, manifest: dict[str, Any] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    fake_redis: Any,
+    manifest: dict[str, Any] | None = None,
+    *,
+    builtins: Sequence[str] = (),
 ) -> AsyncIterator[AskingPlatform]:
-    """Start the app over ``manifest``, the builtin ``ask`` beside its tools, every store in process."""
+    """Start the app over ``manifest``, the builtin ``ask`` and the ``builtins`` of its module beside its tools, every
+    store in process."""
     wired = _bind_interactions(monkeypatch, fake_redis)
     stores = RigStores()
     bind_rig_stores(monkeypatch, stores)
     given = manifest or {}
-    async with on_the_platform(monkeypatch, {**given, "tools": [_ASK_TOOL, *given.get("tools", [])]}) as app:
+    interactions_tools = {**_INTERACTIONS_TOOLS, "include": ["ask", *builtins]}
+    async with on_the_platform(monkeypatch, {**given, "tools": [interactions_tools, *given.get("tools", [])]}) as app:
         yield AskingPlatform(app=app, stores=stores, store=wired.store, redis=wired.fake, settings=wired.settings)
 
 
 __all__ = [
     "ALICE",
+    "ANSWERING_TOOLS",
     "PERSON",
     "AskingPlatform",
     "ask_call",

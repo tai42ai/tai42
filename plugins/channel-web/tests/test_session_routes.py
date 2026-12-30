@@ -7,7 +7,6 @@ import pytest
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.store.entry_gate import mint_entry_code, set_gate
-from tai42_channel_web.store.registrations import resolve_session
 
 from .conftest import (
     _FOREIGN_ORIGIN,
@@ -20,8 +19,10 @@ from .conftest import (
     FakeRedis,
     _body,
     _handler,
+    _resolved,
     _rotate_request,
     _set_cookie,
+    _set_own,
     build_request,
 )
 
@@ -39,9 +40,9 @@ async def test_rotate_unregisters_the_old_session_and_mints_a_fresh_one(
     assert minted.value != SESSION_TOKEN
     assert minted["httponly"] is True
     # The old token can never address the old conversation again…
-    assert await resolve_session(SESSION_TOKEN) is None
+    assert await _resolved(SESSION_TOKEN) is None
     # …and the new one addresses a brand-new, empty conversation on the same route.
-    rotated = await resolve_session(minted.value)
+    rotated = await _resolved(minted.value)
     assert rotated is not None
     assert rotated.visitor_id != VISITOR_ID
     assert rotated.identity == IDENTITY
@@ -52,14 +53,14 @@ async def test_rotate_without_a_session_still_mints_one(web_env, stub_app, fake_
     # anyone, so requiring one here would refuse what the page hands out for free.
     resp = await _handler(stub_app, _ROTATE)(_rotate_request())
     assert resp.status_code == 200
-    assert await resolve_session(_set_cookie(resp)[SECURE_COOKIE].value) is not None
+    assert await _resolved(_set_cookie(resp)[SECURE_COOKIE].value) is not None
 
 
 async def test_rotate_cross_origin_is_403(web_env, stub_app, registered_session: FakeRedis):
     resp = await _handler(stub_app, _ROTATE)(_rotate_request(token=SESSION_TOKEN, extra_headers=_FOREIGN_ORIGIN))
     assert resp.status_code == 403
     assert _body(resp)["code"] == "origin_mismatch"
-    registration = await resolve_session(SESSION_TOKEN)
+    registration = await _resolved(SESSION_TOKEN)
     assert registration is not None
     assert registration.visitor_id == VISITOR_ID
 
@@ -70,7 +71,7 @@ async def test_rotate_with_an_unreadable_body_is_400(web_env, stub_app, register
     assert resp.status_code == 400
     assert _body(resp)["error"] == "invalid JSON body"
     # Nothing was rotated: the session it was asked to replace still resolves.
-    assert await resolve_session(SESSION_TOKEN) is not None
+    assert await _resolved(SESSION_TOKEN) is not None
 
 
 async def test_rotate_unconfigured_store_is_501(no_web_env, stub_app):
@@ -99,7 +100,7 @@ async def test_rotate_on_a_gated_route_admits_a_live_code_and_clears_params(web_
         build_request(path=_ROTATE_URL, json_body={"identity": IDENTITY, "entry_code": raw_code})
     )
     assert resp.status_code == 200
-    registration = await resolve_session(_set_cookie(resp)[SECURE_COOKIE].value)
+    registration = await _resolved(_set_cookie(resp)[SECURE_COOKIE].value)
     assert registration is not None
     assert registration.params == {}
 
@@ -109,3 +110,9 @@ async def test_rotate_on_an_ungated_route_ignores_the_code_field(web_env, stub_a
         build_request(path=_ROTATE_URL, json_body={"identity": IDENTITY, "entry_code": "irrelevant"})
     )
     assert resp.status_code == 200
+
+
+async def test_a_rotated_cookie_lives_as_long_as_the_chat_s_own_session(web_env, stub_app, fake_redis: FakeRedis):
+    await _set_own(session_ttl_seconds=7200)
+    resp = await _handler(stub_app, _ROTATE)(_rotate_request())
+    assert _set_cookie(resp)[SECURE_COOKIE]["max-age"] == "7200"

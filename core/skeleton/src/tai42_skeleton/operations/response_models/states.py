@@ -65,7 +65,8 @@ class ServedStateView(OwnershipView):
     The base ``schema`` and the
     composed ``effective_schema`` (both open JSON-Schema objects), the ``subject_kinds``
     the state serves and its ``default_subject_kind``, an optional ``retention_days``
-    (``null`` to keep records forever), the state's ``attachments``, the absolute write-regime
+    (``null`` for the deployment's default retention; with no default, records are kept
+    forever), the state's ``attachments``, the absolute write-regime
     rules ``regimes`` (each ``{path, regime}``), ``updated_at`` (the ISO timestamp of
     the last write, ``null`` before any), and whose the state is and whom it is shared with.
     The Python attribute for the wire ``schema`` key

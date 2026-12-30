@@ -38,7 +38,12 @@ def reply_ttl(request: InteractionRequest, blocking_grace_seconds: float) -> int
 
     The asker's last read of the list may end that much past the deadline.
     """
-    remaining = (request.timeout_at - datetime.now(UTC)).total_seconds()
+    return reply_ttl_to(request.timeout_at, blocking_grace_seconds)
+
+
+def reply_ttl_to(timeout_at: datetime, blocking_grace_seconds: float) -> int:
+    """:func:`reply_ttl` of the question whose deadline is ``timeout_at``."""
+    remaining = (timeout_at - datetime.now(UTC)).total_seconds()
     return math.ceil(max(0.0, remaining)) + math.ceil(blocking_grace_seconds)
 
 

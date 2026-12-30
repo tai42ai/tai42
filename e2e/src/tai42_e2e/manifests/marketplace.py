@@ -49,9 +49,10 @@ def marketplace_client_env(res: StackResources) -> dict[str, str]:
 
 def build_marketplace_stack(res: StackResources, variants: Variants) -> StackConfig:
     """MULTIWORKER(1) with the marketplace client wired at the harness-run
-    registry: the marketplace router, a short advisories poll, and the package
-    index the installer resolves wheels from, and the plugins directory a packaged
-    install builds the plugin environments in.
+    registry: the marketplace router, the connectors and connections routers ``tai
+    marketplace uninstall`` reads what it revokes from, a short advisories poll, the
+    package index the installer resolves wheels from, and the plugins directory a
+    packaged install builds the plugin environments in.
 
     One worker so an install's manifest patch + reload is observed on a deterministic
     process (a fleet could serve the post-reload tool listing off a not-yet-reloaded
@@ -59,7 +60,12 @@ def build_marketplace_stack(res: StackResources, variants: Variants) -> StackCon
     either."""
     manifest = {
         "default_routers": "none",
-        "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.marketplace"],
+        "routers_modules": [
+            *_CORE_ROUTERS,
+            "tai42_skeleton.routers.marketplace",
+            "tai42_skeleton.routers.connections",
+            "tai42_skeleton.routers.connectors",
+        ],
         # The probe entry attaches a proxy branch, so the proxy extension must load
         # alongside prometheus or extension validation aborts boot.
         "extensions_modules": ["tai42_toolbox.extensions.prometheus", "tai42_toolbox.extensions.proxy"],
@@ -142,12 +148,12 @@ def build_marketplace_authz_stack(res: StackResources, variants: Variants) -> St
 
 
 def build_marketplace_connectors_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The marketplace stack with the connections surface mounted — the home of the
+    """The marketplace stack with live connector keys — the home of the
     descriptor-only (``source='spec'``) install lifecycle of an item shipping a connector.
 
     Same single-worker marketplace wiring as ``build_marketplace_stack`` (registry
-    client, package index, install door) PLUS the connections and connectors routers over a live connector
-    store (bound to the ``default`` database, random per-stack crypto keys) so an installed
+    client, package index, install door) PLUS the stack's own random crypto keys for its connector
+    store (bound to the ``default`` database) so an installed
     item's connector is listed at ``GET /api/connectors`` and a ``form`` connect
     launches its managed stdio MCP server. The stack's OAuth/MCP stub base
     (``res.idp_base_url``) is the value the seeded iota item's sign-in is rendered against,
@@ -155,14 +161,6 @@ def build_marketplace_connectors_stack(res: StackResources, variants: Variants) 
     One worker so an install's manifest patch + reload is observed on a deterministic
     process."""
     base = build_marketplace_stack(res, variants)
-    manifest = {
-        **base.manifest,
-        "routers_modules": [
-            *base.manifest["routers_modules"],
-            "tai42_skeleton.routers.connections",
-            "tai42_skeleton.routers.connectors",
-        ],
-    }
     env = dict(base.env)
     # The connector store binds to the ``default`` database (skeleton component) _base_env
     # already declares, so it is live; its Redis cache rides the shared feature Redis.
@@ -170,7 +168,6 @@ def build_marketplace_connectors_stack(res: StackResources, variants: Variants) 
     return replace(
         base,
         name="marketplace-connectors",
-        manifest=manifest,
         env=env,
         # The connect flow signs the deployment origin and validates the request-derived
         # redirect_uri against this allowlist fail-closed; the app port is known only at

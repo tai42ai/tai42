@@ -1,6 +1,6 @@
-"""Rollback's bound-route re-check, driven through ``rollback_preset``: a rollback to a version that
-cannot bind a conversation route bound to the preset — or to a preset composing it — is a 409 naming
-the version rolled back to, and the active version is not re-pointed."""
+"""The bound-route re-check, driven through ``rollback_preset`` and ``save_version``: a version that cannot
+bind a conversation route bound to the preset, to a preset composing it or to an extension branch the
+version drops is a 409 naming the version, and the active version stays."""
 
 from __future__ import annotations
 
@@ -119,5 +119,51 @@ def test_a_rollback_to_a_version_that_breaks_a_composing_route_is_refused(
                 "(target 'q' composes 'p' with bad units)"
             )
             await _assert_still_on_version_2()
+
+    asyncio.run(run())
+
+
+async def _p_with_a_branch_from_version_2() -> None:
+    await _create("p", fixed_kwargs={"units": "good"})
+    await preset_ops.save_version(name="p", extensions=[["exta"]])
+
+
+async def _assert_p_keeps_its_branch() -> None:
+    assert (await instance.app.presets.store.get_preset("p")).active_version == 2
+    assert await instance.app.tools.has_tool("p_exta")
+
+
+def test_a_version_without_the_branch_a_route_is_bound_to_is_refused(versioning_pg, routes: _RoutesManager) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _p_with_a_branch_from_version_2()
+            routes.routes["rb"] = _route("rb", "p_exta")
+
+            with pytest.raises(ConflictError) as saved:
+                await preset_ops.save_version(name="p", extensions=[])
+            assert str(saved.value) == (
+                "preset 'p' cannot be saved — the new version would leave conversation route(s) unable to bind: "
+                "route 'rb', bound to branch 'p_exta' of preset 'p': the new version has no such branch"
+            )
+            await _assert_p_keeps_its_branch()
+
+            with pytest.raises(ConflictError) as rolled_back:
+                await preset_ops.rollback_preset(name="p", version=1)
+            assert str(rolled_back.value) == (
+                "preset 'p' cannot be rolled back to version 1 — that version would leave conversation route(s) "
+                "unable to bind: route 'rb', bound to branch 'p_exta' of preset 'p': version 1 has no such branch"
+            )
+            await _assert_p_keeps_its_branch()
+
+    asyncio.run(run())
+
+
+def test_a_version_that_keeps_the_branch_a_route_is_bound_to_is_saved(versioning_pg, routes: _RoutesManager) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _p_with_a_branch_from_version_2()
+            routes.routes["rb"] = _route("rb", "p_exta")
+            await preset_ops.save_version(name="p", extensions=[["exta"], ["extb"]])
+            assert (await instance.app.presets.store.get_preset("p")).active_version == 3
 
     asyncio.run(run())

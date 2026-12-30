@@ -60,8 +60,8 @@ At app load the runtime imports `register.py`, which fires the registrations as 
 import side-effect: the `"web"` channel on `tai42_app.channels`, and — via the
 `routes` import — the public `/api/channels/web` routes on `tai42_app.http`. A bare
 `import tai42_channel_web` registers **nothing** — the package is library-safe; only
-the register module carries the side-effect. The plugin contributes the entry-gate
-panel to a web route's drill-in in the Studio (studio-plugin item `web`); its
+the register module carries the side-effect. The plugin contributes the entry-gate,
+words and settings panels to a web route's drill-in in the Studio (studio-plugin item `web`); its
 visitor surface is the public chat page it serves itself.
 
 ## The chat page
@@ -198,7 +198,7 @@ link forwards entry: anyone who receives the URL enters. It is not identity; ide
 remains the pairing's or the tool's own.
 
 Revocation cuts new entries only. A visitor already admitted keeps their session for
-`CHANNEL_WEB_SESSION_TTL_SECONDS` from the time they last opened the page; the operator has
+the chat's `session_ttl_seconds` from the time they last opened the page; the operator has
 no act that ends it sooner, and the visitor's own new conversation replaces it.
 
 ### Managing the gate
@@ -253,8 +253,8 @@ is optional, and a member left unset draws the built-in English:
 A set member is a non-blank text. The chat page door hands the set `transport` members
 to the widget as the `#root` element's `data-words`; a server's error string is never
 drawn as one of these sentences, and reaches the end user only as `{reason}`. The
-page's other words are not per-route: the `<title>` of the chat page itself is
-`CHANNEL_WEB_PAGE_TITLE`, and the page served with no store is
+page's other words are not per-route: the `<title>` of the chat page itself is one of the
+[chat's own settings](#a-chats-own-settings), and the page served with no store is
 `CHANNEL_WEB_STORE_OFF_TITLE` / `CHANNEL_WEB_STORE_OFF_TEXT`.
 
 Three **authed** doors manage a route's words (the Studio's **Words** panel on a web
@@ -279,14 +279,45 @@ before it writes anything, then stores each listed identity's words. Words alrea
 are left as they are under the import mode `skip`, the default, and replaced under
 `overwrite`.
 
+## A chat's own settings
+
+A web route can set its own value of these settings, keyed by its identity like the words:
+`page_title`, `session_ttl_seconds`, `transcript_ttl_seconds`, `transcript_max_entries`,
+`max_answer_retries` and `max_attachments_per_message`, each the member of `WebSettings` of
+that name, and `media`, the byte caps and accepted types of its visitors' uploads, each the
+`MEDIA_INGEST_*` setting of that name. Each keeps its setting's constraints. A set
+value wins, above or below the installation's; a member left unset has the installation's
+value (see [Configuration](#configuration)). An upload is read up to the largest of the
+installation's caps, so a chat's own cap counts up to that one. A chat that sets its
+`document_mime_allowlist` and leaves `document_none_sniff_mime_allowlist` unset has the
+installation's types of the second that are on its own list.
+
+Three **authed** doors manage a route's settings (the Studio's **Settings** panel on a web
+route's drill-in drives them):
+
+- `GET /api/channels/web/settings/{identity}` — the set members alone, `{"data": {...}}`;
+  `404` when none are set.
+- `PUT /api/channels/web/settings/{identity}` — replace the whole settings object with the
+  body and answer what is now stored. A refused body is a `422` in the form the words'
+  doors answer it, and so are media lists that break a rule of the media settings beside
+  the installation's; a body that sets nothing is refused too, and `DELETE` goes back to the
+  installation's values.
+- `DELETE /api/channels/web/settings/{identity}` — clear them →
+  `{"data": {"status": "cleared"}}`; `404` when none are set.
+
+The settings are part of the platform backup as the `channel_web_settings` section
+(`{"version": 1, "settings": {identity: settings}}`), imported by the same rules as the
+words section.
+
 ## Configuration
 
 Settings are read from the `CHANNEL_WEB_` environment group (see `WebSettings` /
-`WebRedisSettings`). There are no credentials:
+`WebRedisSettings`). They are the installation's values; a chat may set
+[its own](#a-chats-own-settings) of some. There are no credentials:
 
 | Env var | Required | Meaning |
 |---|---|---|
-| `CHANNEL_WEB_REDIS_URL` | yes | Session registrations + transcript replay store (plugin-owned Redis); falls back to `TAI_DEFAULT_REDIS_URL` |
+| `CHANNEL_WEB_REDIS_URL` | yes | The plugin-owned Redis store: the chats, and each route's [entry gate](#entry-gate), entry codes, words and own settings. Falls back to `TAI_DEFAULT_REDIS_URL` |
 | `CHANNEL_WEB_REDIS_MAX_CONNECTIONS` … | no | The rest of the kit `RedisConnectionSettings` fields, same names under this prefix |
 | `CHANNEL_WEB_PAGE_TITLE` | no (`Chat`) | The chat page's `<title>` |
 | `CHANNEL_WEB_STORE_OFF_TITLE` | no (`Chat is unavailable`) | The heading of the page the chat page door serves while no store is configured |
@@ -295,7 +326,7 @@ Settings are read from the `CHANNEL_WEB_` environment group (see `WebSettings` /
 | `CHANNEL_WEB_SESSION_PENDING_TTL_SECONDS` | no (600) | Lifetime a *freshly minted* registration gets until its cookie first comes back; then it is promoted to the full TTL |
 | `CHANNEL_WEB_SESSION_COOKIE_SECURE` | no (true) | `Secure` on that cookie, and with it the cookie's name and `Path` (see [Sessions](#sessions)); set false ONLY for a plain-http dev/e2e origin |
 | `CHANNEL_WEB_MAX_BODY_BYTES` | no (65536) | Bounded-read cap on the message and answer doors; over-cap is a `413` |
-| `CHANNEL_WEB_MAX_ATTACHMENTS_PER_MESSAGE` | no (10) | Most attachments one visitor message may carry; over is a `422`. The size limits are the `MEDIA_INGEST_*` settings |
+| `CHANNEL_WEB_MAX_ATTACHMENTS_PER_MESSAGE` | no (10) | Most attachments one visitor message may carry; over is a `422`. The size limits are the `MEDIA_INGEST_*` settings, or the [chat's own](#a-chats-own-settings) |
 | `CHANNEL_WEB_MAX_STREAMS_PER_VISITOR` | no (4) | Concurrent SSE streams one visitor may hold; over is a `503` |
 | `CHANNEL_WEB_MAX_STREAMS_TOTAL` | no (500) | Concurrent SSE streams this process may hold, across all visitors |
 | `CHANNEL_WEB_MAX_ANSWER_RETRIES` | no (5) | How many times a visitor may re-answer one question after an answer that was refused or failed |
@@ -364,8 +395,8 @@ conversations: a mint, a page load or a new conversation in one chat writes that
 cookie alone.
 
 A *freshly minted* registration only lives `SESSION_PENDING_TTL_SECONDS`; the first
-time its cookie comes back it is promoted to the full `SESSION_TTL_SECONDS`. A
-cookie-less GET loop therefore leaves minute-lived keys behind, not one 30-day
+time its cookie comes back it is promoted to the chat's full `session_ttl_seconds`. A
+cookie-less GET loop therefore leaves minute-lived keys behind, not one full-length
 registration per request. Minting is guarded once more: the page mints only for a
 top-level navigation (`Sec-Fetch-Dest: document`, tolerating browsers that omit it),
 so a cross-site subresource cannot overwrite a live visitor's cookie.
@@ -472,7 +503,7 @@ session. The upload door looks for the session before it looks for the file.
   question the caller may not act on — unknown, ended, or another conversation's — is the
   question doors' one not-found, `404` with `"code": "question_gone"`, which tells no cause.
   An answer that does not fit the question → `400` with `"code": "answer_refused"`, and
-  the record is put back so the visitor can re-answer — up to `MAX_ANSWER_RETRIES`
+  the record is put back so the visitor can re-answer — up to the chat's `max_answer_retries`
   re-answers after an answer that was refused or failed; past that the door answers `400`
   with `"code": "answer_retries_spent"` before claiming anything, and the question stays
   until it ends or expires. An `answer_refused` refusal carries `"reason"`, the claim's own
@@ -502,7 +533,7 @@ session. The upload door looks for the session before it looks for the file.
   `client_message_id` → `{message_id}`; submit an ask-less form card (a `chat.form`
   transcript entry). The token names the card's stored record — key
   `channel:web:form:{token}`, holding the transcript pair, the form's schema, its
-  prompt and its time zone, written by `notify` with a TTL of the transcript TTL, so a card is
+  prompt and its time zone, written by `notify` with a TTL of the chat's transcript TTL, so a card is
   submittable exactly as long as it can replay. The record must belong to the
   caller's own conversation; a foreign, expired and never-minted token all answer
   ONE uniform `404` (no oracle). `values` must be a non-empty JSON object passing
@@ -538,8 +569,9 @@ Success bodies are `{"data": {...}}`; failures are `{"error": "<message>"}`, plu
 doors) and `web_transcript_store_off` (501). The chat page door is the exception — its caller is
 a browser navigation, so it answers those refusals as HTML pages (above).
 
-The gate's and the words' management doors are authed, and listed under
-[Managing the gate](#managing-the-gate) and [Words](#words).
+The gate's, the words' and the settings' management doors are authed, and listed under
+[Managing the gate](#managing-the-gate), [Words](#words) and
+[A chat's own settings](#a-chats-own-settings).
 
 ## How a delivery is addressed
 
@@ -578,7 +610,7 @@ A `notify` carrying a `schema` (an **ask-less form**) lands as one `chat.form` e
 message is the form's prompt, the schema is the fillable widget (media and a location may ride
 the same card; options/sections are impossible beside a schema by contract), and the frame
 carries a server-minted submission token —
-`uuid4().hex`, stored under `channel:web:form:{token}` for the transcript TTL — naming
+`uuid4().hex`, stored under `channel:web:form:{token}` for the chat's transcript TTL — naming
 the form door the submission posts back through. Unlike a question the card has no
 deadline and no answered state: it settles like the option chips — a local "Sent" badge
 for the page session, fillable again on a backlog replay, resubmittable at will (each
@@ -649,7 +681,7 @@ A template notification is refused loudly — a template is a vendor construct t
   on the resettable visitor id.
 - An answer that did not land — refused or failed — puts the question back, however often,
   so every end still reaches the card; the visitor may re-answer it only
-  `MAX_ANSWER_RETRIES` times, checked before the claim. What the visitor is told of a
+  the chat's `max_answer_retries` times, checked before the claim. What the visitor is told of a
   refusal is the platform's own sentence, and of an answer that lost to another end this
   plugin's own line keyed by its code (`already_answered`, `question_closed`,
   `question_expired`).
@@ -660,9 +692,9 @@ A template notification is refused loudly — a template is a vendor construct t
 |---|---|
 | No default recipient | A web ask must name its target; a recipientless `deliver`/`notify` raises `ChannelDeliveryError` |
 | Media cards + option lists | A `notify` carries text + media items, each optionally captioned — an image inline (an absolute https source, or a picture this deployment serves), an outbound link — and a tappable option list (at most 10 options), as one `chat.media` card; a link item is a safe card link element, not folded body text; a template notification is refused loudly (a template is a vendor construct this channel does not send) |
-| Bounded replay | The transcript keeps the newest `TRANSCRIPT_MAX_ENTRIES` entries; older ones are trimmed (the bridge holds the durable record) |
+| Bounded replay | The transcript keeps the chat's `transcript_max_entries` newest entries; older ones are trimmed (the bridge holds the durable record) |
 | Single claim attempt | An answer whose claim failed restores the pending question so the visitor can retry; the door never blind-retries the claim |
-| Bounded re-answering | One question may be re-answered at most `MAX_ANSWER_RETRIES` times; after that the door refuses its answers before the claim, and the question stays until it ends or expires |
+| Bounded re-answering | One question may be re-answered at most the chat's `max_answer_retries` times; after that the door refuses its answers before the claim, and the question stays until it ends or expires |
 | Cookie-bound conversation | A visitor who clears cookies (or opens another browser) starts a new conversation; there is no account to resume from — an invite link (`?tai_pair=`) re-pairs them in one load |
 | Invite links | The chat URL accepts `?tai_pair=<LINK-code>`; the page submits it once as the first message and strips it. A `tai_pair` value that is not a well-formed code is ignored |
 | Link parameters | The chat URL's query params are captured and delivered to a **tool** target under `params` (jq-reachable); over a bound (16 / key 64 / value 512 / 2KB) is a refused page. `tai_pair`/`tai_entry` are reserved. The platform attaches no trust — a tool checks its own token in its own store |

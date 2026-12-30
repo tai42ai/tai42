@@ -158,7 +158,7 @@ monitoring = [
 # driver at module top, so install the matching extra to use that client.
 redis = ["redis>=5"]
 curl = ["curl-cffi>=0.17.1"]
-# meteorjson: the Postgres client imports it directly (the pools' json loader).
+# meteorjson: the pools' json loader reads with it.
 postgres = ["psycopg[binary,pool]>=3.3.7", "meteorjson>=3.13.0,<4"]
 
 # OIDC discovery + JWKS + JWT verification (the JWT module imports joserfc at module top).

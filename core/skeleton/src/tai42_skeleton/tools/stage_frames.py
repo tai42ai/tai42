@@ -163,8 +163,8 @@ def capture_park_stages(chain_keys: Sequence[str]) -> PresetParkStages | None:
     """The stages a park raised here records, sorted by where each preset's result reappears.
 
     Each frame of the current stack, innermost first, is an ``answer`` stage when it ran under the
-    asking run's face, a ``terminal`` stage when it ran under the door's face, a ``chained`` stage
-    (under its routing's key) when a driver crossed that routing below it, and is otherwise a
+    asking run's face, a ``chained`` stage (under its routing's key) when a driver crossed that
+    routing below it, a ``terminal`` stage when it ran under the door's face, and is otherwise a
     dispatch around a nested run, whose own end record keeps its stage. Inside a drive the park also
     keeps the drive's terminal stages and the drive's chained stages whose keys are in
     ``chain_keys``, the chained calls the park records; the drive's answer stages belonged to the
@@ -179,10 +179,10 @@ def capture_park_stages(chain_keys: Sequence[str]) -> PresetParkStages | None:
     for frame in reversed(_STAGE_FRAMES.get()):
         if frame.face is ask_face:
             answer.append(frame.stage)
-        elif door_face is not None and frame.face is door_face:
-            terminal.append(frame.stage)
         elif frame.routing_key is not None and frame.routing_key in lineage[frame.lineage_len :]:
             chained.setdefault(frame.routing_key, []).append(frame.stage)
+        elif door_face is not None and frame.face is door_face:
+            terminal.append(frame.stage)
     drive = _DRIVE_STAGES.get()
     if drive is not None:
         terminal.extend(drive.terminal)
