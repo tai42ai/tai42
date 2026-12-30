@@ -2,14 +2,14 @@ spec_version: 1
 namespace: tai42
 name: toolbox
 package: tai42-toolbox
-version: 9.2.0
+version: 10.0.0
 description: >-
   Reference contrib package for the TAI ecosystem: opt-in, manifest-loaded
   generic tools and tool extensions (a tool extension extends a single tool).
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/toolbox
-contract: '>=42.1,<43'
+contract: '>=43.0,<44'
 categories:
   - utilities
   - productivity
@@ -80,8 +80,8 @@ provides:
     name: cache
     module: tai42_toolbox.extensions.cache
     description: >-
-      Branch a tool into a variant that keeps each result and gives it again to a
-      call with the same arguments by the same person, in the same session and
+      Branch a tool into a variant that keeps each result and gives it again to
+      a call with the same arguments by the same person, in the same session and
       with the same connection.
     tags:
       - cache
@@ -116,17 +116,17 @@ provides:
     module: tai42_toolbox.extensions.proxy
     description: >-
       Branch a tool into a variant whose TCP connections go through a proxy. Not
-      routed are the requests of a client with a native transport of its own, such
-      as one built on curl (the request tool is one), the platform's own backend
-      clients (Redis, Postgres, S3 storage), which connect from the server's own
-      context, UDP traffic, the connections of another process, or of a thread,
-      that the tool starts, and a connection already open before the call. A
-      client that looks its host up here and then connects natively on the
-      answer, the Postgres driver psycopg (libpq) among them, is answered the
-      name under a proxy that resolves names (http, https, socks5h, socks4a) and
-      cannot connect by it: give it the address instead (psycopg: hostaddr, or
-      an IP address as host); under a socks5 or socks4 proxy it looks the name
-      up here and connects directly.
+      routed are the requests of a client with a native transport of its own,
+      such as one built on curl (the request tool is one), the platform's own
+      backend clients (Redis, Postgres, S3 storage), which connect from the
+      server's own context, UDP traffic, the connections of another process, or
+      of a thread, that the tool starts, and a connection already open before
+      the call. A client that looks its host up here and then connects natively
+      on the answer, the Postgres driver psycopg (libpq) among them, is answered
+      the name under a proxy that resolves names (http, https, socks5h, socks4a)
+      and cannot connect by it: give it the address instead (psycopg: hostaddr,
+      or an IP address as host); under a socks5 or socks4 proxy it looks the
+      name up here and connects directly.
     tags:
       - proxy
     group: extensions
