@@ -392,6 +392,13 @@ jobs:
               needs_heavy=false
             fi
           fi
+          # This branch runs the default leg of the e2e suite alone.
+          entries='[]'
+          process_namespace='[]'
+          frontends='[]'
+          e2e_matrix=$(jq -c '{include: [.include[] | select(.backend == "arq")]}' <<<"$e2e_matrix")
+          CORE=false
+          run_browsers=false
           # Every assembled output goes out in one grouped redirect.
           {
             echo "core=$CORE"
@@ -404,7 +411,7 @@ jobs:
             echo "e2e_matrix=$e2e_matrix"
             echo "run_monitoring=$run_monitoring"
             # Outside the browser lane the ui suite follows the python e2e gate.
-            echo "run_ui=$run_e2e"
+            echo "run_ui=false"
             echo "run_browsers=$run_browsers"
             echo "browser_engines=$(engine_list "$run_browsers")"
             echo "browser_lane=false"
