@@ -188,15 +188,14 @@ async def test_an_uninstall_cancelled_while_its_row_is_dropped_completes_and_the
 
 
 def _pause_migrations(monkeypatch: pytest.MonkeyPatch, pause: Pause | None) -> None:
-    """Stand in for the migration runner, held at ``pause`` when one is given."""
+    """Stand in for the migrate's process, held at ``pause`` when one is given."""
 
-    async def paused_apply(entries: Any) -> list[Any]:
+    async def paused_run(argv: Any, *, env: Any = None) -> tuple[int, str]:
         if pause is not None:
             await pause()
-        return []
+        return 0, ""
 
-    monkeypatch.setattr(installer_base_module, "apply_migrations", paused_apply)
-    monkeypatch.setattr(installer_base_module, "installed_plugin_entry", lambda distribution: object())
+    monkeypatch.setattr(installer_base_module, "run_process", paused_run)
 
 
 async def test_an_install_cancelled_while_its_migrations_run_swaps_the_environment_back(

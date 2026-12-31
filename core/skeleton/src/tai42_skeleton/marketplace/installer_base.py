@@ -13,8 +13,8 @@ into the public installer.
 from __future__ import annotations
 
 import asyncio
-import importlib.metadata
 import logging
+import sys
 from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
@@ -22,10 +22,9 @@ from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.plugins import PluginSpec
-from tai42_kit.db import AppliedMigration, MigrationDiscoveryError, MigrationError, apply_migrations
 
+from tai42_skeleton.config.deployment_env import captured_deployment_env
 from tai42_skeleton.config.service import ConfigService
-from tai42_skeleton.db import installed_plugin_entry
 from tai42_skeleton.marketplace import env_apply, locks, manifest_apply, resolve, route_preflight, unwind
 from tai42_skeleton.marketplace import routes as routes_mod
 from tai42_skeleton.marketplace.client import RegistryClient
@@ -34,7 +33,7 @@ from tai42_skeleton.marketplace.environments.settings import configured_plugins_
 from tai42_skeleton.marketplace.environments.targets import PlacedPin, place, place_row, targets_of
 from tai42_skeleton.marketplace.errors import PluginMigrationError
 from tai42_skeleton.marketplace.manifest_patch import ProvidesUndo
-from tai42_skeleton.marketplace.pip import PipRunner, run_pip
+from tai42_skeleton.marketplace.pip import PipRunner, run_pip, run_process
 from tai42_skeleton.marketplace.skill_files import WrittenSkillFolders
 from tai42_skeleton.marketplace.store import MarketplaceInstallStore
 from tai42_skeleton.operations.presets import taken_name
@@ -218,39 +217,31 @@ class _InstallerBase:
         )
 
     async def _run_plugin_migrations(self, spec: PluginSpec) -> None:
-        """Apply the installed/upgraded plugin's schema migrations, when it declares a chain.
+        """Run the migrate for the installed/upgraded plugin, when its spec declares a chain.
 
         Opt-in: no ``migrations`` field is skipped.
 
-        The chain is resolved from the installed distribution's packaged spec, never by
-        importing the plugin (:func:`~tai42_skeleton.db.installed_plugin_entry`), so the folder
-        applied here is the one ``tai db migrate`` applies and the boot-time schema gate
-        checks. Runs on a migration advisory lock DISTINCT from the marketplace lock this
-        operation holds, so the nested lock never self-deadlocks. Called AFTER the
-        new environment is current and BEFORE the manifest patch, so a failure swaps the
-        environment back with the manifest untouched; applied files roll forward. The import
-        machinery is refreshed first so the freshly built files resolve in this process. A
-        chain the runner refuses or fails raises :class:`PluginMigrationError` carrying the
-        runner's text.
+        The migrate finds the chain in the new build, so this process imports nothing of the
+        plugin. It runs on a migration advisory lock DISTINCT from the marketplace lock this
+        operation holds, so the two never deadlock. Called AFTER the new environment is current
+        and BEFORE the manifest patch, so a failure swaps the environment back with the
+        manifest untouched; applied members roll forward. The migrate's output is logged; one
+        that exits non-zero raises :class:`PluginMigrationError` carrying it.
         """
         if spec.migrations is None:
             return
-        try:
-            applied = await self._apply_plugin_chain(spec)
-        except MigrationError as refused:
-            raise PluginMigrationError(
-                f"{spec.ref}: its schema migrations could not be applied: {refused}"
-            ) from refused
-        for item in applied:
-            logger.info("marketplace: applied migration %s %04d_%s", item.component, item.version, item.name)
+        returncode, output = await self._apply_plugin_chain()
+        if returncode != 0:
+            raise PluginMigrationError(f"{spec.ref}: its schema migrations could not be applied: {output.strip()}")
+        logger.info("marketplace: migrated for %s:\n%s", spec.ref, output.strip())
 
     @staticmethod
-    async def _apply_plugin_chain(spec: PluginSpec) -> list[AppliedMigration]:
-        """Resolve ``spec``'s chain from its installed distribution and apply it; none resolved applies nothing."""
-        if spec.package is None:
-            raise MigrationDiscoveryError(f"plugin {spec.name!r} declares migrations but no package")
-        importlib.invalidate_caches()
-        entry = installed_plugin_entry(spec.package)
-        if entry is None:
-            return []
-        return await apply_migrations([entry])
+    async def _apply_plugin_chain() -> tuple[int | None, str]:
+        """Run ``tai db migrate`` in a process of its own; its exit code and its output.
+
+        The ``tai`` is the one of the environment this process runs in. It starts with the
+        deployment env, not this process's: the migrate applies the stored settings itself, and
+        would take every stored key it inherited for one the deployment sets.
+        """
+        tai = Path(sys.executable).with_name("tai")
+        return await run_process([str(tai), "db", "migrate"], env=captured_deployment_env())

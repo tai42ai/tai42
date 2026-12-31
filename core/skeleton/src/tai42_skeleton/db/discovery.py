@@ -59,8 +59,6 @@ from tai42_skeleton.marketplace.installed_specs import (
     InstalledSpecError,
     LocatedSpec,
     UnlocatablePackages,
-    UnlocatedPluginError,
-    installed_plugin,
     installed_plugin_specs,
     packaged_spec_root,
     parse_packaged_spec,
@@ -85,7 +83,7 @@ _SKELETON_MIGRATIONS_SUBPATH = ("sql", "migrations")
 
 
 def skeleton_migrations_dir() -> Traversable:
-    """The packaged directory holding the skeleton chain's SQL files."""
+    """The packaged directory holding the skeleton chain's members."""
     root = importlib.resources.files("tai42_skeleton")
     return root.joinpath(*_SKELETON_MIGRATIONS_SUBPATH)
 
@@ -172,7 +170,7 @@ def chain_component(spec: PluginSpec) -> str | None:
 
     The declared ``migrations_component`` override, else the distribution name. ``migrations``
     requires a ``package`` (a cross-field contract rule — a descriptor-only plugin owns no
-    packaged SQL), so a chain without one is a loud discovery failure.
+    packaged chain), so a chain without one is a loud discovery failure.
     """
     if spec.migrations is None:
         return None
@@ -487,29 +485,6 @@ def discover_plugin_chains() -> MigrationChainDiscovery:
     specs, unlocatable = _discovered_plugin_specs()
     resolved = _migrator_chains(specs)
     return MigrationChainDiscovery(entries=resolved.entries, skipped=resolved.skipped, unlocatable=unlocatable)
-
-
-def installed_plugin_entry(distribution: str) -> MigrationEntry | None:
-    """The runner entry for installed distribution ``distribution``'s chain, resolved import-free.
-
-    The marketplace installer's resolution, after ``pip`` lands a plugin: the distribution is
-    read from the environment that runs it — a server package from its own ``current``
-    environment, anything else from the process search path
-    (:func:`~tai42_skeleton.marketplace.installed_specs.installed_plugin`) — and
-    its packaged spec located and parsed, exactly as
-    ``tai db migrate`` finds it, so the folder the installer applies is the folder migrate applies
-    and boot checks. ``None`` when the packaged spec declares no chain, or declares one whose
-    component is off (a skip logged as a visible line). A distribution whose spec cannot be
-    located (:class:`~tai42_skeleton.marketplace.installed_specs.UnlocatedPluginError`) is a loud
-    :class:`~tai42_kit.db.MigrationDiscoveryError` naming why.
-    """
-    with _installed_metadata_read():
-        try:
-            plugin = installed_plugin(distribution)
-        except UnlocatedPluginError as exc:
-            raise MigrationDiscoveryError(f"{exc}; its migrations cannot be located") from exc
-    entries = _migrator_chains([(plugin.spec, plugin.root)]).entries
-    return entries[0] if entries else None
 
 
 def installed_plugin_entries() -> list[MigrationEntry]:

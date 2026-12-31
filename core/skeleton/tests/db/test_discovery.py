@@ -27,7 +27,6 @@ from tai42_skeleton.db import (
     all_migration_entries,
     discover_all_migration_chains,
     installed_plugin_entries,
-    installed_plugin_entry,
 )
 from tai42_skeleton.db.discovery import chain_skip_message, skeleton_migrations_dir
 from tai42_skeleton.marketplace.compat import distribution_map
@@ -63,19 +62,6 @@ def _spec(*, package: str, migrations: str | None) -> PluginSpec:
 
 def test_skeleton_migrations_dir_exists() -> None:
     assert skeleton_migrations_dir().is_dir()
-
-
-def test_installed_entry_for_a_distribution_that_is_not_installed_is_loud() -> None:
-    with pytest.raises(MigrationDiscoveryError, match="'tai42-no-such-plugin-xyz' is not installed"):
-        installed_plugin_entry("tai42-no-such-plugin-xyz")
-
-
-@pytest.mark.parametrize("name", ["tai42-skeleton", "Tai42_Skeleton"])
-def test_installed_entry_for_a_distribution_packaging_no_spec_is_loud(name: str) -> None:
-    # ``tai42-skeleton`` is installed (found under any spelling pip treats as the same
-    # project) and packages no ``tai-plugin.yml``: no chain folder can be located for it.
-    with pytest.raises(MigrationDiscoveryError, match=r"packages no tai-plugin\.yml"):
-        installed_plugin_entry(name)
 
 
 # --- the installed-distribution scan ---------------------------------------
@@ -290,7 +276,7 @@ def test_plugin_in_the_current_layer_build_is_discovered(
     monkeypatch: pytest.MonkeyPatch, environment: Callable[..., None], tmp_path: Path
 ) -> None:
     # A plugin built into the layer is discovered although the layer is not on ``sys.path``
-    # (a CLI process never activates it), resolved against the layer's current build.
+    # (the migrate activates it only after its discovery), resolved against the layer's current build.
     from tai42_skeleton.marketplace.environments.layout import layer_dir, layer_site_dirs
 
     environment()

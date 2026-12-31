@@ -294,12 +294,12 @@ class CurrentRecordError(PluginsDirError):
 
 
 class PluginMigrationError(MarketplaceError):
-    """The migration runner refused or failed the plugin's schema chain during an install or update.
+    """The migrate an install or update of the plugin started exited non-zero.
 
-    The message names the plugin and carries the runner's own text (a rewritten chain, an
-    out-of-order migration, a malformed migrations directory); the runner's error is the
-    ``__cause__``. Raised after the new environment was current, so the operation's unwind
-    swaps it back and notes that on this error.
+    The message names the plugin and carries the migrate's whole output, its own error (a
+    rewritten chain, a failed member, a malformed migrations directory) in it. Raised after
+    the new environment was current, so the operation's unwind swaps it back and notes that
+    on this error.
     """
 
 

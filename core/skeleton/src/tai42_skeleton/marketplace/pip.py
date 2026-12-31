@@ -30,9 +30,9 @@ The pre-flight (:func:`ensure_pip_available`) is a defensive check run before an
 state change — pip is a declared runtime dependency, but a uv-synced venv can
 ship without it.
 
-POSIX-only: :func:`run_pip` uses ``start_new_session`` + ``os.killpg`` to reap
-pip's whole process group (including its PEP-517 build subprocesses) on
-cancellation. This ecosystem targets darwin/linux.
+POSIX-only: :func:`run_process`, the spawn under :func:`run_pip`, uses
+``start_new_session`` + ``os.killpg`` to reap the child's whole process group (pip's
+PEP-517 build subprocesses among it) on cancellation. This ecosystem targets darwin/linux.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ import os
 import re
 import signal
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -96,34 +96,24 @@ def ensure_pip_available() -> None:
         )
 
 
-async def run_pip(args: list[str], *, env: Mapping[str, str] | None = None) -> str:
-    """Run ``sys.executable -m pip <args>`` and return its combined output.
+async def run_process(argv: Sequence[str], *, env: Mapping[str, str] | None = None) -> tuple[int | None, str]:
+    """Run ``argv`` to its end and return its exit code and its combined stdout/stderr output.
 
-    No shell, ever. A non-zero exit raises :class:`PipFailedError` carrying the
-    argv, the return code, and the full captured output. There is no timeout
-    knob: a pip resolve may legitimately run minutes, and a hung pip surfaces via
-    the operator's own request timeout and the install lock's retriable refusal
-    for followers.
+    No shell, ever, and no timeout. The exit code is the caller's to judge.
 
-    With ``env`` unset the pip subprocess inherits the worker's environment, so the
-    operator's pip configuration (``PIP_INDEX_URL``, proxies, …) reaches pip
-    unchanged; a given ``env`` is the child's whole environment.
+    With ``env`` unset the child inherits this process's environment; a given ``env`` is the
+    child's whole environment.
 
-    Spawned in a NEW session (``start_new_session=True``), so pip is a
-    process-group leader: on ``CancelledError`` (a client disconnect mid-run
-    cancels the awaiting task) the whole group is killed with
-    ``os.killpg(..., SIGKILL)`` — reaping pip's PEP-517 build subprocesses, which
-    asyncio does not reap on cancellation — and the child is awaited before the
-    cancellation re-raises, so "task cancelled ⇒ no pip still mutating the venv"
-    holds. A ``ProcessLookupError`` from the ``killpg`` means pip already exited
-    in the gap and is suppressed, so it never replaces the in-flight
-    ``CancelledError``.
+    Spawned in a NEW session (``start_new_session=True``), so the child is a process-group
+    leader: on ``CancelledError`` (a client disconnect mid-run cancels the awaiting task) the
+    whole group is killed with ``os.killpg(..., SIGKILL)`` — reaping the child's own
+    subprocesses, which asyncio does not reap on cancellation — and the child is awaited
+    before the cancellation re-raises, so "task cancelled ⇒ the child changes nothing more"
+    holds. A ``ProcessLookupError`` from the ``killpg`` means the child already exited in the
+    gap and is suppressed, so it never replaces the in-flight ``CancelledError``.
     """
     proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "pip",
-        *args,
+        *argv,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         start_new_session=True,
@@ -132,15 +122,30 @@ async def run_pip(args: list[str], *, env: Mapping[str, str] | None = None) -> s
     try:
         stdout, _ = await proc.communicate()
     except asyncio.CancelledError:
-        # pip already exited in the gap ⇒ its group is gone ⇒ the desired end
+        # The child already exited in the gap ⇒ its group is gone ⇒ the desired end
         # state, so the lookup miss must not replace the in-flight cancellation.
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         await proc.wait()
         raise
-    output = stdout.decode(errors="replace")
-    if proc.returncode != 0:
-        raise PipFailedError(args, proc.returncode or -1, output)
+    return proc.returncode, stdout.decode(errors="replace")
+
+
+async def run_pip(args: list[str], *, env: Mapping[str, str] | None = None) -> str:
+    """Run ``sys.executable -m pip <args>`` (:func:`run_process`) and return its combined output.
+
+    A non-zero exit raises :class:`PipFailedError` carrying the argv, the return code, and the
+    full captured output. There is no timeout knob: a pip resolve may legitimately run minutes,
+    and a hung pip surfaces via the operator's own request timeout and the install lock's
+    retriable refusal for followers.
+
+    With ``env`` unset the operator's pip configuration (``PIP_INDEX_URL``, proxies, …)
+    reaches pip unchanged. A cancelled run leaves no pip, nor any of its PEP-517 build
+    subprocesses, still mutating the venv.
+    """
+    returncode, output = await run_process([sys.executable, "-m", "pip", *args], env=env)
+    if returncode != 0:
+        raise PipFailedError(args, returncode or -1, output)
     return output
 
 

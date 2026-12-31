@@ -1,18 +1,15 @@
 """A REAL Postgres exercise of the installer's plugin-migration step: an in-test plugin
-declaring a schema chain has that chain APPLIED against a live Postgres through the store's
-pooled connection — the table it declares actually appears and the ``tai_schema_history``
+declaring a schema chain has that chain APPLIED against a live Postgres by the ``tai db migrate``
+the installer starts — the table it declares actually appears and the ``tai_schema_history``
 row is recorded — and a re-run is idempotent (roll-forward applies only the remainder).
 
 The wiring/ordering is pinned without a database in ``test_installer_migrations.py`` (the
-runner is faked); this exercises the real ``apply_migrations`` against Postgres so the chain
-truly lands. It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
+migrate is a stand-in script); this runs the environment's own ``tai`` against Postgres so the
+chain truly lands. It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
 ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres. Selected without them, the tests fail."""
 
 from __future__ import annotations
 
-import shutil
-import sys
-import tempfile
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -23,6 +20,7 @@ from psycopg import sql
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.plugins import parse_plugin_spec
 from tai42_kit.settings import reset_all_settings
+from tests._deployment_env import recapture_deployment_env
 from tests._store_sql import execute_store_sql, fetch_store_value
 
 from tai42_skeleton.marketplace.installer import Installer
@@ -48,7 +46,7 @@ class _Plugin:
 
 
 @pytest.fixture
-async def plugin() -> AsyncIterator[_Plugin]:
+async def plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> AsyncIterator[_Plugin]:
     require_real_pg("the real chain applied")
     reset_all_settings()
     await apply_platform_chains()
@@ -75,11 +73,11 @@ async def plugin() -> AsyncIterator[_Plugin]:
         "    description: A tool\n"
         "migrations: migrations\n"
     )
-    # A minimal REAL installed distribution in a site directory on ``sys.path``: an import
+    # A minimal REAL installed distribution in a site directory on the deployment's path: an import
     # package carrying its packaged spec and a well-formed one-file chain (``NNNN_name.sql``)
     # that creates a uniquely-named table, and a ``.dist-info`` whose RECORD lists them — what
-    # the installer resolves the chain from after ``pip`` lands a plugin.
-    root = Path(tempfile.mkdtemp(prefix="tai42_layers_mig_"))
+    # the migrate finds the chain from after ``pip`` lands a plugin.
+    root = tmp_path / "site"
     package_dir = root / import_pkg
     (package_dir / "migrations").mkdir(parents=True)
     files = {
@@ -97,14 +95,14 @@ async def plugin() -> AsyncIterator[_Plugin]:
     rows = [f"{path.relative_to(root).as_posix()},," for path in files]
     rows += [f"{dist_info.name}/METADATA,,", f"{dist_info.name}/RECORD,,"]
     (dist_info / "RECORD").write_text("\n".join(rows) + "\n")
-    sys.path.insert(0, str(root))
+    # The migrate is a process of its own, started with the deployment env.
+    monkeypatch.setenv("PYTHONPATH", str(root))
+    recapture_deployment_env()
 
     spec = parse_plugin_spec(spec_yaml.encode(), source="registry")
     try:
         yield _Plugin(installer=Installer(), spec=spec, component=dist_name, table=table)
     finally:
-        sys.path.remove(str(root))
-        shutil.rmtree(root, ignore_errors=True)
         await _drop_table(table)
         await execute_store_sql("DELETE FROM tai_schema_history WHERE component = %s", (dist_name,))
 

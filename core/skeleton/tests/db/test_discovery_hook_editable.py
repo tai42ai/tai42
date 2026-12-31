@@ -24,7 +24,6 @@ from tai42_cli import app as app_module
 from tai42_kit.db import (
     AppliedMigration,
     ComponentStatus,
-    MigrationDiscoveryError,
     MigrationEntry,
     SchemaOutOfDateError,
     discover_migrations,
@@ -222,13 +221,6 @@ def test_migrate_with_a_manifest_loading_the_plugin_applies_its_chain(
     assert _chain_files(entries[DIST]) == [_hook_editable.CHAIN_FILE]
     assert DIST not in {item.distribution for item in discovery.unlocatable}
     assert TOP_LEVEL not in sys.modules
-
-
-def test_installer_entry_names_the_hook_served_install(hook_plugin: _hook_editable.HookInstall) -> None:
-    from tai42_skeleton.db import installed_plugin_entry
-
-    with pytest.raises(MigrationDiscoveryError, match=f"distribution {DIST!r} is an editable install served by"):
-        installed_plugin_entry(DIST)
 
 
 def test_hook_served_library_is_named_and_contributes_no_chain(
