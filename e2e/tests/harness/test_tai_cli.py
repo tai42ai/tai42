@@ -28,8 +28,10 @@ def test_a_table_s_rows_are_read_back_by_column_in_the_header_s_order() -> None:
 
 
 def test_a_field_table_is_read_back_by_field() -> None:
-    printed = render_table([{"field": "limit", "value": 5}, {"field": "note", "value": None}], ["field", "value"])
-    assert table_fields(printed) == {"limit": "5", "note": ""}
+    printed = render_table(
+        [{"field": "limit", "value": "0 of 5"}, {"field": "note", "value": None}], ["field", "value"]
+    )
+    assert table_fields(printed) == {"limit": "0 of 5", "note": ""}
 
 
 def test_a_payload_is_read_of_a_clean_exit_alone() -> None:
