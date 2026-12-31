@@ -1041,3 +1041,21 @@ def test_manifest_sandbox_module_field():
     assert "sandbox_module" in Manifest.model_fields
     assert Manifest().sandbox_module is None
     assert Manifest(sandbox_module="tai42_sandbox_docker").sandbox_module == "tai42_sandbox_docker"
+
+
+def _sandbox(**overrides: object):
+    """A provider whose verbs are never called."""
+    from tai42_contract.sandbox import Sandbox
+
+    return type("_Sandbox", (Sandbox,), {**dict.fromkeys(Sandbox.__abstractmethods__), **overrides})()
+
+
+def test_a_provider_that_needs_no_setting_names_none_missing():
+    assert _sandbox().missing_settings() == ()
+
+
+def test_a_provider_names_the_settings_it_lacks():
+    def missing_settings(_: object) -> tuple[str, ...]:
+        return ("A_VAR",)
+
+    assert _sandbox(missing_settings=missing_settings).missing_settings() == ("A_VAR",)

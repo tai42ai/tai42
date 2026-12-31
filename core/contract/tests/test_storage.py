@@ -142,6 +142,22 @@ def test_load_range_zero_length_answers_empty_without_a_read():
     assert store.range_reads == 0
 
 
+# -- Missing settings -----------------------------------------------------------
+
+
+def test_a_store_that_needs_no_setting_names_none_missing():
+    assert _MemoryTextStorage().missing_settings() == ()
+
+
+def test_a_store_names_the_settings_it_lacks():
+    class _UnsetStorage(_MemoryTextStorage):
+        def missing_settings(self) -> tuple[str, ...]:
+            return ("A_VAR",)
+
+    store: Storage = _UnsetStorage()
+    assert store.missing_settings() == ("A_VAR",)
+
+
 # -- Storage set-delete default -------------------------------------------------
 
 

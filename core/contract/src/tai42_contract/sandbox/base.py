@@ -27,6 +27,7 @@ from collections.abc import AsyncIterator, Sequence
 
 from pydantic import SecretStr
 
+from tai42_contract.needed_settings import NeedsSettings
 from tai42_contract.sandbox.capabilities import ProviderCapabilities
 from tai42_contract.sandbox.models import (
     ExecResult,
@@ -241,13 +242,14 @@ class SandboxSession(SessionSandbox):
         """End this session: :meth:`Sandbox.destroy_session` on its id."""
 
 
-class Sandbox(ABC):
+class Sandbox(NeedsSettings):
     """Abstract sandbox provider for a Tai app.
 
     A provider creates, sleeps, wakes and destroys :class:`SandboxSession` instances over
     durable workspace disks, prepares environments once, and reaps expired sessions. The app
     core depends only on this interface and stays sandbox-agnostic; concrete providers
-    implement it and register via ``@tai42_app.sandboxes.register_sandbox``.
+    implement it and register via ``@tai42_app.sandboxes.register_sandbox``. A provider that needs
+    settings names the unset ones through ``missing_settings``.
 
     A session belongs to its ledger row, never to the worker that created it: a handle on any
     worker is built from the row, every act of it works there, and each act reads the row anew.
