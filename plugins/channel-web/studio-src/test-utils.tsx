@@ -153,6 +153,7 @@ export function webRoute(
     pair_code_ttl_seconds: null,
     owed_greeting_ttl_seconds: null,
     max_outbound_chunks: null,
+    retry: 'never_reached',
     overlap: { running: 'continue', deliver: 'one', settle_seconds: 0 },
     owner: 'alice',
     runs_as: 'svc-chat',
