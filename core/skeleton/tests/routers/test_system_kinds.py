@@ -11,6 +11,7 @@ from tai42_skeleton.app.kind_status import KindStatus
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.routers import system_kinds as router
 
+from .._fakes.refused_settings import RefusingStorage, refused_value
 from .._http_requests import http_request
 from .._http_responses import response_json
 
@@ -97,3 +98,16 @@ async def test_a_provider_s_row_names_the_settings_it_lacks(bound_app, monkeypat
         }
         for kind in ("storage", "sandbox")
     ]
+
+
+async def test_a_storage_s_row_names_the_setting_it_cannot_read(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bound_app._storage_registry, "_provider", RefusingStorage(refused_value()))
+
+    resp = await router.list_system_kinds(_get_request())
+
+    assert next(row for row in response_json(resp)["data"] if row["kind"] == "storage") == {
+        "kind": "storage",
+        "state": "off",
+        "plugin": RefusingStorage.__module__,
+        "detail": "RefusingStorage: cannot read its settings: create_dirs: bool_parsing",
+    }

@@ -8,7 +8,7 @@ dependencies are installed, probed by locating them without importing them. Each
 ``state`` is ``active`` (a real plugin is registered), ``default`` (a built-in
 fallback is serving — the NoOp monitoring recorder or the ``file`` config provider),
 or ``off`` (nothing registered and the kind has no built-in fallback, or a setting the
-kind needs is not configured — a legal, reported state, never an error).
+kind needs is not configured or cannot be read — a legal, reported state, never an error).
 
 The startup summary (:mod:`tai42_skeleton.app.lifecycle`) and the
 ``GET /api/system/kinds`` route both render these rows, so the module lives beside
@@ -16,8 +16,9 @@ the app rather than in a router: the startup summary reports in every deployment
 regardless of which routers a manifest mounts. App-bound facets are read through
 the bound ``tai42_app`` handle so the summary reports the app being started and the
 route reports the running app. Every read that can legally find a kind absent
-returns an ``off``/``default`` row; any other error propagates so a broken
-registry surfaces loudly instead of as a silent partial table.
+returns an ``off``/``default`` row, and a provider whose settings refuse a value is
+``off`` with the refusal, so a plugin's setting ends no start; any other error
+propagates so a broken registry surfaces loudly instead of as a silent partial table.
 """
 
 from __future__ import annotations
@@ -27,12 +28,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, cast
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+from pydantic_settings import SettingsError
 from tai42_contract.app import tai42_app
 from tai42_contract.needed_settings import NeedsSettings
 from tai42_kit.access_control.registry import get_identity_provider_factory_staged
 from tai42_kit.accounts.registry import iter_accounts_provider_factories_staged
 from tai42_kit.db import component_binding, component_store_configured, database_password_env
+from tai42_kit.model_refusals import refused_fields_text
 
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.config.config_mode import config_mode
@@ -136,16 +139,26 @@ def _monitoring_row() -> KindStatus:
     return KindStatus(kind="monitoring", state="active", plugin=cls.__module__, detail=cls.__qualname__)
 
 
+def unread_settings_text(refusal: ValidationError | SettingsError) -> str:
+    """What the settings refused, without the value: a ``ValidationError``'s own text quotes it."""
+    return refused_fields_text(refusal) if isinstance(refusal, ValidationError) else str(refusal)
+
+
 def _provider_row(kind: str, provider: NeedsSettings | None, absent_detail: str) -> KindStatus:
     """The row of a kind one provider serves.
 
-    ``off`` with ``absent_detail`` while none is registered, ``off`` naming the settings the provider lacks,
-    else ``active`` naming its class.
+    ``off`` with ``absent_detail`` while none is registered, ``off`` naming the settings the provider lacks
+    or the ones it cannot read, else ``active`` naming its class. A provider's settings end no start: their
+    refusal is this row, and each call to the provider raises it.
     """
     if provider is None:
         return KindStatus(kind=kind, state="off", plugin=None, detail=absent_detail)
     cls = type(provider)
-    missing = provider.missing_settings()
+    try:
+        missing = provider.missing_settings()
+    except (ValidationError, SettingsError) as exc:
+        detail = f"{cls.__qualname__}: cannot read its settings: {unread_settings_text(exc)}"
+        return KindStatus(kind=kind, state="off", plugin=cls.__module__, detail=detail)
     if missing:
         detail = f"{cls.__qualname__}: {', '.join(missing)} not configured"
         return KindStatus(kind=kind, state="off", plugin=cls.__module__, detail=detail)
@@ -415,8 +428,9 @@ def collect_kind_status() -> list[KindStatus]:
     needs is not configured. Reads the process/app registries and the feature settings as they
     stand; each row is ``active``, ``default``, or ``off``. The ``files`` row is ``off``
     when a package of the ``files`` extra cannot be found, with the install line as its
-    detail. One documented error becomes an ``off`` row: the not-built
-    :class:`StudioPluginError` (the studio-plugins row); every other error propagates so a
+    detail. Two documented errors become an ``off`` row: the not-built
+    :class:`StudioPluginError` (the studio-plugins row) and the refusal of a value by the
+    settings of the storage or the sandbox provider; every other error propagates so a
     broken registry is loud.
     """
     return [

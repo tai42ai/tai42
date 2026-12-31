@@ -10,6 +10,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from pydantic_settings import SettingsError
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import SendOutcome
 from tai42_contract.needed_settings import NeedsSettings
@@ -25,6 +26,7 @@ from tai42_skeleton.template import files_extra
 
 from .._fakes.addressing_channels import DeliverOnlyChannel
 from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.refused_settings import RefusingSandbox, RefusingStorage, refused_value
 from .._fakes.webhook_verifier import RecordingVerifier
 
 _PLUGGABLE_KINDS = [
@@ -334,6 +336,33 @@ def test_storage_off_when_a_setting_is_missing(bound_app, monkeypatch: pytest.Mo
     )
 
 
+_REFUSALS = [
+    pytest.param(refused_value(), "create_dirs: bool_parsing", id="a value the group refuses"),
+    pytest.param(
+        SettingsError('error parsing value for field "a"'), 'error parsing value for field "a"', id="undecoded"
+    ),
+]
+
+
+@pytest.mark.parametrize(("refusal", "words"), _REFUSALS)
+def test_storage_off_when_its_settings_refuse_a_value(
+    bound_app, monkeypatch: pytest.MonkeyPatch, refusal: Exception, words: str
+) -> None:
+    monkeypatch.setattr(bound_app._storage_registry, "_provider", RefusingStorage(refusal))
+    assert _row("storage") == KindStatus(
+        kind="storage",
+        state="off",
+        plugin=RefusingStorage.__module__,
+        detail=f"RefusingStorage: cannot read its settings: {words}",
+    )
+
+
+def test_any_other_error_of_a_provider_s_settings_propagates(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bound_app._storage_registry, "_provider", RefusingStorage(RuntimeError("broken")))
+    with pytest.raises(RuntimeError, match="broken"):
+        collect_kind_status()
+
+
 # -- backend -------------------------------------------------------------------
 
 
@@ -387,6 +416,19 @@ def test_sandbox_off_when_a_setting_is_missing(bound_app, monkeypatch: pytest.Mo
         state="off",
         plugin=_UnsetSandbox.__module__,
         detail="_UnsetSandbox: A_VAR, B_VAR not configured",
+    )
+
+
+@pytest.mark.parametrize(("refusal", "words"), _REFUSALS)
+def test_sandbox_off_when_its_settings_refuse_a_value(
+    bound_app, monkeypatch: pytest.MonkeyPatch, refusal: Exception, words: str
+) -> None:
+    monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", RefusingSandbox(refusal))
+    assert _row("sandbox") == KindStatus(
+        kind="sandbox",
+        state="off",
+        plugin=RefusingSandbox.__module__,
+        detail=f"RefusingSandbox: cannot read its settings: {words}",
     )
 
 

@@ -111,17 +111,14 @@ def _feature_checks() -> list[Check]:
 
     A setting the server could not read either fails the check of the feature that needs it.
     """
-    from tai42_skeleton.app.kind_status import gated_feature_row, gated_features, summary_line
+    from tai42_skeleton.app.kind_status import gated_feature_row, gated_features, summary_line, unread_settings_text
 
     checks: list[Check] = []
     for kind, feature in gated_features().items():
         try:
             row = gated_feature_row(feature)
-        except ValidationError as exc:
-            # The error's own text quotes the values it refuses.
-            checks.append(Check(kind, FAIL, refused_fields_text(exc)))
-        except SettingsError as exc:
-            checks.append(Check(kind, FAIL, str(exc)))
+        except (ValidationError, SettingsError) as exc:
+            checks.append(Check(kind, FAIL, unread_settings_text(exc)))
         else:
             checks.append(Check(kind, OK if row.state == "active" else INFO, summary_line(row)))
     return checks
