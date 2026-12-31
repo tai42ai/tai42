@@ -8,11 +8,14 @@ Needs jq (the ``prometheus`` extra brings it); the module fails loudly at import
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
-from collections.abc import Mapping
+from collections import deque
+from collections.abc import Iterator, Mapping
 from typing import Any
 
+from pydantic import BaseModel
 from pydantic_core import to_jsonable_python
 from tai42_contract.secrets import mask_secrets
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, expression_annotation
@@ -80,7 +83,9 @@ async def label_values(
 
 async def _read(key: str, program: str, arguments: Mapping[str, Any], tool_name: str) -> str:
     try:
-        payload = to_jsonable_python(mask_secrets(dict(arguments)), fallback=str)
+        # Writing down a value that can be read once uses it up, and the tool is still to read it.
+        readable = {name: value for name, value in arguments.items() if not _holds_read_once(value)}
+        payload = to_jsonable_python(mask_secrets(readable), fallback=str)
         with pinned(NO_LIBRARY):
             value = await run_jq_first(program, payload, default=None)
     except Exception as exc:
@@ -88,6 +93,21 @@ async def _read(key: str, program: str, arguments: Mapping[str, Any], tool_name:
     else:
         if value is not None:
             return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        reason = "the call holds no such value"
+        reason = "the call holds no such value, or one that can be read only once and is left to the tool"
     logger.warning("the metric label %r of tool %r could not be read and is empty: %s", key, tool_name, reason)
     return ""
+
+
+def _holds_read_once(value: Any) -> bool:
+    """Whether ``value`` is an iterator or holds one where its JSON form is written from."""
+    if isinstance(value, Iterator):
+        return True
+    if isinstance(value, Mapping):
+        return any(map(_holds_read_once, value.values()))
+    if isinstance(value, (list, tuple, set, frozenset, deque)):
+        return any(map(_holds_read_once, value))
+    if isinstance(value, BaseModel):
+        return any(_holds_read_once(item) for _, item in value)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return any(_holds_read_once(getattr(value, field.name)) for field in dataclasses.fields(value))
+    return False

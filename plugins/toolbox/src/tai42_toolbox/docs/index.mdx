@@ -121,8 +121,9 @@ extensions:
 ```
 
 A value that is no text is written as JSON. Where the expression finds nothing or fails, the
-label is empty, a warning in the log says why, and the call goes on and is counted. An expression
-calls jq's own functions, not those of a jq library. A key that Prometheus does not take as a label
+label is empty, a warning in the log says why, and the call goes on and is counted. An argument
+that can be read only once, or that holds such a value, is left to the tool, so an expression does
+not find it. An expression calls jq's own functions, not those of a jq library. A key that Prometheus does not take as a label
 name, or that is one of the three above, is refused when the extension is attached.
 
 ### proxy

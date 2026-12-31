@@ -6,6 +6,11 @@ import logging
 import os
 import subprocess
 import sys
+import threading
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -24,7 +29,7 @@ from tai42_kit.utils.data.json_schema_util import (
 from tai42_kit.utils.unset import UNSET
 
 import tai42_toolbox.extensions.prometheus as prometheus_module
-from tai42_toolbox._internal.extensions.prometheus_counters import prometheus_settings
+from tai42_toolbox._internal.extensions.prometheus_counters import prometheus_settings, record_tool_metrics
 from tai42_toolbox.extensions.prometheus import prometheus_metrics
 
 from .conftest import FakeTools, capture_extensions
@@ -139,6 +144,44 @@ def test_an_argument_the_caller_left_out_of_a_built_signature_is_empty():
     assert _call_labels("left_out") == [{"kind": ""}]
 
 
+class _Items(BaseModel):
+    items: Iterable[int]
+
+
+@dataclass
+class _Row:
+    items: Iterable[int]
+
+
+@pytest.mark.parametrize(
+    ("annotation", "given", "read"),
+    [
+        (Iterable[int], [1, 2, 3], lambda items: items),
+        (_Items, {"items": [1, 2, 3]}, lambda items: items.items),
+        (_Row, {"items": [1, 2, 3]}, lambda items: items.items),
+        (dict[str, Iterable[int]], {"b": [1, 2, 3]}, lambda items: items["b"]),
+        (list[Iterable[int]], [[1, 2, 3]], lambda items: items[0]),
+    ],
+)
+def test_a_tool_gets_whole_an_argument_that_can_be_read_once(
+    annotation: Any, given: Any, read: Callable[[Any], Iterable[int]], caplog: pytest.LogCaptureFixture
+):
+    def tool(kind: str, items) -> int:
+        return sum(read(items))
+
+    tool.__annotations__["items"] = annotation
+    config = {"labels": {"kind": {"jq": ".kind"}, "items": {"jq": ".items"}}}
+    name = f"read_once_{getattr(annotation, '__name__', '')}_{len(str(annotation))}"
+    wrapped = FunctionTool.from_function(prometheus_metrics(tool, name, "desc", config=config))
+    with caplog.at_level(logging.WARNING):
+        result = asyncio.run(wrapped.run({"kind": "a", "items": given}))
+
+    assert result.structured_content == {"result": 6}
+    assert _call_labels(name) == [{"kind": "a", "items": ""}]
+    [record] = [record for record in caplog.records if record.name.startswith("tai42_toolbox")]
+    assert "'items'" in record.getMessage()
+
+
 def test_a_marked_secret_stays_masked():
     asyncio.run(prometheus_metrics(_tool, "marked_secret", "desc", config=_KIND_READ)(SecretValue("s")))
     assert _call_labels("marked_secret") == [{"kind": "[secret]"}]
@@ -218,6 +261,104 @@ def test_a_labelled_tool_counts_on_after_the_package_is_imported_again(monkeypat
     asyncio.run(before_import("a"))
 
     assert _sample("tool_call_count_total", _labels("labelled_again", kind="a")) == 3.0
+
+
+@pytest.fixture
+def fresh_metrics(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], str]]:
+    """Puts the tool metrics under a namespace nothing was recorded in, and answers the name of its call count."""
+    namespaces: list[str] = []
+
+    def fresh() -> str:
+        namespaces.append(f"fresh{len(namespaces)}")
+        monkeypatch.setenv("PROMETHEUS_METRICS_NAMESPACE", namespaces[-1])
+        prometheus_settings.cache_clear()
+        return f"{namespaces[-1]}_tool_call_count"
+
+    yield fresh
+    monkeypatch.undo()
+    prometheus_settings.cache_clear()
+    for collector in {
+        REGISTRY._names_to_collectors.get(f"{name}_{metric}") for name in namespaces for metric in _METRICS
+    }:
+        if collector is not None:
+            REGISTRY.unregister(collector)
+
+
+_METRICS = ("tool_call_count", "tool_error_count", "tool_run_time_seconds")
+
+
+def _together(*records: Callable[[], None], beside: Callable[[], None] | None = None) -> int:
+    """Run each of ``records`` once in a thread of its own, all at once, and ``beside`` over and over until they end.
+
+    Answers how often ``beside`` ran, over its four threads.
+    """
+    start = threading.Barrier(len(records) + 4)
+    ended = threading.Event()
+
+    def once(record: Callable[[], None]) -> None:
+        start.wait()
+        record()
+
+    def over_and_over() -> int:
+        start.wait()
+        times = 0
+        while beside is not None and not ended.is_set():
+            beside()
+            times += 1
+        return times
+
+    with ThreadPoolExecutor(len(records) + 4) as threads:
+        repeated = [threads.submit(over_and_over) for _ in range(4)]
+        single = [threads.submit(once, record) for record in records]
+        try:
+            for done in single:
+                done.result()
+        finally:
+            ended.set()
+        return sum(done.result() for done in repeated)
+
+
+@pytest.fixture
+def threads_switching_often() -> Iterator[None]:
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    yield
+    sys.setswitchinterval(interval)
+
+
+def _record(name: str, labels: dict[str, str] | None = None) -> None:
+    record_tool_metrics("Title", name, success=False, duration=0.2, labels=labels)
+
+
+@pytest.mark.usefixtures("threads_switching_often")
+def test_threads_whose_calls_are_the_first_lose_none(fresh_metrics: Callable[[], str]):
+    for _ in range(100):
+        fresh_metrics()
+        _together(*[partial(_record, "plain")] * 4, *[partial(_record, "labelled", {"kind": "a"})] * 4)
+        for metric in ("tool_call_count_total", "tool_error_count_total", "tool_run_time_seconds_count"):
+            assert _sample(metric, _labels("plain")) == 4.0
+            assert _sample(metric, _labels("labelled", kind="a")) == 4.0
+
+
+@pytest.mark.usefixtures("threads_switching_often")
+@pytest.mark.parametrize("beside", ["a call", "a scrape"])
+def test_the_first_labels_leave_no_moment_without_the_metric(fresh_metrics: Callable[[], str], beside: str):
+    for _ in range(5):
+        family = fresh_metrics()
+        for index in range(500):
+            _record(f"other_{index}")
+
+        def scrape(family: str = family) -> None:
+            assert family in {metric.name for metric in REGISTRY.collect()}
+
+        times = _together(
+            *[partial(_record, "labelled", {"kind": "a"})] * 2,
+            beside=partial(_record, "plain") if beside == "a call" else scrape,
+        )
+        assert _sample("tool_call_count_total", _labels("labelled", kind="a")) == 2.0
+        assert _sample("tool_call_count_total", _labels("other_0")) == 1.0
+        if beside == "a call":
+            assert _sample("tool_call_count_total", _labels("plain")) == (times or None)
 
 
 _WORKER = """

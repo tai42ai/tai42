@@ -42,10 +42,14 @@ def prometheus_metrics(func, name, description, config=None):
     accepted_names = {key: accepted_name(param) for key, param in given.items()}
 
     async def wrapper(*args, **kwargs):
-        arguments = {
-            accepted_names.get(key, key): value for key, value in without_unset(kwargs).items() if key not in injected
-        }
-        values = await label_values(labels, arguments, name)
+        values: dict[str, str] = {}
+        if labels:
+            arguments = {
+                accepted_names.get(key, key): value
+                for key, value in without_unset(kwargs).items()
+                if key not in injected
+            }
+            values = await label_values(labels, arguments, name)
         start_time = time.time()
         success = True
         try:

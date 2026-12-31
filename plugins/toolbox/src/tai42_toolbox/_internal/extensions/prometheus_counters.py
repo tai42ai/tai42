@@ -18,7 +18,7 @@ try:
     from prometheus_client import REGISTRY, Counter, Histogram
     from prometheus_client.metrics import MetricWrapperBase
     from prometheus_client.metrics_core import Metric
-    from prometheus_client.registry import Collector
+    from prometheus_client.registry import Collector, DuplicateTimeseries
 except ImportError as exc:
     raise ImportError(
         "The 'prometheus_metrics' tool extension needs the prometheus-client library. "
@@ -98,14 +98,35 @@ def _series[M: MetricWrapperBase](
     full_name = f"{prometheus_settings().prometheus_metrics_namespace}_{name}"
     registered = REGISTRY._names_to_collectors.get(full_name)
     if registered is None:
-        registered = kind(full_name, documentation, _OWN_LABELS, **options)
+        try:
+            registered = kind(full_name, documentation, _OWN_LABELS, **options)
+        except DuplicateTimeseries:
+            # Another thread registered it since.
+            registered = REGISTRY._names_to_collectors[full_name]
     if isinstance(registered, MetricWrapperBase) and labels.keys() != set(_OWN_LABELS):
-        REGISTRY.unregister(registered)
-        registered = _ToolMetric(
-            registered, lambda names: kind(full_name, documentation, names, registry=None, **options)
+        registered = _with_other_labels(
+            full_name, lambda names: kind(full_name, documentation, names, registry=None, **options)
         )
-        REGISTRY.register(registered)
     return cast(_ToolMetric[M], registered).labels(**labels)
+
+
+def _with_other_labels[M: MetricWrapperBase](
+    full_name: str, new_metric: Callable[[tuple[str, ...]], M]
+) -> _ToolMetric[M]:
+    """The :class:`_ToolMetric` registered as ``full_name``, put in the place of the library's metric if none is yet.
+
+    The registry offers no exchange, and between its ``unregister`` and ``register`` another thread finds the name
+    free. So the exchange is made here in one hold of the registry's own lock: the name always has its metric.
+    """
+    with REGISTRY._lock:
+        registered = REGISTRY._names_to_collectors[full_name]
+        if isinstance(registered, MetricWrapperBase):
+            metric = _ToolMetric(cast(M, registered), new_metric)
+            names = REGISTRY._collector_to_names.pop(registered)
+            REGISTRY._names_to_collectors.update(dict.fromkeys(names, metric))
+            REGISTRY._collector_to_names[metric] = names
+            return metric
+    return cast(_ToolMetric[M], registered)
 
 
 def _tool_call_count(labels: Mapping[str, str]) -> Counter:
