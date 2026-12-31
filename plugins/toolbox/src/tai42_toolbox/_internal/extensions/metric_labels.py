@@ -75,27 +75,44 @@ async def label_values(
     A label whose value the call does not give is empty, which Prometheus reads as a label that is not there, and a
     warning says why: the call and its numbers hold without it.
     """
-    return {
-        key: setting if isinstance(setting, str) else await _read(key, setting["jq"], arguments, tool_name)
-        for key, setting in labels.items()
-    }
+    payload: Any = None
+    unwritten: str | None = None
+    if not all(isinstance(setting, str) for setting in labels.values()):
+        try:
+            payload = _written(arguments)
+        except Exception as exc:
+            unwritten = error_text(exc)
+    values: dict[str, str] = {}
+    for key, setting in labels.items():
+        if isinstance(setting, str):
+            values[key] = setting
+            continue
+        value, reason = (None, unwritten) if unwritten is not None else await _read(setting["jq"], payload)
+        if value is None:
+            logger.warning("the metric label %r of tool %r could not be read and is empty: %s", key, tool_name, reason)
+        values[key] = value or ""
+    return values
 
 
-async def _read(key: str, program: str, arguments: Mapping[str, Any], tool_name: str) -> str:
+def _written(arguments: Mapping[str, Any]) -> Any:
+    """``arguments`` as the JSON a program reads, without those that can be read once.
+
+    Writing down such a value uses it up, and the tool is still to read it.
+    """
+    readable = {name: value for name, value in arguments.items() if not _holds_read_once(value)}
+    return to_jsonable_python(mask_secrets(readable), fallback=str)
+
+
+async def _read(program: str, payload: Any) -> tuple[str | None, str]:
+    """The label text ``program`` reads from ``payload``; where it reads none, ``None`` and why."""
     try:
-        # Writing down a value that can be read once uses it up, and the tool is still to read it.
-        readable = {name: value for name, value in arguments.items() if not _holds_read_once(value)}
-        payload = to_jsonable_python(mask_secrets(readable), fallback=str)
         with pinned(NO_LIBRARY):
             value = await run_jq_first(program, payload, default=None)
     except Exception as exc:
-        reason = error_text(exc)
-    else:
-        if value is not None:
-            return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-        reason = "the call holds no such value, or one that can be read only once and is left to the tool"
-    logger.warning("the metric label %r of tool %r could not be read and is empty: %s", key, tool_name, reason)
-    return ""
+        return None, error_text(exc)
+    if value is None:
+        return None, "the call holds no such value, or one that can be read only once and is left to the tool"
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False), ""
 
 
 def _holds_read_once(value: Any) -> bool:
@@ -107,7 +124,7 @@ def _holds_read_once(value: Any) -> bool:
     if isinstance(value, (list, tuple, set, frozenset, deque)):
         return any(map(_holds_read_once, value))
     if isinstance(value, BaseModel):
-        return any(_holds_read_once(item) for _, item in value)
+        return any(_holds_read_once(getattr(value, name)) for name in type(value).model_fields)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return any(_holds_read_once(getattr(value, field.name)) for field in dataclasses.fields(value))
     return False

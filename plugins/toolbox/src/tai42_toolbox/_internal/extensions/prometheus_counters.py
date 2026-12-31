@@ -18,7 +18,7 @@ try:
     from prometheus_client import REGISTRY, Counter, Histogram
     from prometheus_client.metrics import MetricWrapperBase
     from prometheus_client.metrics_core import Metric
-    from prometheus_client.registry import Collector, DuplicateTimeseries
+    from prometheus_client.registry import Collector
 except ImportError as exc:
     raise ImportError(
         "The 'prometheus_metrics' tool extension needs the prometheus-client library. "
@@ -64,13 +64,13 @@ class _ToolMetric[M: MetricWrapperBase](Collector):
     """One metric name whose series carry different sets of labels, told apart by the labels' names.
 
     A metric of the library has one set of label names, and its registry takes one collector per metric name. So this
-    is the name's collector: it holds the metric that was, makes one outside the registry for each other set, and gives
-    a scrape the series of all as one metric.
+    is the name's collector: it holds one library metric for each set, made outside the registry, and gives a scrape
+    the series of all as one metric.
     """
 
-    def __init__(self, metric: M, new_metric: Callable[[tuple[str, ...]], M]) -> None:
-        self._by_label_names: dict[tuple[str, ...], M] = {tuple(sorted(_OWN_LABELS)): metric}
+    def __init__(self, new_metric: Callable[[tuple[str, ...]], M], names: tuple[str, ...]) -> None:
         self._new_metric = new_metric
+        self._by_label_names: dict[tuple[str, ...], M] = {names: new_metric(names)}
 
     def labels(self, **labels: str) -> M:
         names = tuple(sorted(labels))
@@ -78,6 +78,9 @@ class _ToolMetric[M: MetricWrapperBase](Collector):
         if metric is None:
             metric = self._by_label_names.setdefault(names, self._new_metric(names))
         return metric.labels(**labels)
+
+    def describe(self) -> Iterable[Metric]:
+        return next(iter(self._by_label_names.values())).describe()
 
     def collect(self) -> Iterable[Metric]:
         first, *others = [found for metric in tuple(self._by_label_names.values()) for found in metric.collect()]
@@ -91,42 +94,24 @@ def _series[M: MetricWrapperBase](
 ) -> M:
     """The series of ``labels`` in the process's one metric ``name`` of the tool metrics' namespace.
 
-    The metric is registered on first use. The registry outlives this module, which a running server may import again,
-    and refuses a second registration of a name; so the metric is read from it. The first labels beside the tool
-    metrics' own put a :class:`_ToolMetric` in the metric's place, its series kept.
+    The metric's collector is registered on first use. The registry outlives this module, which a running server may
+    import again, and refuses a second registration of a name; so the collector is read from it.
     """
     full_name = f"{prometheus_settings().prometheus_metrics_namespace}_{name}"
     registered = REGISTRY._names_to_collectors.get(full_name)
     if registered is None:
-        try:
-            registered = kind(full_name, documentation, _OWN_LABELS, **options)
-        except DuplicateTimeseries:
-            # Another thread registered it since.
-            registered = REGISTRY._names_to_collectors[full_name]
-    if isinstance(registered, MetricWrapperBase) and labels.keys() != set(_OWN_LABELS):
-        registered = _with_other_labels(
-            full_name, lambda names: kind(full_name, documentation, names, registry=None, **options)
+        metric = _ToolMetric(
+            lambda names: kind(full_name, documentation, names, registry=None, **options), tuple(sorted(labels))
         )
+        try:
+            REGISTRY.register(metric)
+        except ValueError:
+            # The name was registered since the lookup: by another thread's first use, or by an import of this module
+            # before this one.
+            registered = REGISTRY._names_to_collectors[full_name]
+        else:
+            registered = metric
     return cast(_ToolMetric[M], registered).labels(**labels)
-
-
-def _with_other_labels[M: MetricWrapperBase](
-    full_name: str, new_metric: Callable[[tuple[str, ...]], M]
-) -> _ToolMetric[M]:
-    """The :class:`_ToolMetric` registered as ``full_name``, put in the place of the library's metric if none is yet.
-
-    The registry offers no exchange, and between its ``unregister`` and ``register`` another thread finds the name
-    free. So the exchange is made here in one hold of the registry's own lock: the name always has its metric.
-    """
-    with REGISTRY._lock:
-        registered = REGISTRY._names_to_collectors[full_name]
-        if isinstance(registered, MetricWrapperBase):
-            metric = _ToolMetric(cast(M, registered), new_metric)
-            names = REGISTRY._collector_to_names.pop(registered)
-            REGISTRY._names_to_collectors.update(dict.fromkeys(names, metric))
-            REGISTRY._collector_to_names[metric] = names
-            return metric
-    return cast(_ToolMetric[M], registered)
 
 
 def _tool_call_count(labels: Mapping[str, str]) -> Counter:

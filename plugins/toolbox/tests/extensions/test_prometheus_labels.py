@@ -19,7 +19,8 @@ from fastmcp import Context
 from fastmcp.tools import FunctionTool
 from prometheus_client import REGISTRY, generate_latest
 from prometheus_client.parser import text_string_to_metric_families
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel
+from pydantic_core import to_jsonable_python
 from tai42_contract.secrets import SecretValue
 from tai42_kit.utils.data.json_schema_util import (
     JsonSchemaValidationError,
@@ -29,6 +30,7 @@ from tai42_kit.utils.data.json_schema_util import (
 from tai42_kit.utils.unset import UNSET
 
 import tai42_toolbox.extensions.prometheus as prometheus_module
+from tai42_toolbox._internal.extensions import metric_labels
 from tai42_toolbox._internal.extensions.prometheus_counters import prometheus_settings, record_tool_metrics
 from tai42_toolbox.extensions.prometheus import prometheus_metrics
 
@@ -148,6 +150,16 @@ class _Items(BaseModel):
     items: Iterable[int]
 
 
+class _RootItems(RootModel[Iterable[int]]):
+    def __iter__(self) -> Iterator[int]:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return iter(self.root)
+
+
+class _Names(RootModel[list[str]]):
+    def __iter__(self) -> Iterator[str]:  # pyright: ignore[reportIncompatibleMethodOverride]
+        return iter(self.root)
+
+
 @dataclass
 class _Row:
     items: Iterable[int]
@@ -158,6 +170,7 @@ class _Row:
     [
         (Iterable[int], [1, 2, 3], lambda items: items),
         (_Items, {"items": [1, 2, 3]}, lambda items: items.items),
+        (_RootItems, [1, 2, 3], lambda items: items.root),
         (_Row, {"items": [1, 2, 3]}, lambda items: items.items),
         (dict[str, Iterable[int]], {"b": [1, 2, 3]}, lambda items: items["b"]),
         (list[Iterable[int]], [[1, 2, 3]], lambda items: items[0]),
@@ -180,6 +193,33 @@ def test_a_tool_gets_whole_an_argument_that_can_be_read_once(
     assert _call_labels(name) == [{"kind": "a", "items": ""}]
     [record] = [record for record in caplog.records if record.name.startswith("tai42_toolbox")]
     assert "'items'" in record.getMessage()
+
+
+def test_a_label_is_read_beside_a_model_that_iterates_its_own_way(caplog: pytest.LogCaptureFixture):
+    def tool(kind: str, names: _Names) -> int:
+        return len(names.root)
+
+    wrapped = FunctionTool.from_function(prometheus_metrics(tool, "own_iteration", "desc", config=_KIND_READ))
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(wrapped.run({"kind": "a", "names": ["north", "south"]}))
+
+    assert _call_labels("own_iteration") == [{"kind": "a"}]
+    assert not [record for record in caplog.records if record.name.startswith("tai42_toolbox")]
+
+
+def test_the_arguments_are_written_once_a_call(monkeypatch: pytest.MonkeyPatch):
+    written: list[Any] = []
+
+    def write(value: Any, **options: Any) -> Any:
+        written.append(value)
+        return to_jsonable_python(value, **options)
+
+    monkeypatch.setattr(metric_labels, "to_jsonable_python", write)
+    config = {"labels": {"kind": {"jq": ".kind"}, "again": {"jq": ".kind"}}}
+    asyncio.run(prometheus_metrics(_tool, "written_once", "desc", config=config)("a"))
+
+    assert _call_labels("written_once") == [{"kind": "a", "again": "a"}]
+    assert written == [{"kind": "a"}]
 
 
 def test_a_marked_secret_stays_masked():
