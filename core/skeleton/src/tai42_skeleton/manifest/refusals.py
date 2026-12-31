@@ -15,13 +15,14 @@ from pydantic import ValidationError
 from ruamel.yaml.error import MarkedYAMLError as PreservedMarkedYAMLError
 from ruamel.yaml.error import YAMLError as PreservedYAMLError
 from tai42_contract.config.manager import ConfigManager
+from tai42_contract.errors import CallerFacingError
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.data import ManifestShapeError, ManifestTagError
 
 from tai42_skeleton.manifest import Manifest
 
 
-class InvalidManifestError(ValueError):
+class InvalidManifestError(ValueError, CallerFacingError):
     """A manifest that cannot be read or is not valid.
 
     Its text names the manifest and what refuses it: the kit's rendering of its refused fields, the line and column

@@ -32,6 +32,7 @@ from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, Worke
 from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
+from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from .._deployment_settings import turn_env_file_reading_on
@@ -62,7 +63,7 @@ async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_build_refuses
     enable_bus(monkeypatch)
     async with booted_check_app():
         store = FakeConfigStore(manifest=dict(CHECK_DOCUMENT))
-        refusal = await discarded_build_failure(RuntimeError("Tools 'fresh' not found in server."))
+        refusal = await discarded_build_failure(TaiValidationError("Tools 'fresh' not found in server."))
         admin = FakeReloadAdmin(raise_reload=refusal)
         service, _admin, _bus = _service(store, admin=admin, live_surface_checks=ServingSideChecks(instance.app))
         factory_calls().clear()
@@ -71,7 +72,7 @@ async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_build_refuses
         def attach(document: dict[str, Any]) -> None:
             document["tools"][0] |= {"include": [], "extensions": {"fresh": [combo]}}
 
-        with pytest.raises(UnstartableConfigError, match="a step of the start failed"):
+        with pytest.raises(UnstartableConfigError, match=r"Tools 'fresh' not found in server\.$"):
             await service.apply_change(attach)
 
         assert factory_calls() == []
@@ -801,7 +802,7 @@ async def test_env_change_removing_a_store_on_a_multi_worker_server_is_rejected(
     with pytest.raises(error, match=setting) as exc:
         await service.apply_env_change({setting: ""})
 
-    assert "2 workers" in str(exc.value)
+    assert "more than one worker" in str(exc.value)
     assert store.env_writes == []
     assert admin.calls == 0
     assert bus.publish_calls == []
@@ -900,7 +901,7 @@ async def test_env_change_removing_a_store_on_a_single_worker_server_is_allowed(
 # worker would come up on its own local bus after the change applies.
 # ---------------------------------------------------------------------------
 
-_WORKERS_NEED_BUS = r"2 workers with no worker bus.*TAI_BUS_REDIS_URL"
+_WORKERS_NEED_BUS = r"more than one worker with no worker bus.*TAI_BUS_REDIS_URL"
 
 
 def _multi_worker_server_over_a_stored_bus(monkeypatch: pytest.MonkeyPatch) -> FakeConfigStore:
@@ -1377,9 +1378,9 @@ async def test_env_change_raising_the_drain_past_the_apply_window_is_rejected(mo
         await service.apply_env_change({"TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS": "90"})
 
     message = str(exc.value)
-    assert "TAI_BUS_APPLY_TIMEOUT=90" in message
-    assert "TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS=90" in message
-    assert "270" in message
+    assert "TAI_BUS_APPLY_TIMEOUT" in message
+    assert "TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS" in message
+    assert "90" not in message
     assert store.env_writes == []
     assert admin.calls == 0
     assert bus.publish_calls == []
@@ -1436,7 +1437,7 @@ async def test_env_and_manifest_change_raising_the_drain_past_the_apply_window_i
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, admin, bus = _service(store)
 
-    with pytest.raises(ApplyWindowBelowDrainError, match="270"):
+    with pytest.raises(ApplyWindowBelowDrainError, match="TAI_BUS_APPLY_TIMEOUT"):
         await service.apply_env_and_change(_prepare_env_and_mutator({"TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS": "90"}))
 
     assert store.env_writes == []

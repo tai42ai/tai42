@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
+from tai42_contract.errors import CallerFacingError
 
 from tai42_skeleton.app.route_registry.route_action import RouteAction
 from tai42_skeleton.app.route_shapes import Shape
@@ -26,7 +27,7 @@ __all__ = [
 ]
 
 
-class CrossOwnerRouteCollisionError(RuntimeError):
+class CrossOwnerRouteCollisionError(RuntimeError, CallerFacingError):
     """A route registration whose shape+methods collide with a DIFFERENT owner's registered route.
 
     Raised to kill silent registry shadowing by construction — one owner per route, enforced at
@@ -43,7 +44,7 @@ class RouteDoorError(ValueError):
     """
 
 
-class EpochRouteAuditError(RuntimeError):
+class EpochRouteAuditError(RuntimeError, CallerFacingError):
     """An epoch rebuild dropped EVERY HTTP route of a plugin still declared in the manifest.
 
     Raised before the atomic commit so the build discards the staged generation and the OLD

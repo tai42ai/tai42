@@ -25,7 +25,7 @@ from tai42_kit.db import (
     out_of_date_text,
 )
 from tai42_kit.logging import redact_url_userinfo
-from tai42_kit.model_refusals import validation_error_fields
+from tai42_kit.model_refusals import refused_fields_text
 from tai42_kit.settings import NotConfiguredError, present_env_value, settings_value_refusals
 
 from tai42_skeleton.app.applied_env import apply_stored_env
@@ -100,8 +100,7 @@ def _probe_config_mode() -> Check:
         apply_stored_env(ConfigManagerFactory.create())
     except ValidationError as exc:
         # The error's own text quotes the values it refuses.
-        fields = (f"{'.'.join(map(str, field['loc']))}: {field['type']}" for field in validation_error_fields(exc))
-        return Check("config-mode", FAIL, f"{mode}: cannot read the stored settings: {'; '.join(fields)}")
+        return Check("config-mode", FAIL, f"{mode}: cannot read the stored settings: {refused_fields_text(exc)}")
     except Exception as exc:
         return Check("config-mode", FAIL, f"{mode}: cannot read the stored settings: {exc}")
     return Check("config-mode", INFO, mode)

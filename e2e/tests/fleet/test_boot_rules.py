@@ -294,7 +294,7 @@ def test_multiworker_serve_without_sub_mcp_store_refuses(tmp_path: Path) -> None
     ]
     stderr = spawn_expect_refusal(argv, env, config_dir)
     assert "SUB_MCP_REDIS_URL" in stderr, stderr
-    assert "4 workers" in stderr, stderr
+    assert "more than one worker" in stderr, stderr
 
 
 @pytest.mark.needs(
@@ -329,7 +329,7 @@ def test_multiworker_serve_without_hooks_store_refuses(tmp_path: Path) -> None:
     ]
     stderr = spawn_expect_refusal(argv, env, config_dir)
     assert "HOOKS_REDIS_URL" in stderr, stderr
-    assert "4 workers" in stderr, stderr
+    assert "more than one worker" in stderr, stderr
 
 
 @pytest.mark.needs("no-stack", "process", "cli", "files", "setting:TAI_BUS_REDIS_URL=unset")

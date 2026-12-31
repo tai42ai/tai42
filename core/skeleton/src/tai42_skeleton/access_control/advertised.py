@@ -18,6 +18,7 @@ from tai42_contract.access_control.identity import IdentityProvider
 from tai42_contract.app import tai42_app
 from tai42_contract.urls import is_loopback_host
 
+from tai42_skeleton.access_control.errors import AccessControlStartError
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.settings.public_base_url import PUBLIC_BASE_URL_SETTING, public_base_url_settings
@@ -73,8 +74,8 @@ def validate_declared_authorization_servers(providers: Iterable[tuple[str, Ident
 
     Run once per build over the providers it just instantiated. Each declared value must be
     an absolute ``https`` URL (``http`` only on a loopback host) with no query, fragment or
-    userinfo, else ``RuntimeError`` naming the provider and the value — a bad declaration
-    fails the build, it is never dropped. A provider that declares a server while
+    userinfo, else :class:`AccessControlStartError` naming the provider and the rule it breaks — a bad
+    declaration fails the build, it is never dropped. A provider that declares a server while
     ``TAI_PUBLIC_BASE_URL`` is unset logs one WARNING per build.
     """
     declaring: list[str] = []
@@ -83,9 +84,9 @@ def validate_declared_authorization_servers(providers: Iterable[tuple[str, Ident
         for value in servers:
             reason = _invalid_issuer_reason(value)
             if reason is not None:
-                raise RuntimeError(
-                    f"identity provider {name!r} declares the authorization server {value!r}, which is not "
-                    f"a valid issuer identifier: {reason}"
+                raise AccessControlStartError(
+                    f"identity provider {name!r} declares an authorization server that is not a valid issuer "
+                    f"identifier: {reason}"
                 )
         if servers:
             declaring.append(name)

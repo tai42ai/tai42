@@ -60,7 +60,7 @@ class _Manifest:
 def test_multi_worker_busless_refuses_naming_the_bus_var() -> None:
     with pytest.raises(boot_rules.WorkersNeedBusError, match="TAI_BUS_REDIS_URL") as exc:
         boot_rules.check_workers_need_bus(workers=4, bus_configured=False)
-    assert "4 workers" in str(exc.value)
+    assert "more than one worker" in str(exc.value)
     assert isinstance(exc.value, boot_rules.ConfigInvariantError)
 
 
@@ -75,7 +75,7 @@ def test_single_worker_busless_is_allowed() -> None:
 def test_the_bus_face_refuses_the_stamped_worker_count_with_no_bus(monkeypatch: pytest.MonkeyPatch) -> None:
     disable_bus(monkeypatch)
     monkeypatch.setenv("TAI_SERVE_WORKERS", "3")
-    with pytest.raises(RuntimeError, match=r"3 workers with no worker bus.*TAI_BUS_REDIS_URL"):
+    with pytest.raises(RuntimeError, match=r"more than one worker with no worker bus.*TAI_BUS_REDIS_URL"):
         boot_rules.require_bus_for_workers()
 
 
@@ -134,14 +134,15 @@ def test_a_process_without_the_stamp_counts_as_one_worker(monkeypatch: pytest.Mo
 @pytest.mark.parametrize("value", ["two", "0", "-1", ""])
 def test_a_malformed_serve_worker_count_raises_naming_the_setting(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv("TAI_SERVE_WORKERS", value)
-    with pytest.raises(RuntimeError, match="TAI_SERVE_WORKERS"):
+    with pytest.raises(boot_rules.ConfigInvariantError) as exc:
         boot_rules.serve_workers()
+    assert str(exc.value) == "TAI_SERVE_WORKERS is not a positive worker count."
 
 
 def test_multi_worker_without_sub_mcp_store_refuses_naming_the_setting() -> None:
     with pytest.raises(boot_rules.WorkersNeedSubMcpStoreError, match="SUB_MCP_REDIS_URL") as exc:
         boot_rules.check_workers_need_sub_mcp_store(workers=2, sub_mcp_store_shared=False)
-    assert "2 workers" in str(exc.value)
+    assert "more than one worker" in str(exc.value)
     assert "TAI_DEFAULT_REDIS_URL" in str(exc.value)
 
 
@@ -156,7 +157,7 @@ def test_single_worker_without_sub_mcp_store_is_allowed() -> None:
 def test_multi_worker_without_hooks_store_refuses_naming_the_setting() -> None:
     with pytest.raises(boot_rules.WorkersNeedHooksStoreError, match="HOOKS_REDIS_URL") as exc:
         boot_rules.check_workers_need_hooks_store(workers=2, hooks_store_shared=False)
-    assert "2 workers" in str(exc.value)
+    assert "more than one worker" in str(exc.value)
     assert "TAI_DEFAULT_REDIS_URL" in str(exc.value)
 
 
@@ -173,7 +174,7 @@ def test_the_sub_mcp_face_refuses_the_stamped_worker_count_over_an_in_memory_sto
 ) -> None:
     _serve_workers(monkeypatch, 3)
     _no_sub_mcp_store(monkeypatch)
-    with pytest.raises(boot_rules.WorkersNeedSubMcpStoreError, match="3 workers"):
+    with pytest.raises(boot_rules.WorkersNeedSubMcpStoreError, match="more than one worker"):
         boot_rules.require_sub_mcp_store_for_workers()
 
 
@@ -199,7 +200,7 @@ def test_the_hooks_face_refuses_the_stamped_worker_count_over_an_in_memory_regis
 ) -> None:
     _serve_workers(monkeypatch, 3)
     _no_hooks_store(monkeypatch)
-    with pytest.raises(boot_rules.WorkersNeedHooksStoreError, match="3 workers"):
+    with pytest.raises(boot_rules.WorkersNeedHooksStoreError, match="more than one worker"):
         boot_rules.require_hooks_store_for_workers()
 
 
@@ -349,7 +350,7 @@ def test_no_backend_without_hooks_store_is_allowed(monkeypatch: pytest.MonkeyPat
 def test_shared_config_mode_busless_refuses_on_the_bus_var_not_the_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_CONFIG_MODE", "external")
     disable_bus(monkeypatch)
-    with pytest.raises(RuntimeError) as exc:
+    with pytest.raises(boot_rules.ConfigInvariantError) as exc:
         boot_rules.require_bus_for_shared_config()
     message = str(exc.value)
     # The refusal names the bus var and the active mode, and runs before the config
@@ -518,13 +519,13 @@ def test_a_withdraw_that_moves_only_how_a_member_takes_part_is_allowed(fields: d
 # -- apply-window rule ----------------------------------------------------------
 
 
-def test_an_apply_window_below_three_drain_budgets_is_refused_naming_both_settings_and_the_floor() -> None:
+def test_an_apply_window_below_three_drain_budgets_is_refused_naming_both_settings_and_no_value() -> None:
     with pytest.raises(boot_rules.ApplyWindowBelowDrainError) as exc:
         boot_rules.check_apply_window_covers_drain(bus_enabled=True, apply_timeout=29.5, drain_budget=10.0)
     message = str(exc.value)
-    assert "TAI_BUS_APPLY_TIMEOUT=29.5" in message
-    assert "TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS=10" in message
-    assert "30" in message
+    assert "Set TAI_BUS_APPLY_TIMEOUT to at least 3 times TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS" in message
+    assert "29.5" not in message
+    assert "10" not in message
     assert isinstance(exc.value, boot_rules.ConfigInvariantError)
     assert isinstance(exc.value, RuntimeError)
 
@@ -586,7 +587,7 @@ async def test_app_context_refuses_a_window_below_the_drain_floor(monkeypatch: p
     enable_bus(monkeypatch)
     _window_and_drain(monkeypatch, window="20", drain="10")
     lifecycle = _Lifecycle()
-    with pytest.raises(boot_rules.ApplyWindowBelowDrainError, match="TAI_BUS_APPLY_TIMEOUT=20"):
+    with pytest.raises(boot_rules.ApplyWindowBelowDrainError, match="TAI_BUS_APPLY_TIMEOUT"):
         async with lifecycle.app_context(ConcreteManifest()):
             pytest.fail("the process booted with an apply window below the drain floor")
     assert lifecycle.started_with is None
@@ -598,7 +599,7 @@ async def test_a_reload_refuses_a_window_below_the_drain_floor_before_rebuilding
     enable_bus(monkeypatch)
     _window_and_drain(monkeypatch, window="20", drain="10")
     lifecycle = _Lifecycle()
-    with pytest.raises(boot_rules.ApplyWindowBelowDrainError, match="TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS=10"):
+    with pytest.raises(boot_rules.ApplyWindowBelowDrainError, match="TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS"):
         await lifecycle._reload_registries(ConcreteManifest())
     # Refused before the registries rebuild, so the build primitive discards it whole.
     assert lifecycle.started_with is None
@@ -784,6 +785,6 @@ async def test_a_reload_refuses_a_busless_multi_worker_server_before_rebuilding(
     disable_bus(monkeypatch)
     _shared_stores(monkeypatch)
     lifecycle = _Lifecycle()
-    with pytest.raises(RuntimeError, match=r"2 workers with no worker bus.*TAI_BUS_REDIS_URL"):
+    with pytest.raises(RuntimeError, match=r"more than one worker with no worker bus.*TAI_BUS_REDIS_URL"):
         await lifecycle._reload_registries(ConcreteManifest())
     assert lifecycle.started_with is None

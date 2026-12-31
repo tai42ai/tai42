@@ -22,6 +22,7 @@ from tai42_skeleton.access_control.advertised import (
     mcp_metadata_url,
     mcp_resource_url,
 )
+from tai42_skeleton.access_control.errors import AccessControlStartError
 from tai42_skeleton.access_control.startup import probe_identity_provider
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -114,9 +115,9 @@ async def test_an_invalid_declared_value_fails_the_build_naming_the_provider(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     _chain(monkeypatch, {"bad-issuer": _DeclaringProvider((value,))}, public_url=PUBLIC_URL)
-    with pytest.raises(RuntimeError, match="'bad-issuer'") as raised:
+    with pytest.raises(AccessControlStartError, match="'bad-issuer'") as raised:
         await probe_identity_provider()
-    assert repr(value) in str(raised.value)
+    assert "issuer.example" not in str(raised.value)
 
 
 async def test_a_loopback_http_issuer_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:

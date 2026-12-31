@@ -173,6 +173,16 @@ register_error_kind(PermissionError, ErrorKind.UNAUTHORIZED)
 register_error_kind(NotImplementedError, ErrorKind.UNAVAILABLE)
 
 
+class CallerFacingError(Exception):
+    """An error whose message is written for the caller as it stands.
+
+    It names what is wrong and the fix — a key, a setting's name, a module, a plugin ref, a route,
+    a provider's name — and never a value of a setting, a host, a store's address or a traceback.
+    A start refusal that is not one of these is masked for the caller. An error keeps its own base
+    beside this one.
+    """
+
+
 class ClientDisconnectedError(Exception):
     """Raised when a client disconnects unexpectedly and is removed from the cache.
 
@@ -293,6 +303,7 @@ class CompletionOwedError(UnavailableError):
 __all__ = [
     "ERROR_KIND_ATTR",
     "ERROR_TRANSPORT_ATTR",
+    "CallerFacingError",
     "ClientConnectError",
     "ClientDisconnectedError",
     "ClientRequestNotRunError",

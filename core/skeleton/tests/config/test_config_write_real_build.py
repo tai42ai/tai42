@@ -152,3 +152,44 @@ async def test_a_manifest_the_store_cannot_write_changes_nothing_on_this_worker(
 
         assert app.admin.live_manifest["tools"] == []
         assert "tools" not in store.read_manifest_preserved()
+
+
+async def _refusal_of(change: Awaitable[object]) -> str:
+    with pytest.raises(UnstartableConfigError) as refused:
+        await change
+    return str(refused.value)
+
+
+async def test_a_tool_the_server_does_not_have_is_named_in_the_refusal(
+    monkeypatch: pytest.MonkeyPatch, probe_plugin: None
+) -> None:
+    disable_bus(monkeypatch)
+    store = FakeConfigStore(manifest=dict(_BASE), env={})
+    async with app.app_context(Manifest.model_validate(_BASE)):
+        monkeypatch.setattr(app, "_config_manager", store)
+
+        refused = await _refusal_of(
+            ConfigService.from_app().apply_change(
+                lambda document: document.update(tools=[{**_PLUGIN_ROW, "include": ["zz_absent"]}])
+            )
+        )
+
+    assert refused == "the server cannot start with this config: Tools 'zz_absent' not found in server."
+    assert store.persisted == []
+
+
+async def test_a_value_a_plugins_settings_refuse_at_its_import_is_named_by_its_field_alone(
+    monkeypatch: pytest.MonkeyPatch, probe_plugin: None, tmp_path: Path
+) -> None:
+    disable_bus(monkeypatch)
+    (tmp_path / "zzprobeplug" / "provider.py").write_text(
+        "from zzprobeplug.settings import ProbeSettings\nSETTINGS = ProbeSettings()\n"
+    )
+    store = FakeConfigStore(manifest=dict(_BASE), env={f"{_OWNED_PREFIX}LIMIT": "s3cr3t"})
+    async with app.app_context(Manifest.model_validate(_BASE)):
+        monkeypatch.setattr(app, "_config_manager", store)
+
+        refused = await _refusal_of(ConfigService.from_app().apply_change(_add_plugin))
+
+    assert "tools plugin 'zzprobeplug.provider' failed to import: ProbeSettings refuses limit: int_parsing;" in refused
+    assert "s3cr3t" not in refused

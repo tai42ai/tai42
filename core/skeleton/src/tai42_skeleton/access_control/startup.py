@@ -20,10 +20,14 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.access_control.identity import IdentityProvider
 from tai42_contract.accounts import AccountsProvider
-from tai42_kit.access_control.registry import get_identity_provider_factory_staged
+from tai42_kit.access_control.registry import (
+    get_identity_provider_factory_staged,
+    iter_identity_provider_names_staged,
+)
 from tai42_kit.accounts.registry import iter_accounts_provider_factories_staged
 
 from tai42_skeleton.access_control.advertised import validate_declared_authorization_servers
+from tai42_skeleton.access_control.errors import AccessControlStartError
 from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path, routed_path, under_prefix
 from tai42_skeleton.access_control.settings import access_control_settings
 
@@ -38,7 +42,8 @@ async def probe_identity_provider() -> None:
 
     This is the per-epoch eager-instantiation the live verifier and the provider's login
     routes both resolve against. Resolves each name in ``auth_providers`` through the
-    STAGED identity registry (the generation THIS build assembled), instantiates the
+    STAGED identity registry (the generation THIS build assembled; a name nothing registered
+    there is refused), instantiates the
     provider once against the access-control settings (whose ``admin`` services the
     freshly-built AuthAdapter has already installed), records it through
     ``app.record_auth_provider`` so a later request never re-instantiates it nor reads a
@@ -57,13 +62,19 @@ async def probe_identity_provider() -> None:
     settings = access_control_settings()
     chain = settings.resolved_auth_providers()
     if not chain:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: the gate is enabled but no identity provider is registered — the "
             "resolved auth-provider chain is empty, so no credential could ever authenticate. "
             "Register an identity provider in the manifest, or set ACCESS_CONTROL_AUTH_PROVIDERS"
         )
+    loaded = iter_identity_provider_names_staged()
     providers: list[tuple[str, IdentityProvider]] = []
     for name in chain:
+        if name not in loaded:
+            raise AccessControlStartError(
+                f"access_control: identity provider {name!r} in ACCESS_CONTROL_AUTH_PROVIDERS is not loaded — add the "
+                "plugin that registers it to the manifest, or take it out of the chain"
+            )
         provider = get_identity_provider_factory_staged(name)(settings)
         app.record_auth_provider(name, provider)
         providers.append((name, provider))
@@ -78,8 +89,8 @@ def validate_declared_display_names(providers: Iterable[tuple[str, IdentityProvi
 
     Run once per build over the providers it just instantiated. Each accounts provider's
     ``display_name()`` must be a ``str`` that is not blank and carries no line break, else
-    ``RuntimeError`` naming the provider's registry name and the value — a bad declaration
-    fails the build, it is never replaced by another name.
+    :class:`AccessControlStartError` naming the provider's registry name and the rule it breaks —
+    a bad declaration fails the build, it is never replaced by another name.
     """
     for name, provider in providers:
         if not isinstance(provider, AccountsProvider):
@@ -93,9 +104,7 @@ def validate_declared_display_names(providers: Iterable[tuple[str, IdentityProvi
             reason = "it must be a single line"
         else:
             continue
-        raise RuntimeError(
-            f"accounts provider {name!r} declares the display name {value!r}, which is invalid: {reason}"
-        )
+        raise AccessControlStartError(f"accounts provider {name!r} declares an invalid display name: {reason}")
 
 
 async def seed_roles() -> None:
@@ -168,7 +177,7 @@ async def check_route_rows_canonical() -> None:
         if canonical != url:
             stranded.append(url)
     if stranded:
-        raise RuntimeError(
+        raise AccessControlStartError(
             f"access_control: the route table holds non-canonical rows: {sorted(stranded)} — correct or "
             "delete these rows in the access_control_routes table (the canonical form decodes each segment "
             "once, collapses slashes and dot segments, and drops a trailing slash; a url with no canonical "
@@ -207,12 +216,12 @@ async def check_always_public_routes() -> None:
             authed_offenders.append(meta.path)
 
     if pre_auth_offenders:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: routes declare pre_auth=True but are authenticated — a pre-auth surface "
             f"must be public: {sorted(set(pre_auth_offenders))}"
         )
     if authed_offenders:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: routes under an always-public prefix declare authed=True — a public "
             f"route must not declare itself authed: {sorted(set(authed_offenders))}"
         )
@@ -279,7 +288,7 @@ async def check_spa_shell_public() -> None:
     for entry in settings.acknowledged_public_routes:
         for prefix in control_plane:
             if under_prefix(entry, prefix):
-                raise RuntimeError(
+                raise AccessControlStartError(
                     f"access_control: acknowledged_public_routes entry {entry!r} is under the control-plane "
                     f"prefix {prefix!r} — an acknowledged PUBLIC control-plane route is a contradiction"
                 )
@@ -309,7 +318,7 @@ async def check_spa_shell_public() -> None:
     for prefix in control_plane:
         probe = f"{prefix}/__boot_probe__"
         if verifier_module.spa_shell_fallback_admits(probe, "GET", settings):
-            raise RuntimeError(
+            raise AccessControlStartError(
                 f"access_control: control-plane probe {probe!r} is not excluded from the SPA-shell tier — "
                 "the terminal-deny invariant is broken"
             )
@@ -388,7 +397,7 @@ def _classify_spa_shell_routes(
 def _assert_spa_shell_audit_clean(audit: _SpaShellAudit) -> None:
     """Fail the boot closed on any non-clean SPA-shell bucket."""
     if audit.acknowledged_but_authed:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: acknowledged_public_routes names authed=True registered route(s): "
             f"{sorted(set(audit.acknowledged_but_authed))} — an acknowledged route is served public at runtime "
             "(the resolver grants it the public resource id), so a gated authed=True declaration is "
@@ -396,7 +405,7 @@ def _assert_spa_shell_audit_clean(audit: _SpaShellAudit) -> None:
             "ACCESS_CONTROL_ACKNOWLEDGED_PUBLIC_ROUTES or set authed=False on the route"
         )
     if audit.invisible_authed:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: authed=True GET route(s) outside the control plane would be served the public SPA "
             "shell — they are not visible in the derived reserved set: "
             f"{sorted(set(audit.invisible_authed))}. A concrete route must register so it joins the derived set; "
@@ -404,7 +413,7 @@ def _assert_spa_shell_audit_clean(audit: _SpaShellAudit) -> None:
             "registered template to ACCESS_CONTROL_ACKNOWLEDGED_PUBLIC_ROUTES if it is genuinely public"
         )
     if audit.unacknowledged:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: authed=False route(s) outside the control plane are public by declaration but not "
             f"acknowledged: {sorted(set(audit.unacknowledged))} — add each (the registered path, or the template "
             "string for a templated route) to ACCESS_CONTROL_ACKNOWLEDGED_PUBLIC_ROUTES if it is intentionally "
@@ -426,7 +435,7 @@ async def check_route_actions() -> None:
 
     violations = route_action_violations()
     if violations:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: gated route(s) failed the action-class audit — every gated route must "
             f"resolve to a read/write/fenced/secret action-class: {sorted(violations)}"
         )
@@ -468,7 +477,7 @@ async def check_fenced_routes_resolvable() -> None:
         )
 
     if unresolvable:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: fenced/secret route(s) do not resolve back to themselves via resolve_route_meta — "
             f"the admin-only fence would silently fail open for: {sorted(unresolvable)}"
         )
@@ -519,7 +528,7 @@ async def check_raw_path_routes_resolvable() -> None:
                 unresolvable.append(f"{method} {meta.path}")
 
     if unresolvable:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: raw-path-matched route(s) do not resolve back to themselves under an encoded "
             "slash — the resolver would refuse the keys these doors exist to serve, "
             f"for: {sorted(unresolvable)}"
@@ -541,7 +550,7 @@ async def check_accounts_providers_configured() -> None:
     # registered, so a reload validates the generation it is assembling.
     missing = [name for name, _factory in iter_accounts_provider_factories_staged() if name not in configured]
     if missing:
-        raise RuntimeError(
+        raise AccessControlStartError(
             "access_control: registered accounts provider(s) are missing from the resolution chain: "
             f"{missing} — add them to ACCESS_CONTROL_AUTH_PROVIDERS or their minted sessions will never "
             "authenticate"
@@ -560,7 +569,7 @@ async def check_accounts_providers_need_access_control() -> None:
         return
     registered = [name for name, _factory in iter_accounts_provider_factories_staged()]
     if registered:
-        raise RuntimeError(
+        raise AccessControlStartError(
             f"access_control: accounts provider(s) {registered} are registered while access control is "
             "disabled — set ACCESS_CONTROL_ENABLE=true and list them in ACCESS_CONTROL_AUTH_PROVIDERS, "
             "or remove them from the manifest"

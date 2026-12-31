@@ -102,7 +102,7 @@ def _module_failure_aborts_boot(module: str, kind: str) -> Iterator[None]:
     app import chain free of the marketplace package.
     """
     from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
-    from tai42_skeleton.marketplace.compat import CorePluginBootError
+    from tai42_skeleton.marketplace.compat import CorePluginBootError, load_failure_text
 
     try:
         yield
@@ -110,7 +110,7 @@ def _module_failure_aborts_boot(module: str, kind: str) -> Iterator[None]:
         raise
     except Exception as exc:
         raise CorePluginBootError(
-            f"{kind} plugin {module!r} failed to import: {exc}; "
+            f"{kind} plugin {module!r} failed to import: {load_failure_text(exc)}; "
             "a manifest-declared plugin that cannot load aborts boot — fix or update the plugin, "
             "remove it from the manifest, or point the manifest at a working one"
         ) from exc

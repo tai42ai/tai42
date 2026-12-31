@@ -169,7 +169,7 @@ async def test_a_worker_stamp_that_is_no_worker_count_fails_the_choice_and_choos
 
     monkeypatch.setattr(lifespan, "_require_deployment_invariants", lambda _manifest: None)
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
-    with pytest.raises(RuntimeError, match=f"^{SERVE_WORKERS_VAR}='two' is not a positive worker count.$"):
+    with pytest.raises(RuntimeError, match=f"^{SERVE_WORKERS_VAR} is not a positive worker count.$"):
         async with instance.app.app_context(Manifest()):
             pytest.fail("the boot ran past its choice")
     assert ownership_module._choice is None

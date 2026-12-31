@@ -58,7 +58,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 from tai42_contract.app import RateLimitBudget
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import CallerFacingError, ErrorKind
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.client_address import (
@@ -201,7 +201,7 @@ def _project_family(meta: RouteMetadata) -> _RouteLimitSpec:
     return _RouteLimitSpec(authed=meta.authed, family=_route_family(meta))
 
 
-class RateLimitFamilyConflictError(RuntimeError):
+class RateLimitFamilyConflictError(RuntimeError, CallerFacingError):
     """Two public routes of one rate-limit family declare different budgets."""
 
     __tai_error_kind__ = ErrorKind.CONFLICT

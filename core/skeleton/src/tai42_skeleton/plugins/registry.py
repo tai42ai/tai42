@@ -35,6 +35,7 @@ import re
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from tai42_contract.errors import CallerFacingError
 from tai42_kit.registry import StagedSlot
 
 from tai42_skeleton.routers.paths import STUDIO_ASSET_PREFIX
@@ -115,7 +116,7 @@ def _is_valid_asset_path(value: str) -> bool:
     return bool(_ASSET_PATH_RE.match(value)) and not {".", ".."}.intersection(value.split("/"))
 
 
-class StudioPluginError(RuntimeError):
+class StudioPluginError(RuntimeError, CallerFacingError):
     """A listed Studio plugin is missing, malformed, or unsafe.
 
     Raised at startup/reload so a broken deployment fails loudly instead of silently dropping a
@@ -404,7 +405,7 @@ def build_registry(studio_plugins: list[str], dist_path: str | None) -> StudioPl
     the shell, so it stays a boot failure; an optional specifier the dist does not
     ship is simply not offered.
     """
-    from tai42_skeleton.marketplace.compat import CorePluginBootError, refuse_incompatible
+    from tai42_skeleton.marketplace.compat import CorePluginBootError, load_failure_text, refuse_incompatible
 
     plugins: dict[str, InstalledStudioPlugin] = {}
     for package in dict.fromkeys(studio_plugins):
@@ -415,7 +416,7 @@ def build_registry(studio_plugins: list[str], dist_path: str | None) -> StudioPl
             plugins[package] = _load_plugin(package)
         except Exception as exc:
             raise CorePluginBootError(
-                f"studio plugin {package!r} failed to load: {exc}; "
+                f"studio plugin {package!r} failed to load: {load_failure_text(exc)}; "
                 "a manifest-declared plugin that cannot load aborts boot — fix or update the plugin, "
                 "remove it from the manifest, or point the manifest at a working one"
             ) from exc

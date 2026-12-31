@@ -11,11 +11,13 @@ import re
 from collections.abc import Iterable, Mapping
 from typing import Final
 
+from tai42_contract.errors import CallerFacingError
+
 from tai42_kit.settings.env_names import settings_fields_set_by
 from tai42_kit.settings.registry import _registered_infos
 
 
-class UnknownOwnedSettingError(ValueError):
+class UnknownOwnedSettingError(ValueError, CallerFacingError):
     """An env name under an owned settings prefix names no registered setting."""
 
 

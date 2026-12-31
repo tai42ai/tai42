@@ -44,6 +44,7 @@ from typing import Final, LiteralString, cast
 import psycopg
 from psycopg import AsyncConnection
 from psycopg.errors import UndefinedTable
+from tai42_contract.errors import CallerFacingError
 
 from tai42_kit.clients.impl.postgres import _pool_owner, pinned_connection
 from tai42_kit.clients.settings import PostgresConnectionSettings
@@ -85,11 +86,11 @@ class MigrationError(Exception):
     """Base class for every migration-runner failure."""
 
 
-class MigrationDiscoveryError(MigrationError):
+class MigrationDiscoveryError(MigrationError, CallerFacingError):
     """A migrations directory is missing or holds a malformed / duplicate file."""
 
 
-class ChecksumMismatchError(MigrationError):
+class ChecksumMismatchError(MigrationError, CallerFacingError):
     """An already-applied version has no matching file in the chain.
 
     Its file changed (the chain was rewritten), or this version of the code has none (the
@@ -99,7 +100,7 @@ class ChecksumMismatchError(MigrationError):
     """
 
 
-class SchemaOutOfDateError(MigrationError):
+class SchemaOutOfDateError(MigrationError, CallerFacingError):
     """A schema-owning component has pending migrations or a checksum mismatch.
 
     A boot gate refuses to start the process. Raised by :func:`assert_chain_applied`

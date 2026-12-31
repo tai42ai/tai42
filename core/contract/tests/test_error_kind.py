@@ -30,6 +30,7 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.errors import (
     ERROR_KIND_ATTR,
+    CallerFacingError,
     ClientConnectError,
     ClientDisconnectedError,
     ClientRequestNotRunError,
@@ -500,3 +501,12 @@ def test_a_non_bool_marker_raises():
 def test_the_transport_keyword_leaves_error_kind_unchanged_for_every_seed():
     # The seeds resolve to the same kinds whether or not they are transport failures.
     test_builtin_registry_seeds()
+
+
+def test_a_refusal_written_for_the_caller_keeps_the_kind_and_the_text_of_its_own_base():
+    class _RefusedKeyError(ValueError, CallerFacingError):
+        pass
+
+    refusal = _RefusedKeyError("SAMPLE_LIMIT is not a setting")
+    assert str(refusal) == "SAMPLE_LIMIT is not a setting"
+    assert error_kind(refusal) is ErrorKind.BAD_INPUT

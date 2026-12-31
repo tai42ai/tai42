@@ -10,7 +10,7 @@ from typing import Any, Literal, cast
 import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError, field_validator, model_validator
 
-from tai42_kit.model_refusals import refusals_text, unknown_field_text
+from tai42_kit.model_refusals import refusals_text, refused_fields_text, unknown_field_text
 from tai42_kit.utils.data import load_manifest, parse_manifest_expanded
 
 
@@ -370,3 +370,23 @@ def test_text_that_reads_like_a_marker_is_refused_in_the_rules_words_where_no_ma
 def test_a_process_can_import_the_module_first(module: str) -> None:
     ran = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True, check=False)
     assert ran.returncode == 0, ran.stderr
+
+
+def test_refused_fields_text_tells_the_path_and_the_type_and_no_value() -> None:
+    class Limits(BaseModel):
+        low: int
+        high: int
+
+        @model_validator(mode="after")
+        def _ordered(self) -> Limits:
+            if self.low > self.high:
+                raise ValueError(f"{self.low} is above {self.high}")
+            return self
+
+    with pytest.raises(ValidationError) as fields:
+        Limits.model_validate({"low": "s3cr3t", "high": "s3cr3t"})
+    assert refused_fields_text(fields.value) == "low: int_parsing; high: int_parsing"
+
+    with pytest.raises(ValidationError) as whole:
+        Limits.model_validate({"low": 9, "high": 3})
+    assert refused_fields_text(whole.value) == "value_error"

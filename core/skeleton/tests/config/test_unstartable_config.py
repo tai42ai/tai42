@@ -20,11 +20,14 @@ import pytest
 from tai42_kit.settings import NotConfiguredError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
+from tai42_skeleton.access_control.errors import AccessControlStartError
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.discarded_build import is_discarded_build_failure
 from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
+from tai42_skeleton.app.mount_map import MountMapError
 from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.operations.backup import import_backup
@@ -197,6 +200,27 @@ async def test_a_failure_after_the_write_is_stored_is_broadcast_and_raised_with_
     assert raised.value.local.outcome == "failed"
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        LifecycleHandlersError([("probe", AccessControlStartError("identity provider 'sample' is not loaded"))]),
+        TaiValidationError("Tools 'sample' not found in server."),
+        MountMapError("a public route may not mount there"),
+    ],
+    ids=["handler", "tool", "mount"],
+)
+async def test_a_refusal_the_start_wrote_is_told_whole(monkeypatch: pytest.MonkeyPatch, failure: Exception) -> None:
+    enable_bus(monkeypatch)
+    raised = await discarded_build_failure(failure)
+    service, _admin, _bus = _service(_store(), admin=FakeReloadAdmin(raise_reload=raised))
+
+    with pytest.raises(UnstartableConfigError) as refused:
+        await service.apply_env_change({"CHANGED": "after"})
+
+    written = failure.errors[0][1] if isinstance(failure, LifecycleHandlersError) else failure
+    assert str(refused.value) == f"the server cannot start with this config: {written}"
+
+
 async def test_a_setting_a_lifecycle_handler_misses_is_named_and_nothing_else_of_its_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -222,8 +246,10 @@ async def test_a_setting_a_lifecycle_handler_misses_is_named_and_nothing_else_of
     [
         ConnectionError("cannot reach store.internal:5432"),
         LifecycleHandlersError([("open_store", ConnectionError("cannot reach store.internal:6379"))]),
+        RuntimeError("a fault nothing foresaw"),
+        KeyError("sample"),
     ],
-    ids=["store", "handler"],
+    ids=["store", "handler", "untyped", "lookup"],
 )
 async def test_a_failure_not_written_for_the_caller_is_logged_whole_and_answered_by_its_id(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: Exception

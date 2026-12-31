@@ -105,9 +105,8 @@ async def schema_gate_error_handler(request: Request, exc: Exception) -> Respons
 async def lifecycle_handlers_error_handler(request: Request, exc: Exception) -> Response:
     """Surface what a rebuild's lifecycle handlers refused on for the caller to fix; mask any other failure.
 
-    A handler's "not configured" refusal names the env var to set, and a plugin that cannot be
-    loaded names what is wrong with it and the remedy; both are written for the user. Any other
-    handler error may carry internal detail, so it stays in the log.
+    A handler's :class:`~tai42_contract.errors.CallerFacingError` is written for the caller. Any
+    other handler error may carry internal detail, so it stays in the log.
     """
     from tai42_skeleton.app.lifecycle.errors import start_failure_caller_text
 

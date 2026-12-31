@@ -14,15 +14,14 @@ namespace, with that alternative:
 """
 
 from pydantic import SecretStr
+from tai42_contract.errors import CallerFacingError
 
 
-class NotConfiguredError(Exception):
+class NotConfiguredError(CallerFacingError):
     """A feature was used while a setting it needs is unset or empty.
 
-    Not a ``ValueError``: the deployment is at fault, never the value a caller passed.
-
-    The message is shown to the user as it stands: it names the feature and the env var to
-    set, and never a value, a host or a path.
+    Not a ``ValueError``: the deployment is at fault, never the value a caller passed. The
+    message names the feature and the env var to set.
     """
 
 

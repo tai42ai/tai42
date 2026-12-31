@@ -601,7 +601,7 @@ async def test_apply_refuses_a_drain_budget_past_the_apply_window(monkeypatch: p
     spy, calls = _swap_spy()
     prev = _PrevSpy()
     try:
-        with pytest.raises(ApplyWindowBelowDrainError, match="270"):
+        with pytest.raises(ApplyWindowBelowDrainError, match="TAI_BUS_APPLY_TIMEOUT"):
             await _service(store, build=spy).apply_replace_env(
                 {"TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS": "90"}, save_previous=prev
             )

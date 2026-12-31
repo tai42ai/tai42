@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass
 from typing import Any, overload
 
-from tai42_contract.errors import OperationError
+from tai42_contract.errors import CallerFacingError, OperationError
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.presets import (
     PresetBody,
@@ -99,7 +99,7 @@ class _SeedDisplay:
     tags: list[str]
 
 
-class PresetSeedRefusedError(RuntimeError):
+class PresetSeedRefusedError(RuntimeError, CallerFacingError):
     """A declared preset seed the create path refuses: startup and reload stop on it."""
 
 
