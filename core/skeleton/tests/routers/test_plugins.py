@@ -327,6 +327,39 @@ async def test_spa_missing_extensionless_route_serves_shell(studio_env):
     assert 'type="importmap"' in bytes(resp.body).decode()
 
 
+@pytest.mark.parametrize(
+    "missing",
+    [
+        ".well-known/oauth-authorization-server",
+        ".well-known/oauth-authorization-server/mcp",
+        ".well-known/openid-configuration",
+        "mcp/.well-known/openid-configuration",
+        ".well-known/page.html",
+        ".well-known",
+    ],
+)
+async def test_spa_missing_well_known_document_404s_not_shell(studio_env, missing):
+    # A client probing for a metadata document reads the status: the shell's 200 would be parsed
+    # as the document itself.
+    resp = await router.serve_spa(path_params_request(spa_path=missing))
+    assert resp.status_code == 404
+    assert response_json(resp) == {"error": "not found"}
+
+
+async def test_spa_well_known_file_in_the_bundle_is_served(studio_env):
+    (studio_env.dist / ".well-known").mkdir()
+    (studio_env.dist / ".well-known" / "security.txt").write_text("Contact: https://acme.test\n", encoding="utf-8")
+    resp = await router.serve_spa(path_params_request(spa_path=".well-known/security.txt"))
+    assert resp.status_code == 200
+    assert bytes(resp.body) == b"Contact: https://acme.test\n"
+
+
+async def test_spa_route_that_only_resembles_well_known_serves_shell(studio_env):
+    resp = await router.serve_spa(path_params_request(spa_path="docs/well-known"))
+    assert resp.status_code == 200
+    assert 'type="importmap"' in bytes(resp.body).decode()
+
+
 async def test_spa_existing_wasm_served_as_application_wasm(studio_env):
     # An existing ``.wasm`` asset streams with ``application/wasm`` so the browser's
     # streaming compilation (``WebAssembly.instantiateStreaming``) accepts it.
