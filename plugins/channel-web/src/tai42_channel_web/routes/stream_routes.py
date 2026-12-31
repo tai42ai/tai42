@@ -23,6 +23,9 @@ tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
+_VISITOR_ID_HEADER = "X-Tai-Visitor-Id"
+_KEEPALIVE_HEADER = "X-Tai-Keepalive-Seconds"
+
 
 @tai42_app.http.custom_route(
     "/stream",
@@ -47,7 +50,8 @@ async def web_stream(request: Request) -> Response:
 
     The transcript is keyed by ``(identity, visitor id)``, so a visitor only ever
     sees the conversation their own session addresses — and only on the web route
-    their session was minted on, refused as a missing session otherwise. An
+    their session was minted on, refused as a missing session otherwise. The response
+    names the conversation it streams and the cadence a byte is promised at. An
     unconfigured store answers a plain 501+code up front rather than
     sending 200 + SSE headers and then dying mid-body, and an over-cap caller a plain
     503 that names which ceiling it hit — each open stream pins a dedicated Redis
@@ -84,5 +88,12 @@ async def web_stream(request: Request) -> Response:
     return StreamingResponse(
         stream_transcript(request, identity, address, settings),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no", **_NOSNIFF},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+            _VISITOR_ID_HEADER: address,
+            _KEEPALIVE_HEADER: str(settings.keepalive_seconds),
+            **_NOSNIFF,
+        },
     )

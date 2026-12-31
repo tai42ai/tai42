@@ -111,6 +111,20 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
   const ended = reset.sessionEnded || stream.sessionExpired;
   const streamHealthy = stream.connected && stream.error === null;
 
+  // A send that entered a conversation the stream is not known to be on: the browser's
+  // cookie changed under this page (the link loaded twice, a new conversation started in
+  // another tab). The stream reopens on the conversation the cookie now names; its replay
+  // carries the message just sent and the reply that follows.
+  const streamVisitorIdRef = useRef<string | null>(null);
+  streamVisitorIdRef.current = stream.visitorId;
+  const { restartStream } = reset;
+  const onSentInto = useCallback(
+    (visitorId: string) => {
+      if (visitorId !== streamVisitorIdRef.current) restartStream();
+    },
+    [restartStream],
+  );
+
   const typing = useTypingIndicator({ working: stream.working, ended, streamHealthy });
   const outbox = useOutbox({
     identity,
@@ -119,6 +133,7 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
     generationRef: reset.generationRef,
     composerRef,
     onSessionEnded: reset.endConversation,
+    onSentInto,
   });
   const answer = useAnswerSubmit({
     identity,
@@ -189,7 +204,7 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
       />
       {ended ? <EndedBanner /> : null}
       {bodyIsBroken ? (
-        <BrokenBody disabled={stream.disabled} onRetry={reset.restartStream} />
+        <BrokenBody disabled={stream.disabled} onRetry={restartStream} />
       ) : (
         <div
           className={dropZone.active ? 'tcw-drop-zone tcw-drop-active' : 'tcw-drop-zone'}

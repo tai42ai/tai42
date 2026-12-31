@@ -2,6 +2,7 @@ import { screen } from '@testing-library/react';
 import type userEvent from '@testing-library/user-event';
 import type { ReactElement } from 'react';
 
+import type { SentMessage } from '@/api';
 import { ChatApp } from '@/app';
 import type { WorkingFrame } from '@/frame-reducer';
 import type { ChatItem } from '@/transcript-model';
@@ -12,8 +13,17 @@ export const TS = new Date().toISOString();
 /** The idempotency key shape the door's contract accepts. */
 export const CLIENT_MESSAGE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 
+/** The conversation the stream is on, and the one every send of a test enters. */
+const VISITOR_ID = 'visitor-1';
+
+/** The message door's answer for a send into the stream's own conversation. */
+export function accepted(messageId: string): SentMessage {
+  return { messageId, visitorId: VISITOR_ID };
+}
+
 export function streamState(overrides: Partial<ChatStreamState> = {}): ChatStreamState {
   return {
+    visitorId: VISITOR_ID,
     items: [],
     settled: new Map(),
     working: null,

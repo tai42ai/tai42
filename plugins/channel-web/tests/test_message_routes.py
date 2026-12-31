@@ -87,7 +87,7 @@ async def test_messages_bridges_and_appends_inbound(web_env, stub_app, registere
     resp = await handler(build_request(json_body={"identity": IDENTITY, "text": "ship it"}, token=SESSION_TOKEN))
 
     assert resp.status_code == 200
-    assert _body(resp) == {"data": {"message_id": "turn-42"}}
+    assert _body(resp) == {"data": {"message_id": "turn-42", "visitor_id": VISITOR_ID}}
     assert resp.headers["x-content-type-options"] == "nosniff"
     call = stub_app.conversations.accept_calls[0]
     assert call["channel"] == "web"
@@ -315,7 +315,7 @@ async def test_messages_derive_the_dedup_id_from_a_retry_key_and_the_visitor(
     first = await handler(build_request(json_body=body, token=SESSION_TOKEN))
     retry = await handler(build_request(json_body=body, token=SESSION_TOKEN))
 
-    assert _body(first) == _body(retry) == {"data": {"message_id": "turn-first"}}
+    assert _body(first) == _body(retry) == {"data": {"message_id": "turn-first", "visitor_id": VISITOR_ID}}
     sent = [call["provider_message_id"] for call in stub_app.conversations.accept_calls]
     assert sent[0] == sent[1]
     # Scoped to the whole conversation — the web route AND the caller's own address,
@@ -363,8 +363,8 @@ async def test_the_same_retry_key_on_another_web_route_is_a_different_dedup_id(
     sent = [call["provider_message_id"] for call in stub_app.conversations.accept_calls]
     assert sent[0] != sent[1]
     # Both turns ran, and each text landed on its own route's transcript.
-    assert _body(first) == {"data": {"message_id": "turn-alpha"}}
-    assert _body(second) == {"data": {"message_id": "turn-beta"}}
+    assert _body(first) == {"data": {"message_id": "turn-alpha", "visitor_id": VISITOR_ID}}
+    assert _body(second) == {"data": {"message_id": "turn-beta", "visitor_id": other_visitor}}
     assert [json.loads(e[1]["data"])["text"] for e in registered_session.streams[TRANSCRIPT_KEY]] == ["for alpha"]
     beta_key = f"channel:web:transcript:{OTHER_IDENTITY}:{other_visitor}"
     assert [json.loads(e[1]["data"])["text"] for e in registered_session.streams[beta_key]] == ["for beta"]
@@ -406,7 +406,7 @@ async def test_a_retry_of_the_same_key_replaces_its_own_frame_in_place(
     assert stub_app.conversations.turns == {
         ("web", stub_app.conversations.accept_calls[0]["provider_message_id"]): "turn-1"
     }
-    assert _body(first) == _body(retry) == {"data": {"message_id": "turn-1"}}
+    assert _body(first) == _body(retry) == {"data": {"message_id": "turn-1", "visitor_id": VISITOR_ID}}
     entries = [json.loads(entry[1]["data"]) for entry in registered_session.streams[TRANSCRIPT_KEY]]
     assert [entry["id"] for entry in entries] == ["turn-1", "turn-1"]
     # And each frame carries the visitor's own key, so the page can retire the
@@ -426,8 +426,8 @@ async def test_two_messages_without_a_retry_key_are_two_turns(web_env, stub_app,
     second = await handler(build_request(json_body=body, token=SESSION_TOKEN))
 
     assert len(stub_app.conversations.turns) == 2
-    assert _body(first) == {"data": {"message_id": "turn-1"}}
-    assert _body(second) == {"data": {"message_id": "turn-2"}}
+    assert _body(first) == {"data": {"message_id": "turn-1", "visitor_id": VISITOR_ID}}
+    assert _body(second) == {"data": {"message_id": "turn-2", "visitor_id": VISITOR_ID}}
     entries = [json.loads(entry[1]["data"]) for entry in registered_session.streams[TRANSCRIPT_KEY]]
     assert [entry["id"] for entry in entries] == ["turn-1", "turn-2"]
 
@@ -889,7 +889,7 @@ async def test_forms_bridges_values_with_rendered_text_and_appends_inbound(
     resp = await _handler(stub_app, _FORMS)(_form_request())
 
     assert resp.status_code == 200
-    assert _body(resp) == {"data": {"message_id": "turn-77"}}
+    assert _body(resp) == {"data": {"message_id": "turn-77", "visitor_id": VISITOR_ID}}
     call = stub_app.conversations.accept_calls[0]
     assert call["channel"] == "web"
     assert call["our_identity"] == IDENTITY

@@ -1,8 +1,18 @@
-import { cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatApiError } from '@/api';
-import { BACKLOG_DONE, closing, frame, HELLO, open, pushable } from '@/stream-driver.test-support';
+import {
+  BACKLOG_DONE,
+  closing,
+  frame,
+  HELLO,
+  KEEPALIVE_SECONDS,
+  named,
+  open,
+  pushable,
+  TS,
+} from '@/stream-driver.test-support';
 import { useChatStream } from '@/use-chat-stream';
 
 const api = vi.hoisted(() => ({ openChatStream: vi.fn() }));
@@ -48,6 +58,44 @@ describe('useChatStream', () => {
     expect(result.current.items).toHaveLength(1);
   });
 
+  it('starts from an empty transcript when a reconnect names another conversation', async () => {
+    const other = frame('chat.message', { id: 'm2', direction: 'out', text: 'fresh', ts: TS });
+    api.openChatStream
+      .mockResolvedValueOnce(named(closing(HELLO, BACKLOG_DONE).response, 'visitor-1'))
+      .mockResolvedValue(named(open(other, BACKLOG_DONE).response, 'visitor-2'));
+
+    const { result } = renderHook(() => useChatStream('site-alpha', 0));
+
+    await waitFor(() => expect(result.current.items.some((item) => item.id === 'm2')).toBe(true));
+    expect(result.current.items.map((item) => item.id)).toEqual(['m2']);
+    expect(result.current.visitorId).toBe('visitor-2');
+  });
+
+  it('reconnects a stream that falls silent without an end', async () => {
+    vi.useFakeTimers();
+    api.openChatStream.mockImplementation(async () => open(HELLO, BACKLOG_DONE));
+    const { result } = renderHook(() => useChatStream('site-alpha', 0));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3 * KEEPALIVE_SECONDS * 1000 - 1);
+    });
+    expect(result.current.connected).toBe(true);
+    expect(api.openChatStream).toHaveBeenCalledTimes(1);
+
+    // Held off the immediate retry, so the disconnected state is seen on its own.
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(result.current.connected).toBe(false);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(750);
+    });
+    expect(api.openChatStream).toHaveBeenCalledTimes(2);
+    expect(result.current.connected).toBe(true);
+    expect(result.current.items).toHaveLength(1);
+  });
+
   it('stops for good when the session is gone — only a reload can recover', async () => {
     api.openChatStream.mockRejectedValue(
       new ChatApiError('Your chat session ended.', 401, 'session_missing'),
@@ -81,7 +129,7 @@ describe('useChatStream', () => {
 
   it('clears the malformed-frame error on the next good frame', async () => {
     const feed = pushable();
-    api.openChatStream.mockResolvedValue(feed.response);
+    api.openChatStream.mockResolvedValue(feed.stream);
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
     await waitFor(() => expect(result.current.connected).toBe(true));
@@ -98,7 +146,7 @@ describe('useChatStream', () => {
 
   it('publishes each working frame as the latest working state, never as an item', async () => {
     const feed = pushable();
-    api.openChatStream.mockResolvedValue(feed.response);
+    api.openChatStream.mockResolvedValue(feed.stream);
 
     const { result } = renderHook(() => useChatStream('site-alpha', 0));
     await waitFor(() => expect(result.current.connected).toBe(true));

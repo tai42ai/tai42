@@ -259,7 +259,7 @@ async def _bridge_inbound_message(
             media=[_media_frame_item(item.item) for item in bound] or None,
             settings=settings,
         )
-    return _ok({"message_id": message_id})
+    return _ok({"message_id": message_id, "visitor_id": address})
 
 
 @tai42_app.http.custom_route(

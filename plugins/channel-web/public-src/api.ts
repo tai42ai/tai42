@@ -276,11 +276,19 @@ async function readData<T>(response: Response, what: string): Promise<T> {
   return envelope.data;
 }
 
+/** One message the door accepted: `messageId` is the id its transcript frame carries,
+ * `visitorId` names the conversation it entered. */
+export interface SentMessage {
+  readonly messageId: string;
+  readonly visitorId: string;
+}
+
 /**
  * Send one visitor message into the conversation the session cookie addresses.
  * Resolves with the bridge's `message_id` — the SAME id the transcript frame for
  * this message carries, which is what lets the page retire its optimistic bubble
- * when the real one arrives.
+ * when the real one arrives — and the `visitor_id` of the conversation the message
+ * entered.
  *
  * `clientMessageId` is this message's idempotency key, matching
  * `^[A-Za-z0-9_-]{8,64}$`. The door derives a visitor-scoped provider message id
@@ -299,7 +307,7 @@ export async function sendMessage(
   clientMessageId: string,
   replyId: string | null = null,
   attachmentIds: readonly string[] = [],
-): Promise<string> {
+): Promise<SentMessage> {
   const body: {
     identity: string;
     text: string;
@@ -316,10 +324,15 @@ export async function sendMessage(
   // byte-identical to one sent before this field existed.
   if (attachmentIds.length > 0) body.attachment_ids = [...attachmentIds];
   const response = await postJson(`${apiBase()}/messages`, body, MESSAGE_DOOR);
-  const data = await readData<{ message_id?: unknown }>(response, 'sending a message');
+  const data = await readData<{ message_id?: unknown; visitor_id?: unknown }>(
+    response,
+    'sending a message',
+  );
   if (typeof data.message_id !== 'string')
     throw new Error('the message door returned no message_id');
-  return data.message_id;
+  if (typeof data.visitor_id !== 'string')
+    throw new Error('the message door returned no visitor_id');
+  return { messageId: data.message_id, visitorId: data.visitor_id };
 }
 
 /** One accepted upload as the door describes it: the seam-minted capability id the
@@ -497,15 +510,29 @@ export async function rotateSession(
   await postJson(`${apiBase()}/session/rotate`, body, ROTATE_DOOR);
 }
 
+/** One open transcript stream: `visitorId` names the conversation it streams, and
+ * `keepaliveSeconds` is the cadence the door promises a byte at. */
+export interface ChatStream {
+  readonly response: Response;
+  readonly visitorId: string;
+  readonly keepaliveSeconds: number;
+}
+
 /**
  * Open the transcript stream. Every open gets a distinct URL (see
  * {@link sseOpenToken}) so a reconnect is never coalesced onto the dead
  * connection it is replacing. A non-2xx is raised BEFORE any body is read, so the
  * caller can tell a terminal refusal from a dropped connection.
  */
-export async function openChatStream(identity: string, signal: AbortSignal): Promise<Response> {
+export async function openChatStream(identity: string, signal: AbortSignal): Promise<ChatStream> {
   const url = `${apiBase()}/stream?identity=${encodeURIComponent(identity)}&_=${sseOpenToken()}`;
   const response = await fetch(url, { headers: { accept: 'text/event-stream' }, signal });
   if (!response.ok) throw await failure(response, STREAM_DOOR);
-  return response;
+  const visitorId = response.headers.get('x-tai-visitor-id') ?? '';
+  if (visitorId.trim() === '') throw new Error('the stream door named no visitor id');
+  const keepaliveSeconds = Number(response.headers.get('x-tai-keepalive-seconds'));
+  if (!Number.isInteger(keepaliveSeconds) || keepaliveSeconds <= 0) {
+    throw new Error('the stream door named no keepalive cadence');
+  }
+  return { response, visitorId, keepaliveSeconds };
 }

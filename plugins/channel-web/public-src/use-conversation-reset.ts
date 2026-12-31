@@ -23,7 +23,8 @@ export interface ConversationReset {
   readonly sessionEnded: boolean;
   /** End the conversation (a door reported the session gone). */
   readonly endConversation: () => void;
-  /** Re-open the stream without rotating (the reachable-error retry). */
+  /** Re-open the stream from empty without rotating: the reachable-error retry, and a
+   * send that entered another conversation than the stream's. */
   readonly restartStream: () => void;
   readonly confirmingReset: boolean;
   readonly openReset: () => void;

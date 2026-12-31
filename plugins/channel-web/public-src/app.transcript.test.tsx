@@ -3,7 +3,14 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatApiError } from '@/api';
-import { agentSentForm, app, pendingQuestion, send, streamState } from '@/app.test-support';
+import {
+  accepted,
+  agentSentForm,
+  app,
+  pendingQuestion,
+  send,
+  streamState,
+} from '@/app.test-support';
 
 const api = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -26,7 +33,7 @@ vi.mock('@/use-chat-stream', async (importOriginal) => ({
 
 beforeEach(() => {
   stream.state = streamState();
-  api.sendMessage.mockResolvedValue('msg-1');
+  api.sendMessage.mockResolvedValue(accepted('msg-1'));
   api.answerQuestion.mockResolvedValue(undefined);
   api.rotateSession.mockResolvedValue(undefined);
 });

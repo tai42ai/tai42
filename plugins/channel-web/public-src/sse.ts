@@ -71,18 +71,47 @@ function parseFrame(raw: string): SseFrame | null {
   return { event, data: dataLines.join('\n') };
 }
 
+// In health one interval can pass silent — the keepalive lands just after the timer —
+// and a page frozen in the background fires its one overdue timer on its return before
+// it reads what arrived meanwhile; so a healthy stream shows two silent intervals at
+// most, never three.
+const LOST_AFTER_SILENT_INTERVALS = 3;
+
 /**
  * Consume an SSE response as an async iterator of frames. The caller supplies the
  * fetch (with its abort signal) and handles reconnect/backlog-replay semantics.
+ *
+ * `keepaliveMs` is the cadence the server promises a byte at. A stream silent for
+ * {@link LOST_AFTER_SILENT_INTERVALS} of them is lost: its body is cancelled and the
+ * iterator throws, because a browser reports no end for a connection that merely
+ * stopped carrying data.
  */
 export async function* readSseFrames(
   response: Response,
+  keepaliveMs: number,
   signal?: AbortSignal,
 ): AsyncGenerator<SseFrame> {
   if (!response.body) throw new Error('SSE response has no body');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   const parser = new SseFrameParser();
+  let missed = 0;
+  let lost = null as Error | null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (): void => {
+    timer = setTimeout(() => {
+      missed += 1;
+      if (missed < LOST_AFTER_SILENT_INTERVALS) {
+        arm();
+        return;
+      }
+      const silentSeconds = (LOST_AFTER_SILENT_INTERVALS * keepaliveMs) / 1000;
+      lost = new Error(`the chat stream carried nothing for ${silentSeconds} s`);
+      // The cancel resolves the pending read as done.
+      void reader.cancel();
+    }, keepaliveMs);
+  };
+  arm();
   try {
     for (;;) {
       // An abort is a loud termination, never a silent iterator end: surface the
@@ -92,12 +121,19 @@ export async function* readSseFrames(
       // is the expected outcome.
       signal?.throwIfAborted();
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        if (lost !== null) throw lost;
+        break;
+      }
+      missed = 0;
+      clearTimeout(timer);
+      arm();
       for (const frame of parser.push(decoder.decode(value, { stream: true }))) {
         yield frame;
       }
     }
   } finally {
+    clearTimeout(timer);
     reader.releaseLock();
   }
 }

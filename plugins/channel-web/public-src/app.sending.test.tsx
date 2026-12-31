@@ -11,8 +11,9 @@ import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ChatApiError } from '@/api';
+import { ChatApiError, type SentMessage } from '@/api';
 import {
+  accepted,
   agentSaid,
   agentSentMedia,
   app,
@@ -48,7 +49,7 @@ vi.mock('@/use-chat-stream', async (importOriginal) => ({
 
 beforeEach(() => {
   stream.state = streamState();
-  api.sendMessage.mockResolvedValue('msg-1');
+  api.sendMessage.mockResolvedValue(accepted('msg-1'));
   api.answerQuestion.mockResolvedValue(undefined);
   api.rotateSession.mockResolvedValue(undefined);
 });
@@ -61,9 +62,9 @@ afterEach(() => {
 describe('sending', () => {
   it('shows the message at once, then marks it sent when the door accepts it', async () => {
     const user = userEvent.setup();
-    let accept = (_id: string): void => {};
+    let accept = (_sent: SentMessage): void => {};
     api.sendMessage.mockReturnValue(
-      new Promise<string>((resolve) => {
+      new Promise<SentMessage>((resolve) => {
         accept = resolve;
       }),
     );
@@ -74,7 +75,7 @@ describe('sending', () => {
     expect(screen.getByText('hello there')).toBeInTheDocument();
     expect(screen.getByLabelText('Sending')).toBeInTheDocument();
 
-    accept('msg-1');
+    accept(accepted('msg-1'));
     expect(await screen.findByLabelText('Sent')).toBeInTheDocument();
     expect(api.sendMessage).toHaveBeenCalledWith(
       'site-alpha',
@@ -193,7 +194,7 @@ describe('sending', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('a lot of messages');
 
-    api.sendMessage.mockResolvedValueOnce('msg-9');
+    api.sendMessage.mockResolvedValueOnce(accepted('msg-9'));
     await user.click(screen.getByRole('button', { name: 'Retry' }));
 
     expect(await screen.findByLabelText('Sent')).toBeInTheDocument();
@@ -223,9 +224,9 @@ describe('sending', () => {
 
   it('retires it just the same when the echo beats the door response', async () => {
     const user = userEvent.setup();
-    let accept = (_id: string): void => {};
+    let accept = (_sent: SentMessage): void => {};
     api.sendMessage.mockReturnValue(
-      new Promise<string>((resolve) => {
+      new Promise<SentMessage>((resolve) => {
         accept = resolve;
       }),
     );
@@ -241,7 +242,7 @@ describe('sending', () => {
     expect(screen.getAllByText('hello')).toHaveLength(2);
 
     await act(async () => {
-      accept('msg-1');
+      accept(accepted('msg-1'));
     });
 
     expect(screen.getAllByText('hello')).toHaveLength(1);

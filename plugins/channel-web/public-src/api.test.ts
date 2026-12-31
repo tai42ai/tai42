@@ -48,11 +48,24 @@ afterEach(() => {
   fetchMock.mockReset();
 });
 
-describe('sendMessage', () => {
-  it('posts the envelope body and returns the bridge message id', async () => {
-    fetchMock.mockResolvedValue(reply(200, { data: { message_id: 'msg-1' } }));
+/** The message door's answer to an accepted message. */
+const ACCEPTED = { message_id: 'msg-1', visitor_id: 'visitor-1' };
 
-    await expect(sendMessage('site-alpha', 'hello', KEY)).resolves.toBe('msg-1');
+const STREAM_HEADERS = { 'x-tai-visitor-id': 'visitor-1', 'x-tai-keepalive-seconds': '15' };
+
+/** The stream door's answer, its headers as given. */
+function streamReply(headers: Record<string, string> = STREAM_HEADERS): Response {
+  return new Response('', { status: 200, headers });
+}
+
+describe('sendMessage', () => {
+  it('posts the envelope body and returns the message id and the conversation it entered', async () => {
+    fetchMock.mockResolvedValue(reply(200, { data: ACCEPTED }));
+
+    await expect(sendMessage('site-alpha', 'hello', KEY)).resolves.toEqual({
+      messageId: 'msg-1',
+      visitorId: 'visitor-1',
+    });
 
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/api/channels/web/messages');
@@ -66,7 +79,7 @@ describe('sendMessage', () => {
   });
 
   it('carries a tapped reply option id as reply_id when one is passed', async () => {
-    fetchMock.mockResolvedValue(reply(200, { data: { message_id: 'msg-1' } }));
+    fetchMock.mockResolvedValue(reply(200, { data: ACCEPTED }));
 
     await sendMessage('site-alpha', 'Item A', KEY, 'opt-a');
 
@@ -82,7 +95,7 @@ describe('sendMessage', () => {
   });
 
   it('omits reply_id when none is passed, so a typed message is byte-identical', async () => {
-    fetchMock.mockResolvedValue(reply(200, { data: { message_id: 'msg-1' } }));
+    fetchMock.mockResolvedValue(reply(200, { data: ACCEPTED }));
 
     await sendMessage('site-alpha', 'typed', KEY, null);
 
@@ -93,7 +106,7 @@ describe('sendMessage', () => {
   });
 
   it('carries no credential of its own — the session cookie rides the request', async () => {
-    fetchMock.mockResolvedValue(reply(200, { data: { message_id: 'msg-1' } }));
+    fetchMock.mockResolvedValue(reply(200, { data: ACCEPTED }));
 
     await sendMessage('site-alpha', 'hello', KEY);
 
@@ -199,6 +212,12 @@ describe('sendMessage', () => {
     await expect(sendMessage('site-alpha', 'hi', KEY)).rejects.toThrow('no message_id');
   });
 
+  it('refuses a success body that names no conversation', async () => {
+    fetchMock.mockResolvedValue(reply(200, { data: { message_id: 'msg-1' } }));
+
+    await expect(sendMessage('site-alpha', 'hi', KEY)).rejects.toThrow('no visitor_id');
+  });
+
   it('refuses a success body that is not the platform envelope', async () => {
     fetchMock.mockResolvedValue(new Response('not json', { status: 200 }));
 
@@ -206,7 +225,7 @@ describe('sendMessage', () => {
   });
 
   it('carries attachment ids on the body when the message has attachments', async () => {
-    fetchMock.mockResolvedValue(reply(200, { data: { message_id: 'msg-1' } }));
+    fetchMock.mockResolvedValue(reply(200, { data: ACCEPTED }));
 
     await sendMessage('site-alpha', 'look', KEY, null, [MEDIA_ID]);
 
@@ -222,7 +241,7 @@ describe('sendMessage', () => {
   });
 
   it('omits attachment_ids when none are passed, so a plain message is unchanged', async () => {
-    fetchMock.mockResolvedValue(reply(200, { data: { message_id: 'msg-1' } }));
+    fetchMock.mockResolvedValue(reply(200, { data: ACCEPTED }));
 
     await sendMessage('site-alpha', 'plain', KEY, null, []);
 
@@ -320,7 +339,7 @@ describe('uploadAttachment', () => {
 
 describe('submitForm', () => {
   it("posts the chat's name and the values to the form's token, escaping it in the path", async () => {
-    fetchMock.mockResolvedValue(reply(200, { data: { message_id: 'msg-1' } }));
+    fetchMock.mockResolvedValue(reply(200, { data: ACCEPTED }));
 
     await submitForm('site-alpha', 'a/b', { note: 'hi' });
 
@@ -465,7 +484,7 @@ describe('rotateSession', () => {
 
 describe('openChatStream', () => {
   it('gives every open a distinct URL', async () => {
-    fetchMock.mockResolvedValue(new Response('', { status: 200 }));
+    fetchMock.mockResolvedValue(streamReply());
     const signal = new AbortController().signal;
 
     await openChatStream('site-alpha', signal);
@@ -476,6 +495,42 @@ describe('openChatStream', () => {
     expect(first).toContain('/api/channels/web/stream?identity=site-alpha&_=');
     expect(first).not.toBe(second);
   });
+
+  it('returns the conversation and the keepalive cadence the door named', async () => {
+    const answer = streamReply();
+    fetchMock.mockResolvedValue(answer);
+
+    await expect(openChatStream('site-alpha', new AbortController().signal)).resolves.toEqual({
+      response: answer,
+      visitorId: 'visitor-1',
+      keepaliveSeconds: 15,
+    });
+  });
+
+  it.each([undefined, ' '])('refuses a stream that names no conversation (%j)', async (value) => {
+    const { 'x-tai-visitor-id': _named, ...rest } = STREAM_HEADERS;
+    fetchMock.mockResolvedValue(
+      streamReply(value === undefined ? rest : { ...rest, 'x-tai-visitor-id': value }),
+    );
+
+    await expect(openChatStream('site-alpha', new AbortController().signal)).rejects.toThrow(
+      'the stream door named no visitor id',
+    );
+  });
+
+  it.each([undefined, '0', '1.5', 'soon'])(
+    'refuses a stream that names no usable keepalive cadence (%j)',
+    async (value) => {
+      const { 'x-tai-keepalive-seconds': _named, ...rest } = STREAM_HEADERS;
+      fetchMock.mockResolvedValue(
+        streamReply(value === undefined ? rest : { ...rest, 'x-tai-keepalive-seconds': value }),
+      );
+
+      await expect(openChatStream('site-alpha', new AbortController().signal)).rejects.toThrow(
+        'the stream door named no keepalive cadence',
+      );
+    },
+  );
 
   it('flags an unconfigured store as terminal', async () => {
     fetchMock.mockResolvedValue(
@@ -506,7 +561,7 @@ describe('API base derivation', () => {
     // A deployment that remapped the web channel serves a shell whose
     // data-api-base is the actual mount; every call must follow it.
     mountShell('/api/channels/relay');
-    fetchMock.mockResolvedValue(reply(200, { data: { message_id: 'msg-1' } }));
+    fetchMock.mockResolvedValue(reply(200, { data: ACCEPTED }));
 
     await sendMessage('site-alpha', 'hello', KEY);
 
@@ -516,7 +571,7 @@ describe('API base derivation', () => {
 
   it('carries the remapped mount into every door, not just the message door', async () => {
     mountShell('/api/channels/relay');
-    fetchMock.mockResolvedValue(new Response('', { status: 200 }));
+    fetchMock.mockResolvedValue(streamReply());
 
     await rotateSession('site-alpha');
     await openChatStream('site-alpha', new AbortController().signal);

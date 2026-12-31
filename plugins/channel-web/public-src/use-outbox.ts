@@ -149,11 +149,11 @@ function failurePatch(err: unknown): Pick<OutboxItem, 'status' | 'error'> {
 
 /**
  * The send/retry doors. Sending records the optimistic bubble and hands it to the
- * delivery, which resolves it to `sent` (with the door's `message_id`) or `failed`
- * (wearing the reason). A "new conversation" started mid-flight bumps the generation,
- * so a stale outcome that returns afterwards is dropped and never touches the fresh
- * session. Never touches the composer draft, so a chip tap can send while a typed
- * draft stays put.
+ * delivery, which resolves it to `sent` (with the door's `message_id`), reporting the
+ * conversation it entered through `onSentInto`, or `failed` (wearing the reason). A
+ * "new conversation" started mid-flight bumps the generation, so a stale outcome that
+ * returns afterwards is dropped and never touches the fresh session. Never touches the
+ * composer draft, so a chip tap can send while a typed draft stays put.
  */
 function useOutboxActions(params: {
   identity: string;
@@ -161,12 +161,13 @@ function useOutboxActions(params: {
   generationRef: RefObject<number>;
   composerRef: RefObject<HTMLTextAreaElement | null>;
   onSessionEnded: () => void;
+  onSentInto: (visitorId: string) => void;
   outbox: readonly OutboxItem[];
   setOutbox: Dispatch<SetStateAction<readonly OutboxItem[]>>;
   setPinToken: Dispatch<SetStateAction<number>>;
 }): { send: Outbox['send']; onRetry: Outbox['onRetry'] } {
   const { identity, ended, generationRef, composerRef } = params;
-  const { onSessionEnded, outbox, setOutbox, setPinToken } = params;
+  const { onSessionEnded, onSentInto, outbox, setOutbox, setPinToken } = params;
 
   const deliver = useCallback(
     (
@@ -180,11 +181,12 @@ function useOutboxActions(params: {
       setPinToken((current) => current + 1);
       const generation = generationRef.current;
       sendMessage(identity, text, clientMessageId, replyId, attachmentIds).then(
-        (messageId) => {
+        ({ messageId, visitorId }) => {
           if (generationRef.current !== generation) return;
           setOutbox((prev) =>
             withStatus(prev, localId, { status: 'sent', error: null, messageId }),
           );
+          onSentInto(visitorId);
         },
         (err: unknown) => {
           if (generationRef.current !== generation) return;
@@ -193,7 +195,7 @@ function useOutboxActions(params: {
         },
       );
     },
-    [identity, generationRef, onSessionEnded, setOutbox, setPinToken],
+    [identity, generationRef, onSessionEnded, onSentInto, setOutbox, setPinToken],
   );
 
   const send = useCallback(
@@ -262,8 +264,9 @@ export function useOutbox(params: {
   generationRef: RefObject<number>;
   composerRef: RefObject<HTMLTextAreaElement | null>;
   onSessionEnded: () => void;
+  onSentInto: (visitorId: string) => void;
 }): Outbox {
-  const { identity, items, ended, generationRef, composerRef, onSessionEnded } = params;
+  const { identity, items, ended, generationRef, composerRef, onSessionEnded, onSentInto } = params;
   const [outbox, setOutbox] = useState<readonly OutboxItem[]>([]);
   const [pinToken, setPinToken] = useState(0);
 
@@ -303,6 +306,7 @@ export function useOutbox(params: {
     generationRef,
     composerRef,
     onSessionEnded,
+    onSentInto,
     outbox,
     setOutbox,
     setPinToken,

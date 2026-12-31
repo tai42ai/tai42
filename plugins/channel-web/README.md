@@ -331,7 +331,7 @@ Settings are read from the `CHANNEL_WEB_` environment group (see `WebSettings` /
 | `CHANNEL_WEB_TRANSCRIPT_MAX_ENTRIES` | no (1000) | Exact XADD `MAXLEN` cap on a conversation's replay stream |
 | `CHANNEL_WEB_TRANSCRIPT_TTL_SECONDS` | no (2592000) | Idle-transcript TTL, refreshed on every append |
 | `CHANNEL_WEB_BACKLOG_BATCH_ENTRIES` | no (200) | Transcript entries read per page when a stream replays its backlog |
-| `CHANNEL_WEB_KEEPALIVE_SECONDS` | no (15) | SSE keepalive cadence and the live-tail block window |
+| `CHANNEL_WEB_KEEPALIVE_SECONDS` | no (15) | SSE keepalive cadence and the live-tail block window. The page counts a stream silent for three of these as lost and reconnects. |
 | `CHANNEL_WEB_BLOCKING_GRACE_SECONDS` | no (5.0) | Grace added to the tail's outer `wait_for`; a stalled Redis XREAD then raises loudly |
 | `CHANNEL_WEB_ENTRY_ATTEMPTS_PER_WINDOW` | no (10) | [Entry gate](#entry-gate): wrong entry codes one client bucket may present per throttle window; at the cap every code is refused until the window passes |
 | `CHANNEL_WEB_ENTRY_THROTTLE_WINDOW_SECONDS` | no (300) | [Entry gate](#entry-gate): the throttle window, seconds |
@@ -444,7 +444,8 @@ reads the body.
   in the build manifest's integrity map are served (exact-name lookup, explicit
   content-type map, `immutable` caching); anything else is a `404`.
 - `POST /api/channels/web/messages` — body `{identity, text}`, optionally
-  `client_message_id` → `{message_id}`. The message is bridged through
+  `client_message_id` → `{message_id, visitor_id}`, `visitor_id` the conversation the
+  message entered. The message is bridged through
   `conversations.accept` (channel `"web"`, `our_identity = identity`,
   `client_address = <visitor id>`) and, on success, appended to the visitor's
   transcript so their own stream replays it. The `message_id` in the reply is the id
@@ -474,7 +475,10 @@ reads the body.
   `chat.backlog_done` marker, then a live tail of `chat.message` / `chat.media` /
   `chat.form` / `chat.question` / `chat.answered` / `chat.working` frames with keepalive
   comments; a transcript entry that cannot be read is sent as a `chat.unavailable`
-  placeholder in its place. A missing or unusable `identity`
+  placeholder in its place. The response names the conversation it streams in
+  `X-Tai-Visitor-Id` and its keepalive cadence in `X-Tai-Keepalive-Seconds`; a page whose
+  send landed in another conversation than its stream's reopens the stream there. A missing
+  or unusable `identity`
   → `400`; an `identity` the caller's session was not minted on → `401`; past a
   concurrent-stream cap → `503`, whose message names which ceiling was hit (this
   session's or the whole server's).
@@ -529,7 +533,8 @@ reads the body.
   take, and a failed handler, answer `400` with the platform's own sentence as `"error"`
   and again as `"reason"`, which the widget fills into the form's `update_failed` line.
 - `POST /api/channels/web/forms/{token}` — body `{identity, values}`, optionally
-  `client_message_id` → `{message_id}`; submit an ask-less form card (a `chat.form`
+  `client_message_id` → `{message_id, visitor_id}`, `visitor_id` the conversation the
+  message entered; submit an ask-less form card (a `chat.form`
   transcript entry). The token names the card's stored record — key
   `channel:web:form:{token}`, holding the transcript pair, the form's schema, its
   prompt and its time zone, written by `notify` with a TTL of the chat's transcript TTL, so a card is

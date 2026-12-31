@@ -213,12 +213,16 @@ class FormSubmissionBody(IdentityBody):
 
 
 class MessageAcceptedResponse(BaseModel):
-    """Ack of a bridged inbound turn — the id the transcript keys the message on.
+    """Ack of a bridged inbound turn.
+
+    ``message_id`` is the id the transcript keys the message on, ``visitor_id`` the visitor
+    id of the conversation it entered.
 
     Shared by the messages door and the form-submission door (same wire shape).
     """
 
     message_id: str
+    visitor_id: str
 
 
 class UploadAcceptedResponse(BaseModel):
