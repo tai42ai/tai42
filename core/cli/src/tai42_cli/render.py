@@ -71,26 +71,26 @@ def render_json(data: Any) -> str:
 
 
 def render_table(records: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> str:
-    """A column-aligned table of ``records`` restricted to ``columns``."""
+    """A column-aligned table of ``records`` restricted to ``columns``, each line ending where its text ends."""
     headers = [strip_control(column) for column in columns]
     rows = [[_cell(record.get(column)) for column in columns] for record in records]
 
+    # The last column is as wide as its heading and a longer cell runs past it: nothing stands to its right.
     widths = [len(header) for header in headers]
     for row in rows:
-        for index, cell in enumerate(row):
+        for index, cell in enumerate(row[:-1]):
             widths[index] = max(widths[index], len(cell))
 
     lines = [
-        "  ".join(header.ljust(widths[index]) for index, header in enumerate(headers)),
-        "  ".join("-" * widths[index] for index in range(len(headers))),
+        "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
+        for line in [headers, ["-" * width for width in widths], *rows]
     ]
-    lines.extend("  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)) for row in rows)
     return "\n".join(lines)
 
 
 def print_json(data: Any, *, file: IO[str] | None = None) -> None:
-    """Print ``data`` as pretty JSON to ``file`` (stdout by default)."""
-    print(render_json(data), file=file)
+    """Print ``data`` as pretty JSON to ``file`` (stdout by default), and flush it."""
+    typer.echo(render_json(data), file=file)  # noqa: TID251 the raw JSON is written exact
 
 
 def print_records(

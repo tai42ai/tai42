@@ -566,8 +566,8 @@ def test_presets_referees_prints_one_row_per_holder(monkeypatch: pytest.MonkeyPa
     assert result.output.splitlines() == [
         "kind      tag        name     locator            summary                       owned_kind",
         "--------  ---------  -------  -----------------  ----------------------------  ----------",
-        "preset    presets    f        {}                 preset 'f' composes 'p'       presets   ",
-        "schedule  schedules  nightly  {\"id\": \"nightly\"}  schedule 'nightly' fires 'p'  schedules ",
+        "preset    presets    f        {}                 preset 'f' composes 'p'       presets",
+        "schedule  schedules  nightly  {\"id\": \"nightly\"}  schedule 'nightly' fires 'p'  schedules",
     ]
 
 

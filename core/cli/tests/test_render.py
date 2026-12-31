@@ -79,6 +79,23 @@ def test_render_table_aligns_columns_and_strips_controls() -> None:
     assert "12" in lines[3]
 
 
+def test_render_table_ends_each_line_where_its_text_ends() -> None:
+    long = "x" * 5000
+    records = [
+        {"id": "a", "kind": "short", "value": 1},
+        {"id": "b", "kind": "a longer kind", "value": long},
+        {"id": "c", "kind": "", "value": None},
+    ]
+
+    assert render.render_table(records, ["id", "kind", "value"]).split("\n") == [
+        "id  kind           value",
+        "--  -------------  -----",
+        "a   short          1",
+        f"b   a longer kind  {long}",
+        "c",
+    ]
+
+
 def test_render_table_keeps_words_apart_across_line_breaks() -> None:
     records = [{"name": "echo", "description": "Return it unchanged, the default subject for extension\n\tattachment."}]
     table = render.render_table(records, ["name", "description"])
@@ -96,6 +113,16 @@ def test_print_records_json_output_emits_json_list(capsys: pytest.CaptureFixture
 
     out = capsys.readouterr().out
     assert json.loads(out) == records
+
+
+def test_print_json_writes_the_json_exact_to_the_file_it_is_given(capsys: pytest.CaptureFixture[str]) -> None:
+    file = io.StringIO()
+    data = {"name": _DIRTY}
+    render.print_json(data, file=file)
+
+    assert file.getvalue() == f"{render.render_json(data)}\n"
+    assert "\x9b\u200b" in file.getvalue()
+    assert tuple(capsys.readouterr()) == ("", "")
 
 
 def test_print_records_table_output_emits_table(capsys: pytest.CaptureFixture[str]) -> None:
