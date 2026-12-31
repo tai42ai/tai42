@@ -10,6 +10,8 @@ unconfigured connection, a rewritten chain).
 from __future__ import annotations
 
 import importlib
+import os
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -119,6 +121,44 @@ def test_migrate_activates_the_plugin_layer_before_it_applies(monkeypatch: pytes
 
     assert result.exit_code == 0, result.output
     assert imported == [1]
+
+
+_PRINTING_THEN_FAILING = """
+import sys
+
+from tai42_cli.main import main
+from tai42_kit.db import MigrationError
+from tai42_skeleton.cli.native import db_migrations
+from tai42_skeleton.db import MigrationChainDiscovery
+
+
+async def apply(entries):
+    print("converted 3 records")
+    raise MigrationError("migration 0002_convert.py failed")
+
+
+db_migrations._apply_stored_settings = lambda: None
+db_migrations.discover_all_migration_chains = lambda: MigrationChainDiscovery(entries=[], skipped=[])
+db_migrations.apply_migrations = apply
+sys.argv = ["tai", "db", "migrate"]
+main()
+"""
+
+
+def test_migrate_tells_its_failure_after_what_a_step_printed() -> None:
+    env = {name: value for name, value in os.environ.items() if name != "PYTHONUNBUFFERED"}
+
+    ran = subprocess.run(
+        [sys.executable, "-c", _PRINTING_THEN_FAILING],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert ran.returncode == 1
+    assert ran.stdout.splitlines() == ["converted 3 records", "Error: migration 0002_convert.py failed"]
 
 
 def test_migrate_json_reports_applied(monkeypatch: pytest.MonkeyPatch) -> None:

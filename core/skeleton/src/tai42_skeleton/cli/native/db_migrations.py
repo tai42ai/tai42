@@ -11,6 +11,7 @@ exit, never a raw traceback.
 from __future__ import annotations
 
 import asyncio
+import sys
 
 import typer
 from tai42_cli.render import print_json, render_table
@@ -137,6 +138,8 @@ def _run(coro):  # type: ignore[no-untyped-def]
         ImportError,
         OSError,
     ) as exc:
+        # What a step printed comes before the error where both streams are read as one text.
+        sys.stdout.flush()
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from exc
 
