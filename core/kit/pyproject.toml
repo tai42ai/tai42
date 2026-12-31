@@ -181,7 +181,9 @@ dev = [
     "numpy>=2",
     # The clients' connection-context tests run on uvloop as well as asyncio.
     "uvloop>=0.22; sys_platform != 'win32'",
-    # The vendor stubs of the model tests and the log-redaction tests use both directly.
+    # The error-kind tests raise its errors.
+    "aiohttp>=3.14",
+    # The vendor stubs of the model tests, the error-kind and the log-redaction tests use both directly.
     "httpx2>=2.13",
     "httpcore2>=2.13",
     # The reshaped-threads tests run asyncio under the two thread-reshaping process preludes

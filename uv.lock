@@ -5977,6 +5977,7 @@ curl = [
     { name = "curl-cffi" },
 ]
 dev = [
+    { name = "aiohttp" },
     { name = "eventlet" },
     { name = "fakeredis", extra = ["lua"] },
     { name = "gevent" },
@@ -6120,6 +6121,7 @@ xai = [
 
 [package.metadata]
 requires-dist = [
+    { name = "aiohttp", marker = "extra == 'dev'", specifier = ">=3.14" },
     { name = "aiosqlite", marker = "extra == 'langgraph-checkpoint-sqlite'", specifier = ">=0.20" },
     { name = "annotated-types", specifier = ">=0.6" },
     { name = "anyio", specifier = ">=4.16" },

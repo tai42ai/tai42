@@ -1,9 +1,11 @@
-"""The error kinds of the kit's clients: httpx, anyio, curl and model-client registrations, the MCP code's stamp."""
+"""The error kinds of the HTTP, stream, curl and model-client errors, and the MCP code's stamp."""
 
 from __future__ import annotations
 
+import aiohttp
 import anyio
 import httpx
+import httpx2
 import pytest
 from curl_cffi.requests import exceptions as curl_errors
 from langchain_core.exceptions import ModelConnectionError, ModelRateLimitError, ModelTimeoutError
@@ -44,6 +46,15 @@ def test_transport_classes_resolve_their_kind_and_are_transport_errors(exc: Base
         (curl_errors.DNSError("no such host"), ErrorKind.UNAVAILABLE),
         (curl_errors.ProxyError("no proxy"), ErrorKind.UNAVAILABLE),
         (curl_errors.HTTPError("503"), ErrorKind.UNKNOWN),
+        (httpx2.ReadTimeout("slow"), ErrorKind.TIMED_OUT),
+        (httpx2.ConnectError("refused"), ErrorKind.UNAVAILABLE),
+        (httpx2.RemoteProtocolError("torn"), ErrorKind.UNAVAILABLE),
+        (httpx2.InvalidURL("no address"), ErrorKind.UNKNOWN),
+        (aiohttp.ServerTimeoutError("slow"), ErrorKind.TIMED_OUT),
+        (aiohttp.ClientOSError("refused"), ErrorKind.UNAVAILABLE),
+        (aiohttp.ServerDisconnectedError(), ErrorKind.UNAVAILABLE),
+        (aiohttp.ClientPayloadError("torn"), ErrorKind.UNAVAILABLE),
+        (aiohttp.ClientError("other"), ErrorKind.UNKNOWN),
         (ModelConnectionError("refused"), ErrorKind.UNAVAILABLE),
         (ModelTimeoutError("slow"), ErrorKind.TIMED_OUT),
         (ModelRateLimitError("429"), ErrorKind.UNKNOWN),
