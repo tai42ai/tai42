@@ -16,6 +16,7 @@ app through the facets and patch the private impl members directly.
 from __future__ import annotations
 
 import asyncio
+import importlib
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -471,6 +472,29 @@ def test_fleet_broadcast_error_surfaces_a_route_collision_cause():
     body = response_json(resp)
     assert "remap the mount base to resolve" in body["error"]
     assert body["report"]["op"] == "reload_config"
+
+
+@pytest.mark.parametrize(
+    ("module", "error_type"),
+    [
+        ("tai42_kit.settings", "UnknownOwnedSettingError"),
+        ("tai42_skeleton.app.boot_rules", "ConfigInvariantError"),
+        ("tai42_skeleton.manifest.refusals", "InvalidManifestError"),
+        ("tai42_skeleton.app.route_registry", "EpochRouteAuditError"),
+    ],
+)
+def test_fleet_broadcast_error_surfaces_a_cause_written_for_the_caller(module: str, error_type: str):
+    from tai42_skeleton.app.bus.models import FleetResult
+    from tai42_skeleton.operations._broadcast import FleetBroadcastError
+
+    cause = getattr(importlib.import_module(module), error_type)("what the start refused")
+    cause.add_note("while loading the sample row")
+    exc = FleetBroadcastError("reload_config", FleetResult(op="reload_config", reachable=True), cause)
+    exc.__cause__ = cause
+
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
+    assert resp.status_code == 500
+    assert response_json(resp)["error"] == "what the start refused\nwhile loading the sample row"
 
 
 _SCHEMA_REFUSAL = (

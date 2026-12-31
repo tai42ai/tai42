@@ -11,20 +11,27 @@ lifespan has bound them. :func:`bind_respawn_class_env` binds every registered f
 process env as it is then; after it, a field whose env var holds no binding when its group
 registers is bound at that registration, under the env then. :func:`respawn_class_bindings`
 takes the bindings held at one moment and :func:`restore_respawn_class_bindings` puts them back,
-dropping every binding made since; :func:`bind_unbound_respawn_class_env` binds every registered
-field whose env var holds no binding, under the env as it is then. Nothing else re-binds a
-field: a bound field keeps its binding until one of these calls, the lifespan end
-(:func:`unbind_respawn_class_env` drops every binding) or the process end.
+dropping every binding made since. Nothing else re-binds a field: a bound field keeps its binding
+until one of these calls, the lifespan end (:func:`unbind_respawn_class_env` drops every binding)
+or the process end.
+
+The registrations are taken and put back the same way: :func:`settings_registrations` and
+:func:`restore_settings_registrations`, so a caller that imports modules under a proposed env and a
+proposed manifest and then gives them up leaves the registry as it found it. A module imported
+meanwhile stays cached, so its groups do not register at a later import of it:
+:func:`register_settings_again` registers them.
 """
 
 import enum
 import inspect
 import json
 import os
+import sys
 import types
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import timedelta
+from operator import attrgetter
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, NamedTuple, Union, cast, get_args, get_origin
 
@@ -102,6 +109,9 @@ class SettingsClassInfo(BaseModel):
 # replaces its registration instead of duplicating the group — the same keying
 # rationale as ``cache_registry.py``.
 _REGISTRY: dict[str, SettingsClassInfo] = {}
+
+# The groups a restore of the registrations took out and nothing registered since, keyed as the registry.
+_TAKEN_OUT: dict[str, type[BaseSettings]] = {}
 
 
 class _BoundField(NamedTuple):
@@ -539,6 +549,7 @@ def _register(cls: type[BaseSettings]) -> None:
     """
     info = _extract(cls)
     _REGISTRY[_qualname(cls)] = info
+    _TAKEN_OUT.pop(_qualname(cls), None)
     for listener in _REGISTRATION_LISTENERS:
         listener(info.model_copy(deep=True))
     from tai42_kit.settings.reader_descriptions import _notify
@@ -564,7 +575,62 @@ def _clear_registry() -> None:
     """Drop every registration and the bound respawn-class env — for tests only."""
     global _BOUND_ENV
     _REGISTRY.clear()
+    _TAKEN_OUT.clear()
     _BOUND_ENV = None
+
+
+class SettingsRegistrations:
+    """An opaque token for the settings groups registered at one moment.
+
+    Made by :func:`settings_registrations` and read only by :func:`restore_settings_registrations`.
+    """
+
+    __slots__ = ("_registered",)
+
+    _registered: Mapping[str, SettingsClassInfo]
+
+    @classmethod
+    def _holding(cls, registered: Mapping[str, SettingsClassInfo]) -> "SettingsRegistrations":
+        """A token holding ``registered``, keyed as the registry."""
+        token = cls.__new__(cls)
+        token._registered = registered
+        return token
+
+
+def settings_registrations() -> SettingsRegistrations:
+    """The settings groups registered now, for :func:`restore_settings_registrations` to put back."""
+    return SettingsRegistrations._holding(dict(_REGISTRY))
+
+
+def restore_settings_registrations(registrations: SettingsRegistrations) -> None:
+    """Make the registered settings groups those ``registrations`` holds, no listener called.
+
+    A group first registered since leaves the registry until its class is defined again (a module
+    re-import) or :func:`register_settings_again` registers it.
+    """
+    before = registrations._registered
+    _TAKEN_OUT.update({name: _settings_class_of(info) for name, info in _REGISTRY.items() if name not in before})
+    _REGISTRY.clear()
+    _REGISTRY.update(before)
+
+
+def register_settings_again(packages: Collection[str]) -> None:
+    """Register every group a restore took out whose module lies in one of ``packages`` and is still imported.
+
+    ``packages`` are top-level package names. A module that stays cached defines its classes once, so an
+    import of it registers nothing. Each registration is a definition's own: the listeners are called
+    and the respawn-class fields bound. A class its module holds no more is not registered.
+    """
+    for cls in list(_TAKEN_OUT.values()):
+        if cls.__module__.partition(".")[0] not in packages:
+            continue
+        module = sys.modules.get(cls.__module__)
+        try:
+            held = attrgetter(cls.__qualname__)(module)
+        except AttributeError:
+            continue
+        if held is cls:
+            _register(cls)
 
 
 @contextmanager
@@ -573,12 +639,13 @@ def registrations_kept() -> Iterator[None]:
 
     The entry registrations come back without a listener being called.
     """
-    saved = dict(_REGISTRY)
+    saved, taken_out = settings_registrations(), dict(_TAKEN_OUT)
     try:
         yield
     finally:
-        _REGISTRY.clear()
-        _REGISTRY.update(saved)
+        restore_settings_registrations(saved)
+        _TAKEN_OUT.clear()
+        _TAKEN_OUT.update(taken_out)
 
 
 @contextmanager
@@ -713,27 +780,10 @@ def respawn_class_bindings() -> RespawnClassBindings:
 def restore_respawn_class_bindings(bindings: RespawnClassBindings) -> None:
     """Put back the respawn-class bindings ``bindings`` holds, dropping every binding made since.
 
-    A group registered since keeps its registration and holds no binding until it registers
-    again (a module re-import) or :func:`bind_unbound_respawn_class_env` binds it, under the env
-    then. A module that stays imported never registers again, so its fields stay unbound until
-    that call.
+    A field that first bound since is bound again when its group next registers, under the env then.
     """
     global _BOUND_ENV
     _BOUND_ENV = None if bindings._bound is None else dict(bindings._bound)
-
-
-def bind_unbound_respawn_class_env() -> None:
-    """Bind every registered respawn-class field that holds no binding under the process env as it is now.
-
-    Called once the resources behind the current env are committed: a group whose binding a
-    restore dropped is bound under the env those resources were built under. A field already
-    bound keeps its binding. Nothing is bound while no lifespan has bound the respawn-class env.
-    """
-    if _BOUND_ENV is None:
-        return
-    env = dict(os.environ)
-    for info in _REGISTRY.values():
-        _bind_unbound_fields(_BOUND_ENV, info, env)
 
 
 def respawn_class_env_drift() -> frozenset[str]:

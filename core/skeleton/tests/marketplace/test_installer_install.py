@@ -448,6 +448,28 @@ async def test_install_reload_failure_restores_manifest_and_swaps_the_layer_back
     assert layer_inputs(h) is None
 
 
+async def test_the_undo_puts_the_config_back_then_the_row_then_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.svc.fail_reload_on = {0}
+    h.registry.resolved = make_resolved(make_spec())
+    swap_back = OperationChange.swap_back
+
+    def _recorded(change: OperationChange) -> None:
+        h.events.append("environment:back")
+        swap_back(change)
+
+    monkeypatch.setattr(OperationChange, "swap_back", _recorded)
+    with pytest.raises(FleetBroadcastError, match="reload failed"):
+        await h.installer().install("tai42/toolbox")
+    undone = h.events[h.events.index("cm:write") + 1 :]
+    assert [event for event in undone if event in ("cm:write", "store:delete", "environment:back")] == [
+        "cm:write",
+        "store:delete",
+        "environment:back",
+    ]
+
+
 async def test_an_install_refused_at_its_build_leaves_the_undo_nothing_to_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -526,15 +548,17 @@ async def test_install_unwind_substep_failure_escalates(monkeypatch: pytest.Monk
     h.registry.resolved = make_resolved(spec)
     with pytest.raises(InstallUnwindError) as exc:
         await h.installer().install("tai42/toolbox")
-    # The swap back runs first and fails, so it escalates before any manifest restore.
+    # The config and the row were put back before the swap back failed.
     assert isinstance(exc.value.step_error, FleetBroadcastError)
     assert isinstance(exc.value.unwind_error, OSError)
-    assert h.svc.calls == 1
+    assert h.svc.writes[-1] == {}
+    assert h.store.rows == {}
+    assert "the environment was left partially changed" in str(exc.value)
 
 
 async def test_install_compose_failure_is_manifest_compose_error(monkeypatch: pytest.MonkeyPatch) -> None:
     # A composed manifest whose RESOLVED projection fails the schema is a registry-spec
-    # + local-manifest fault: the pipeline raises inside the transaction (nothing
+    # + local-manifest fault: the pipeline raises before its persist (nothing
     # persists) and the installer maps that ManifestSchemaError to the typed compose error
     # (a 500), then swaps the plugin layer back. Here a pre-existing api_tools entry carries
     # a non-bool literal, so the resolved compose fails Manifest.model_validate.
@@ -602,8 +626,8 @@ async def test_install_backend_needs_bus_maps_to_manifest_compose_error(monkeypa
 
 async def test_an_install_undo_refused_at_its_build_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
     # The forward apply (call 0) persists then its propagation fails, triggering the
-    # unwind; the layer is swapped back, then the unwind's one restore write (call 1) is refused
-    # at its build. That failed sub-step escalates to InstallUnwindError, nothing written by it.
+    # unwind, whose one restore write (call 1) is refused at its build. That failed sub-step
+    # escalates to InstallUnwindError, the install's own state standing whole.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
     h.svc.fail_reload_on = {0}
@@ -615,9 +639,9 @@ async def test_an_install_undo_refused_at_its_build_escalates(monkeypatch: pytes
     assert isinstance(exc.value.step_error, FleetBroadcastError)
     assert isinstance(exc.value.unwind_error, UnstartableConfigError)
     assert len(h.svc.writes) == 1
-    # The layer build was the only pip call, and it was swapped back before the restore.
     assert [c[0] for c in h.pip.calls] == ["install"]
-    assert layer_inputs(h) is None
+    assert layer_inputs(h) == ["tai42/toolbox 1.0.0"]
+    assert list(h.store.rows) == ["tai42/toolbox"]
 
 
 # -- install: a skill item's files --------------------------------------------

@@ -49,7 +49,7 @@ async def set_mcp_config(mcp: list[Any]) -> dict:
 
     The mutator edits the PRESERVED document in place, then ConfigService validates, builds,
     persists, and broadcasts the reload to the whole fleet. A malformed entry fails
-    validation inside the transaction (nothing persisted) and maps to a loud 400.
+    validation before anything is persisted and maps to a loud 400.
     """
 
     def mutator(document: dict[str, Any]) -> None:

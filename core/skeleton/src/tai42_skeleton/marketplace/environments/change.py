@@ -35,7 +35,7 @@ from tai42_skeleton.marketplace.environments.swap import (
     swap_back,
 )
 from tai42_skeleton.marketplace.environments.targets import PlacedPin, Targets, unnamed_server_dirs
-from tai42_skeleton.marketplace.errors import InstallUnwindError
+from tai42_skeleton.marketplace.errors import ENVIRONMENT_PARTIALLY_CHANGED, InstallUnwindError
 from tai42_skeleton.marketplace.pip import PipRunner
 
 logger = logging.getLogger(__name__)
@@ -146,7 +146,7 @@ class OperationChange:
                 for change in reversed(swapped):
                     change.swap_back()
             except Exception as unwind_error:
-                raise InstallUnwindError(swap_error, unwind_error) from swap_error
+                raise InstallUnwindError(swap_error, unwind_error, left=ENVIRONMENT_PARTIALLY_CHANGED) from swap_error
             raise
 
     def swap_back(self) -> None:

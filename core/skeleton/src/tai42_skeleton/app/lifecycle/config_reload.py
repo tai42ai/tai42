@@ -7,7 +7,7 @@ from tai42_skeleton.app.discarded_build import is_discarded_build_failure, state
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from tai42_contract.config.manager import ConfigManager
 
@@ -64,11 +64,16 @@ class ConfigReloadMixin(LifecycleState):
         read_manifest: "Callable[[], Manifest]",
         *,
         ownership: "DeploymentOwnership",
+        persist: "Callable[[], object] | None" = None,
+        settled: "Callable[[], Awaitable[None]] | None" = None,
     ) -> dict[str, Any]:
         """Build a FRESH serving epoch from the env and the manifest handed in, and swap it in atomically.
 
         ``read_manifest`` runs once ``env`` is applied. Neither is read from the store here,
-        so a config that is not stored yet can be built.
+        so a config that is not stored yet can be built: ``persist`` stores it over the proven
+        build, right before the swap, and ``settled`` is awaited right after it, before the
+        previous generation is retired. An error ``persist`` raises discards the build and is raised
+        as itself.
         Env refresh + settings reset + registry rebuild + fresh serving surface + retire of the
         previous generation, all in the one ``build_and_swap_epoch`` primitive. Heavy but
         in-process — no pod restart. A reload-added router serves after the swap (the epoch's
@@ -100,7 +105,7 @@ class ConfigReloadMixin(LifecycleState):
 
         build = build_and_swap_epoch if self._require_reload_bus().identity.member else build_and_discard_epoch
         try:
-            await build(env, ownership=ownership, read_manifest=read_manifest)
+            await build(env, ownership=ownership, read_manifest=read_manifest, persist=persist, settled=settled)
         except Exception as failure:
             if is_discarded_build_failure(failure):
                 state_discarded_build(failure, awaiting_respawn())

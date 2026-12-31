@@ -109,14 +109,21 @@ class AdminFacet(_Facet):
         return await self._app._reload_config()
 
     async def reload_from(
-        self, env: Mapping[str, str], read_manifest: Callable[[], ManifestImpl], *, ownership: DeploymentOwnership
+        self,
+        env: Mapping[str, str],
+        read_manifest: Callable[[], ManifestImpl],
+        *,
+        ownership: DeploymentOwnership,
+        persist: Callable[[], object] | None = None,
+        settled: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Reload the process from ``env`` and the manifest ``read_manifest`` answers under it.
 
-        Neither is read from the store, so a config that is not stored yet can be built.
+        Neither is read from the store, so a config that is not stored yet can be built: ``persist``
+        stores it between the build and the swap, and ``settled`` is awaited right after the swap.
         A process that is not a bus member proves the build and discards it.
         """
-        return await self._app._reload_from(env, read_manifest, ownership=ownership)
+        return await self._app._reload_from(env, read_manifest, ownership=ownership, persist=persist, settled=settled)
 
     def tool_reloader(self, kind: str) -> Callable[..., Any]:
         """Return the reload callable for tools of the given ``kind``."""

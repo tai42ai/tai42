@@ -194,6 +194,26 @@ class RetryingConfigStore(FakeConfigStore):
         return super().mutate_manifest(mutator)
 
 
+async def run_store_steps(
+    persist: Callable[[], object] | None,
+    settled: Callable[[], Awaitable[None]] | None,
+    steps: list[str] | None = None,
+) -> None:
+    """What a reload runs of a write over its proven build: the store call, the swap, then ``settled``."""
+    steps = [] if steps is None else steps
+    if persist is not None:
+        steps.append("persist")
+        try:
+            persist()
+        except BaseException:
+            steps.append("discard")
+            raise
+    steps.append("swap")
+    if settled is not None:
+        await settled()
+        steps.append("release")
+
+
 class FakeReloadAdmin:
     """Reloads nothing: ``reload_config`` is the reload from the store, ``reload_from`` the build of a write.
 
@@ -201,7 +221,9 @@ class FakeReloadAdmin:
     reload does — the window the op-start membership snapshot exists to cover — or read what is
     stored at build time. ``raise_reload`` fails either; ``calls`` counts both. ``build`` stands in
     for the build and is awaited with what ``reload_from`` was handed. ``last_env`` and
-    ``last_manifest`` are the last build's env and the manifest it read under that env."""
+    ``last_manifest`` are the last build's env and the manifest it read under that env. ``steps``
+    records what ``reload_from`` ran, in order; ``raise_retire`` fails its last one, once the write is
+    stored, and ``during_retire`` is awaited in it."""
 
     def __init__(
         self,
@@ -212,8 +234,13 @@ class FakeReloadAdmin:
         served: dict[str, list[str]] | None = None,
         raise_listing: Exception | None = None,
         build: Callable[..., Awaitable[object]] | None = None,
+        raise_retire: Exception | None = None,
+        during_retire: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self.build = build
+        self.steps: list[str] = []
+        self._raise_retire = raise_retire
+        self._during_retire = during_retire
         self.last_env: dict[str, str] | None = None
         self.last_manifest: Manifest | None = None
         self._result = result if result is not None else {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
@@ -225,14 +252,28 @@ class FakeReloadAdmin:
         self.listed: list[str] = []
 
     async def reload_from(
-        self, env: Mapping[str, str], read_manifest: Callable[[], Manifest], *, ownership: DeploymentOwnership
+        self,
+        env: Mapping[str, str],
+        read_manifest: Callable[[], Manifest],
+        *,
+        ownership: DeploymentOwnership,
+        persist: Callable[[], object] | None = None,
+        settled: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         self.last_env = dict(env)
         with _environ({**os.environ, **env}, stored_env_file=None):
             self.last_manifest = read_manifest()
         if self.build is not None:
             await self.build(dict(env), ownership=ownership, read_manifest=read_manifest)
-        return await self.reload_config()
+        result = await self.reload_config()
+        self.steps.append("build")
+        await run_store_steps(persist, settled, self.steps)
+        self.steps.append("retire")
+        if self._during_retire is not None:
+            await self._during_retire()
+        if self._raise_retire is not None:
+            raise self._raise_retire
+        return result
 
     async def reload_config(self) -> dict[str, Any]:
         self.calls += 1

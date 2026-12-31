@@ -25,9 +25,8 @@ from ._specs import make_spec
 @textless_errors
 def test_an_unwind_that_failed_names_both_failures(error: Exception) -> None:
     name = type(error).__name__
-    assert str(InstallUnwindError(error, error)) == (
-        f"install step failed ({name}); the unwind then also failed ({name}) — the environment was left "
-        "partially changed"
+    assert str(InstallUnwindError(error, error, left="what stands")) == (
+        f"install step failed ({name}); the unwind then also failed ({name}) — what stands"
     )
 
 

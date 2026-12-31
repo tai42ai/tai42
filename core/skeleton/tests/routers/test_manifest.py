@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tests.config.fake_pipeline import run_store_steps
 
 import tai42_skeleton.routers.manifest as router
 from tai42_skeleton.app import instance
@@ -78,7 +79,10 @@ def fake(monkeypatch):
     live = {"mcp": [{"title": "gh", "config": {"url": "https://x"}}], "user_tools": ["b", "a"]}
     cm = _FakeConfigManager({"mcp": [], "tools": []})
 
-    async def reload_from(_env: Any, _read_manifest: Any, *, ownership: Any) -> dict[str, Any]:
+    async def reload_from(
+        _env: Any, _read_manifest: Any, *, ownership: Any, persist: Any, settled: Any
+    ) -> dict[str, Any]:
+        await run_store_steps(persist, settled)
         return {"status": "ok", "env_keys": 3, "awaiting_respawn": []}
 
     async def reload_mcp(title: str) -> dict[str, Any]:
@@ -699,7 +703,10 @@ def fake_full(monkeypatch):
     async def reload_mcp(title: str) -> dict[str, Any]:
         return {"title": title, "status": "ok"}
 
-    async def reload_from(_env: Any, _read_manifest: Any, *, ownership: Any) -> dict[str, Any]:
+    async def reload_from(
+        _env: Any, _read_manifest: Any, *, ownership: Any, persist: Any, settled: Any
+    ) -> dict[str, Any]:
+        await run_store_steps(persist, settled)
         return {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
 
     admin = SimpleNamespace(

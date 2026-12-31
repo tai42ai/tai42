@@ -1,9 +1,9 @@
 """The per-epoch serving surface and the build+swap primitive a reload calls.
 
 An **epoch** is the process's live serving generation. A reload builds a NEW epoch
-off to the side under a proposed env and a proposed manifest and — only if the build
-succeeds — swaps it in atomically (the ASGI dispatch slot plus the current-epoch
-pointer) and retires the previous one. A failed build is DISCARDED with zero
+off to the side under a proposed env and a proposed manifest, persists that config where the
+caller hands its store call and — only if both succeed — swaps the epoch in atomically (the ASGI
+dispatch slot plus the current-epoch pointer) and retires the previous one. A failed build is DISCARDED with zero
 mutation of the live epoch and the process env restored from its pre-build snapshot
 (:func:`~tai42_skeleton.app.applied_env.restore_env`), so the old epoch keeps serving.
 The one build has two endings: a bus member swaps it in (:func:`build_and_swap_epoch`);
@@ -46,11 +46,16 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_kit.clients import advance_client_epoch, current_client_epoch
 from tai42_kit.settings import (
+    EnvReaderDeclarations,
     RespawnClassBindings,
-    bind_unbound_respawn_class_env,
+    SettingsRegistrations,
+    env_reader_declarations,
     reset_all_settings,
     respawn_class_bindings,
+    restore_env_reader_declarations,
     restore_respawn_class_bindings,
+    restore_settings_registrations,
+    settings_registrations,
     unbind_respawn_class_env,
 )
 from tai42_kit.settings.cache_registry import restamp_settings_born_after, settings_birth_mark
@@ -67,6 +72,7 @@ from tai42_skeleton.app.discarded_build import mark_discarded_build
 from tai42_skeleton.app.epoch_retire import retire_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.retired_generations import detach_retired_generations
+from tai42_skeleton.config.deployment_env import describe_env_readers
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp
@@ -547,16 +553,45 @@ async def _outside_any_request[T](step: Callable[[], Awaitable[T]], *, builds: E
     return await asyncio.create_task(_step(), context=reload_gate.step_context())
 
 
+@dataclass(frozen=True)
+class _ProcessBefore:
+    """What a build changes of the process outside its own generation, as it stood before the build."""
+
+    env: dict[str, str]
+    applied_keys: set[str]
+    bindings: RespawnClassBindings
+    settings_groups: SettingsRegistrations
+    declared_readers: EnvReaderDeclarations
+
+    @classmethod
+    def taken(cls) -> _ProcessBefore:
+        """The process as it stands now."""
+        return cls(
+            env=dict(os.environ),
+            applied_keys=set(applied_env_keys()),
+            bindings=respawn_class_bindings(),
+            settings_groups=settings_registrations(),
+            declared_readers=env_reader_declarations(),
+        )
+
+    def put_back(self) -> None:
+        """Make the process's env, settings groups, declared env readers and respawn-class bindings these again."""
+        restore_env(self.env, self.applied_keys)
+        restore_settings_registrations(self.settings_groups)
+        restore_env_reader_declarations(self.declared_readers)
+        describe_env_readers()
+        restore_respawn_class_bindings(self.bindings)
+        reset_all_settings()
+
+
 @dataclass
 class _EpochBuild:
-    """A generation built off to the side: the epoch, its serving handle, and what restores the live state."""
+    """A generation built off to the side: the epoch, its serving handle, and what a discard puts back."""
 
     epoch: Epoch
     serving_app: ASGIApp
     settings_mark: Any
-    env_snapshot: dict[str, str]
-    loaded_before: set[str]
-    bindings_before: RespawnClassBindings
+    before: _ProcessBefore
 
 
 async def _build_epoch(
@@ -582,10 +617,7 @@ async def _build_epoch(
     rebuild = rebuild or epoch_defaults.default_rebuild
     build_serving_app = build_serving_app or epoch_defaults.default_build_serving_app
 
-    snapshot = dict(os.environ)
-    loaded_before = set(applied_env_keys())
-    bindings_before = respawn_class_bindings()
-
+    before = _ProcessBefore.taken()
     new_epoch = Epoch(number=current_client_epoch())
     try:
         apply_env_and_reset_settings(proposed_env, ownership)
@@ -606,23 +638,21 @@ async def _build_epoch(
             "epoch build failed under the proposed env — discarded; the previous epoch keeps serving",
             exc_info=True,
         )
-        await _discard_build(new_epoch, snapshot, loaded_before, bindings_before)
+        await _discard_build(new_epoch, before)
         mark_discarded_build(failure)
         raise
-    return _EpochBuild(new_epoch, serving_app, settings_mark, snapshot, loaded_before, bindings_before)
+    return _EpochBuild(new_epoch, serving_app, settings_mark, before)
 
 
-async def _discard_build(
-    new_epoch: Epoch, snapshot: dict[str, str], loaded_before: set[str], bindings_before: RespawnClassBindings
-) -> None:
+async def _discard_build(new_epoch: Epoch, before: _ProcessBefore) -> None:
     """Discard a generation built off to the side; the live epoch keeps serving with zero mutation.
 
-    Drops every staged generation and re-derives the process caches from the untouched
-    committed state: the staged registrations are discarded, the env is restored
-    (:func:`~tai42_skeleton.app.applied_env.restore_env`), the respawn-class bindings a settings
-    group the build registered made are dropped
-    (:func:`~tai42_kit.settings.restore_respawn_class_bindings`), and the settings accessor cache is
-    cleared. A lifespan the build entered belongs to the discarded generation and is closed with it.
+    Drops every staged generation and puts the process back as it stood ``before`` the build: the
+    env, the settings groups and env readers the build's imports registered, their respawn-class
+    bindings and the settings accessor cache. The modules the build imported stay cached; the next
+    build that loads a package registers its groups again
+    (:func:`~tai42_kit.settings.register_settings_again`). A lifespan the build entered belongs to
+    the discarded generation and is closed with it.
     """
     from tai42_skeleton.app.registry_staging import abort_staging_all
     from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
@@ -631,10 +661,19 @@ async def _discard_build(
     # The listed tool set reverts to the live core's: a cache filled in the build's own work
     # from the core under construction never matches again.
     bump_tool_surface_generation()
-    restore_env(snapshot, loaded_before)
-    restore_respawn_class_bindings(bindings_before)
-    reset_all_settings()
+    before.put_back()
     await new_epoch.close_transports()
+
+
+async def _persist_build(build: _EpochBuild, persist: Callable[[], object] | None) -> None:
+    """Run ``persist`` over the proven ``build``; an error it raises discards the build and is raised as itself."""
+    if persist is None:
+        return
+    try:
+        persist()
+    except BaseException:
+        await _discard_build(build.epoch, build.before)
+        raise
 
 
 async def build_and_discard_epoch(
@@ -642,6 +681,8 @@ async def build_and_discard_epoch(
     *,
     ownership: DeploymentOwnership,
     read_manifest: Callable[[], Manifest],
+    persist: Callable[[], object] | None = None,
+    settled: Callable[[], Awaitable[None]] | None = None,
     rebuild: Callable[[Epoch, Manifest], Awaitable[Any]] | None = None,
     build_serving_app: Callable[[Epoch], Awaitable[ASGIApp]] | None = None,
 ) -> None:
@@ -651,11 +692,15 @@ async def build_and_discard_epoch(
     backend worker forked has no serving surface to swap into): the same build
     :func:`build_and_swap_epoch` runs, discarded on success exactly as a failed build is, so the
     env and the manifest ``read_manifest`` answers are proven to build. A failure is discarded, logged at
-    ERROR and re-raised; a success is logged at INFO.
+    ERROR and re-raised; a success is logged at INFO. ``persist`` runs over the proven build and
+    ``settled`` once it is discarded, as :func:`build_and_swap_epoch` runs them before and after its swap.
     """
     build = await _build_epoch(proposed_env, ownership, read_manifest, rebuild, build_serving_app)
-    await _discard_build(build.epoch, build.env_snapshot, build.loaded_before, build.bindings_before)
+    await _persist_build(build, persist)
+    await _discard_build(build.epoch, build.before)
     logger.info("epoch built under the proposed env and discarded: this process is not a bus member and swaps nothing")
+    if settled is not None:
+        await settled()
 
 
 async def build_and_swap_epoch(
@@ -663,6 +708,8 @@ async def build_and_swap_epoch(
     *,
     ownership: DeploymentOwnership,
     read_manifest: Callable[[], Manifest],
+    persist: Callable[[], object] | None = None,
+    settled: Callable[[], Awaitable[None]] | None = None,
     rebuild: Callable[[Epoch, Manifest], Awaitable[Any]] | None = None,
     build_serving_app: Callable[[Epoch], Awaitable[ASGIApp]] | None = None,
     run_post_swap_handlers: Callable[[], Awaitable[None]] | None = None,
@@ -673,7 +720,10 @@ async def build_and_swap_epoch(
     The caller hands the PROPOSED FULL env and the reader of the manifest explicitly — the build
     reads neither from the store — so a config that is not stored yet is built, and every
     settings read resolves under that env. ``read_manifest`` runs once the env is applied, so the
-    manifest's ``!ENV`` markers resolve under it too.
+    manifest's ``!ENV`` markers resolve under it too. ``persist`` is the store call that makes the
+    config the stored one, synchronous so that nothing runs between it and the swap: a config is
+    stored only once it is proven and served only once it is stored. ``settled`` is awaited once the
+    generation is swapped in, before the previous one is retired, whose drain can take long.
 
     Protocol:
 
@@ -684,15 +734,16 @@ async def build_and_swap_epoch(
       registries from that manifest, ``build_serving_app`` produces this generation's fresh dispatch
       handle and may record its serving surface on the epoch (when it records none, the
       handle it returns is the surface) — with ZERO mutation of the live epoch;
+    - PERSIST: call ``persist``; an error it raises discards the build as a failed one is
+      discarded and is raised as itself, unmarked;
     - SUCCESS: advance the client epoch, stamp the settings the build read with it, swap
-      the dispatch slot and the current-epoch pointer together, bind every registered
-      respawn-class field left unbound under the applied env, retire the previous
-      generation (:func:`~tai42_skeleton.app.epoch_retire.retire_epoch`: periodic loops
+      the dispatch slot and the current-epoch pointer together, await ``settled``, retire the
+      previous generation (:func:`~tai42_skeleton.app.epoch_retire.retire_epoch`: periodic loops
       cancelled, in-flight work + supervisors drained, transports closed once the work
       that drives or waits on the reload gate has answered, retired pools closed, and its
       settings swept for stale-config leaks once its serving surface is collected),
       and run the post-swap handlers on THIS serving loop. A cancel that arrives after the
-      swap is raised once the retire and the handlers have ended. The applied env STAYS live;
+      swap is raised once ``settled``, the retire and the handlers have ended. The applied env STAYS live;
     - FAILURE: the half-built epoch is DISCARDED (a lifespan it entered is closed),
       ``os.environ`` is restored from the snapshot (restore-on-failure only,
       :func:`~tai42_skeleton.app.applied_env.restore_env`),
@@ -708,6 +759,7 @@ async def build_and_swap_epoch(
     run_post_swap_handlers = run_post_swap_handlers or epoch_defaults.default_run_post_swap_handlers
     build = await _build_epoch(proposed_env, ownership, read_manifest, rebuild, build_serving_app)
     new_epoch, serving_app, settings_mark = build.epoch, build.serving_app, build.settings_mark
+    await _persist_build(build, persist)
 
     retired = advance_client_epoch()
     new_epoch.number = current_client_epoch()
@@ -719,13 +771,13 @@ async def build_and_swap_epoch(
     # dispatch-slot swap, so no request ever sees a mix of the old and new generations.
     commit_staging_all()
     old_epoch = _swap(new_epoch)
-    # A settings group a discarded build first registered holds no binding; a module that stays
-    # imported never registers again, so its group binds here under the env the generation now
-    # serving was built under.
-    bind_unbound_respawn_class_env()
 
     async def _finish_swap() -> None:
-        await retire_epoch(old_epoch, retired, drain_deadline)
+        try:
+            if settled is not None:
+                await settled()
+        finally:
+            await retire_epoch(old_epoch, retired, drain_deadline)
         # AFTER the retire cancelled the previous generation's loops, so a loop a handler starts
         # never overlaps the previous generation's.
         await _outside_any_request(run_post_swap_handlers)

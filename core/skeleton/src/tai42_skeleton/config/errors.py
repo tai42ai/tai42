@@ -38,7 +38,7 @@ class ManifestSchemaError(ValueError):
 class UnstartableConfigError(ValueError):
     """A config the server cannot start with, refused before anything is written.
 
-    ``cause`` is the text of what the build under that config raised. A ``ValueError`` so an
+    ``cause`` is what the build under that config raised, in words written for the caller. A ``ValueError`` so an
     operation's ``except ValueError`` answers it as a 400.
     """
 

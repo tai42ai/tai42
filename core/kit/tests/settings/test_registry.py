@@ -7,6 +7,7 @@ import dataclasses
 import enum
 import json
 import re
+import sys
 from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
@@ -37,14 +38,16 @@ from tai42_kit.settings import (
     SettingsFieldInfo,
     TaiBaseSettings,
     bind_respawn_class_env,
-    bind_unbound_respawn_class_env,
     on_settings_registered,
+    register_settings_again,
     registered_settings,
     registry,
     respawn_class_bindings,
     respawn_class_env_drift,
     restore_respawn_class_bindings,
+    restore_settings_registrations,
     settings_field_env_value,
+    settings_registrations,
     unbind_respawn_class_env,
 )
 from tai42_kit.settings.registry import (
@@ -1524,42 +1527,6 @@ def test_a_snapshot_taken_while_unbound_restores_to_unbound(monkeypatch):
     assert registry._BOUND_ENV is None
 
 
-def test_a_field_a_restore_left_unbound_is_bound_under_the_env_at_the_bind_of_the_unbound(monkeypatch):
-    monkeypatch.delenv("BOUNDPOOL_URL", raising=False)
-    bind_respawn_class_env()
-    bindings = respawn_class_bindings()
-    monkeypatch.setenv("BOUNDPOOL_URL", "redis://a")
-    _bound_group()
-    restore_respawn_class_bindings(bindings)
-    monkeypatch.setenv("BOUNDPOOL_URL", "redis://b")
-
-    bind_unbound_respawn_class_env()
-
-    assert _bound_values() == {"BOUNDPOOL_URL": "redis://b"}
-    monkeypatch.setenv("BOUNDPOOL_URL", "redis://c")
-    assert respawn_class_env_drift() == frozenset({"BOUNDPOOL_URL"})
-
-
-def test_the_bind_of_the_unbound_keeps_every_binding_already_held(monkeypatch):
-    monkeypatch.setenv("BOUNDPOOL_URL", "redis://a")
-    _bound_group()
-    bind_respawn_class_env()
-    monkeypatch.setenv("BOUNDPOOL_URL", "redis://b")
-
-    bind_unbound_respawn_class_env()
-
-    assert _bound_values() == {"BOUNDPOOL_URL": "redis://a"}
-
-
-def test_the_bind_of_the_unbound_binds_nothing_while_unbound(monkeypatch):
-    monkeypatch.setenv("BOUNDPOOL_URL", "redis://a")
-    _bound_group()
-
-    bind_unbound_respawn_class_env()
-
-    assert registry._BOUND_ENV is None
-
-
 @pytest.fixture
 def _no_registration_listeners(monkeypatch):
     """Run the test with only the registration listeners it subscribes itself."""
@@ -1678,3 +1645,63 @@ def test_registrations_kept_drops_a_group_registered_in_the_block_and_restores_t
 
     assert calls == ["KeptOutSettings"]
     assert _registered_names() == {"BoundPoolSettings"}
+
+
+class TakenOutSettings(TaiBaseSettings):
+    model_config = SettingsConfigDict(env_prefix="TAKENOUT_")
+    reload_class: ClassVar[ReloadClass] = "recycle"
+
+    url: str = ""
+
+
+_THIS_PACKAGE = __name__.partition(".")[0]
+
+
+@pytest.mark.usefixtures("_no_registration_listeners")
+def test_a_restore_takes_out_the_groups_registered_since_and_puts_back_the_replaced_one_without_a_listener():
+    _bound_group()
+    before = settings_registrations()
+    (first,) = registry._registered_infos()
+    calls: list[str] = []
+    on_settings_registered(lambda info: calls.append(info.name))
+    _bound_group()
+    registry._register(TakenOutSettings)
+
+    restore_settings_registrations(before)
+
+    assert calls == ["BoundPoolSettings", "TakenOutSettings"]
+    assert registry._registered_infos() == [first]
+    assert registry._registered_infos()[0] is first
+
+
+@pytest.mark.usefixtures("_no_registration_listeners")
+def test_a_group_taken_out_registers_again_and_binds_when_its_package_is_named(monkeypatch):
+    bind_respawn_class_env()
+    before, bindings = settings_registrations(), respawn_class_bindings()
+    registry._register(TakenOutSettings)
+    restore_settings_registrations(before)
+    restore_respawn_class_bindings(bindings)
+    monkeypatch.setenv("TAKENOUT_URL", "redis://b")
+    calls: list[str] = []
+    on_settings_registered(lambda info: calls.append(info.name))
+
+    register_settings_again({"another_package"})
+    assert _registered_names() == set()
+
+    register_settings_again({_THIS_PACKAGE})
+    register_settings_again({_THIS_PACKAGE})
+
+    assert _registered_names() == {"TakenOutSettings"}
+    assert calls == ["TakenOutSettings"]
+    assert _bound_values() == {"TAKENOUT_URL": "redis://b"}
+
+
+def test_a_group_taken_out_whose_module_holds_it_no_more_does_not_register_again(monkeypatch):
+    before = settings_registrations()
+    registry._register(TakenOutSettings)
+    restore_settings_registrations(before)
+    monkeypatch.delattr(sys.modules[__name__], "TakenOutSettings")
+
+    register_settings_again({_THIS_PACKAGE})
+
+    assert _registered_names() == set()

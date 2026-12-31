@@ -13,7 +13,7 @@ from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.operations._broadcast import fleet_fanout
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from contextlib import AbstractContextManager
 
     from fastmcp.tools.base import Tool
@@ -65,14 +65,21 @@ class _ManifestStore(Protocol):
 class _ReloadAdmin(Protocol):
     """The reload seam the pipeline drives on the local worker.
 
-    ``reload_from`` builds the config a write leaves, before it persists; ``None`` is the answer of
-    a process with no generation to build. ``reload_config`` reloads from the store.
+    ``reload_from`` builds the config a write leaves, runs the write's store call ``persist`` over the
+    proven build, swaps the build in and awaits ``settled``; ``None`` is the answer of a process with no
+    generation to build. ``reload_config`` reloads from the store.
     """
 
     async def reload_config(self) -> dict[str, Any]: ...
 
     async def reload_from(
-        self, env: Mapping[str, str], read_manifest: Callable[[], Manifest], *, ownership: DeploymentOwnership
+        self,
+        env: Mapping[str, str],
+        read_manifest: Callable[[], Manifest],
+        *,
+        ownership: DeploymentOwnership,
+        persist: Callable[[], object] | None = None,
+        settled: Callable[[], Awaitable[None]] | None = None,
     ) -> dict[str, Any] | None: ...
 
     async def served_mcp_names(self, config: TaiMCPConfig) -> list[str]: ...
@@ -130,8 +137,10 @@ class _FleetPublisher(Protocol):
 class BuiltGeneration:
     """What building a write's config on this process answered, and what its broadcast is judged against.
 
-    ``result`` is the reload's own statement, ``None`` for a process with no generation to build.
-    ``local`` is this worker's entry in the reload's report, ``None`` where it swapped nothing.
+    ``result`` is the reload's own statement, ``None`` for a process with no generation to build and
+    where the reload failed. ``local`` is this worker's entry in the reload's report, ``None`` where it
+    swapped nothing. ``failure`` is what the reload raised once the write was stored (the retire of the
+    previous generation, a post-swap handler), ``None`` where it raised nothing.
     ``writer`` is the bus member this process acts for. ``expected_at_start`` is the membership the
     report is judged against and ``pinned`` the recycle targets, both of one census read before the
     build: a sibling's presence can fade while the build runs.
@@ -142,6 +151,7 @@ class BuiltGeneration:
     writer: WorkerIdentity
     expected_at_start: dict[str, int] | None
     pinned: Mapping[str, tuple[WorkerKind, int]]
+    failure: Exception | None = None
 
 
 @dataclass(frozen=True)

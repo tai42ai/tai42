@@ -99,16 +99,16 @@ class _UpdateFlow(_InstallerBase):
         fresh server environment) beside the one in use and swap it in — nothing is
         uninstalled; plugin migrations; write each ``skill`` item's new version folder, keeping
         every folder already there; upsert the row; one pipeline apply removing the old entries
-        and applying the new, its reload mounting each route where the row says; delete the unused
+        and applying the new, its build mounting each route where the row says; delete the unused
         builds; then, with the fleet key downgraded to shared, roll the fleet recycle the change
         owes (:func:`guarded_operation`), so a worker it restarts verifies the finished update.
         A cancellation while the migrations run swaps the environment back; one that
         lands while the change is written waits for that write to end whole — complete, or
         unwound when it fails — and then propagates.
 
-        A failure after the swap unwinds in order — swap the environment back to the build
-        that served the OLD pin and put the old row back (BEFORE the reversal's build), then
-        reverse the provides swap, then delete the skill folders the update created — and a
+        A failure after the swap unwinds in order — reverse the provides swap and the env write in
+        one write, put the old row back, swap the environment back to the build that served the OLD
+        pin, then delete the skill folders the update created — and a
         failed sub-step escalates to :class:`InstallUnwindError`. A dropped skill item's
         deleted folders are not restored: its entry stands naming no folder, and re-running the
         update forward is the recovery.
@@ -233,7 +233,7 @@ class _UpdateFlow(_InstallerBase):
         """Write the new version's skill folders, commit the swap transactionally, then finish ``change``.
 
         Write each ``skill`` item's version folder, upsert ``row``'s row, then one combined
-        remove-old+apply-new manifest/env apply, whose reload reads each route-carrying item's
+        remove-old+apply-new manifest/env apply, whose build reads each route-carrying item's
         mount base from the upserted row; unwind on failure, ``row`` put back and the skill folders
         the update created deleted among it. Once the apply lands the unused builds are deleted
         (:meth:`OperationChange.finish`); returns the change's result and the environment notes

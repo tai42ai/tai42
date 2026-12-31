@@ -17,6 +17,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.connectors.providers import ConnectorDescriptor, McpServerDescriptor
+from tests.config.fake_pipeline import run_store_steps
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.custom.record import CustomConnectorOwnership
@@ -194,10 +195,13 @@ class _ReloadAdmin:
         self.calls = 0
         self.listed: list[str] = []
 
-    async def reload_from(self, env: dict[str, str], read_manifest: Any, *, ownership: Any) -> dict:
+    async def reload_from(
+        self, env: dict[str, str], read_manifest: Any, *, ownership: Any, persist: Any, settled: Any
+    ) -> dict:
         self.calls += 1
         if self.raises is not None:
             raise self.raises
+        await run_store_steps(persist, settled)
         return self.result
 
     async def served_mcp_names(self, config: Any) -> list[str]:

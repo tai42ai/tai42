@@ -1,19 +1,22 @@
 """A config store whose exclusive write span fails to release, after or instead of a persist.
 
-Every write entry persists as the last statement inside the span, so an exit that raises after
-the body completed is a failed release of a write that landed: the entry returns its result
-with the store's error on ``span_release_error``, its broadcast still runs, and the
-failure is logged at ERROR with its traceback. An exit that raises after the body raised leaves
-the body's own error to propagate, and a cancellation the exit held is re-raised.
+Every write entry releases the span once it persisted, so an exit that raises after that is a
+failed release of a write that landed: the entry returns its result with the store's error on
+``span_release_error``, its broadcast still runs, and the failure is logged at ERROR with its
+traceback. An exit that raises after the body raised leaves the body's own error to propagate, and
+a cancellation the exit held is re-raised.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from typing import Any, cast
 
 import pytest
+from tai42_kit.process_lock import ProcessLock
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # ``bus_settings`` is imported for its registration side effect — the apply's recycle
@@ -21,6 +24,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.config.service import ApplyResult, OrphanEnvWriteError, ProfileApplyOutcome
+from tai42_skeleton.config.service.exclusion import write_exclusion
 from tai42_skeleton.operations._broadcast import FleetBroadcastError, apply_response, profile_apply_response
 
 from .._fakes.bus import FakeBus
@@ -252,3 +256,44 @@ def test_the_profile_apply_response_carries_the_span_release_error() -> None:
         span_release_error=_RELEASE_ERROR,
     )
     assert profile_apply_response(outcome)["span_release_error"] == _RELEASE_ERROR
+
+
+async def test_the_exclusion_released_inside_the_build_is_not_released_again_at_its_exit() -> None:
+    released: list[str] = []
+
+    @asynccontextmanager
+    async def _hold(name: str) -> AsyncIterator[None]:
+        yield
+        released.append(name)
+
+    @contextmanager
+    def _span() -> Iterator[None]:
+        yield
+        released.append("span")
+
+    lock = ProcessLock()
+    async with write_exclusion(lock, _span()) as exclusion:
+        await exclusion.hold("records", _hold("records"))
+        await exclusion.release()
+        assert released == ["records", "span"]
+        # The lock is free: another writer enters while the first is still in its body.
+        async with asyncio.timeout(WAIT_TIMEOUT_S), write_exclusion(lock, _span()):
+            pass
+
+    assert released == ["records", "span", "span"]
+    assert exclusion.release_error is None
+
+
+async def test_an_early_release_that_fails_is_logged_once_and_recorded(caplog: pytest.LogCaptureFixture) -> None:
+    @contextmanager
+    def _span() -> Iterator[None]:
+        yield
+        raise _release_failure()
+
+    with caplog.at_level(logging.ERROR, logger=_EXCLUSION_LOGGER):
+        async with write_exclusion(ProcessLock(), _span()) as exclusion:
+            await exclusion.release()
+            assert exclusion.release_error == _RELEASE_ERROR
+
+    assert exclusion.release_error == _RELEASE_ERROR
+    assert len(_release_records(caplog)) == 1

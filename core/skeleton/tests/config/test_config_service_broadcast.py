@@ -71,7 +71,7 @@ async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_build_refuses
         def attach(document: dict[str, Any]) -> None:
             document["tools"][0] |= {"include": [], "extensions": {"fresh": [combo]}}
 
-        with pytest.raises(UnstartableConfigError, match="'fresh' not found"):
+        with pytest.raises(UnstartableConfigError, match="a step of the start failed"):
             await service.apply_change(attach)
 
         assert factory_calls() == []

@@ -280,7 +280,9 @@ class _BroadcastMixin(_ConfigServiceBase):
         Post-persist contract: this runs only after the persist has committed, and EVERY failure
         surfaces as a :class:`FleetBroadcastError` carrying a fleet report, so a caller keys on one
         shape: it means the change LANDED but its propagation failed, while a bare raise of a write
-        means nothing persisted. A broadcast that raises anything other than the
+        means nothing persisted. A reload of this process that failed once the write was stored
+        (``built.failure``) publishes a ``failed`` self entry, so the siblings converge on the stored
+        config, and is then re-raised as one with the report. A broadcast that raises anything other than the
         transport-unreachable shape the bus already folds into a returned report (e.g. a redis
         ``ResponseError``, or a malformed presence key the census cannot parse) is re-raised as one
         carrying the honest bus-unreachable report (no worker list, only the error); the recycle
@@ -294,7 +296,10 @@ class _BroadcastMixin(_ConfigServiceBase):
                 ReloadConfig(op="reload_config"), None, built.local, expected_at_start=built.expected_at_start
             )
         except Exception as broadcast_error:
-            error = _noting_span_release(named_error_text(broadcast_error), release_error)
+            error = named_error_text(broadcast_error)
+            if built.failure is not None:
+                error = f"{error} (local reload also failed: {named_error_text(built.failure)})"
+            error = _noting_span_release(error, release_error)
             report = FleetResult(op="reload_config", reachable=False, error=error)
             raise await self._settle_failed_recycle(
                 FleetBroadcastError(
@@ -305,6 +310,17 @@ class _BroadcastMixin(_ConfigServiceBase):
                 change=change,
             ) from broadcast_error
         log_non_convergence(report)
+        if built.failure is not None:
+            if release_error is not None:
+                report = report.model_copy(update={"error": _noting_span_release(report.error, release_error)})
+            raise await self._settle_failed_recycle(
+                FleetBroadcastError(
+                    report.op, report, built.failure, span_release_error=release_error, local=built.local
+                ),
+                built.writer,
+                built.pinned,
+                change=change,
+            ) from built.failure
         roll = await self._settle_recycle(
             report, built.writer, built.pinned, local=built.local, change=change, span_release_error=release_error
         )

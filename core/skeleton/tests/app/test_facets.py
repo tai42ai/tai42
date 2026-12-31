@@ -762,7 +762,9 @@ async def test_admin_facet_reload_door_forwarding():
     app._reload_config.assert_awaited_once_with()
     ownership = DeploymentOwnership()
     assert await f.reload_from({"K": "v"}, empty_manifest, ownership=ownership) == "_reload_from-result"
-    app._reload_from.assert_awaited_once_with({"K": "v"}, empty_manifest, ownership=ownership)
+    app._reload_from.assert_awaited_once_with(
+        {"K": "v"}, empty_manifest, ownership=ownership, persist=None, settled=None
+    )
     assert await f.reload_failed_mcps() == "_reload_failed_mcps-result"
     app._reload_failed_mcps.assert_awaited_once_with()
 

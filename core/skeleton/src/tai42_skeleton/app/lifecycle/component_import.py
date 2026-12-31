@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors.types import CustomConnectorRecord
+from tai42_kit.settings import register_settings_again
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.lifecycle.manifest_row import ManifestRow
@@ -36,6 +37,9 @@ if TYPE_CHECKING:
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 
 logger = logging.getLogger(__name__)
+
+# The packages the server itself is made of: part of every config, whatever rows its manifest names.
+_OWN_PACKAGES = frozenset({"tai42_kit", "tai42_skeleton"})
 
 
 async def _custom_records(connector_id: str | None) -> list[CustomConnectorRecord]:
@@ -180,6 +184,9 @@ class ComponentImportMixin(LifecycleState):
         rows = [row for kind_rows in roles.values() for row in kind_rows]
         for row in rows:
             self._drop_manifest_module(row)
+        # A settings group an earlier build registered and its discard took out has its module still
+        # cached where no row drops it, so no import of this pass would register it.
+        register_settings_again({row.module.partition(".")[0] for row in rows} | _OWN_PACKAGES)
 
         self._import_role(roles, "lifecycle")
 

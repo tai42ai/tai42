@@ -1,17 +1,17 @@
-"""Reverse a failed install, update or uninstall in the order that keeps the fleet consistent.
+"""Reverse a failed install, update or uninstall in the order that keeps what is stored loadable.
 
-The plugin environments go back first: each ``current`` returns to the build that was in
-use before the operation and the new build is deleted, with no pip call
-(:meth:`~tai42_skeleton.marketplace.environments.change.OperationChange.swap_back`), so the
-config's build imports against the environment the restored manifest was
-written for. The attribution row goes back next, so that build mounts the plugin's routes
-where the restored row says. The manifest patch and the env write are then reversed in ONE write
-through the pipeline, each from what the write exclusion holds stored
+The manifest patch and the env write are reversed first, in ONE write through the pipeline, each
+from what the write exclusion holds stored
 (:func:`~tai42_skeleton.marketplace.manifest_patch.revert_provides`,
 :func:`~tai42_skeleton.marketplace.env_apply.revert_env_plan`), so every edit another
-config door landed meanwhile stands and one build judges the pair the server ran with. The
+config door landed meanwhile stands and one build judges the pair the server ran with. That write
+is the step that can be refused, and a refusal leaves everything the operation landed standing: the
+stored config, the attribution row and the plugin environments it was built with. The attribution row
+goes back next, then the plugin environments: each ``current`` returns to the build that was in
+use before the operation and the new build is deleted, with no pip call
+(:meth:`~tai42_skeleton.marketplace.environments.change.OperationChange.swap_back`). The
 skill folders the operation created go last, once no restored manifest entry can name a folder
-that is not there. Any failed sub-step escalates to :class:`InstallUnwindError`.
+that is not there. Any failed sub-step escalates to :class:`InstallUnwindError`, naming what stands.
 """
 
 from __future__ import annotations
@@ -23,12 +23,18 @@ from tai42_skeleton.app.lifecycle.config_reload import stored_env
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.marketplace import env_apply
 from tai42_skeleton.marketplace.environments.change import OperationChange
-from tai42_skeleton.marketplace.errors import InstallUnwindError
+from tai42_skeleton.marketplace.errors import ENVIRONMENT_PARTIALLY_CHANGED, InstallUnwindError
 from tai42_skeleton.marketplace.manifest_patch import ProvidesUndo, revert_provides
 from tai42_skeleton.marketplace.skill_files import WrittenSkillFolders, remove_created_folders
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 ENVIRONMENT_RESTORED = "the previous plugin environment was restored"
+
+# What stands where the unwind stopped, by the step that failed.
+_CHANGE_STANDS = "what the operation wrote stands; run it again or uninstall the plugin"
+_ROW_STANDS = "the config is as before the operation; the install record and the plugin environment are not"
+_FOLDERS_STAND = "the change was undone; the skill folders it created were not all deleted"
+_UNDO_NOT_CONVERGED = "the change was undone; not every worker is known to have loaded the config put back"
 
 
 async def unwind_operation(
@@ -44,13 +50,15 @@ async def unwind_operation(
 ) -> str | None:
     """Reverse an operation whose step after the environment swap failed or was cancelled.
 
-    Swaps the environments ``change`` made back (``None`` when the operation changed no
-    environment), puts the attribution row back as it was through ``restore_row`` (``None`` when
-    the operation wrote no row), reverses in one write the provides patch when it had persisted
+    Reverses in one write the provides patch when it had persisted
     (``provides_undo`` is that patch's :class:`ProvidesUndo`, ``None`` when nothing persisted) and the
-    operation's env write ``env_written`` (:func:`_put_config_back`), then deletes the skill
+    operation's env write ``env_written`` (:func:`_put_config_back`), puts the attribution row back as
+    it was through ``restore_row`` (``None`` when the operation wrote no row), swaps the environments
+    ``change`` made back (``None`` when the operation changed no environment), then deletes the skill
     folders ``written_folders`` names as created (``None`` when the operation wrote none;
-    :func:`~tai42_skeleton.marketplace.skill_files.remove_created_folders`). A restored environment
+    :func:`~tai42_skeleton.marketplace.skill_files.remove_created_folders`). A refused config write
+    stops the unwind there, the operation's change standing whole; one that landed and whose
+    propagation failed is undone to the end and then raised. A restored environment
     adds :data:`ENVIRONMENT_RESTORED` as a note on ``step_error``, which the caller re-raises.
 
     Returns the failed span release of the unwind's config write, ``None`` when it released or
@@ -59,18 +67,28 @@ async def unwind_operation(
     propagation failed) included.
     """
     release_error: str | None = None
+    not_converged: FleetBroadcastError | None = None
+    left = _CHANGE_STANDS
     try:
-        if change is not None:
-            change.swap_back()
+        try:
+            release_error = await _put_config_back(svc, cm, provides_undo, env_written)
+        except FleetBroadcastError as landed:
+            not_converged, release_error = landed, landed.span_release_error
+        left = _ROW_STANDS
         if restore_row is not None:
             await restore_row()
-        release_error = await _put_config_back(svc, cm, provides_undo, env_written)
+        left = ENVIRONMENT_PARTIALLY_CHANGED
+        if change is not None:
+            change.swap_back()
+        left = _FOLDERS_STAND
         if written_folders is not None:
             await remove_created_folders(written_folders)
     except Exception as unwind_error:
-        if isinstance(unwind_error, FleetBroadcastError):
-            release_error = unwind_error.span_release_error
-        raise InstallUnwindError(step_error, unwind_error, span_release_error=release_error) from step_error
+        raise InstallUnwindError(step_error, unwind_error, left=left, span_release_error=release_error) from step_error
+    if not_converged is not None:
+        raise InstallUnwindError(
+            step_error, not_converged, left=_UNDO_NOT_CONVERGED, span_release_error=release_error
+        ) from step_error
     if change is not None and change.restores_builds:
         step_error.add_note(ENVIRONMENT_RESTORED)
     return release_error

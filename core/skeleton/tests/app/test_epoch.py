@@ -16,14 +16,24 @@ import sys
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
 from tai42_kit.fork_gate import fork_gate
 from tai42_kit.process_lock import ProcessLock
-from tai42_kit.settings import bind_respawn_class_env, reset_all_settings
+from tai42_kit.settings import (
+    TaiBaseSettings,
+    bind_respawn_class_env,
+    declare_env_reader,
+    env_readers,
+    owned_env_prefixes,
+    register_settings_again,
+    registered_settings,
+    reset_all_settings,
+)
 from tai42_kit.settings import registry as settings_registry
 from tai42_kit.settings.cache_registry import (
     _stamp_settings,
@@ -227,12 +237,13 @@ def _write_plugin_package(root: Path) -> None:
         "from tai42_kit.settings import ReloadClass, TaiBaseSettings\n"
         "class EpochPlugSettings(TaiBaseSettings):\n"
         "    model_config = SettingsConfigDict(env_prefix='TAI_EPOCHPLUG_')\n"
+        "    env_prefix_owned: ClassVar[bool] = True\n"
         "    reload_class: ClassVar[ReloadClass] = 'recycle'\n"
         "    pool_size: int = 1\n"
     )
 
 
-async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_and_its_key_change_reported(
+async def test_a_group_a_discarded_build_registered_is_gone_and_registers_again_at_the_next_build(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _write_plugin_package(tmp_path)
@@ -244,6 +255,7 @@ async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_an
         bind_respawn_class_env()
 
         def _import_plugin() -> None:
+            register_settings_again({"epochplug"})
             import_or_reload_package("epochplug.provider")
 
         async def _failing_rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
@@ -262,7 +274,8 @@ async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_an
                     ownership=DeploymentOwnership(),
                     read_manifest=empty_manifest,
                 )
-            # The discarded build's binding is dropped: nothing reports a key it never served under.
+            # Neither the discarded build's group nor its binding stays.
+            assert "TAI_EPOCHPLUG_" not in owned_env_prefixes()
             assert awaiting_respawn() == []
             assert _PLUG_KEY not in (settings_registry._BOUND_ENV or {})
 
@@ -273,8 +286,9 @@ async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_an
                 ownership=DeploymentOwnership(),
                 read_manifest=empty_manifest,
             )
-            # The cached settings sibling never registers again; the swap binds it under the
-            # env the live generation was built under.
+            # The cached settings sibling's body never runs again; its group registers all the same,
+            # bound to the env the live generation was built under.
+            assert "TAI_EPOCHPLUG_" in owned_env_prefixes()
             assert awaiting_respawn() == []
             assert _PLUG_KEY in (settings_registry._BOUND_ENV or {})
 
@@ -283,6 +297,153 @@ async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_an
         finally:
             for name in [name for name in sys.modules if name == "epochplug" or name.startswith("epochplug.")]:
                 del sys.modules[name]
+
+
+async def test_a_persist_that_raises_between_the_build_and_the_swap_discards_the_build() -> None:
+    app_state = install_boot("boot-app")
+    boot_epoch = current_epoch()
+    env_before = dict(os.environ)
+    closed: list[str] = []
+    refused = OSError(16, "Device or resource busy")
+
+    async def _build(epoch: Epoch) -> SentinelServingApp:
+        epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+        return SentinelServingApp("should-not-serve")
+
+    def _persist() -> None:
+        assert os.environ["TAI_EPOCH_TEST_KEY"] == "proposed"
+        assert current_epoch() is boot_epoch
+        raise refused
+
+    async def _settled() -> None:
+        raise AssertionError("a discarded build settles nothing")
+
+    with pytest.raises(OSError, match="Device or resource busy") as raised:
+        await build_and_swap_epoch(
+            {"TAI_EPOCH_TEST_KEY": "proposed"},
+            persist=_persist,
+            settled=_settled,
+            rebuild=no_rebuild,
+            build_serving_app=_build,
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
+        )
+
+    assert raised.value is refused
+    assert not is_discarded_build_failure(refused)
+    assert app_state["app"].name == "boot-app"
+    assert current_epoch() is boot_epoch
+    assert dict(os.environ) == env_before
+    assert closed == ["closed"]
+
+
+async def test_the_swap_follows_the_persist_and_settles_before_the_previous_generation_retires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_boot("boot-app")
+    boot_epoch = current_epoch()
+    order: list[tuple[str, bool]] = []
+
+    def _step(name: str) -> None:
+        order.append((name, current_epoch() is boot_epoch))
+
+    def _persist() -> None:
+        _step("persist")
+        # Runs at the first await after the persist: the swap is made by then.
+        asyncio.get_running_loop().call_soon(_step, "first await")
+
+    async def _settled() -> None:
+        await asyncio.sleep(0)
+        _step("settled")
+
+    async def _retire(*_args: object) -> None:
+        _step("retire")
+
+    monkeypatch.setattr(epoch_mod, "retire_epoch", _retire)
+    await build_and_swap_epoch(
+        {},
+        persist=_persist,
+        settled=_settled,
+        rebuild=no_rebuild,
+        build_serving_app=serve_sentinel("new-app"),
+        ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
+    )
+
+    assert order == [("persist", True), ("first await", False), ("settled", False), ("retire", False)]
+
+
+async def test_a_cancel_while_the_swap_settles_is_raised_after_the_retire_and_the_handlers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_boot("boot-app")
+    order: list[str] = []
+    settling, go_on = asyncio.Event(), asyncio.Event()
+
+    async def _settled() -> None:
+        settling.set()
+        await park_until(go_on)
+        order.append("settled")
+
+    async def _retire(*_args: object) -> None:
+        order.append("retire")
+
+    async def _handlers() -> None:
+        order.append("handlers")
+
+    monkeypatch.setattr(epoch_mod, "retire_epoch", _retire)
+    reload = asyncio.create_task(
+        build_and_swap_epoch(
+            {},
+            settled=_settled,
+            rebuild=no_rebuild,
+            build_serving_app=serve_sentinel("new-app"),
+            run_post_swap_handlers=_handlers,
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
+        )
+    )
+    await wait_reached(settling, "the swap settling")
+    reload.cancel()
+    await asyncio.sleep(0)
+    go_on.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await reload
+    assert order == ["settled", "retire", "handlers"]
+
+
+async def test_a_discarded_build_leaves_no_settings_group_and_no_declared_reader() -> None:
+    install_boot("boot-app")
+    groups = [group.qualname for group in registered_settings()]
+    prefixes, readers = owned_env_prefixes(), env_readers()
+
+    async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
+        class _ProbeSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="ZZPROBE_")
+            env_prefix_owned: ClassVar[bool] = True
+            size: int = 1
+
+        class _ProbeReader(BaseSettings):
+            model_config = SettingsConfigDict(env_prefix="ZZREAD_")
+            size: int = 1
+
+        declare_env_reader(_ProbeReader)
+        assert "ZZPROBE_" in owned_env_prefixes()
+        raise RuntimeError("deliberate build failure")
+
+    with pytest.raises(RuntimeError, match="deliberate build failure"):
+        await build_and_swap_epoch(
+            {},
+            rebuild=_rebuild,
+            build_serving_app=serve_sentinel("should-not-build"),
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
+        )
+
+    assert [group.qualname for group in registered_settings()] == groups
+    assert owned_env_prefixes() == prefixes
+    assert env_readers() == readers
 
 
 async def test_a_failure_after_the_swap_is_not_a_discarded_build() -> None:
@@ -1379,6 +1540,11 @@ async def test_a_proven_build_is_discarded_with_the_live_epoch_untouched(caplog:
     seen: list[str] = []
     closed: list[str] = []
 
+    order: list[tuple[str, str | None]] = []
+
+    async def _settled() -> None:
+        order.append(("settled", os.environ.get("TAI_EPOCH_TEST_KEY")))
+
     async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
         seen.append(os.environ["TAI_EPOCH_TEST_KEY"])
 
@@ -1391,11 +1557,15 @@ async def test_a_proven_build_is_discarded_with_the_live_epoch_untouched(caplog:
             {"TAI_EPOCH_TEST_KEY": "proposed"},
             rebuild=_rebuild,
             build_serving_app=_build,
+            persist=lambda: order.append(("persist", os.environ.get("TAI_EPOCH_TEST_KEY"))),
+            settled=_settled,
             ownership=DeploymentOwnership(),
             read_manifest=empty_manifest,
         )
 
     assert seen == ["proposed"]
+    # Stored over the proven build, settled once the build is discarded.
+    assert order == [("persist", "proposed"), ("settled", None)]
     assert app_state["app"].name == "boot-app"
     assert current_epoch() is boot_epoch
     assert current_client_epoch() == client_epoch

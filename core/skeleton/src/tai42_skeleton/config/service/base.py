@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
     from tai42_skeleton.config.service.results import (
-        BuiltGeneration,
+        PersistedChange,
         _FleetPublisher,
         _LiveSurfaceChecks,
         _ManifestStore,
@@ -79,15 +79,17 @@ class _ConfigServiceBase(ABC):
         """Hold the process-wide config-write lock, then the config store's exclusive write span."""
 
     @abstractmethod
-    async def _build_before_persist(
+    async def _build_and_persist(
         self,
         env: Mapping[str, str],
         read_document: Callable[[], dict[str, Any]],
         ownership: DeploymentOwnership,
+        span: WriteSpan,
         *,
         revalidate: Callable[[], Awaitable[object]],
-    ) -> BuiltGeneration:
-        """Build this process's generation from the stored env and PRESERVED manifest a write leaves."""
+        persist: Callable[[], dict[str, Any] | None],
+    ) -> PersistedChange:
+        """Build this process's generation from the env and PRESERVED manifest a write leaves, then store the write."""
 
     @abstractmethod
     def _typed_projection(self, document: Mapping[str, Any], env: Mapping[str, str]) -> Manifest:

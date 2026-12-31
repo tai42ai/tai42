@@ -4,23 +4,24 @@ Every manifest / env mutation crosses one pipeline so no writer can forget a ste
 
     [write exclusion: read → mutate → FILL from the template defaults → VALIDATE → held-unpick /
      taken-title / unbound-extension checks → SEAL → (reload gate + fork gate: re-VALIDATE when its
-     inputs moved → BUILD this process's generation from the env and the manifest the write leaves)
-     → persist]
-     → broadcast → recycle settle
+     inputs moved → BUILD this process's generation, off to the side, from the env and the manifest
+     the write leaves → PERSIST → SWAP the generation in → release the exclusion]
+     → retire the previous generation, post-swap handlers) → broadcast → recycle settle
 
 The build is the judge of whether the server starts with the config: a build that fails is
 discarded and refuses the write (:class:`~tai42_skeleton.config.errors.UnstartableConfigError`)
-with nothing written, the previous generation serving. A bus member swaps the build in, any other
-process discards it, and a process with no generation to build stores the write unproven
-(:meth:`ConfigService._build_before_persist`). A persist that fails after a swap leaves the store as
-it was and this worker on the built generation until its next reload.
+with nothing written, the previous generation serving. Nothing runs between the persist and the
+swap, so a write the store refuses discards the build too and changes nothing, on this worker or in
+the store. A bus member swaps the build in, any other process discards it, and a process with no
+generation to build stores the write unproven (:meth:`ConfigService._build_and_persist`).
 
 A settings-profile apply (:meth:`ConfigService.apply_replace_env`) saves its ``@previous``
 snapshot before the build.
 
 Every write entry holds the write exclusion from its first store read through its persist,
-so no other write lands between a write's last validation and its persist; it is released
-before the broadcast tail. The exclusion is two holds, taken in this order: the
+so no other write lands between a write's last validation and its persist; it is released once the
+build is swapped in, before the previous generation's drain and the broadcast tail. The exclusion
+is two holds, taken in this order: the
 process-wide config-write lock, which queues the process's own writers, then the config
 store's exclusive write span (:meth:`~tai42_contract.config.manager.ConfigManager.exclusive_write`),
 which excludes every other span over the store, in every other process and in this one. A
@@ -35,9 +36,9 @@ before its writer returns. A release of the write exclusion that fails after the
 recorded on the result under its name (``span_release_error``), and the broadcast tail still runs
 (:mod:`~tai42_skeleton.config.service.exclusion`). An env write also holds the records of the
 stored files it newly names from their check through its env persist. Lock order: config-write
-lock → store write span → stored-file records → reload gate → fork gate, never the reverse;
-nothing that holds the reload gate writes config: the persist follows the gate's release.
-
+lock → store write span → stored-file records → reload gate → fork gate, never the reverse. The
+persist runs inside the reload gate, as the one store call of the write whose exclusion is held
+already: it takes none of these locks, and nothing else that holds the gate writes config.
 The FILL step (:func:`_fill_missing_sections`) gives a manifest write the top-level
 sections it leaves out and the template defaults hold, so what is validated and built is what the
 store then holds: a config manager stores exactly the document it is given.
@@ -76,9 +77,10 @@ targets=None, local=<the build's result>)`` — a persisted change reaches every
 worker, and each subscriber re-reads the persisted store itself. An unconfirmed
 worker is a loud ERROR log and an explicit entry in the report, but the call still
 succeeds because the build and the persist landed; recovery is the fleet-reload door.
-A plain raise means nothing was persisted. Once the persist has committed, EVERY
-failure surfaces as a :class:`~tai42_skeleton.operations._broadcast.FleetBroadcastError`
-carrying a fleet report: a broadcast that raises anything the bus does not fold into a
+A plain raise means nothing was persisted. Once the persist has committed, EVERY failure surfaces
+as a :class:`~tai42_skeleton.operations._broadcast.FleetBroadcastError` carrying a fleet report: a
+failed retire of the previous generation or post-swap handler is broadcast as this worker's failed
+entry and re-raised as one, and a broadcast that raises anything the bus does not fold into a
 returned bus-unreachable report is re-raised as one with the unreachable report shape, so a
 committed persist never escapes as a raw broadcast fault. The one exception is a combined write
 whose env persisted and whose manifest did not
@@ -100,14 +102,17 @@ import copy
 import logging
 import os
 from typing import TYPE_CHECKING, Any, Final, cast
+from uuid import uuid4
 
 from pydantic import ValidationError
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.process_lock import ProcessLock
+from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
 from tai42_skeleton.app.discarded_build import is_discarded_build_failure
+from tai42_skeleton.app.lifecycle.errors import start_failure_caller_text
 from tai42_skeleton.app.recycle import RecycleReport, orchestrate_recycle
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.writer_exit import require_writer_exit_held
@@ -156,8 +161,8 @@ logger = logging.getLogger(__name__)
 # op's READ→derive→WRITE span (the secret-marks append, the generated-key collision check)
 # included, which the provider's per-call lock cannot close (``read_env`` sits OUTSIDE that
 # lock). Every write entry takes the reload gate (as its driver) and the fork gate inside both, for
-# its build, and releases them before its persist; nothing that holds the reload gate writes
-# config — no deadlock.
+# its build, its persist and its swap; the persist takes none of these locks, and nothing else that
+# holds the reload gate writes config — no deadlock.
 _config_write_lock = ProcessLock()
 os.register_at_fork(after_in_child=_config_write_lock.reset_after_fork)
 
@@ -174,6 +179,20 @@ def _mutated(preserved: Mapping[str, Any], mutator: Callable[[dict[str, Any]], N
     document = copy.deepcopy(dict(preserved))
     mutator(document)
     return copy.deepcopy(document)
+
+
+def _refusal_cause(failure: Exception) -> str:
+    """What a write whose build raised ``failure`` tells its caller: the words written for the caller, else its id.
+
+    A failure not written for the caller may carry internal detail, so it is logged whole under a
+    fresh ``error_id`` and the caller reads that id.
+    """
+    text = start_failure_caller_text(failure)
+    if text is not None:
+        return text
+    error_id = uuid4().hex
+    logger.error("a step of the start failed with a config being saved [error_id=%s]", error_id, exc_info=failure)
+    return f"a step of the start failed; the server log says why (error_id {error_id})"
 
 
 def _fill_missing_sections(document: dict[str, Any], defaults: Mapping[str, Any]) -> None:
@@ -307,7 +326,7 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
         Under the write exclusion, runs ``mutator`` on a copy of the PRESERVED manifest, fills it
         from the template defaults (:meth:`_filling_mutator`), VALIDATEs the resolved projection
         of the result before the held-unpick check lists any MCP server, seals it and builds it
-        (:meth:`_build_before_persist`); then runs both again inside the config-manager transaction
+        (:meth:`_build_and_persist`); then runs both again inside the config-manager transaction
         and persists where that makes the document built, else raises ``ValueError``: the stored
         manifest was changed by a write outside the pipeline.
 
@@ -324,14 +343,19 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
             mutator = self._filling_mutator(mutator)
             candidate = _mutated(preserved, mutator)
             env = self.effective_env({}, ownership)
-            built = await self._build_manifest_write(preserved, candidate, ownership, env)
 
             def guarded(document: dict[str, Any]) -> None:
                 if not self._makes_the_built(document, mutator, candidate, env):
                     raise ValueError(f"{_MANIFEST_MOVED}; nothing was written, run it again")
 
-            persisted = self._config_manager.mutate_manifest(guarded)
-        return PersistedChange(persisted, built, span.release_error)
+            return await self._build_manifest_write(
+                preserved,
+                candidate,
+                ownership,
+                env,
+                span,
+                persist=lambda: self._config_manager.mutate_manifest(guarded),
+            )
 
     async def converge(self, persisted: PersistedChange) -> ApplyResult:
         """Broadcast ``persisted`` to the whole fleet, then settle the recycle its report calls for.
@@ -349,26 +373,37 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
             roll_deferred=roll is None,
         ).rolled(roll)
 
-    async def _build_before_persist(
+    async def _build_and_persist(
         self,
         env: Mapping[str, str],
         read_document: Callable[[], dict[str, Any]],
         ownership: DeploymentOwnership,
+        span: WriteSpan,
         *,
         revalidate: Callable[[], Awaitable[object]],
-    ) -> BuiltGeneration:
-        """Build this process's generation from the stored env and the PRESERVED manifest a write leaves.
+        persist: Callable[[], dict[str, Any] | None],
+    ) -> PersistedChange:
+        """Build this process's generation from the env and the PRESERVED manifest a write leaves, then store the write.
 
         Reads the census first, so the build cannot age out what the broadcast is judged against.
         The build is a re-importing reload body (:meth:`ReloadGate.run`): ``revalidate`` runs first
         in it, on the serving loop, so no await stands between a write's last validation and its
-        build, and ``read_document`` answers the manifest once ``env`` is applied. A bus member swaps
-        the build in; any other process proves it and discards it. A build refused and discarded
-        raises :class:`UnstartableConfigError` with its words; the caller has persisted nothing.
+        build, and ``read_document`` answers the manifest once ``env`` is applied. ``persist``, the
+        write's store call, answers the manifest it stored, ``None`` for a write of the env alone. It
+        runs over the proven build, with no await before the swap that follows it; then the exclusion
+        ``span`` is released, before the previous generation is retired. A bus member swaps the build
+        in; any other process proves it, stores and discards it; a process with no generation to
+        build stores the write unproven.
+
+        A build refused and discarded raises :class:`UnstartableConfigError` in the words written for
+        the caller (:func:`_refusal_cause`); a ``persist`` that raises discards the build and is raised
+        as itself; either way nothing is stored and nothing is swapped. What the reload raises once
+        the write is stored is the answer's ``failure``, which the broadcast tail raises.
         """
         bus = cast("WorkerBus", self._bus)
         writer = bus.member_identity
         at_start, pinned = await self._census_at_start(writer, "reload_config", targets=None)
+        stored: list[dict[str, Any] | None] = []
 
         def read_manifest() -> Manifest:
             document = read_document()
@@ -376,17 +411,32 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
 
         async def build() -> dict[str, Any] | None:
             await revalidate()
-            return await self._admin.reload_from(env, read_manifest, ownership=ownership)
+            return await self._admin.reload_from(
+                env,
+                read_manifest,
+                ownership=ownership,
+                persist=lambda: stored.append(persist()),
+                settled=span.release,
+            )
 
+        result: dict[str, Any] | None = None
+        failure: Exception | None = None
         try:
             result = await reload_gate.run(build, reimports=True)
-        except Exception as failure:
-            if is_discarded_build_failure(failure):
-                raise UnstartableConfigError(operator_message(failure)) from failure
-            raise
-        swapped = result is not None and bus.identity.member
-        local = LocalApplyResult(outcome=OpOutcome.applied, payload=result) if swapped else None
-        return BuiltGeneration(result, local, writer, at_start, pinned)
+        except Exception as raised:
+            if is_discarded_build_failure(raised):
+                raise UnstartableConfigError(_refusal_cause(raised)) from raised
+            if not stored:
+                raise
+            failure = raised
+        local: LocalApplyResult | None = None
+        if bus.identity.member:
+            if failure is not None:
+                local = LocalApplyResult(outcome=OpOutcome.failed, error=named_error_text(failure))
+            elif result is not None:
+                local = LocalApplyResult(outcome=OpOutcome.applied, payload=result)
+        built = BuiltGeneration(result, local, writer, at_start, pinned, failure)
+        return PersistedChange(stored[0], built, span.release_error)
 
     async def _build_manifest_write(
         self,
@@ -394,11 +444,14 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
         document: dict[str, Any],
         ownership: DeploymentOwnership,
         env: Mapping[str, str],
-    ) -> BuiltGeneration:
-        """Validate, check, seal in place and build the manifest ``document`` a write that keeps the env leaves.
+        span: WriteSpan,
+        *,
+        persist: Callable[[], dict[str, Any]],
+    ) -> PersistedChange:
+        """Validate, check, seal in place, build and store the manifest ``document`` a write that keeps the env leaves.
 
         ``before`` is the stored manifest it is judged against and ``env`` the env the stored env
-        converges to under ``ownership``. The caller holds the write exclusion.
+        converges to under ``ownership``. ``persist`` stores the document under the write exclusion ``span``.
         """
         # An invalid document is refused before the held-unpick check lists any MCP server.
         validated = await self._validate_manifest_noting_inputs(document, ownership)
@@ -412,8 +465,8 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
                 self._validate_manifest(document, ownership, await self._manifest_validation_inputs())
                 self._refuse_unbound_extensions(document, env)
 
-        return await self._build_before_persist(
-            self._read_stored_env(), lambda: document, ownership, revalidate=revalidate
+        return await self._build_and_persist(
+            self._read_stored_env(), lambda: document, ownership, span, revalidate=revalidate, persist=persist
         )
 
     def _filling_mutator(self, mutator: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
@@ -464,9 +517,15 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
             ownership = await self.deployment_ownership("apply_replace")
             env = self.effective_env({}, ownership)
             _fill_missing_sections(document, self._config_manager.read_defaults_manifest_preserved())
-            built = await self._build_manifest_write(self._read_replaced_manifest(env), document, ownership, env)
-            persisted = self._config_manager.replace_manifest(document)
-        return await self.converge(PersistedChange(persisted, built, span.release_error))
+            persisted = await self._build_manifest_write(
+                self._read_replaced_manifest(env),
+                document,
+                ownership,
+                env,
+                span,
+                persist=lambda: self._config_manager.replace_manifest(document),
+            )
+        return await self.converge(persisted)
 
     async def _refuse_taken_titles(
         self, before: Mapping[str, Any], after: Mapping[str, Any], env: Mapping[str, str]
@@ -569,8 +628,8 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
             changes = {**changes, SECRET_MARKS_ENV_VAR: format_secret_marks(dict.fromkeys(secret_keys))}
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_env_change")
-            built = await self._apply_env_change_locked(changes, ownership, span, judge_setting_values=True)
-        return await self.converge(PersistedChange(None, built, span.release_error))
+            persisted = await self._apply_env_change_locked(changes, ownership, span, judge_setting_values=True)
+        return await self.converge(persisted)
 
     async def apply_derived_env_change(
         self, derive: Callable[[dict[str, str]], dict[str, str]], *, judge_setting_values: bool = True
@@ -590,14 +649,14 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
         """
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_derived_env_change")
-            built = await self._apply_env_change_locked(
+            persisted = await self._apply_env_change_locked(
                 derive(self._read_stored_env()), ownership, span, judge_setting_values=judge_setting_values
             )
-        return await self.converge(PersistedChange(None, built, span.release_error))
+        return await self.converge(persisted)
 
     async def _apply_env_change_locked(
         self, changes: dict[str, str], ownership: DeploymentOwnership, span: WriteSpan, *, judge_setting_values: bool
-    ) -> BuiltGeneration:
+    ) -> PersistedChange:
         """Validate, build and write env ``changes`` judged by ``ownership``, inside the caller's exclusion ``span``."""
 
         def validate(inputs: _ManifestValidationInputs) -> None:
@@ -611,14 +670,14 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
         await self._hold_named_stored_files(span, after, ownership)
         # Validated again when the process env, the stored env or manifest, or the live serving
         # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
-        built = await self._build_before_persist(
+        return await self._build_and_persist(
             _stored_after(self._read_stored_env(), changes),
             self._config_manager.read_manifest_preserved,
             ownership,
+            span,
             revalidate=lambda: self._validate_again_if_moved(validated, validate),
+            persist=lambda: self._config_manager.write_env(changes),
         )
-        self._config_manager.write_env(changes)
-        return built
 
     async def apply_env_and_change(
         self,
@@ -645,7 +704,7 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
            ``prepare(stored)`` to build the changes + mutator against that snapshot.
         1. Make the candidate manifest from the stored one, validate it against the effective
            env and seal it, then build it under the env the write leaves
-           (:meth:`_build_before_persist`), validated again when its inputs moved — a failure
+           (:meth:`_build_and_persist`), validated again when its inputs moved — a failure
            raises before any write.
         2. Write the env FIRST. Env-first (not manifest-first) guarantees there is never
            a persisted ``!ENV`` marker referencing an env key that is not yet stored (a
@@ -656,7 +715,8 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
            inside the replayed span. A manifest that is not written takes no setting back —
            that would risk leaving a still-referenced marker resolving silently to
            ``"N/A"`` — and raises :class:`OrphanEnvWriteError` with the cause, the settings
-           that stay and, unless the change itself was refused, that it may be run again.
+           that stay and, unless the change itself was refused, that it may be run again. The
+           build is then discarded: this worker keeps serving what it served.
         4. RELEASE the write exclusion, THEN broadcast to the whole fleet.
 
         ``manifest_pointer`` is the caller's target pointer, named in the orphan report
@@ -673,7 +733,7 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
         # marks/keys and clobber this op's write.
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_env_and_change")
-            persisted, built = await self._apply_env_and_change_locked(
+            persisted = await self._apply_env_and_change_locked(
                 prepare,
                 ownership,
                 span,
@@ -681,7 +741,7 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
                 judge_setting_values=judge_setting_values,
             )
         # STEP 4 — the broadcast, the exclusion released.
-        return await self.converge(PersistedChange(persisted, built, span.release_error))
+        return await self.converge(persisted)
 
     async def _apply_env_and_change_locked(
         self,
@@ -691,11 +751,8 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
         *,
         manifest_pointer: str | None,
         judge_setting_values: bool,
-    ) -> tuple[dict[str, Any], BuiltGeneration]:
-        """STEP 0-3 of :meth:`apply_env_and_change` judged by ``ownership``, the caller holding the exclusion ``span``.
-
-        Returns the persisted manifest and what its build answered, for the caller's broadcast.
-        """
+    ) -> PersistedChange:
+        """STEP 0-3 of :meth:`apply_env_and_change` judged by ``ownership``, under the caller's exclusion ``span``."""
         # STEP 0 — read the stored env ONCE under the exclusion; the caller derives the
         # changes + mutator from it (the key generation and the secret-marks append are
         # both read-then-write against this snapshot).
@@ -728,17 +785,6 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
             if await self._validate_again_if_moved(validated, validate) is not validated:
                 self._refuse_unbound_extensions(candidate, after)
 
-        built = await self._build_before_persist(
-            _stored_after(self._read_stored_env(), changes), lambda: candidate, ownership, revalidate=revalidate
-        )
-
-        # STEP 2 — env-write-FIRST. Env-first (not manifest-first) guarantees there is
-        # never a persisted ``!ENV`` marker referencing an env key not yet stored.
-        self._config_manager.write_env(changes)
-
-        # STEP 3 — persist the manifest with a guarded, PURE, re-runnable mutator: it edits only the
-        # passed document, so an external store's optimistic-concurrency REPLAY (re-read + re-run on a
-        # 409) is side-effect-free and never double-writes the env, which is outside the replayed span.
         refused = False
 
         def guarded(document: dict[str, Any]) -> None:
@@ -749,12 +795,27 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
             if not made:
                 raise ValueError(_MANIFEST_MOVED)
 
-        try:
-            persisted = self._config_manager.mutate_manifest(guarded)
-        except Exception as exc:
-            place = f" at {manifest_pointer}" if manifest_pointer else ""
-            cause = operator_message(exc) or type(exc).__name__
-            raise OrphanEnvWriteError(
-                f"The manifest was not written{place}: {cause}", settings=sorted(changes), rerun=not refused
-            ) from exc
-        return persisted, built
+        def persist() -> dict[str, Any]:
+            # STEP 2 — env-write-FIRST. Env-first (not manifest-first) guarantees there is
+            # never a persisted ``!ENV`` marker referencing an env key not yet stored.
+            self._config_manager.write_env(changes)
+            # STEP 3 — persist the manifest with a guarded, PURE, re-runnable mutator: it edits only the
+            # passed document, so an external store's optimistic-concurrency REPLAY (re-read + re-run on a
+            # 409) is side-effect-free and never double-writes the env, which is outside the replayed span.
+            try:
+                return self._config_manager.mutate_manifest(guarded)
+            except Exception as exc:
+                place = f" at {manifest_pointer}" if manifest_pointer else ""
+                cause = operator_message(exc) or type(exc).__name__
+                raise OrphanEnvWriteError(
+                    f"The manifest was not written{place}: {cause}", settings=sorted(changes), rerun=not refused
+                ) from exc
+
+        return await self._build_and_persist(
+            _stored_after(self._read_stored_env(), changes),
+            lambda: candidate,
+            ownership,
+            span,
+            revalidate=revalidate,
+            persist=persist,
+        )

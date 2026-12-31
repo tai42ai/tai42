@@ -227,7 +227,7 @@ async def test_an_update_naming_no_version_moves_to_the_newest_compatible_one(mo
     assert h.store.rows["tai42/toolbox"].version == "2.1.0"
 
 
-async def test_a_failed_update_puts_the_row_back_as_it_was_before_its_manifest_reversal(
+async def test_a_failed_update_puts_the_row_back_as_it_was_after_its_manifest_reversal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
@@ -242,7 +242,7 @@ async def test_a_failed_update_puts_the_row_back_as_it_was_before_its_manifest_r
 
     assert h.store.rows["tai42/toolbox"] == before
     order = [e for e in h.events if e in ("store:record", "store:restore", "cm:write")]
-    assert order == ["store:record", "cm:write", "store:restore", "cm:write"]
+    assert order == ["store:record", "cm:write", "cm:write", "store:restore"]
 
 
 async def test_update_unknown_ref_is_not_installed() -> None:
@@ -454,10 +454,11 @@ async def test_an_update_undo_refused_at_its_build_escalates_with_nothing_writte
     assert isinstance(exc.value.step_error, FleetBroadcastError)
     assert isinstance(exc.value.unwind_error, UnstartableConfigError)
     assert len(h.svc.writes) == 1
-    # The update's layer build was the only pip call; the unwind swapped it back before
-    # the failing restore apply.
+    # The refused undo changes nothing: the config, the row and the layer the update landed stand.
     assert len(h.pip.calls) == 1
-    assert layer_inputs(h) is None
+    assert layer_inputs(h) == ["tai42/toolbox 2.0.0"]
+    assert h.store.rows["tai42/toolbox"].version == "2.0.0"
+    assert "what the operation wrote stands; run it again or uninstall the plugin" in str(exc.value)
 
 
 # -- upgrade-all --------------------------------------------------------------

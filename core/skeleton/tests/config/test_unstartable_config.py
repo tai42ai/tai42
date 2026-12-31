@@ -2,21 +2,31 @@
 
 Each door hands the config it is about to store to this process's epoch build and persists only
 once that build succeeded; a build refused and discarded is raised as
-:class:`~tai42_skeleton.config.errors.UnstartableConfigError` in the build's words.
+:class:`~tai42_skeleton.config.errors.UnstartableConfigError` in the words the build's failure holds
+for the caller, or under an ``error_id`` where it holds none. The store call runs between the build
+and its swap: one that raises discards the build.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from tai42_kit.settings import NotConfiguredError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.discarded_build import is_discarded_build_failure
+from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
 from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.marketplace.compat import CorePluginBootError
+from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.operations.backup import import_backup
 
 from .._fakes.bus import FakeBus
@@ -92,7 +102,7 @@ async def test_a_write_the_server_cannot_start_with_is_refused_with_nothing_pers
 ) -> None:
     enable_bus(monkeypatch)
     store = _store()
-    failure = await discarded_build_failure(RuntimeError(_CAUSE))
+    failure = await discarded_build_failure(CorePluginBootError(_CAUSE))
     service, admin, bus = _service(store, admin=FakeReloadAdmin(raise_reload=failure))
 
     with pytest.raises(UnstartableConfigError) as refused:
@@ -121,6 +131,120 @@ async def test_a_write_builds_the_config_it_leaves_before_it_persists(
     assert admin.last_manifest is not None
     assert [entry.title for entry in admin.last_manifest.mcp] == [entry["title"] for entry in manifest_after["mcp"]]
     assert (store.manifest, store.env) == (manifest_after, env_after)
+
+
+@pytest.mark.parametrize("door", _DOORS)
+async def test_a_write_the_store_refuses_discards_its_build_and_is_raised_as_the_stores_error(
+    monkeypatch: pytest.MonkeyPatch, door: str
+) -> None:
+    enable_bus(monkeypatch)
+    store = _store()
+    refused = OSError(16, "Device or resource busy")
+
+    def _refuse(*_args: object) -> None:
+        raise refused
+
+    for write in ("mutate_manifest", "replace_manifest", "write_env", "replace_env"):
+        monkeypatch.setattr(store, write, _refuse)
+    service, admin, bus = _service(store)
+
+    with pytest.raises(OSError, match="Device or resource busy") as raised:
+        await _DOORS[door][0](service)
+
+    assert raised.value is refused
+    assert admin.steps == ["build", "persist", "discard"]
+    assert bus.publish_calls == []
+    _assert_untouched(store)
+
+
+@pytest.mark.parametrize("door", _DOORS)
+async def test_a_write_is_stored_and_its_exclusion_released_before_the_previous_generation_retires(
+    monkeypatch: pytest.MonkeyPatch, door: str
+) -> None:
+    enable_bus(monkeypatch)
+    store = _store()
+    write, manifest_after, env_after = _DOORS[door]
+    at_retire: list[tuple[dict[str, Any], dict[str, str]]] = []
+
+    async def _another_writer() -> None:
+        async with asyncio.timeout(WAIT_TIMEOUT_S), service._write_exclusion():
+            at_retire.append((copy.deepcopy(store.manifest), dict(store.env)))
+
+    service, admin, bus = _service(store, admin=FakeReloadAdmin(during_retire=_another_writer))
+
+    await write(service)
+
+    assert admin.steps == ["build", "persist", "swap", "release", "retire"]
+    assert at_retire == [(manifest_after, env_after)]
+    assert len(bus.publish_calls) == (0 if door == "persist_change" else 1)
+
+
+async def test_a_failure_after_the_write_is_stored_is_broadcast_and_raised_with_its_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enable_bus(monkeypatch)
+    store = _store()
+    failure = LifecycleHandlersError([("reload_warmers", RuntimeError("warm-up failed"))])
+    service, _admin, bus = _service(store, admin=FakeReloadAdmin(raise_retire=failure))
+
+    with pytest.raises(FleetBroadcastError) as raised:
+        await service.apply_env_change({"CHANGED": "after"})
+
+    assert raised.value.__cause__ is failure
+    assert store.env == _ENV_AFTER
+    assert len(bus.publish_calls) == 1
+    assert raised.value.local is not None
+    assert raised.value.local.outcome == "failed"
+
+
+async def test_a_setting_a_lifecycle_handler_misses_is_named_and_nothing_else_of_its_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enable_bus(monkeypatch)
+    failure = await discarded_build_failure(
+        LifecycleHandlersError(
+            [
+                ("open_store", ConnectionError("cannot reach store.internal:6379")),
+                ("open_sample", NotConfiguredError("SAMPLE_URL is not set")),
+            ]
+        )
+    )
+    service, _admin, _bus = _service(_store(), admin=FakeReloadAdmin(raise_reload=failure))
+
+    with pytest.raises(UnstartableConfigError) as refused:
+        await service.apply_env_change({"CHANGED": "after"})
+
+    assert str(refused.value) == "the server cannot start with this config: SAMPLE_URL is not set"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ConnectionError("cannot reach store.internal:5432"),
+        LifecycleHandlersError([("open_store", ConnectionError("cannot reach store.internal:6379"))]),
+    ],
+    ids=["store", "handler"],
+)
+async def test_a_failure_not_written_for_the_caller_is_logged_whole_and_answered_by_its_id(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: Exception
+) -> None:
+    enable_bus(monkeypatch)
+    raised = await discarded_build_failure(failure)
+    service, _admin, _bus = _service(_store(), admin=FakeReloadAdmin(raise_reload=raised))
+
+    with caplog.at_level(logging.ERROR), pytest.raises(UnstartableConfigError) as refused:
+        await service.apply_env_change({"CHANGED": "after"})
+
+    answered = re.fullmatch(
+        r"the server cannot start with this config: a step of the start failed; "
+        r"the server log says why \(error_id ([0-9a-f]{32})\)",
+        str(refused.value),
+    )
+    assert answered is not None
+    logged = [record for record in caplog.records if answered[1] in record.getMessage()]
+    assert len(logged) == 1
+    assert logged[0].exc_info is not None
+    assert logged[0].exc_info[1] is raised
 
 
 async def test_an_env_write_over_a_store_with_no_manifest_raises_the_missing_manifest(
@@ -152,7 +276,7 @@ async def test_a_backup_section_the_server_cannot_start_with_is_refused_with_not
 
     enable_bus(monkeypatch)
     store = _store()
-    failure = await discarded_build_failure(RuntimeError(_CAUSE))
+    failure = await discarded_build_failure(CorePluginBootError(_CAUSE))
     assert is_discarded_build_failure(failure)
     service, _admin, _bus = _service(store, admin=FakeReloadAdmin(raise_reload=failure))
     monkeypatch.setattr(ConfigService, "from_app", classmethod(lambda cls: service))

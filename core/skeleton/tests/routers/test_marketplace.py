@@ -717,7 +717,7 @@ async def test_install_operation_in_progress_is_retriable_503(monkeypatch: pytes
         # operation could not complete maps to a terminal 500.
         (ManifestComposeError("composed manifest invalid"), 500),
         (LocalStateError("stored spec corrupt"), 500),
-        (InstallUnwindError(RuntimeError("step"), RuntimeError("unwind")), 500),
+        (InstallUnwindError(RuntimeError("step"), RuntimeError("unwind"), left="what stands"), 500),
         (PipUnavailableError("no pip"), 500),
         (PluginsDirError("packaged plugins need TAI_PLUGINS_DIR"), 500),
         (PluginMigrationError("tai42/acct: its migrations failed"), 500),

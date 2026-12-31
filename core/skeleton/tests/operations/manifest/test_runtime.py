@@ -21,6 +21,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations import BadRequestError, NotFoundError, OperationRegistry, operation_metadata_of
 from tai42_skeleton.operations import manifest as manifest_ops
 from tai42_skeleton.operations.projection import is_tier2, project_operations
@@ -73,7 +74,7 @@ async def test_update_manifest_persists_through_and_reloads(monkeypatch: pytest.
 async def test_a_manifest_the_server_cannot_start_with_is_a_bad_request_with_nothing_persisted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    failure = await discarded_build_failure(RuntimeError("tools plugin 'pkg.absent' failed to import"))
+    failure = await discarded_build_failure(CorePluginBootError("tools plugin 'pkg.absent' failed to import"))
     store = _ReplaceStore()
     bus = _install_pipeline(monkeypatch, store=store, admin=_ReloadAdmin(raises=failure))
 

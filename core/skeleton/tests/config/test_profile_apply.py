@@ -52,6 +52,7 @@ from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.recycle_policy import RecycleDecision, RecycleReason, ReportedKeys
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations._broadcast import SELF_DEFERRED, FleetBroadcastError, profile_apply_response
 from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
@@ -129,7 +130,7 @@ _MOVED = {"status": "ok", "env_keys": 1, "awaiting_respawn": ["TAI_BUS_HEARTBEAT
 # ---------------------------------------------------------------------------
 
 
-class _BuildBoomError(RuntimeError):
+class _BuildBoomError(CorePluginBootError):
     pass
 
 

@@ -212,12 +212,25 @@ async def test_a_reload_from_a_handed_config_builds_it_unread_and_swaps_only_on_
     monkeypatch: pytest.MonkeyPatch, bus: FakeBus, ending: str
 ) -> None:
     built: list[tuple[str, dict[str, str], DeploymentOwnership, Manifest]] = []
+    handed: list[tuple[object, object]] = []
+
+    async def _settled() -> None:
+        return None
+
+    def _persist() -> None:
+        return None
 
     def _recording(name: str) -> Callable[..., Awaitable[None]]:
         async def _build(
-            env: dict[str, str], *, ownership: DeploymentOwnership, read_manifest: Callable[[], Manifest]
+            env: dict[str, str],
+            *,
+            ownership: DeploymentOwnership,
+            read_manifest: Callable[[], Manifest],
+            persist: Callable[[], object],
+            settled: Callable[[], Awaitable[None]],
         ) -> None:
             built.append((name, env, ownership, read_manifest()))
+            handed.append((persist, settled))
 
         return _build
 
@@ -228,8 +241,11 @@ async def test_a_reload_from_a_handed_config_builds_it_unread_and_swaps_only_on_
     mixin._config_manager = _UnreadConfig()  # pyright: ignore[reportAttributeAccessIssue]
     ownership, manifest = DeploymentOwnership(), Manifest.model_validate({})
 
-    result = await mixin._reload_from({"A": "1", "B": "2"}, lambda: manifest, ownership=ownership)
+    result = await mixin._reload_from(
+        {"A": "1", "B": "2"}, lambda: manifest, ownership=ownership, persist=_persist, settled=_settled
+    )
 
+    assert handed == [(_persist, _settled)]
     assert built == [(ending, {"A": "1", "B": "2"}, ownership, manifest)]
     assert result == {"status": "ok", "env_keys": 2, "awaiting_respawn": []}
 

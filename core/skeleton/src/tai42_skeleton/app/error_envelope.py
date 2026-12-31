@@ -109,23 +109,20 @@ async def lifecycle_handlers_error_handler(request: Request, exc: Exception) -> 
     loaded names what is wrong with it and the remedy; both are written for the user. Any other
     handler error may carry internal detail, so it stays in the log.
     """
-    from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
+    from tai42_skeleton.app.lifecycle.errors import start_failure_caller_text
 
-    text = exc.caller_text() if isinstance(exc, LifecycleHandlersError) else None
+    text = start_failure_caller_text(exc)
     if text is None:
         return await internal_error_handler(request, exc)
-    return JSONResponse({"error": operator_message(exc, text=text)}, status_code=500)
+    return JSONResponse({"error": text}, status_code=500)
 
 
 async def fleet_broadcast_error_handler(request: Request, exc: Exception) -> Response:
-    """Surface a fleet-broadcast failure whose cause is an operator-facing rebuild error; mask any other cause.
+    """Surface a fleet-broadcast failure whose cause is written for the caller; mask any other cause.
 
     A reload that broadcasts to the fleet wraps a failed local rebuild as
-    ``FleetBroadcastError``. When the underlying cause is a plugin that could not load
-    (``CorePluginBootError``), a route mount collision (``CrossOwnerRouteCollisionError``,
-    whose message names the remap remedy), a schema-gate refusal (``SchemaOutOfDateError`` or
-    ``MigrationDiscoveryError``, see :func:`schema_gate_error_handler`) or an unset setting or a
-    broken plugin a lifecycle handler refused on (:func:`lifecycle_handlers_error_handler`), that message plus the
+    ``FleetBroadcastError``. When the underlying cause is written for the caller
+    (:func:`~tai42_skeleton.app.lifecycle.errors.start_failure_caller_text`), that message plus the
     fleet report reach the caller (the CLI prints it and exits non-zero); the cause's notes and
     then the broadcast error's own notes (a marketplace unwind notes the restored plugin
     environment there) follow the message. Any other cause — a bus transport error
@@ -137,25 +134,13 @@ async def fleet_broadcast_error_handler(request: Request, exc: Exception) -> Res
     once the reply is sent (:mod:`~tai42_skeleton.app.writer_exit`): this handler runs inside the
     base app's middleware stack, so the request's writer-exit scope settles after this reply.
     """
-    from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
-    from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
-    from tai42_skeleton.marketplace.compat import CorePluginBootError
+    from tai42_skeleton.app.lifecycle.errors import start_failure_caller_text
     from tai42_skeleton.operations._broadcast import FleetBroadcastError, roll_outcome_body
 
     if not isinstance(exc, FleetBroadcastError):
         return await internal_error_handler(request, exc)
     cause = exc.__cause__
-    operator_facing = (
-        CorePluginBootError,
-        CrossOwnerRouteCollisionError,
-        SchemaOutOfDateError,
-        MigrationDiscoveryError,
-    )
-    text: str | None = None
-    if isinstance(cause, operator_facing):
-        text = operator_message(cause)
-    elif isinstance(cause, LifecycleHandlersError) and (refusals := cause.caller_text()) is not None:
-        text = operator_message(cause, text=refusals)
+    text = None if cause is None else start_failure_caller_text(cause)
     if text is not None:
         body: dict[str, Any] = {
             "error": operator_message(exc, text=text),

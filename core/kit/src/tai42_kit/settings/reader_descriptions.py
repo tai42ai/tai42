@@ -17,7 +17,7 @@ listeners.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -151,15 +151,43 @@ def declare_env_reader(cls: type[BaseSettings]) -> None:
                 pending.append(member)
 
 
+class EnvReaderDeclarations:
+    """An opaque token for the env readers declared at one moment.
+
+    Made by :func:`env_reader_declarations` and read only by :func:`restore_env_reader_declarations`.
+    """
+
+    __slots__ = ("_declared",)
+
+    _declared: Mapping[str, SettingsClassInfo]
+
+    @classmethod
+    def _holding(cls, declared: Mapping[str, SettingsClassInfo]) -> EnvReaderDeclarations:
+        """A token holding ``declared``, keyed by qualified name."""
+        token = cls.__new__(cls)
+        token._declared = declared
+        return token
+
+
+def env_reader_declarations() -> EnvReaderDeclarations:
+    """The env readers declared now, for :func:`restore_env_reader_declarations` to put back."""
+    return EnvReaderDeclarations._holding(dict(_DECLARED))
+
+
+def restore_env_reader_declarations(declarations: EnvReaderDeclarations) -> None:
+    """Make the declared env readers those ``declarations`` holds, no listener called."""
+    _DECLARED.clear()
+    _DECLARED.update(declarations._declared)
+
+
 @contextmanager
 def declarations_kept() -> Iterator[None]:
     """Run the block; on exit the declared env readers are again those of entry — for tests only."""
-    saved = dict(_DECLARED)
+    saved = env_reader_declarations()
     try:
         yield
     finally:
-        _DECLARED.clear()
-        _DECLARED.update(saved)
+        restore_env_reader_declarations(saved)
 
 
 def on_env_reader_described(listener: Callable[[EnvReader], None]) -> Callable[[EnvReader], None]:

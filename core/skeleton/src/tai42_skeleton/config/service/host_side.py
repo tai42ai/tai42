@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from tai42_skeleton.manifest.curated_operation import CuratedOperation
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from fastmcp.tools.base import Tool
     from tai42_contract.manifest import ApiToolsConfig, ExtensionElement, TaiMCPConfig
@@ -32,9 +32,19 @@ class HostSideAdmin:
     """
 
     async def reload_from(
-        self, env: Mapping[str, str], read_manifest: Callable[[], Manifest], *, ownership: DeploymentOwnership
+        self,
+        env: Mapping[str, str],
+        read_manifest: Callable[[], Manifest],
+        *,
+        ownership: DeploymentOwnership,
+        persist: Callable[[], object] | None = None,
+        settled: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
-        """Build nothing: the deployment loads the written config at its next start."""
+        """Store the write and build nothing: the deployment loads the written config at its next start."""
+        if persist is not None:
+            persist()
+        if settled is not None:
+            await settled()
 
     async def reload_config(self) -> dict[str, Any]:
         """Refuse: a host-side process has nothing to reload."""

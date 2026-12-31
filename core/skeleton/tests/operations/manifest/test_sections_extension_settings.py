@@ -99,8 +99,8 @@ def test_settings_beside_an_unregistered_extension_are_still_checked(live_store:
 
         passing = rewritten({"name": "labelled", "config": {"label": "x"}})
         # The settings pass the gate; the build then refuses the extension that is not loaded,
-        # as it refuses any name it cannot find.
-        with pytest.raises(BadRequestError, match=r"cannot start with this config: .*'not_loaded' not found"):
+        # as it refuses any name it cannot find, and logs the name under the id it answers.
+        with pytest.raises(BadRequestError, match=r"cannot start with this config: a step of the start failed"):
             await section_ops.add_tools_entries([passing], replace=True)
         assert live_store.manifest == CHECK_DOCUMENT
         assert live_store.manifest_writes == 0

@@ -35,6 +35,7 @@ from tai42_contract.storage import StoredObject
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 from tai42_kit.backup.import_mode import current_import_mode
 from tai42_kit.backup.report import section_report
+from tests.config.fake_pipeline import run_store_steps
 
 from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
@@ -263,7 +264,10 @@ def _install(monkeypatch, *, registry=None, **facets) -> SimpleNamespace:
     async def reload_config() -> dict[str, Any]:
         return {"status": "ok", "reloaded": True}
 
-    async def reload_from(*_args: object, **_kwargs: object) -> dict[str, Any]:
+    async def reload_from(
+        *_args: object, persist: Any = None, settled: Any = None, **_kwargs: object
+    ) -> dict[str, Any]:
+        await run_store_steps(persist, settled)
         return await reload_config()
 
     facets.setdefault(

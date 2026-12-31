@@ -6,6 +6,8 @@ import asyncio
 from collections.abc import Mapping
 from typing import Any
 
+from tests.config.fake_pipeline import run_store_steps
+
 from .._fakes.mcp_listing import no_mcp_listing
 from .._fakes.write_span import ExclusiveWriteStore
 
@@ -45,7 +47,11 @@ class EnvReloadAdmin:
         self.reload_loop = asyncio.get_running_loop()
         return {"status": "ok", "env_keys": len(self._store.env), "awaiting_respawn": []}
 
-    async def reload_from(self, env: Mapping[str, str], *_args: object, **_kwargs: object) -> dict[str, Any]:
-        return {**await self.reload_config(), "env_keys": len(env)}
+    async def reload_from(
+        self, env: Mapping[str, str], *_args: object, persist: Any = None, settled: Any = None, **_kwargs: object
+    ) -> dict[str, Any]:
+        answer = {**await self.reload_config(), "env_keys": len(env)}
+        await run_store_steps(persist, settled)
+        return answer
 
     served_mcp_names = staticmethod(no_mcp_listing)

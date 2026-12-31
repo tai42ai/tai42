@@ -115,7 +115,7 @@ class _InstallFlow(_InstallerBase):
         ``route_mounts`` remaps a route-carrying item's base and any public route
         requires ``accept_public_routes`` — both checked BEFORE pip, as is a ``skill`` item on a
         deployment that keeps no stored files. Each step past
-        the swap unwinds in reverse on failure, the environment swapped back first (a failed
+        the swap unwinds on failure, the config put back first and the environment after it (a failed
         unwind → :class:`InstallUnwindError`). A cancellation while the migrations run swaps
         the environment back; one that lands while the change is written waits for that write
         to end whole — complete, or unwound when it fails — and then propagates.
@@ -214,8 +214,8 @@ class _InstallFlow(_InstallerBase):
     ) -> tuple[ApplyResult, list[str]]:
         """Write the skill folders and the attribution row, apply the manifest and env, then finish ``change``.
 
-        The row is written before the apply, whose reload reads each route-carrying item's mount
-        base from it. A failure swaps ``change`` back and unwinds the row, the config writes and
+        The row is written before the apply, whose build reads each route-carrying item's mount
+        base from it. A failure unwinds the config writes, the row, ``change`` and
         the skill folders the install created. Once the apply lands the unused builds are deleted
         (:meth:`OperationChange.finish`); returns the change's result and the environment notes of
         that finish.
