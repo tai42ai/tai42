@@ -46,13 +46,10 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_kit.clients import advance_client_epoch, current_client_epoch
 from tai42_kit.settings import (
-    EnvReaderDeclarations,
     RespawnClassBindings,
     SettingsRegistrations,
-    env_reader_declarations,
     reset_all_settings,
     respawn_class_bindings,
-    restore_env_reader_declarations,
     restore_respawn_class_bindings,
     restore_settings_registrations,
     settings_registrations,
@@ -561,7 +558,6 @@ class _ProcessBefore:
     applied_keys: set[str]
     bindings: RespawnClassBindings
     settings_groups: SettingsRegistrations
-    declared_readers: EnvReaderDeclarations
 
     @classmethod
     def taken(cls) -> _ProcessBefore:
@@ -571,14 +567,12 @@ class _ProcessBefore:
             applied_keys=set(applied_env_keys()),
             bindings=respawn_class_bindings(),
             settings_groups=settings_registrations(),
-            declared_readers=env_reader_declarations(),
         )
 
     def put_back(self) -> None:
-        """Make the process's env, settings groups, declared env readers and respawn-class bindings these again."""
+        """Make the process's env, settings groups and respawn-class bindings these again."""
         restore_env(self.env, self.applied_keys)
         restore_settings_registrations(self.settings_groups)
-        restore_env_reader_declarations(self.declared_readers)
         describe_env_readers()
         restore_respawn_class_bindings(self.bindings)
         reset_all_settings()
@@ -648,7 +642,7 @@ async def _discard_build(new_epoch: Epoch, before: _ProcessBefore) -> None:
     """Discard a generation built off to the side; the live epoch keeps serving with zero mutation.
 
     Drops every staged generation and puts the process back as it stood ``before`` the build: the
-    env, the settings groups and env readers the build's imports registered, their respawn-class
+    env, the settings groups the build's imports registered, their respawn-class
     bindings and the settings accessor cache. The modules the build imported stay cached; the next
     build that loads a package registers its groups again
     (:func:`~tai42_kit.settings.register_settings_again`). A lifespan the build entered belongs to

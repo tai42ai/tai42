@@ -28,7 +28,7 @@ from pydantic_settings import BaseSettings
 
 from tai42_kit.settings.base import TaiBaseSettings
 from tai42_kit.settings.env_file import EnvFileIdentity, env_file_identity, env_file_in_effect
-from tai42_kit.settings.registry import changes_only_by_respawn
+from tai42_kit.settings.respawn_class_env import changes_only_by_respawn
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +103,7 @@ def _stamp_settings(value: object) -> None:
     captured primitive is an immutable stale VALUE the sweep could never reach; so
     those are skipped. They are few, core-owned, and recycle/excluded-class, so
     the miss is acceptable. An instance whose every value changes only by a process
-    respawn or restart (:func:`~tai42_kit.settings.registry.changes_only_by_respawn`)
+    respawn or restart (:func:`~tai42_kit.settings.respawn_class_env.changes_only_by_respawn`)
     can never be stale within the process, so it is not a candidate and is neither
     stamped nor rostered.
     """

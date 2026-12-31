@@ -38,11 +38,13 @@ from tai42_kit.settings import (
     SettingsFieldInfo,
     TaiBaseSettings,
     bind_respawn_class_env,
+    changes_only_by_respawn,
     on_settings_registered,
     register_settings_again,
     registered_settings,
     registry,
     respawn_class_bindings,
+    respawn_class_env,
     respawn_class_env_drift,
     restore_respawn_class_bindings,
     restore_settings_registrations,
@@ -54,7 +56,6 @@ from tai42_kit.settings.registry import (
     _factory_needs_validated_data,
     _register,
     _resolve_default,
-    changes_only_by_respawn,
     registered_only,
     registrations_kept,
 )
@@ -1194,10 +1195,9 @@ def _bound_group(prefix: str = "BOUNDPOOL_") -> type[TaiBaseSettings]:
 
 def _bound_values() -> dict[str, str | None]:
     """The value each bound env var was bound under, read as the settings layer reads it."""
-    assert registry._BOUND_ENV is not None
-    return {
-        var: settings_field_env_value(bound.env, bound.group, bound.field) for var, bound in registry._BOUND_ENV.items()
-    }
+    bindings = respawn_class_env._BOUND_ENV
+    assert bindings is not None
+    return {var: settings_field_env_value(bound.env, bound.group, bound.field) for var, bound in bindings.items()}
 
 
 def _nesting_group(delimiter: str | None = None) -> type[TaiBaseSettings]:
@@ -1449,7 +1449,7 @@ def test_while_unbound_the_drift_is_empty_and_a_registration_binds_nothing(monke
     monkeypatch.setenv("BOUNDPOOL_URL", "redis://b")
 
     assert respawn_class_env_drift() == frozenset()
-    assert registry._BOUND_ENV is None
+    assert respawn_class_env._BOUND_ENV is None
 
 
 def test_an_unbind_drops_the_bound_values(monkeypatch):
@@ -1524,7 +1524,7 @@ def test_a_snapshot_taken_while_unbound_restores_to_unbound(monkeypatch):
 
     restore_respawn_class_bindings(bindings)
 
-    assert registry._BOUND_ENV is None
+    assert respawn_class_env._BOUND_ENV is None
 
 
 @pytest.fixture
@@ -1609,10 +1609,10 @@ def test_registered_only_drops_the_bound_respawn_class_env_on_entry_and_on_exit(
     bind_respawn_class_env()
 
     with registered_only():
-        assert registry._BOUND_ENV is None
+        assert respawn_class_env._BOUND_ENV is None
         bind_respawn_class_env()
 
-    assert registry._BOUND_ENV is None
+    assert respawn_class_env._BOUND_ENV is None
 
 
 @pytest.mark.usefixtures("_no_registration_listeners")

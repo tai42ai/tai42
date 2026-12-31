@@ -51,39 +51,38 @@ from tai42_kit.settings.owned_prefix import (
 )
 from tai42_kit.settings.reader_descriptions import (
     EnvReader,
-    EnvReaderDeclarations,
     EnvReaderField,
     declare_env_reader,
     decode_env_readers,
     describe_env_reader,
     encode_env_readers,
-    env_reader_declarations,
     env_readers,
     on_env_reader_described,
-    restore_env_reader_declarations,
 )
 from tai42_kit.settings.registry import (
-    RespawnClassBindings,
     SettingsClassInfo,
     SettingsFieldInfo,
     SettingsRegistrations,
-    bind_respawn_class_env,
-    changes_only_by_respawn,
     on_settings_registered,
     register_settings_again,
     registered_settings,
-    respawn_class_bindings,
-    respawn_class_env_drift,
-    restore_respawn_class_bindings,
     restore_settings_registrations,
     settings_registrations,
-    unbind_respawn_class_env,
 )
 from tai42_kit.settings.require import (
     NotConfiguredError,
     not_configured_message,
     require,
     require_secret,
+)
+from tai42_kit.settings.respawn_class_env import (
+    RespawnClassBindings,
+    bind_respawn_class_env,
+    changes_only_by_respawn,
+    respawn_class_bindings,
+    respawn_class_env_drift,
+    restore_respawn_class_bindings,
+    unbind_respawn_class_env,
 )
 from tai42_kit.settings.value_refusals import SettingValueRefusal, settings_value_refusals
 
@@ -95,7 +94,6 @@ __all__ = [
     "DefaultNamespaceMixin",
     "EnvNameIndex",
     "EnvReader",
-    "EnvReaderDeclarations",
     "EnvReaderField",
     "KeyMaterial",
     "NotConfiguredError",
@@ -119,7 +117,6 @@ __all__ = [
     "env_file_identity",
     "env_file_in_effect",
     "env_file_reads_suspended",
-    "env_reader_declarations",
     "env_readers",
     "fold_env_name",
     "is_kubernetes_service_link",
@@ -143,7 +140,6 @@ __all__ = [
     "respawn_class_bindings",
     "respawn_class_env_drift",
     "restamp_settings_born_after",
-    "restore_env_reader_declarations",
     "restore_respawn_class_bindings",
     "restore_settings_registrations",
     "settings_birth_mark",

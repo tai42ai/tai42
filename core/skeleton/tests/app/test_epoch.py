@@ -27,12 +27,12 @@ from tai42_kit.process_lock import ProcessLock
 from tai42_kit.settings import (
     TaiBaseSettings,
     bind_respawn_class_env,
-    declare_env_reader,
     env_readers,
     owned_env_prefixes,
     register_settings_again,
     registered_settings,
     reset_all_settings,
+    respawn_class_env,
 )
 from tai42_kit.settings import registry as settings_registry
 from tai42_kit.settings.cache_registry import (
@@ -277,7 +277,7 @@ async def test_a_group_a_discarded_build_registered_is_gone_and_registers_again_
             # Neither the discarded build's group nor its binding stays.
             assert "TAI_EPOCHPLUG_" not in owned_env_prefixes()
             assert awaiting_respawn() == []
-            assert _PLUG_KEY not in (settings_registry._BOUND_ENV or {})
+            assert _PLUG_KEY not in (respawn_class_env._BOUND_ENV or {})
 
             await build_and_swap_epoch(
                 {_PLUG_KEY: "4"},
@@ -290,7 +290,7 @@ async def test_a_group_a_discarded_build_registered_is_gone_and_registers_again_
             # bound to the env the live generation was built under.
             assert "TAI_EPOCHPLUG_" in owned_env_prefixes()
             assert awaiting_respawn() == []
-            assert _PLUG_KEY in (settings_registry._BOUND_ENV or {})
+            assert _PLUG_KEY in (respawn_class_env._BOUND_ENV or {})
 
             monkeypatch.setenv(_PLUG_KEY, "9")
             assert awaiting_respawn() == [_PLUG_KEY]
@@ -413,7 +413,7 @@ async def test_a_cancel_while_the_swap_settles_is_raised_after_the_retire_and_th
     assert order == ["settled", "retire", "handlers"]
 
 
-async def test_a_discarded_build_leaves_no_settings_group_and_no_declared_reader() -> None:
+async def test_a_discarded_build_leaves_no_settings_group() -> None:
     install_boot("boot-app")
     groups = [group.qualname for group in registered_settings()]
     prefixes, readers = owned_env_prefixes(), env_readers()
@@ -424,11 +424,6 @@ async def test_a_discarded_build_leaves_no_settings_group_and_no_declared_reader
             env_prefix_owned: ClassVar[bool] = True
             size: int = 1
 
-        class _ProbeReader(BaseSettings):
-            model_config = SettingsConfigDict(env_prefix="ZZREAD_")
-            size: int = 1
-
-        declare_env_reader(_ProbeReader)
         assert "ZZPROBE_" in owned_env_prefixes()
         raise RuntimeError("deliberate build failure")
 
