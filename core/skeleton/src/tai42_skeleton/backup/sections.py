@@ -153,6 +153,21 @@ async def _import_access_control(payload: dict[str, Any]) -> BackupSectionReport
     return await import_access_control(payload, current_import_mode())
 
 
+# -- person_limits -----------------------------------------------------------
+
+
+async def _export_person_limits() -> dict[str, dict[str, Any]]:
+    from tai42_skeleton.operations.limits.backup import export_person_limits
+
+    return await export_person_limits()
+
+
+async def _import_person_limits(payload: dict[str, Any]) -> BackupSectionReport:
+    from tai42_skeleton.operations.limits.backup import import_person_limits
+
+    return await import_person_limits(payload, current_import_mode())
+
+
 # -- sub_mcp -----------------------------------------------------------------
 
 
@@ -362,6 +377,9 @@ def register_core_sections(registry: Any) -> None:
     # the library's defs.
     register_jq_library_backup_section(registry)
     registry.register_section("access_control", _export_access_control, _import_access_control, secret=True)
+    # A person's override by the person's key: a principal ``access_control`` restores, or a member the
+    # accounts provider's own section restores after every core section; the row is read once the person exists.
+    registry.register_section("person_limits", _export_person_limits, _import_person_limits)
     # The variables before the connectors, whose definitions name them. secret=True: a plain one's value
     # travels in clear.
     registry.register_section("variables", _export_variables, _import_variables, secret=True)

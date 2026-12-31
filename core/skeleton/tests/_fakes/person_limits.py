@@ -37,6 +37,9 @@ class MemoryPersonLimits:
     async def get(self, person: str) -> PersonLimitsOverride:
         return self.rows.get(person, PersonLimitsOverride())
 
+    async def all_overrides(self) -> dict[str, PersonLimitsOverride]:
+        return dict(sorted(self.rows.items()))
+
     @asynccontextmanager
     async def held(self, person: str) -> AsyncIterator[_MemoryHeld]:
         async with self._locks[person]:

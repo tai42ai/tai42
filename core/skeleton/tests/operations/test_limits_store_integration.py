@@ -61,6 +61,23 @@ async def test_a_person_s_row_is_written_read_cleared_and_removed(person: str) -
     await store.remove(person)
 
 
+async def test_every_override_is_read_in_person_order(person: str) -> None:
+    store = PostgresPersonLimits()
+    written = {
+        f"{person}-a": PersonLimitsOverride(max_agents=3),
+        f"{person}-b": PersonLimitsOverride(network_reach="tools-only", share_with_everyone=False),
+    }
+    for name in reversed(written):
+        async with store.held(name) as held:
+            await held.put(written[name])
+
+    stored = await store.all_overrides()
+
+    assert [(name, override) for name, override in stored.items() if name in written] == list(written.items())
+    for name in written:
+        await store.remove(name)
+
+
 async def test_an_override_with_no_field_set_leaves_no_row(person: str) -> None:
     store = PostgresPersonLimits()
     async with store.held(person) as held:

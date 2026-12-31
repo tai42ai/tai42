@@ -297,6 +297,7 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
         "storage",
         "jq_library",
         "access_control",
+        "person_limits",
         "variables",
         "sandbox_profiles",
         "connector_categories",
@@ -321,6 +322,8 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     assert by_name["schedules"] is True
     assert by_name["connector_connections"] is True
     assert by_name["variables"] is True
+    # A person's override is limits and reaches keyed by the person's id.
+    assert by_name["person_limits"] is False
     # A sandbox profile and a custom connector's record hold no secret.
     assert by_name["sandbox_profiles"] is False
     assert by_name["connectors"] is False

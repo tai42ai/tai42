@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Final, Protocol
 
@@ -43,6 +43,8 @@ _COLUMNS: Final = (
 
 _SELECT_ROW: Final = f"SELECT {_COLUMNS} FROM person_limits WHERE person = %s"  # noqa: S608 constant column list, not user input
 
+_SELECT_ROWS: Final = f"SELECT person, {_COLUMNS} FROM person_limits ORDER BY person"  # noqa: S608 constant column list, not user input
+
 # The update locks a standing row and changes nothing of it; a row removed while the statement waits
 # for it is inserted again, so the statement always answers a row its transaction holds.
 _CLAIM_ROW: Final = (
@@ -70,6 +72,10 @@ class PersonLimitsStore(Protocol):
         """``person``'s override; empty where the person has none."""
         ...
 
+    async def all_overrides(self) -> dict[str, PersonLimitsOverride]:
+        """Every person's override, keyed by the person, in person order."""
+        ...
+
     def held(self, person: str) -> AbstractAsyncContextManager[HeldPersonLimits]:
         """Lock ``person``'s override through the block, so two writes of one person land one after the other.
 
@@ -85,7 +91,7 @@ class PersonLimitsStore(Protocol):
         ...
 
 
-def _override_of(row: tuple[object, ...] | None) -> PersonLimitsOverride:
+def _override_of(row: Sequence[object] | None) -> PersonLimitsOverride:
     if row is None:
         return PersonLimitsOverride()
     return PersonLimitsOverride.model_validate(dict(zip(OVERRIDE_FIELDS, row, strict=True)))
@@ -124,6 +130,16 @@ class PostgresPersonLimits:
         ):
             await cur.execute(_SELECT_ROW, (person,))
             return _override_of(await cur.fetchone())
+
+    async def all_overrides(self) -> dict[str, PersonLimitsOverride]:
+        """Every person's override, keyed by the person, in person order."""
+        async with (
+            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            read_connection(pool) as conn,
+            conn.cursor() as cur,
+        ):
+            await cur.execute(_SELECT_ROWS)
+            return {person: _override_of(columns) for person, *columns in await cur.fetchall()}
 
     @asynccontextmanager
     async def held(self, person: str) -> AsyncIterator[HeldPersonLimits]:

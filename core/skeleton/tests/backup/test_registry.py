@@ -44,6 +44,13 @@ def test_core_sections_restore_the_store_before_every_section_naming_a_stored_id
     assert names[:5] == ["env", "manifest", "storage", "jq_library", "access_control"]
 
 
+def test_core_sections_restore_the_persons_limits_right_after_the_principals():
+    registry = BackupRegistry()
+    register_core_sections(registry)
+    names = [info.name for info in registry.sections()]
+    assert names[names.index("access_control") + 1] == "person_limits"
+
+
 def test_core_sections_restore_the_connectors_before_every_section_naming_a_connection():
     registry = BackupRegistry()
     register_core_sections(registry)
