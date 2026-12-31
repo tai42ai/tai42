@@ -7,7 +7,7 @@ import asyncio
 import contextlib
 import sqlite3
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -31,6 +31,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocki
 from tai42_skeleton.operations.model_call import run
 from tai42_skeleton.operations.model_call.errors import ThreadDriveLostError
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
+from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import park_error_answer
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
@@ -101,6 +102,67 @@ async def test_a_redelivered_answer_is_given_the_runs_end_and_drives_nothing(rig
     assert latest is not None
     messages = latest.checkpoint["channel_values"]["messages"]
     assert [m.content for m in messages if isinstance(m, ToolMessage)] == ["blue"]
+
+
+def _after_the_command_naming(redis: Any, name: str, act: Callable[[], Awaitable[object]]) -> None:
+    """Run ``act`` whole, once, between the first command that names ``name`` and the command after it."""
+    execute, acted = redis.execute_command, False
+
+    async def _execute(*args: Any, **options: Any) -> Any:
+        nonlocal acted
+        reply = await execute(*args, **options)
+        if name in args and not acted:
+            acted = True
+            await act()
+        return reply
+
+    redis.execute_command = _execute
+
+
+_step_goes_after = pytest.mark.parametrize(
+    "command",
+    ["entry", "expected", "output:q1"],
+    ids=["the-question-is-read", "the-barrier-is-read", "the-answer-is-written"],
+)
+
+
+def _named(command: str) -> str:
+    return pause_index().entry_key("q1") if command == "entry" else command
+
+
+@_step_goes_after
+async def test_a_redelivered_answer_whose_step_another_drive_ends_meanwhile_is_given_the_runs_end(
+    rig: Rig, command: str
+) -> None:
+    await _paused(rig, asking_tool("q1"))
+    model = rig.script(answer("blue it is"))
+    driven: list[Any] = []
+
+    async def driven_to_its_end() -> None:
+        driven.append(await asyncio.create_task(resume_model_call("q1", "blue")))
+
+    _after_the_command_naming(rig.redis, _named(command), driven_to_its_end)
+
+    assert await resume_model_call("q1", "blue") == "blue it is"
+
+    assert driven == ["blue it is"]
+    assert len(model.sent) == 1
+
+
+@_step_goes_after
+async def test_an_answer_whose_step_is_lost_with_no_end_recorded_raises(rig: Rig, command: str) -> None:
+    step = await _paused(rig, asking_tool("q1"))
+    model = rig.script()
+
+    async def lost() -> None:
+        await rig.redis.delete(pause_index().barrier_key(_THREAD_KEY, step))
+
+    _after_the_command_naming(rig.redis, _named(command), lost)
+
+    with pytest.raises(PauseBarrierNotFoundError):
+        await resume_model_call("q1", "blue")
+
+    assert model.sent == []
 
 
 async def test_a_redelivered_answer_ends_failed_a_run_whose_worker_was_lost_in_its_model_request(rig: Rig) -> None:
