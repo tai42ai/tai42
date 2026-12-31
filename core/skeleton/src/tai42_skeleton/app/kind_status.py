@@ -17,8 +17,8 @@ regardless of which routers a manifest mounts. App-bound facets are read through
 the bound ``tai42_app`` handle so the summary reports the app being started and the
 route reports the running app. Every read that can legally find a kind absent
 returns an ``off``/``default`` row, and a provider whose settings refuse a value is
-``off`` with the refusal, so a plugin's setting ends no start; any other error
-propagates so a broken registry surfaces loudly instead of as a silent partial table.
+``off`` with the refusal; any other error propagates so a broken registry surfaces
+loudly instead of as a silent partial table.
 """
 
 from __future__ import annotations
@@ -148,8 +148,8 @@ def _provider_row(kind: str, provider: NeedsSettings | None, absent_detail: str)
     """The row of a kind one provider serves.
 
     ``off`` with ``absent_detail`` while none is registered, ``off`` naming the settings the provider lacks
-    or the ones it cannot read, else ``active`` naming its class. A provider's settings end no start: their
-    refusal is this row, and each call to the provider raises it.
+    or the ones it cannot read, else ``active`` naming its class. The settings' refusal is this row, never an
+    error of the table; each call to the provider raises it.
     """
     if provider is None:
         return KindStatus(kind=kind, state="off", plugin=None, detail=absent_detail)
