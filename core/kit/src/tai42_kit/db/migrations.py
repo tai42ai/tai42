@@ -4,7 +4,10 @@ A *component* is one named schema chain (the core skeleton, or a table-owning
 plugin identified by its distribution name). Its migrations are the files named
 ``NNNN_short_name.sql`` or ``NNNN_short_name.py`` in a packaged directory, ordered by
 the zero-padded numeric prefix. A ``.sql`` file is run as one SQL text; a ``.py`` file
-defines one coroutine, ``run``, called with the runner's connection. There are no
+defines one coroutine, ``run``, called with the runner's connection: the one connection of
+its database, which every later file and chain of that database in the run uses after it,
+so a file that wants a row shape or a loader of its own asks its own cursor for it
+(``conn.cursor(row_factory=...)``) and leaves the connection as it got it. There are no
 down-migrations: chains roll forward only.
 
 Applying a chain: discover its files, read the versions already recorded in the
@@ -50,7 +53,6 @@ from typing import Final, LiteralString, cast
 import psycopg
 from psycopg import AsyncConnection
 from psycopg.errors import UndefinedTable
-from psycopg.rows import tuple_row
 from tai42_contract.errors import CallerFacingError
 
 from tai42_kit.clients.impl.postgres import _pool_owner, pinned_connection
@@ -257,13 +259,11 @@ def _reconcile(
 
 async def _read_history(conn: AsyncConnection, component: str) -> dict[int, tuple[str, str]]:
     try:
-        # A ``.py`` file of a chain before this one may have set the connection's own row factory.
-        async with conn.cursor(row_factory=tuple_row) as cur:
-            await cur.execute(
-                "SELECT version, name, checksum FROM tai_schema_history WHERE component = %s",
-                (component,),
-            )
-            rows = await cur.fetchall()
+        cur = await conn.execute(
+            "SELECT version, name, checksum FROM tai_schema_history WHERE component = %s",
+            (component,),
+        )
+        rows = await cur.fetchall()
     except UndefinedTable:
         # A never-migrated database has no ``tai_schema_history`` table yet. That is
         # not an error to a reader: the component is simply fully pending. Creating
