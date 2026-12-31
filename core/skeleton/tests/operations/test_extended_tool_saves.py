@@ -21,6 +21,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError, ConflictError
+from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.manifest import api_tools as api_tools_ops
 from tai42_skeleton.operations.manifest import runtime as runtime_ops
 from tai42_skeleton.operations.manifest import sections as section_ops
@@ -277,6 +278,35 @@ def test_unpicking_a_served_extended_tool_is_refused_with_its_holders(
         asyncio.run(_save(live_store, save))
     assert str(caught.value) == "acme: acme__send is used by:\n- tool-extensions map entry for 'acme__send'"
     assert live_store.manifest_writes == 0
+
+
+@pytest.mark.usefixtures("versioning_pg")
+@pytest.mark.parametrize("lists", [{"exclude": ["acme__send"]}, {"include": ["acme__read"]}])
+def test_unpicking_a_tool_with_its_extension_is_refused_while_a_preset_is_built_on_its_branch(
+    live_store: LiveStore, monkeypatch: pytest.MonkeyPatch, lists: Document
+) -> None:
+    schema = {"type": "object", "properties": {}}
+    tools = [mcp.types.Tool(name=name, inputSchema=schema) for name in ("send", "read")]
+    monkeypatch.setattr(app, "_probe_mcp", AsyncMock(return_value=tools))
+    before = _document(_acme(extensions=_SEND))
+
+    async def body() -> None:
+        live_store.manifest = copy.deepcopy(before)
+        async with app.app_context(Manifest.model_validate(before)):
+            await preset_ops.create_preset(
+                name="relay",
+                base_tool="acme__send_labelled",
+                description="d",
+                fixed_kwargs={},
+                extensions=[],
+                output_schema=None,
+            )
+            await _mcp_config(_document(_acme(**lists)))
+
+    with pytest.raises(ConflictError) as caught:
+        asyncio.run(body())
+    assert str(caught.value) == ("acme: acme__send is used by:\n- preset 'relay' has base tool 'acme__send_labelled'")
+    assert (live_store.manifest, live_store.manifest_writes) == (before, 0)
 
 
 _BROKEN = _document(_acme(exclude=["acme__send"], extensions=_SEND))

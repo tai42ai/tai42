@@ -50,13 +50,16 @@ class SelectionChange:
 async def unpick_holders(names: Sequence[str], config: JudgedConfig) -> dict[str, list[ReferenceHolder]]:
     """Who still uses each tool in ``names`` in ``config``, keyed by tool; each summary names the tool it holds.
 
-    For each tool: every preset in ``config`` whose ``base_tool`` is that tool, then everything
-    :func:`rename_holders_by_tool` names for it and the extension branches this worker has bound
-    off it in ``config``; a holder both legs name (one kind, name and place) is listed once, as the
+    For each tool: every preset in ``config`` whose ``base_tool`` is that tool or one of the extension
+    branches this worker has bound off it, then everything :func:`rename_holders_by_tool` names for them
+    in ``config``; a holder both legs name (one kind, name and place) is listed once, as the
     first leg names it. Every rename referee is asked once, for all of ``names`` together.
     """
-    renamed = await rename_holders_by_tool({name: instance.app.tools.branches_of(name) for name in names}, config)
-    return {name: built_over_first((name,), config.presets, renamed[name]) for name in names}
+    tools = {name: instance.app.tools.branches_of(name) for name in names}
+    renamed = await rename_holders_by_tool(tools, config)
+    return {
+        name: built_over_first((name, *branches), config.presets, renamed[name]) for name, branches in tools.items()
+    }
 
 
 def _listed_names(change: SelectionChange) -> list[str]:
