@@ -144,6 +144,15 @@ def build_backup_populated_stack(res: StackResources, variants: Variants) -> Sta
     return _replace(cfg, name="backup-populated", manifest=manifest, env=env, run_metrics=False, auth=True)
 
 
+def build_backup_agents_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The populated backup stack with the selected backend and its worker: a stack that holds an agent
+    beside a hook and a schedule that run it, so a backup of them restores onto a second, fresh stack."""
+    cfg = build_backup_populated_stack(res, variants)
+    manifest = copy.deepcopy(cfg.manifest)
+    manifest["backend_module"] = variants.backend.module
+    return _replace(cfg, name="backup-agents", manifest=manifest, run_backend=True)
+
+
 def build_fleet_env_stack_builder(env_key: str) -> Callable[[StackResources, Variants], StackConfig]:
     """A builder for a convergence fleet whose seeded manifest references *env_key* via an
     ``!ENV`` marker (in a zero-transport ``mcp`` entry's ``url``), so writing or

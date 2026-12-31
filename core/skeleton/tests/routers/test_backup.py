@@ -56,6 +56,7 @@ from .._http_requests import http_request
 from .._http_responses import response_data, response_error, response_json
 from .._textless_errors import textless_errors
 from ..access_control.conftest import install_access_control_redis, install_access_control_stores
+from ..config.fake_pipeline import FakeConfigStore
 from ..versioning._backup_pg import seed_versioned_documents, serve_fake_versioning_backup_pg
 from ._backup_request import backup_post
 
@@ -284,15 +285,16 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     assert resp.status_code == 200
     sections = response_data(resp)
     by_name = {s["name"]: s["secret"] for s in sections}
-    # Exactly the registered core sections, in their replay order: ``storage`` restores right
-    # after ``manifest``, before every section naming a stored file, ``jq_library`` before ``states``,
-    # ``states`` before every section that restores a binding, the variables before the connectors naming them,
-    # the sandbox profiles before every section naming one, and the connectors before every section naming a
-    # connection.
+    # Exactly the registered core sections, in their replay order: ``env`` restores before ``manifest``, whose
+    # markers it resolves, ``manifest`` before ``storage``, whose provider it names, ``storage`` before every other
+    # section naming a stored file, ``jq_library`` before ``states``, ``states`` before every section that restores
+    # a binding, the variables before the connectors naming them, the sandbox profiles before every section naming
+    # one, the connectors before every section naming a connection, and the versioned documents before every
+    # section naming an agent or a preset.
     assert [s["name"] for s in sections] == [
+        "env",
         "manifest",
         "storage",
-        "env",
         "jq_library",
         "access_control",
         "variables",
@@ -303,11 +305,11 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
         "connector_oauth_clients",
         "sub_mcp",
         "states",
+        "versioned_documents",
         "webhooks",
         "conversations",
         "conversation_target_config",
         "schedules",
-        "versioned_documents",
         "tool_meta",
     ]
     assert by_name["states"] is False
@@ -341,6 +343,37 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
 
 
 # -- manifest / env round-trips (sync sections) ------------------------------
+
+
+async def _import_env_and_manifest(monkeypatch, env: dict[str, str]) -> tuple[dict[str, Any], FakeConfigStore]:
+    """One import of ``env`` and a manifest reading ``SAMPLE_URL`` with no default onto an empty store."""
+    store = FakeConfigStore(manifest={"mcp": []}, env={})
+    _install(monkeypatch, config=SimpleNamespace(config_manager=store))
+    document = {"version": 1, "sections": {"manifest": _READS_SAMPLE_URL, "env": env}}
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["manifest", "env"]})))
+    return data, store
+
+
+_READS_SAMPLE_URL = {"mcp": [{"title": "x", "config": {"url": "!ENV ${SAMPLE_URL}"}}]}
+
+
+async def test_a_manifest_restores_with_the_env_its_markers_read(monkeypatch):
+    data, store = await _import_env_and_manifest(monkeypatch, {"SAMPLE_URL": "http://x"})
+
+    assert data["ok"] is True, data
+    assert (data["sections"]["env"]["created"], data["sections"]["manifest"]["updated"]) == (1, 1)
+    assert store.env == {"SAMPLE_URL": "http://x"}
+    assert store.manifest == _READS_SAMPLE_URL
+
+
+async def test_a_manifest_restores_with_the_env_that_marks_what_its_marker_reads_secret(monkeypatch):
+    env = {"SAMPLE_URL": "http://x", "TAI_ENV_SECRET_KEYS": "SAMPLE_URL"}
+    data, store = await _import_env_and_manifest(monkeypatch, env)
+
+    assert data["ok"] is True, data
+    assert store.env == env
+    assert store.manifest == _READS_SAMPLE_URL
+    assert store.events.index("write_env") < store.events.index("replace_manifest")
 
 
 async def test_manifest_roundtrip(monkeypatch):

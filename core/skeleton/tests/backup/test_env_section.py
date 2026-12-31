@@ -1,8 +1,8 @@
-"""A restore's settings naming a stored file are read against the file as the restore leaves it.
+"""A restore's settings naming a stored file are read against the files the target holds.
 
-The ``storage`` section restores before ``env``: a backup carrying a file shared with everyone
-and the setting naming it restores whole; a setting naming a file the restore leaves private,
-or shared with named principals, has the env section refused with nothing of it written.
+The ``env`` section restores before ``storage``: a setting naming a file of the same backup
+restores once the ``storage`` section has landed; one naming a file the target holds private, or
+shared with named principals, has the env section refused with nothing of it written.
 """
 
 from __future__ import annotations
@@ -61,13 +61,15 @@ def _document(storage: dict[str, object], env: dict[str, str]) -> dict[str, obje
 _NAMES_THE_FILE = {PROMPT_ENV: json.dumps({"id": "x/prompt"}), "OTHER_KEY": "v"}
 
 
-async def test_a_setting_and_the_file_it_names_shared_with_everyone_restore_whole(target: _Restore) -> None:
+async def test_a_setting_restores_once_the_file_it_names_shared_with_everyone_has(target: _Restore) -> None:
     document = _document({"x/prompt": _file_row(visibility="shared", shared_with="*")}, _NAMES_THE_FILE)
 
-    result = await backup_ops.import_backup(document, ["storage", "env"])
+    stored = await backup_ops.import_backup(document, ["storage"])
+    result = await backup_ops.import_backup(document, ["env"])
 
+    assert stored.ok is True, stored.sections
+    assert stored.sections["storage"].created == 1
     assert result.ok is True, result.sections
-    assert result.sections["storage"].created == 1
     assert target.store.env == _NAMES_THE_FILE
 
 
@@ -76,10 +78,11 @@ async def test_a_setting_naming_a_file_the_archive_holds_private_is_refused_and_
 ) -> None:
     document = _document({"x/prompt": _file_row()}, _NAMES_THE_FILE)
 
-    result = await backup_ops.import_backup(document, ["storage", "env"])
+    stored = await backup_ops.import_backup(document, ["storage"])
+    result = await backup_ops.import_backup(document, ["env"])
 
+    assert stored.ok is True, stored.sections
     assert result.ok is False
-    assert result.sections["storage"].errors == []
     assert result.sections["env"].errors == [
         f"setting {PROMPT_ENV} names file x/prompt, which is not shared with everyone"
     ]

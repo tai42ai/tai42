@@ -85,9 +85,8 @@ async def import_target_configs(
     attached); a row failing validation or carrying a refused binding is a per-row
     rejection in the report, while a store or transport failure fails the section, which keeps
     the report of the rows before it. The target's existence is not checked: a config may name a
-    target a later section restores or a later registration provides. Under ``skip`` (the
-    default) an existing config is left untouched;
-    under ``overwrite`` it is replaced.
+    target a later registration provides. Under ``skip`` (the default) an existing config is left
+    untouched; under ``overwrite`` it is replaced.
     """
     if not isinstance(payload, dict):
         raise ValueError(f"conversation_target_config section payload must be an envelope dict, got {type(payload)}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour

@@ -348,13 +348,16 @@ def register_core_sections(registry: Any) -> None:
     never re-registers. Registration order IS an import's replay order: a section
     deciding its records against live state another section restores is registered AFTER it.
     """
+    # The env first: the manifest's ``!ENV`` markers and the settings its modules read (the storage
+    # provider's among them) come from it.
+    registry.register_section("env", _export_env, _import_env, secret=True)
+    # The manifest before ``storage``: its reload registers the storage provider the files are written into.
     registry.register_section("manifest", _export_manifest, _import_manifest)
-    # Before every section whose records name a stored resource by id (the env's settings,
-    # access control, states, webhooks, conversations, schedules): they are checked against
+    # Before every section whose records name a stored resource by id (access control, states, the
+    # agents' and presets' documents, webhooks, conversations, schedules): they are checked against
     # the objects this section restores. Its rows lowering a file's sharing run at the import's
     # end, against the configurations those sections leave.
     register_storage_backup_section(registry)
-    registry.register_section("env", _export_env, _import_env, secret=True)
     # The jq library's files, one checked write: after ``storage``, before ``states``, whose templates' programs call
     # the library's defs.
     register_jq_library_backup_section(registry)
@@ -379,9 +382,18 @@ def register_core_sections(registry: Any) -> None:
     # States before every section that restores a binding: a restored binding attaches templates
     # on states, so the declarations and stored templates it names restore first.
     register_states_backup_section(registry)
+    # The agents and presets before every section whose records name one: a hook's or a schedule's agent
+    # target is checked against the templates stored, a route against its preset's stored body where the
+    # preset is live. After ``states``, whose attachments a preset's binding is judged against, and after
+    # ``sandbox_profiles``, which an agent's template names. Body-opaque and kind-agnostic, so ONE section
+    # covers every kind. secret=True: the ``settings_profile`` kind stores env values verbatim, secrets included.
+    registry.register_section(
+        "versioned_documents", _export_versioned_documents, _import_versioned_documents, secret=True
+    )
     # AFTER ``access_control`` and ``storage`` (records decided against the live policy
-    # store, which those restore). secret=True: the bulk export aggregates hook
-    # ``tool_kwargs`` and full token hashes, broader than the grantable per-record read.
+    # store, which those restore) and ``versioned_documents`` (the agents its hooks target).
+    # secret=True: the bulk export aggregates hook ``tool_kwargs`` and full token hashes,
+    # broader than the grantable per-record read.
     registry.register_section("webhooks", _export_webhooks, _import_webhooks, secret=True)
     # AFTER ``access_control``/``storage``, as ``webhooks``. secret=False: export equals the
     # grantable route-list read (``callback_secret`` excluded, re-minted only on overwrite).
@@ -395,11 +407,5 @@ def register_core_sections(registry: Any) -> None:
         _import_conversation_target_config,
     )
     register_schedules_backup_section(registry)
-    # Body-opaque and kind-agnostic, so ONE section covers every kind. secret=True:
-    # the ``settings_profile`` kind stores env values verbatim, secrets included
-    # (``SettingsProfileBody.env``), so the section is secret-bearing.
-    registry.register_section(
-        "versioned_documents", _export_versioned_documents, _import_versioned_documents, secret=True
-    )
     # Tool-metadata overlay (folders + per-tool rows). Not secret-bearing.
     registry.register_section("tool_meta", _export_tool_meta, _import_tool_meta)

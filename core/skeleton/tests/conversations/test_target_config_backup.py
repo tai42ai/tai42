@@ -195,7 +195,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(store, m
 
 async def test_a_preset_target_config_restores_before_its_preset_exists(store, monkeypatch):
     # The target's existence is the door's rule against the live registries, never the restore's:
-    # a config whose target is a preset a later section restores is stored, and its binding's
+    # a config whose target is a preset the server does not hold is stored, and its binding's
     # templates are attached, on a deployment that has no such preset yet.
     calls = patch_saved_binding(monkeypatch)
 
