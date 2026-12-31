@@ -16,6 +16,8 @@ import pytest
 import yaml
 from tai42_kit.settings import owned_env_prefixes
 from tai42_kit.settings import registry as settings_registry
+from tai42_kit.transport import stdio_launch as stdio_launch_module
+from tests._fakes.plugin_environment_dists import install_fake_dist
 
 from tai42_skeleton.app.epoch import current_epoch
 from tai42_skeleton.app.instance import app
@@ -23,6 +25,9 @@ from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.marketplace.environments import activate as activate_module
+from tai42_skeleton.marketplace.environments.layout import layer_dir
+from tai42_skeleton.marketplace.environments.swap import point_current
 
 from .._worker_bus import disable_bus
 from .fake_pipeline import FakeConfigStore
@@ -193,3 +198,86 @@ async def test_a_value_a_plugins_settings_refuse_at_its_import_is_named_by_its_f
 
     assert "tools plugin 'zzprobeplug.provider' failed to import: ProbeSettings refuses limit: int_parsing;" in refused
     assert "s3cr3t" not in refused
+
+
+_LAYER_PLUGIN = "zzlayerplug"
+_LAYER_MANIFEST: dict[str, Any] = {**_BASE, "tools": [{"title": "layer", "module": f"{_LAYER_PLUGIN}.provider"}]}
+
+
+def _layer_build(plugins_dir: Path, build_id: str, version: str, *, importable: bool) -> None:
+    """A layer build holding ``version`` of a plugin whose tool answers the version of the modules it imports."""
+    package = install_fake_dist(layer_dir(plugins_dir).build(build_id), _LAYER_PLUGIN, version) / _LAYER_PLUGIN
+    (package / "helper.py").write_text(f"VERSION = {version!r}\n")
+    (package / "late.py").write_text(f"VERSION = {version!r}\n")
+    (package / "provider.py").write_text(
+        "from tai42_contract.app import tai42_app\n"
+        f"import {_LAYER_PLUGIN}.helper\n"
+        + ("" if importable else "raise RuntimeError('refused')\n")
+        + "@tai42_app.tools.tool\n"
+        "async def zz_layer_versions() -> str:\n"
+        '    """The versions the tool runs."""\n'
+        f"    from {_LAYER_PLUGIN}.helper import VERSION as helper\n"
+        f"    from {_LAYER_PLUGIN}.late import VERSION as late\n"
+        "    return f'{helper} {late}'\n"
+    )
+
+
+@pytest.fixture
+def plugins_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Path]:
+    """A configured plugins directory whose layer build ``b1`` is current."""
+    directory = tmp_path / "plugins"
+    monkeypatch.setattr(activate_module, "configured_plugins_dir", lambda: directory)
+    monkeypatch.setattr(activate_module._ACTIVE, "target", None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(stdio_launch_module, "_LAUNCH", stdio_launch_module._no_exposed_commands)
+    _layer_build(directory, "b1", "1.0.0", importable=True)
+    point_current(layer_dir(directory), "b1")
+    with settings_registry.registrations_kept():
+        yield directory
+    for name in [name for name in sys.modules if name.partition(".")[0] == _LAYER_PLUGIN]:
+        del sys.modules[name]
+
+
+async def _layer_versions() -> object:
+    return await app.tools.run_tool("zz_layer_versions", {})
+
+
+@pytest.mark.usefixtures("door_context", "as_the_platform")
+async def test_a_write_refused_under_a_changed_layer_build_leaves_the_live_plugin_its_own_modules(
+    monkeypatch: pytest.MonkeyPatch, plugins_dir: Path
+) -> None:
+    disable_bus(monkeypatch)
+    _layer_build(plugins_dir, "b2", "2.0.0", importable=False)
+    store = FakeConfigStore(manifest=dict(_LAYER_MANIFEST), env={})
+    async with app.app_context(Manifest.model_validate(_LAYER_MANIFEST)):
+        monkeypatch.setattr(app, "_config_manager", store)
+        assert await _layer_versions() == "1.0.0 1.0.0"
+        activated = activate_module._ACTIVE.target
+        point_current(layer_dir(plugins_dir), "b2")
+
+        with pytest.raises(UnstartableConfigError):
+            await ConfigService.from_app().apply_change(lambda document: document.update(mcp=[]))
+
+        assert await _layer_versions() == "1.0.0 1.0.0"
+        assert activate_module._ACTIVE.target == activated
+
+
+@pytest.mark.usefixtures("door_context", "as_the_platform")
+async def test_a_write_the_store_refuses_under_a_changed_layer_build_leaves_the_live_plugin_its_own_modules(
+    monkeypatch: pytest.MonkeyPatch, plugins_dir: Path, tmp_path: Path
+) -> None:
+    disable_bus(monkeypatch)
+    monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
+    _layer_build(plugins_dir, "b2", "2.0.0", importable=True)
+    store = _file_store(tmp_path, 'BROKEN="abc\nOTHER=1\n')
+    (tmp_path / "manifest.yml").write_text(yaml.safe_dump(_LAYER_MANIFEST))
+    async with app.app_context(Manifest.model_validate(_LAYER_MANIFEST)):
+        monkeypatch.setattr(app, "_config_manager", store)
+        assert await _layer_versions() == "1.0.0 1.0.0"
+        activated = activate_module._ACTIVE.target
+        point_current(layer_dir(plugins_dir), "b2")
+
+        await _refused_by_the_store(ConfigService.from_app().apply_env_change({"PLAIN_KEY": "x"}), ValueError, "quote")
+
+        assert await _layer_versions() == "1.0.0 1.0.0"
+        assert activate_module._ACTIVE.target == activated

@@ -17,6 +17,9 @@ drops from ``sys.modules`` every module loaded from the layer, so a plugin and i
 dependencies re-import together from the new build. A top-level package with a compiled module,
 or one the image provides a part of, stays loaded whole until this process restarts: a compiled
 module loads once in a process, and half a package reloaded holds two copies of its types.
+
+A config build given up puts the activation it changed back (:func:`restore_layer_activation`), so
+the generation that goes on serving imports from the layer build it was built from.
 """
 
 from __future__ import annotations
@@ -28,9 +31,10 @@ import os
 import site
 import sys
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 
 from tai42_kit.transport import declare_stdio_launch
 
@@ -91,6 +95,39 @@ def activate_plugins_dir() -> None:
 
 
 @dataclass(frozen=True)
+class LayerActivation:
+    """The layer build this process has activated and the modules cached beside it, as they stand."""
+
+    target: str | None
+    modules: Mapping[str, ModuleType]
+
+
+def layer_activation() -> LayerActivation:
+    """The activated layer build and the cached modules, for :func:`restore_layer_activation` to put back."""
+    return LayerActivation(_ACTIVE.target, dict(sys.modules))
+
+
+def restore_layer_activation(before: LayerActivation) -> None:
+    """Make the activated layer build and the layer's cached modules ``before``'s again where another was activated.
+
+    A package :func:`drop_layer_modules` keeps loaded was kept by the activation too. ``sys.path`` is
+    not touched: the layer's site directories are on it through the ``current`` symlink, the same
+    strings for every build.
+    """
+    plugins_dir = configured_plugins_dir()
+    if plugins_dir is None or _ACTIVE.target == before.target:
+        return
+    root = layer_dir(plugins_dir).root
+    drop_layer_modules(root)
+    sys.modules.update(
+        {name: before.modules[name] for name, under in _modules_by_place(before.modules, root.resolve()) if any(under)}
+    )
+    importlib.invalidate_caches()
+    _ACTIVE.target = before.target
+    logger.info("plugin layer activation put back: %s", before.target)
+
+
+@dataclass(frozen=True)
 class DroppedModules:
     """How many layer modules left ``sys.modules``, and why each top-level package kept loaded was kept."""
 
@@ -122,12 +159,11 @@ def drop_layer_modules(layer_root: Path) -> DroppedModules:
     root = layer_root.resolve()
     layer_modules: defaultdict[str, list[str]] = defaultdict(list)
     kept: dict[str, str] = {}
-    for name, module in list(sys.modules.items()):
+    for name, under in _modules_by_place(sys.modules, root):
         package = name.partition(".")[0]
-        under = [_under(Path(path), root) for path in _module_paths(module)]
         if any(under):
             layer_modules[package].append(name)
-            if _is_compiled(module):
+            if _is_compiled(sys.modules[name]):
                 kept[package] = "it has compiled modules"
         if not all(under):
             kept.setdefault(package, "the image also provides it")
@@ -139,6 +175,12 @@ def drop_layer_modules(layer_root: Path) -> DroppedModules:
             del sys.modules[name]
         count += len(names)
     return DroppedModules(count=count, kept={package: kept[package] for package in layer_modules if package in kept})
+
+
+def _modules_by_place(modules: Mapping[str, ModuleType], root: Path) -> Iterator[tuple[str, list[bool]]]:
+    """The name of each of ``modules``, with whether each of its paths lies under the resolved ``root``."""
+    for name, module in list(modules.items()):
+        yield name, [_under(Path(path), root) for path in _module_paths(module)]
 
 
 def _under(path: Path, root: Path) -> bool:

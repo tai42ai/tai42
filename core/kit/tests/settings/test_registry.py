@@ -1705,3 +1705,16 @@ def test_a_group_taken_out_whose_module_holds_it_no_more_does_not_register_again
     register_settings_again({_THIS_PACKAGE})
 
     assert _registered_names() == set()
+    assert registry._TAKEN_OUT == {}
+
+
+def test_a_group_taken_out_whose_module_is_imported_no_more_is_let_go_of(monkeypatch):
+    before = settings_registrations()
+    registry._register(TakenOutSettings)
+    restore_settings_registrations(before)
+    monkeypatch.delitem(sys.modules, TakenOutSettings.__module__)
+
+    register_settings_again({_THIS_PACKAGE})
+
+    assert _registered_names() == set()
+    assert registry._TAKEN_OUT == {}

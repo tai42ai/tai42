@@ -27,6 +27,7 @@ from tai42_skeleton.marketplace.errors import (
 from tai42_skeleton.marketplace.manifest_patch import apply_provides
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
+from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED, NEW_BUILD_KEPT
 from tai42_skeleton.operations import ConflictError, NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.storage import ownership as ownership_module
@@ -41,6 +42,7 @@ from ._installer_fakes import (
     another_door_writes_and_the_reload_fails,
     assert_no_pip,
     fake_verified_fetch,
+    layer_builds,
     layer_inputs,
     server_inputs,
     tool_provides,
@@ -227,7 +229,7 @@ async def test_an_update_naming_no_version_moves_to_the_newest_compatible_one(mo
     assert h.store.rows["tai42/toolbox"].version == "2.1.0"
 
 
-async def test_a_failed_update_puts_the_row_back_as_it_was_after_its_manifest_reversal(
+async def test_a_failed_update_puts_the_row_back_as_it_was_before_its_manifest_reversal(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
@@ -242,7 +244,7 @@ async def test_a_failed_update_puts_the_row_back_as_it_was_after_its_manifest_re
 
     assert h.store.rows["tai42/toolbox"] == before
     order = [e for e in h.events if e in ("store:record", "store:restore", "cm:write")]
-    assert order == ["store:record", "cm:write", "cm:write", "store:restore"]
+    assert order == ["store:record", "cm:write", "store:restore", "cm:write"]
 
 
 async def test_update_unknown_ref_is_not_installed() -> None:
@@ -433,6 +435,44 @@ async def test_a_refused_update_preview_leaves_the_stores_shared_document_untouc
 # -- update: unwind escalation -----------------------------------------------
 
 
+async def _updated_with_an_undo(monkeypatch: pytest.MonkeyPatch, *, unconfirmed: bool) -> tuple[Harness, list[str]]:
+    """An installed 1.0.0 whose landed update to 2.0.0 is undone, and the notes on its error."""
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.registry.resolved = make_resolved(make_spec(version="1.0.0"), version="1.0.0")
+    await h.installer().install("tai42/toolbox")
+    h.registry.resolved = make_resolved(make_spec(version="2.0.0"), version="2.0.0")
+    h.svc.fail_reload_on = {h.svc.calls}
+    if unconfirmed:
+        h.svc.unconfirmed_on = {h.svc.calls + 1}
+    with pytest.raises(FleetBroadcastError, match="reload failed") as caught:
+        await h.installer().update("tai42/toolbox")
+    assert layer_inputs(h) == ["tai42/toolbox 1.0.0"]
+    assert h.store.rows["tai42/toolbox"].version == "1.0.0"
+    return h, caught.value.__notes__
+
+
+async def test_an_undone_update_deletes_the_new_build_once_every_worker_confirmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h, notes = await _updated_with_an_undo(monkeypatch, unconfirmed=False)
+
+    assert len(layer_builds(h)) == 1
+    assert notes == [ENVIRONMENT_RESTORED]
+
+
+async def test_an_undone_update_a_worker_did_not_confirm_keeps_the_new_build_until_the_next_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h, notes = await _updated_with_an_undo(monkeypatch, unconfirmed=True)
+
+    assert len(layer_builds(h)) == 2
+    assert notes == [ENVIRONMENT_RESTORED, NEW_BUILD_KEPT]
+
+    await h.installer().update("tai42/toolbox")
+    assert len(layer_builds(h)) == 1
+
+
 async def test_an_update_undo_refused_at_its_build_escalates_with_nothing_written_by_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -454,7 +494,8 @@ async def test_an_update_undo_refused_at_its_build_escalates_with_nothing_writte
     assert isinstance(exc.value.step_error, FleetBroadcastError)
     assert isinstance(exc.value.unwind_error, UnstartableConfigError)
     assert len(h.svc.writes) == 1
-    # The refused undo changes nothing: the config, the row and the layer the update landed stand.
+    # The refused undo leaves the update whole: its config, its layer and, written again, its row.
+    assert [event for event in h.events if event.startswith("store:re")][-2:] == ["store:restore", "store:record"]
     assert len(h.pip.calls) == 1
     assert layer_inputs(h) == ["tai42/toolbox 2.0.0"]
     assert h.store.rows["tai42/toolbox"].version == "2.0.0"

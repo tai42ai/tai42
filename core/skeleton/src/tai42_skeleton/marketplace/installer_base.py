@@ -150,8 +150,10 @@ class _InstallerBase:
         except (Exception, asyncio.CancelledError) as migration_error:
             await self._unwind(
                 migration_error,
+                landed=False,
                 change=change,
                 restore_row=None,
+                rerecord_row=None,
                 provides_undo=None,
                 env_written=None,
                 written_folders=None,
@@ -189,8 +191,10 @@ class _InstallerBase:
         self,
         step_error: BaseException,
         *,
+        landed: bool,
         change: OperationChange | None,
         restore_row: Callable[[], Awaitable[object]] | None,
+        rerecord_row: Callable[[], Awaitable[object]] | None,
         provides_undo: ProvidesUndo | None,
         env_written: env_apply.EnvWrite | None,
         written_folders: WrittenSkillFolders | None,
@@ -202,8 +206,10 @@ class _InstallerBase:
         """
         return await unwind.unwind_operation(
             step_error,
+            landed=landed,
             change=change,
             restore_row=restore_row,
+            rerecord_row=rerecord_row,
             provides_undo=provides_undo,
             env_written=env_written,
             written_folders=written_folders,

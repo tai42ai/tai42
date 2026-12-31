@@ -4,8 +4,9 @@ An **epoch** is the process's live serving generation. A reload builds a NEW epo
 off to the side under a proposed env and a proposed manifest, persists that config where the
 caller hands its store call and — only if both succeed — swaps the epoch in atomically (the ASGI
 dispatch slot plus the current-epoch pointer) and retires the previous one. A failed build is DISCARDED with zero
-mutation of the live epoch and the process env restored from its pre-build snapshot
-(:func:`~tai42_skeleton.app.applied_env.restore_env`), so the old epoch keeps serving.
+mutation of the live epoch, the process env restored from its pre-build snapshot
+(:func:`~tai42_skeleton.app.applied_env.restore_env`) and the plugin layer activated before it active
+again, so the old epoch keeps serving.
 The one build has two endings: a bus member swaps it in (:func:`build_and_swap_epoch`);
 a process that is not a bus member (a job child a backend worker forked) has no
 serving surface to swap into and discards the proven build
@@ -79,6 +80,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.manifest import Manifest
+    from tai42_skeleton.marketplace.environments.activate import LayerActivation
 
 logger = logging.getLogger(__name__)
 
@@ -558,24 +560,31 @@ class _ProcessBefore:
     applied_keys: set[str]
     bindings: RespawnClassBindings
     settings_groups: SettingsRegistrations
+    activation: LayerActivation
 
     @classmethod
     def taken(cls) -> _ProcessBefore:
         """The process as it stands now."""
+        from tai42_skeleton.marketplace.environments.activate import layer_activation
+
         return cls(
             env=dict(os.environ),
             applied_keys=set(applied_env_keys()),
             bindings=respawn_class_bindings(),
             settings_groups=settings_registrations(),
+            activation=layer_activation(),
         )
 
     def put_back(self) -> None:
-        """Make the process's env, settings groups and respawn-class bindings these again."""
+        """Make the process's env, settings groups, respawn-class bindings and activated plugin layer these again."""
+        from tai42_skeleton.marketplace.environments.activate import restore_layer_activation
+
         restore_env(self.env, self.applied_keys)
         restore_settings_registrations(self.settings_groups)
         describe_env_readers()
         restore_respawn_class_bindings(self.bindings)
         reset_all_settings()
+        restore_layer_activation(self.activation)
 
 
 @dataclass
@@ -643,8 +652,9 @@ async def _discard_build(new_epoch: Epoch, before: _ProcessBefore) -> None:
 
     Drops every staged generation and puts the process back as it stood ``before`` the build: the
     env, the settings groups the build's imports registered, their respawn-class
-    bindings and the settings accessor cache. The modules the build imported stay cached; the next
-    build that loads a package registers its groups again
+    bindings, the settings accessor cache and, where the build activated another build of the plugin
+    layer, the activated one with its modules. Every other module the build imported stays cached; the
+    next build that loads a package registers its groups again
     (:func:`~tai42_kit.settings.register_settings_again`). A lifespan the build entered belongs to
     the discarded generation and is closed with it.
     """

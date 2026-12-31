@@ -10,8 +10,8 @@ use; :meth:`OperationChange.swap` makes the builds current and withdraws the ``c
 each server directory being removed, so its commands are no longer exposed, or, failing part-way,
 leaves every environment as it was. The undo of a later failure calls :meth:`OperationChange.point_back`,
 which makes the previous builds current with no pip call and keeps the new ones, then
-:meth:`OperationChange.delete_new` once what was stored is back, or :meth:`OperationChange.point_forward`
-where that is refused;
+:meth:`OperationChange.delete_new` once every worker is known to serve from the previous builds again,
+or :meth:`OperationChange.point_forward` where the write that puts the config back is refused;
 once the operation's install store write is done, :meth:`OperationChange.finish` deletes every
 other build and every removed server's whole directory.
 """
@@ -167,9 +167,14 @@ class OperationChange:
             change.delete_new()
 
     @property
+    def made_builds(self) -> bool:
+        """Whether the operation made a build, which an undo deletes or keeps."""
+        return any(change.build is not None for change in self.changes)
+
+    @property
     def restores_builds(self) -> bool:
         """Whether an undo changes an environment: drops a new build or puts a withdrawn ``current`` back."""
-        return any(change.build is not None or change.previous is not None for change in self.changes)
+        return self.made_builds or any(change.previous is not None for change in self.changes)
 
     def finish(self) -> list[str]:
         """Finish every change (:meth:`EnvironmentChange.finish`) and return their notes."""

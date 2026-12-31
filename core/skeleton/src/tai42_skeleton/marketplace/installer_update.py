@@ -107,8 +107,9 @@ class _UpdateFlow(_InstallerBase):
         unwound when it fails — and then propagates.
 
         A failure after the swap unwinds in order — make the build that served the OLD pin current
-        again, reverse the provides swap and the env write in one write, put the old row back, delete
-        the new build, then the skill folders the update created — and a
+        again, put the old row back, reverse the provides swap and the env write in one write, delete
+        the new build once every worker serves from the previous one again, then the skill folders the
+        update created. A config that cannot go back points the environment and the row forward again. A
         failed sub-step escalates to :class:`InstallUnwindError`. A dropped skill item's
         deleted folders are not restored: its entry stands naming no folder, and re-running the
         update forward is the recovery.
@@ -246,9 +247,13 @@ class _UpdateFlow(_InstallerBase):
         env_written = env_apply.EnvWrite()
         written_folders = WrittenSkillFolders()
         provides_undo: list[ProvidesUndo] = []
+
+        async def record_row() -> None:
+            await self._record_row(row.ref, pinned_version, new_spec, source, resolved, resolved_mounts)
+
         try:
             await write_skill_folders(new_spec, written_folders)
-            await self._record_row(row.ref, pinned_version, new_spec, source, resolved, resolved_mounts)
+            await record_row()
             row_written = True
             holders = await self._name_holders(brought_names(new_spec, old_spec))
 
@@ -271,8 +276,10 @@ class _UpdateFlow(_InstallerBase):
             try:
                 restore_release_error = await self._unwind(
                     step_error,
+                    landed=landed,
                     change=change,
                     restore_row=(lambda: self._store.restore(row)) if row_written else None,
+                    rerecord_row=record_row,
                     provides_undo=provides_undo[0] if landed else None,
                     env_written=env_written,
                     written_folders=written_folders,

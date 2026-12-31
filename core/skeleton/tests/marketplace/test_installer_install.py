@@ -448,7 +448,7 @@ async def test_install_reload_failure_restores_manifest_and_swaps_the_layer_back
     assert layer_inputs(h) is None
 
 
-async def test_the_undo_points_the_environment_back_writes_the_config_back_then_deletes_the_new_build(
+async def test_the_undo_puts_the_environment_the_row_and_the_config_back_then_deletes_the_new_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
@@ -469,7 +469,7 @@ async def test_the_undo_points_the_environment_back_writes_the_config_back_then_
     _record("delete_new", "environment:delete-new")
     with pytest.raises(FleetBroadcastError, match="reload failed"):
         await h.installer().install("tai42/toolbox")
-    steps = ("environment:point-back", "cm:write", "store:delete", "environment:delete-new")
+    steps = ("environment:point-back", "store:delete", "cm:write", "environment:delete-new")
     undone = h.events[h.events.index("cm:write") + 1 :]
     assert [event for event in undone if event in steps] == list(steps)
 

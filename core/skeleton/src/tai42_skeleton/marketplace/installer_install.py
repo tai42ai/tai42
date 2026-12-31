@@ -115,8 +115,10 @@ class _InstallFlow(_InstallerBase):
         ``route_mounts`` remaps a route-carrying item's base and any public route
         requires ``accept_public_routes`` — both checked BEFORE pip, as is a ``skill`` item on a
         deployment that keeps no stored files. Each step past
-        the swap unwinds on failure, the environment pointed back, the config put back and the new
-        build deleted after it (a failed unwind → :class:`InstallUnwindError`). A cancellation while
+        the swap unwinds on failure: the environment pointed back, the row deleted, the config put back,
+        the new build deleted once every worker serves from the previous one again. A config that cannot go
+        back points the environment forward and writes the row again (a failed unwind →
+        :class:`InstallUnwindError`). A cancellation while
         the migrations run swaps the environment back; one that lands while the change is written waits for that write
         to end whole — complete, or unwound when it fails — and then propagates.
         """
@@ -215,8 +217,8 @@ class _InstallFlow(_InstallerBase):
         """Write the skill folders and the attribution row, apply the manifest and env, then finish ``change``.
 
         The row is written before the apply, whose build reads each route-carrying item's mount
-        base from it. A failure unwinds the config writes, the row, ``change`` and
-        the skill folders the install created. Once the apply lands the unused builds are deleted
+        base from it. A failure unwinds ``change``, the row, the config writes
+        and the skill folders the install created. Once the apply lands the unused builds are deleted
         (:meth:`OperationChange.finish`); returns the change's result and the environment notes of
         that finish.
         """
@@ -226,9 +228,13 @@ class _InstallFlow(_InstallerBase):
         env_written = env_apply.EnvWrite()
         written_folders = WrittenSkillFolders()
         provides_undo: list[ProvidesUndo] = []
+
+        async def record_row() -> None:
+            await self._record_row(ref, pinned_version, spec, source, resolved, resolved_mounts)
+
         try:
             await write_skill_folders(spec, written_folders)
-            await self._record_row(ref, pinned_version, spec, source, resolved, resolved_mounts)
+            await record_row()
             row_written = True
             holders = await self._name_holders(brought_names(spec))
 
@@ -250,8 +256,10 @@ class _InstallFlow(_InstallerBase):
             landed = isinstance(step_error, FleetBroadcastError)
             await self._unwind(
                 step_error,
+                landed=landed,
                 change=change,
                 restore_row=(lambda: self._store.delete(ref)) if row_written else None,
+                rerecord_row=record_row,
                 provides_undo=provides_undo[0] if landed else None,
                 env_written=env_written,
                 written_folders=written_folders,
@@ -279,8 +287,9 @@ class _InstallFlow(_InstallerBase):
         (:func:`guarded_operation`). The skill folders' delete is the first removing step and
         nothing restores it: a later step failing leaves them gone. Every other step that can
         refuse or be swapped back runs before the connectors' end, which nothing restores. A
-        failed deregister, connector's end or row delete swaps the environment back and
-        re-raises, the row standing and whatever manifest change landed in place; re-running
+        failed deregister, connector's end or row delete points the environment back and
+        re-raises, the row standing and whatever manifest change landed in place; a build the fleet
+        was reloaded onto is kept until the next operation deletes it; re-running
         forward is the recovery. A cancellation that lands once the environment is swapped waits
         for the removal to end whole and then propagates.
 
@@ -334,10 +343,12 @@ class _InstallFlow(_InstallerBase):
     ) -> tuple[bool, ApplyResult | None, list[dict[str, Any]], list[str]]:
         """Deregister ``spec``, end the connectors it shipped, drop its row, finish ``change``.
 
-        A failed step swaps ``change`` back and re-raises, the row and whatever manifest change landed
-        standing. Returns whether the manifest was written, the deregister's convergence result, the
+        A failed step points ``change`` back and re-raises, the row and whatever manifest change landed
+        standing; a build the fleet was reloaded onto is kept until the next operation deletes it.
+        Returns whether the manifest was written, the deregister's convergence result, the
         ended connectors and the environment notes of the finish (:meth:`OperationChange.finish`).
         """
+        manifest_written = False
         try:
             ends = await connector_rules.read_connector_ends(spec)
             manifest_written, reload_result = await self._deregister(spec)
@@ -345,7 +356,14 @@ class _InstallFlow(_InstallerBase):
             await self._store.delete(ref)
         except Exception as step_error:
             await self._unwind(
-                step_error, change=change, restore_row=None, provides_undo=None, env_written=None, written_folders=None
+                step_error,
+                landed=manifest_written or isinstance(step_error, FleetBroadcastError),
+                change=change,
+                restore_row=None,
+                rerecord_row=None,
+                provides_undo=None,
+                env_written=None,
+                written_folders=None,
             )
             raise
         return manifest_written, reload_result, connectors_ended, [] if change is None else change.finish()

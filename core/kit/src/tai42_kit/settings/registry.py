@@ -599,11 +599,13 @@ def register_settings_again(packages: Collection[str]) -> None:
 
     ``packages`` are top-level package names. A module that stays cached defines its classes once, so an
     import of it registers nothing. Each registration is a definition's own: the listeners are called
-    and the respawn-class fields bound. A class its module holds no more is not registered.
+    and the respawn-class fields bound. A class its module holds no more, or whose module is
+    imported no more, is let go of unregistered.
     """
-    for cls in list(_TAKEN_OUT.values()):
+    for name, cls in list(_TAKEN_OUT.items()):
         if cls.__module__.partition(".")[0] not in packages:
             continue
+        del _TAKEN_OUT[name]
         module = sys.modules.get(cls.__module__)
         try:
             held = attrgetter(cls.__qualname__)(module)
