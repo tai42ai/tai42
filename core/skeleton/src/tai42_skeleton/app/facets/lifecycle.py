@@ -12,7 +12,7 @@ from tai42_skeleton.app.reload_gate import recorded_wait
 from .base import _Facet
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
     from typing import Any
 
     from tai42_contract.backend import FleetOpApplied
@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from tai42_contract.manifest import TaiMCPConfig
 
     from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
+    from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.manifest import Manifest as ManifestImpl
 
 
@@ -106,6 +107,16 @@ class AdminFacet(_Facet):
     async def reload_config(self) -> dict[str, Any]:
         """Reload the process config in place and report the outcome."""
         return await self._app._reload_config()
+
+    async def reload_from(
+        self, env: Mapping[str, str], read_manifest: Callable[[], ManifestImpl], *, ownership: DeploymentOwnership
+    ) -> dict[str, Any]:
+        """Reload the process from ``env`` and the manifest ``read_manifest`` answers under it.
+
+        Neither is read from the store, so a config that is not stored yet can be built.
+        A process that is not a bus member proves the build and discards it.
+        """
+        return await self._app._reload_from(env, read_manifest, ownership=ownership)
 
     def tool_reloader(self, kind: str) -> Callable[..., Any]:
         """Return the reload callable for tools of the given ``kind``."""

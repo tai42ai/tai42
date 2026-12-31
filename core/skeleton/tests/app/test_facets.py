@@ -20,6 +20,7 @@ from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.tools import RetryLevel
 from tai42_contract.versioning import ActiveVersion
 from tai42_kit.settings import reset_all_settings
+from tests._fakes.rebuild import empty_manifest
 from tests._route_door import TEST_ROUTES_DOOR
 from tests.app._admitted_request import served_request
 
@@ -48,6 +49,7 @@ from tai42_skeleton.app.facets import (
 )
 from tai42_skeleton.app.media_facet import MediaFacet
 from tai42_skeleton.channels.settings import ChannelsSettings
+from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.interactions import callback_claim, reaction
 from tai42_skeleton.operations import record_target
@@ -749,7 +751,7 @@ def test_admin_facet_sync_forwarding():
 
 async def test_admin_facet_reload_door_forwarding():
     app = _app()
-    for name in ("_reload_mcp", "_deregister_mcp", "_reload_config", "_reload_failed_mcps"):
+    for name in ("_reload_mcp", "_deregister_mcp", "_reload_config", "_reload_from", "_reload_failed_mcps"):
         setattr(app, name, AsyncMock(return_value=f"{name}-result"))
     f = AdminFacet(app)
     assert await f.reload_mcp("t") == "_reload_mcp-result"
@@ -758,6 +760,9 @@ async def test_admin_facet_reload_door_forwarding():
     app._deregister_mcp.assert_awaited_once_with("t")
     assert await f.reload_config() == "_reload_config-result"
     app._reload_config.assert_awaited_once_with()
+    ownership = DeploymentOwnership()
+    assert await f.reload_from({"K": "v"}, empty_manifest, ownership=ownership) == "_reload_from-result"
+    app._reload_from.assert_awaited_once_with({"K": "v"}, empty_manifest, ownership=ownership)
     assert await f.reload_failed_mcps() == "_reload_failed_mcps-result"
     app._reload_failed_mcps.assert_awaited_once_with()
 

@@ -1,7 +1,7 @@
-"""The per-epoch serving surface and the build+swap primitive a profile apply calls.
+"""The per-epoch serving surface and the build+swap primitive a reload calls.
 
-An **epoch** is the process's live serving generation. A settings-profile apply
-builds a NEW epoch off to the side under a proposed env and — only if the build
+An **epoch** is the process's live serving generation. A reload builds a NEW epoch
+off to the side under a proposed env and a proposed manifest and — only if the build
 succeeds — swaps it in atomically (the ASGI dispatch slot plus the current-epoch
 pointer) and retires the previous one. A failed build is DISCARDED with zero
 mutation of the live epoch and the process env restored from its pre-build snapshot
@@ -9,7 +9,7 @@ mutation of the live epoch and the process env restored from its pre-build snaps
 The one build has two endings: a bus member swaps it in (:func:`build_and_swap_epoch`);
 a process that is not a bus member (a job child a backend worker forked) has no
 serving surface to swap into and discards the proven build
-(:func:`build_and_discard_epoch`), so the env is proven to build there too. The
+(:func:`build_and_discard_epoch`), so the env and the manifest are proven to build there too. The
 stored env a build applies and a discard restores is kept by
 :mod:`~tai42_skeleton.app.applied_env`.
 
@@ -27,9 +27,7 @@ a build runs no backend child may be FORKED and no in-process job may RUN — a 
 forked mid-reimport deadlocks on an inherited ``importlib`` per-module lock. Every route
 into a build goes through ``reload_gate.run(..., reimports=True)``, which holds
 ``tai42_kit.fork_gate``'s exclusive side against a backend's job span and awaits the build
-on the serving loop: the ``reload_config`` doors, and ``ConfigService.apply_replace_env``
-(the profile-apply door, whose body awaits ``build_and_swap_epoch`` or
-``build_and_discard_epoch``). A build reached by any other route must take that same
+on the serving loop. A build reached by any other route must take that same
 exclusive side.
 """
 
@@ -77,6 +75,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.server import ServingCore
     from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
+    from tai42_skeleton.manifest import Manifest
 
 logger = logging.getLogger(__name__)
 
@@ -563,15 +562,17 @@ class _EpochBuild:
 async def _build_epoch(
     proposed_env: Mapping[str, str],
     ownership: DeploymentOwnership,
-    rebuild: Callable[[Epoch], Awaitable[Any]] | None,
+    read_manifest: Callable[[], Manifest],
+    rebuild: Callable[[Epoch, Manifest], Awaitable[Any]] | None,
     build_serving_app: Callable[[Epoch], Awaitable[ASGIApp]] | None,
 ) -> _EpochBuild:
-    """Build a fresh generation under ``proposed_env`` OFF TO THE SIDE, with zero mutation of the live epoch.
+    """Build a fresh generation from a proposed config OFF TO THE SIDE, with zero mutation of the live epoch.
 
     Snapshots ``os.environ``, applies ``proposed_env`` (removed-key reconciled) and clears the
     settings accessor cache so the build reads it, opens a staged generation for every
-    per-generation global, then runs ``rebuild`` and ``build_serving_app``. All of it runs
-    before the client epoch advances. A failure is discarded (:func:`_discard_build`) with the
+    per-generation global, reads the manifest with ``read_manifest`` (its ``!ENV`` markers resolve
+    under that env), then runs ``rebuild`` with it and ``build_serving_app``. All of it
+    runs before the client epoch advances. A failure is discarded (:func:`_discard_build`) with the
     ERROR line and re-raised, marked as a discarded build's failure once the discard completed
     (:func:`~tai42_skeleton.app.discarded_build.mark_discarded_build`); the applied env stays live
     on success, for the caller's ending.
@@ -595,7 +596,8 @@ async def _build_epoch(
         # epoch handlers populate the generation being built and the live epoch's globals
         # stay untouched until a commit.
         begin_staging_all()
-        await _outside_any_request(lambda: rebuild(new_epoch), builds=new_epoch)
+        manifest = read_manifest()
+        await _outside_any_request(lambda: rebuild(new_epoch, manifest), builds=new_epoch)
         serving_app = await _outside_any_request(lambda: build_serving_app(new_epoch), builds=new_epoch)
         if new_epoch._surface is None:
             new_epoch.record_serving_surface(serving_app)
@@ -639,18 +641,19 @@ async def build_and_discard_epoch(
     proposed_env: Mapping[str, str],
     *,
     ownership: DeploymentOwnership,
-    rebuild: Callable[[Epoch], Awaitable[Any]] | None = None,
+    read_manifest: Callable[[], Manifest],
+    rebuild: Callable[[Epoch, Manifest], Awaitable[Any]] | None = None,
     build_serving_app: Callable[[Epoch], Awaitable[ASGIApp]] | None = None,
 ) -> None:
-    """Prove ``proposed_env`` builds a serving epoch, then discard the build; the live epoch is untouched.
+    """Prove a proposed config builds a serving epoch, then discard the build; the live epoch is untouched.
 
-    The ending a process that is not a bus member gives a profile apply's build (a job child a
+    The ending a process that is not a bus member gives a build (a job child a
     backend worker forked has no serving surface to swap into): the same build
     :func:`build_and_swap_epoch` runs, discarded on success exactly as a failed build is, so the
-    env is proven to build before the caller persists it. A failure is discarded, logged at
+    env and the manifest ``read_manifest`` answers are proven to build. A failure is discarded, logged at
     ERROR and re-raised; a success is logged at INFO.
     """
-    build = await _build_epoch(proposed_env, ownership, rebuild, build_serving_app)
+    build = await _build_epoch(proposed_env, ownership, read_manifest, rebuild, build_serving_app)
     await _discard_build(build.epoch, build.env_snapshot, build.loaded_before, build.bindings_before)
     logger.info("epoch built under the proposed env and discarded: this process is not a bus member and swaps nothing")
 
@@ -659,23 +662,26 @@ async def build_and_swap_epoch(
     proposed_env: Mapping[str, str],
     *,
     ownership: DeploymentOwnership,
-    rebuild: Callable[[Epoch], Awaitable[Any]] | None = None,
+    read_manifest: Callable[[], Manifest],
+    rebuild: Callable[[Epoch, Manifest], Awaitable[Any]] | None = None,
     build_serving_app: Callable[[Epoch], Awaitable[ASGIApp]] | None = None,
     run_post_swap_handlers: Callable[[], Awaitable[None]] | None = None,
     drain_deadline: float | None = None,
 ) -> Epoch:
-    """Build a fresh serving epoch under ``proposed_env`` and swap it in atomically.
+    """Build a fresh serving epoch from a proposed env and manifest and swap it in atomically.
 
-    The reload primitive the apply flow calls. Env-write-last: the
-    caller hands the PROPOSED FULL env explicitly — never a store read — so the build
-    resolves every settings read under the env that is about to be persisted.
+    The caller hands the PROPOSED FULL env and the reader of the manifest explicitly — the build
+    reads neither from the store — so a config that is not stored yet is built, and every
+    settings read resolves under that env. ``read_manifest`` runs once the env is applied, so the
+    manifest's ``!ENV`` markers resolve under it too.
 
     Protocol:
 
     - snapshot ``os.environ``, apply ``proposed_env`` (removed-key reconciled), and
       clear the accessor cache with ``reset_all_settings`` so the build reads it;
+    - read the manifest with ``read_manifest``;
     - build the new serving surface OFF TO THE SIDE — ``rebuild`` re-initialises the
-      registries, ``build_serving_app`` produces this generation's fresh dispatch
+      registries from that manifest, ``build_serving_app`` produces this generation's fresh dispatch
       handle and may record its serving surface on the epoch (when it records none, the
       handle it returns is the surface) — with ZERO mutation of the live epoch;
     - SUCCESS: advance the client epoch, stamp the settings the build read with it, swap
@@ -687,7 +693,6 @@ async def build_and_swap_epoch(
       settings swept for stale-config leaks once its serving surface is collected),
       and run the post-swap handlers on THIS serving loop. A cancel that arrives after the
       swap is raised once the retire and the handlers have ended. The applied env STAYS live;
-      the caller persists it;
     - FAILURE: the half-built epoch is DISCARDED (a lifespan it entered is closed),
       ``os.environ`` is restored from the snapshot (restore-on-failure only,
       :func:`~tai42_skeleton.app.applied_env.restore_env`),
@@ -701,7 +706,7 @@ async def build_and_swap_epoch(
     from tai42_skeleton.app.registry_staging import commit_staging_all
 
     run_post_swap_handlers = run_post_swap_handlers or epoch_defaults.default_run_post_swap_handlers
-    build = await _build_epoch(proposed_env, ownership, rebuild, build_serving_app)
+    build = await _build_epoch(proposed_env, ownership, read_manifest, rebuild, build_serving_app)
     new_epoch, serving_app, settings_mark = build.epoch, build.serving_app, build.settings_mark
 
     retired = advance_client_epoch()

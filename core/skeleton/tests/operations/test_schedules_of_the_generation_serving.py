@@ -65,15 +65,13 @@ async def test_a_reload_that_changes_the_backend_reads_the_new_ones_schedules() 
 
 @pytest.mark.parametrize("proposed", [_NO_BACKEND, _OTHER_BACKEND], ids=["no backend", "another backend"])
 async def test_a_reload_that_fails_keeps_the_live_backend_s_schedules(proposed: Manifest) -> None:
-    async def rebuild(epoch: Epoch) -> None:
-        epoch.core = app._build_serving_core()
-        await app.lifecycle.reload_registries(proposed)
-
     async def refuse(_epoch: Epoch) -> Any:
         raise RuntimeError("the build fails after its imports")
 
     async with app.app_context(_manifest()):
         await _store_nightly()
         with pytest.raises(RuntimeError, match="the build fails after its imports"):
-            await build_and_swap_epoch({}, rebuild=rebuild, build_serving_app=refuse, ownership=DeploymentOwnership())
+            await build_and_swap_epoch(
+                {}, build_serving_app=refuse, ownership=DeploymentOwnership(), read_manifest=lambda: proposed
+            )
         assert await _held() == ["nightly"]

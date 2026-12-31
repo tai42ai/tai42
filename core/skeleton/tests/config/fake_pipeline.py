@@ -33,6 +33,7 @@ from tai42_skeleton.operations.projection import refuse_curation_naming_no_face
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 
 from .._fakes.bus import FakeBus, GracefulExit, _row
+from .._fakes.rebuild import empty_manifest
 from .._writer_exit_edge import admit_change
 
 if TYPE_CHECKING:
@@ -382,7 +383,7 @@ async def discarded_build_failure(error: Exception) -> Exception:
     from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-    async def _rebuild(_epoch: Any) -> None:
+    async def _rebuild(_epoch: Any, _manifest: Any) -> None:
         raise error
 
     async def _no_serving_app(_epoch: Any) -> Any:
@@ -390,7 +391,11 @@ async def discarded_build_failure(error: Exception) -> Exception:
 
     with pytest.raises(type(error)) as raised:
         await build_and_discard_epoch(
-            {}, ownership=DeploymentOwnership(), rebuild=_rebuild, build_serving_app=_no_serving_app
+            {},
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
+            rebuild=_rebuild,
+            build_serving_app=_no_serving_app,
         )
     state_discarded_build(raised.value, awaiting_respawn())
     return raised.value

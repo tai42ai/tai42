@@ -83,7 +83,7 @@ def profile_dropping_a_key(
 
     service = _worker_service(config_dir, _EnvPersistSignallingManager(config_dir, persisted))
 
-    async def build(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def build(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         in_build.set()
         if not await asyncio.to_thread(other_writing.wait, WAIT_TIMEOUT_S):
             raise TimeoutError("the other worker never started its write")

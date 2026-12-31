@@ -1404,7 +1404,7 @@ async def test_profile_replace_over_a_live_working_directory_env_file_is_allowed
     async def save_previous(env: dict[str, str]) -> None:
         return None
 
-    async def build_and_swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def build_and_swap(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         swapped.append(env)
         return Epoch(number=0)
 

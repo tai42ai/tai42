@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from tests._fakes.rebuild import empty_manifest
 
 from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch
 from tai42_skeleton.app.instance import app
@@ -142,7 +143,7 @@ def test_a_failed_profile_apply_build_moves_the_generation() -> None:
         async with app.app_context(Manifest.model_validate({})):
             built_under: list[int] = []
 
-            async def rebuild(epoch: Epoch) -> None:
+            async def rebuild(epoch: Epoch, _manifest: Manifest) -> None:
                 # The building core gets a tool and a reader caches its listing under the
                 # generation it reads now; then the build fails and the core is discarded.
                 epoch.core = app._build_serving_core()
@@ -155,7 +156,11 @@ def test_a_failed_profile_apply_build_moves_the_generation() -> None:
 
             with pytest.raises(RuntimeError, match="deliberate build failure"):
                 await build_and_swap_epoch(
-                    {}, rebuild=rebuild, build_serving_app=build_serving_app, ownership=DeploymentOwnership()
+                    {},
+                    rebuild=rebuild,
+                    build_serving_app=build_serving_app,
+                    ownership=DeploymentOwnership(),
+                    read_manifest=empty_manifest,
                 )
 
             assert app.tools.surface_generation() > built_under[0]

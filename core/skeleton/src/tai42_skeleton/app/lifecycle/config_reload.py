@@ -1,12 +1,19 @@
-"""The soft config reload — build and swap a fresh serving epoch under the persisted env."""
+"""The soft config reload — build and swap a fresh serving epoch from an env and a manifest."""
 
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from tai42_skeleton.app.discarded_build import is_discarded_build_failure, state_discarded_build
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tai42_contract.config.manager import ConfigManager
+
+    from tai42_skeleton.app.bus import WorkerBus
+    from tai42_skeleton.config.deployment_env import DeploymentOwnership
+    from tai42_skeleton.manifest import Manifest
 
 
 def stored_env(config_manager: "ConfigManager") -> dict[str, str]:
@@ -36,13 +43,38 @@ class ConfigReloadMixin(LifecycleState):
     """The soft config-reload lifecycle step: build and swap a fresh serving epoch in place."""
 
     async def _reload_config(self) -> dict[str, Any]:
-        """Soft restart: build a FRESH serving epoch under the persisted env and swap it in atomically.
+        """Soft restart: reload from the persisted env and manifest (:meth:`_reload_from`).
 
+        The env is applied under the fleet's deployment ownership, read from the bus census on
+        the serving loop (a census the bus cannot answer is judged by the fleet's names last read,
+        logged): a stored key any worker's deployment sets is not applied. A store whose env was
+        never written is an empty env, as at boot.
+        """
+        env = stored_env(self._config_manager)
+
+        from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
+        from tai42_skeleton.manifest.refusals import read_configured_manifest
+
+        ownership = await resolve_deployment_ownership(self._require_reload_bus(), "reload_config")
+        return await self._reload_from(env, lambda: read_configured_manifest(self._config_manager), ownership=ownership)
+
+    async def _reload_from(
+        self,
+        env: Mapping[str, str],
+        read_manifest: "Callable[[], Manifest]",
+        *,
+        ownership: "DeploymentOwnership",
+    ) -> dict[str, Any]:
+        """Build a FRESH serving epoch from the env and the manifest handed in, and swap it in atomically.
+
+        ``read_manifest`` runs once ``env`` is applied. Neither is read from the store here,
+        so a config that is not stored yet can be built.
         Env refresh + settings reset + registry rebuild + fresh serving surface + retire of the
         previous generation, all in the one ``build_and_swap_epoch`` primitive. Heavy but
         in-process — no pod restart. A reload-added router serves after the swap (the epoch's
         fresh FastMCP snapshots the new route table); a failed build keeps the old epoch serving
-        untouched.
+        untouched. A process that is not a bus member has no serving surface to swap into: it
+        builds the same epoch and discards it (``build_and_discard_epoch``).
 
         The build's fresh FastMCP lifespan is loop-affine, so the swap runs ON the
         serving loop: the body runs under ``reload_gate.run``, which runs it there from
@@ -63,26 +95,19 @@ class ConfigReloadMixin(LifecycleState):
         (:func:`~tai42_skeleton.app.discarded_build.state_discarded_build`): the previous epoch keeps
         serving under the env the discard restored, and the drift standing there is what the
         worker's ``failed`` reply states. Any other failure is re-raised as it is.
-
-        The env is applied under the fleet's deployment ownership, read from the bus census on
-        the serving loop (a census the bus cannot answer is judged by the fleet's names last read,
-        logged): a stored key any worker's deployment sets is not applied. A store whose env was
-        never written is an empty env, as at boot.
         """
-        env = stored_env(self._config_manager)
+        from tai42_skeleton.app.epoch import build_and_discard_epoch, build_and_swap_epoch
 
-        from tai42_skeleton.app.epoch import build_and_swap_epoch
-        from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
-
-        bus = self._bus
-        if bus is None:
-            raise RuntimeError("reload_config ran before the worker bus was built")
-
-        ownership = await resolve_deployment_ownership(bus, "reload_config")
+        build = build_and_swap_epoch if self._require_reload_bus().identity.member else build_and_discard_epoch
         try:
-            await build_and_swap_epoch(env, ownership=ownership)
+            await build(env, ownership=ownership, read_manifest=read_manifest)
         except Exception as failure:
             if is_discarded_build_failure(failure):
                 state_discarded_build(failure, awaiting_respawn())
             raise
         return {"status": "ok", "env_keys": len(env), "awaiting_respawn": awaiting_respawn()}
+
+    def _require_reload_bus(self) -> "WorkerBus":
+        if self._bus is None:
+            raise RuntimeError("a config reload ran before the worker bus was built")
+        return self._bus

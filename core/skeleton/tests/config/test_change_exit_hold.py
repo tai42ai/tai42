@@ -94,7 +94,7 @@ async def _apply_profile(bus: FakeBus, writer_keys: list[str], monkeypatch: pyte
     async def save_previous(_env: dict[str, str]) -> None:
         return None
 
-    async def build_and_swap(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def build_and_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         return Epoch(number=0)
 
     await service.apply_replace_env({_KEY: "7"}, save_previous=save_previous, build_and_swap=build_and_swap)

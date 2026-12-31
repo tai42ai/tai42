@@ -110,7 +110,7 @@ async def _apply_profile(
     async def save_previous(_env: dict[str, str]) -> None:
         return None
 
-    async def build_and_swap(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def build_and_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         return Epoch(number=0)
 
     outcome = await service.apply_replace_env(

@@ -149,7 +149,7 @@ async def _no_previous(_stored: dict[str, str]) -> None:
     pytest.fail("a refused profile is not snapshotted")
 
 
-async def _no_swap(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+async def _no_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
     pytest.fail("a refused profile is not built")
 
 
@@ -622,7 +622,7 @@ async def test_each_validation_of_a_profile_s_apply_reads_the_groups_or_none_doe
     assert (done.count("validation"), done.count("reading")) == (3, readings)
 
 
-async def _swapped(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+async def _swapped(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
     return Epoch(number=1)
 
 

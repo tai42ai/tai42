@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from starlette.types import ASGIApp
 
     from tai42_skeleton.app.epoch import Epoch
+    from tai42_skeleton.manifest import Manifest
 
 
 def default_streamable_http_app() -> ASGIApp:
@@ -25,25 +26,23 @@ def default_streamable_http_app() -> ASGIApp:
     return instance.app.http_app()
 
 
-async def default_rebuild(epoch: Epoch) -> None:
-    """Build ``epoch``'s fresh serving core off to the side and re-initialise the process registries into it.
+async def default_rebuild(epoch: Epoch, manifest: Manifest) -> None:
+    """Build ``epoch``'s fresh serving core off to the side and re-initialise the registries into it from ``manifest``.
 
     Runs under the ALREADY applied proposed env (the primitive applied it before
     calling this), in the build's own work. A fresh ``ServingCore`` (fresh FastMCP under a
     freshly-read AuthAdapter) is installed on ``epoch.core`` before anything else, so
     ``start()`` and the epoch handlers, whose serving-core reads resolve the epoch being
-    built, register into it — the live core is NEVER touched. The env is NOT re-read from
-    the store: the proposed env is live in ``os.environ`` and the settings caches were
-    cleared, so this resolves every settings read under the env about to be persisted. A
-    failure propagates; the primitive discards the epoch whole and the live epoch keeps
-    serving untouched.
+    built, register into it — the live core is NEVER touched. Neither the env nor
+    the manifest is read from the store: the proposed env is live in ``os.environ`` and the
+    settings caches were cleared, so this resolves every settings read under it, and
+    ``manifest`` is the one the build was handed. A failure propagates; the primitive
+    discards the epoch whole and the live epoch keeps serving untouched.
     """
     from tai42_skeleton.app import instance
-    from tai42_skeleton.manifest.refusals import read_configured_manifest
 
     app = instance.app
     epoch.core = app._build_serving_core()
-    manifest = read_configured_manifest(app.config.config_manager)
     await app.lifecycle.reload_registries(manifest)
 
 

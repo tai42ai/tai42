@@ -26,13 +26,14 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.boundary import refuse_unrecyclable_env_change
 from tai42_skeleton.config.service.broadcast import _BroadcastMixin
 from tai42_skeleton.config.service.results import ProfileApplyOutcome
-from tai42_skeleton.config.service.validation import _ValidationMixin
+from tai42_skeleton.config.service.validation import _ValidationMixin, validated_manifest
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from tai42_skeleton.app.bus import WorkerBus
     from tai42_skeleton.config.service.validation import _ManifestValidationInputs
+    from tai42_skeleton.manifest import Manifest
 
 
 class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
@@ -161,6 +162,10 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
             # loop; a build failure re-raises here (env restored, store untouched) — STEP 4 never
             # runs. A process that is not a bus member (a job child a backend worker forked) has
             # no serving surface to swap into: it builds the same epoch and discards it.
+            def _read_stored_manifest() -> Manifest:
+                stored_document = self._config_manager.read_manifest_preserved()
+                return validated_manifest(self._resolve(stored_document), stored_document)
+
             async def _build() -> None:
                 # Validated again, last, against its inputs re-taken here on the serving loop, when
                 # the process env, the stored env or manifest, the live serving
@@ -168,7 +173,8 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
                 # between this check and the build, and the write exclusion keeps every other write
                 # out until the env persists.
                 await self._validate_again_if_moved(validated, validate)
-                await (build_and_swap if bus.identity.member else build_and_discard)(profile_env, ownership=ownership)
+                build = build_and_swap if bus.identity.member else build_and_discard
+                await build(profile_env, ownership=ownership, read_manifest=_read_stored_manifest)
 
             await reload_gate.run(_build, reimports=True)
 

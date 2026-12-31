@@ -24,7 +24,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
-from tests._fakes.rebuild import no_rebuild
+from tests._fakes.rebuild import empty_manifest, no_rebuild
 
 # ``bus_settings`` is imported for its registration side effect — the apply's recycle
 # classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
@@ -50,6 +50,7 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, published_env_readers
 from tai42_skeleton.config.recycle_policy import RecycleDecision, RecycleReason, ReportedKeys
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations._broadcast import SELF_DEFERRED, FleetBroadcastError, profile_apply_response
 from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
@@ -108,7 +109,7 @@ def _swap_spy() -> tuple[Callable[..., Awaitable[Epoch]], dict[str, Any]]:
     """A ``build_and_swap`` seam that records its call and swaps nothing."""
     calls: dict[str, Any] = {}
 
-    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         calls["env"] = dict(env)
         return Epoch(number=0)
 
@@ -119,7 +120,7 @@ def _discard_spy() -> tuple[Callable[..., Awaitable[None]], dict[str, Any]]:
     """A ``build_and_discard`` seam that records its call and builds nothing."""
     calls: dict[str, Any] = {}
 
-    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership) -> None:
+    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         calls["env"] = dict(env)
 
     return spy, calls
@@ -156,7 +157,7 @@ async def test_failed_build_leaves_store_untouched_and_restores_env(monkeypatch:
     async def _noop() -> None:
         return None
 
-    async def real_build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def real_build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         # Drive the REAL primitive with a failing build_serving_app seam so its
         # os.environ restore-on-failure + staged-abort actually run.
         return await build_and_swap_epoch(
@@ -165,6 +166,7 @@ async def test_failed_build_leaves_store_untouched_and_restores_env(monkeypatch:
             build_serving_app=_fail_serve,
             run_post_swap_handlers=_noop,
             ownership=ownership,
+            read_manifest=empty_manifest,
         )
 
     with pytest.raises(_BuildBoomError):
@@ -209,7 +211,7 @@ async def test_profile_apply_changing_the_default_database_retargets_the_states_
 
     seen: dict[str, str | None] = {}
 
-    async def _read_during_build(_epoch: Epoch) -> None:
+    async def _read_during_build(_epoch: Epoch, _manifest: Manifest) -> None:
         seen["during"] = states_store_settings().pg_db
 
     async def _fail_serve(_epoch: Epoch) -> Any:
@@ -218,13 +220,14 @@ async def test_profile_apply_changing_the_default_database_retargets_the_states_
     async def _noop() -> None:
         return None
 
-    async def real_build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def real_build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         return await build_and_swap_epoch(
             env,
             rebuild=_read_during_build,
             build_serving_app=_fail_serve,
             run_post_swap_handlers=_noop,
             ownership=ownership,
+            read_manifest=empty_manifest,
         )
 
     with pytest.raises(_BuildBoomError):
@@ -255,7 +258,7 @@ async def test_apply_records_its_own_request_as_the_swaps_driver(monkeypatch: py
     request = Admission(epoch=serving, kind="served_request")
     driving_at_swap: list[bool] = []
 
-    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         # The retire reads the generation's own record: the apply's request drives it and
         # has left the in-flight count, so the drain budget never waits on it.
         driving_at_swap.append(request in serving.driving and serving.in_flight == 0)
@@ -285,7 +288,7 @@ async def test_apply_holds_the_fork_gate_across_the_build(monkeypatch: pytest.Mo
     store = FakeConfigStore(env={"MY_APP_FLAG": "old"})
     seen: dict[str, Any] = {}
 
-    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         seen["blocked"] = fork_gate.blocked
         seen["owner"] = fork_gate._owner
         return Epoch(number=0)
@@ -307,7 +310,7 @@ async def test_apply_driven_from_a_job_loop_builds_on_the_serving_loop_under_the
     store = FakeConfigStore(env={"MY_APP_FLAG": "old"})
     seen: dict[str, Any] = {}
 
-    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         seen["loop"] = asyncio.get_running_loop()
         seen["blocked"] = fork_gate.blocked
         return Epoch(number=0)
@@ -376,7 +379,7 @@ async def test_apply_releases_the_fork_gate_when_the_build_raises(monkeypatch: p
     job child for the process lifetime."""
     store = FakeConfigStore(env={"MY_APP_FLAG": "old"})
 
-    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         raise _BuildBoomError("deliberate build failure")
 
     with pytest.raises(_BuildBoomError):
@@ -887,7 +890,7 @@ async def test_expected_membership_is_censused_before_the_swap(monkeypatch: pyte
     bus = FakeBus(origin="serve-applier", remotes=["serve-b"])
     sibling = next(row for row in bus.rows if row.name == "serve-b")
 
-    async def fading_swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def fading_swap(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         sibling.pttl_ms = 0
         return Epoch(number=0)
 
@@ -1025,7 +1028,7 @@ async def test_the_recycle_targets_are_pinned_before_the_swap(monkeypatch: pytes
     events: list[str] = []
     bus = _OrderedBus(events)
 
-    async def swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def swap(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         events.append("swap")
         return Epoch(number=0)
 
@@ -1177,7 +1180,7 @@ async def test_a_failed_build_in_a_forked_job_child_leaves_the_store_untouched(m
     store = FakeConfigStore(env={"TAI_BUS_HEARTBEAT_TTL": "5"})
     built: list[dict[str, str]] = []
 
-    async def failing_discard(env: dict[str, str], *, ownership: DeploymentOwnership) -> None:
+    async def failing_discard(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         built.append(dict(env))
         raise _BuildBoomError("the proposed env does not build")
 

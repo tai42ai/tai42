@@ -89,7 +89,7 @@ class _World:
             if self.on_save_previous is not None:
                 self.on_save_previous()
 
-        async def build(build_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+        async def build(build_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
             self.builds.append(dict(build_env))
             return Epoch(number=0)
 

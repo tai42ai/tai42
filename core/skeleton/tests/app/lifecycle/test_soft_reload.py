@@ -7,6 +7,7 @@ import asyncio
 import gc
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 import fakeredis
@@ -22,9 +23,10 @@ from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, discarded_build_statement, mark_discarded_build
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, fleet_deployment_ownership
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from ..._fakes.bus import FakeBus, OutageBus
+from ..._fakes.bus import FakeBus, OutageBus, fork_child_bus
 from ..._fakes.client_ctx import client_ctx_on_server
 from ._doubles import _EnvConfig, _Mixin
 
@@ -34,7 +36,7 @@ async def test_a_reload_while_the_bus_cannot_answer_applies_by_the_names_last_re
 ) -> None:
     owned: list[bool] = []
 
-    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Any:
+    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Any:
         owned.append(ownership.owns("RELOAD_TEST_SIBLING_ONLY"))
 
     monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _build)
@@ -66,7 +68,7 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
     monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
     ttl = 0.6
 
-    async def _blocking_build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Any:
+    async def _blocking_build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Any:
         time.sleep(ttl * 2.5)
 
     monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _blocking_build)
@@ -137,7 +139,7 @@ async def test_the_reload_states_the_recycle_class_keys_moved_off_their_bound_va
     monkeypatch.setenv("LOG_LEVEL", "info")
     bind_respawn_class_env()
 
-    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Any:
+    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Any:
         applied_env.apply_env_and_reset_settings(env, ownership)
 
     monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _build)
@@ -158,7 +160,7 @@ async def test_the_reload_states_the_recycle_class_keys_moved_off_their_bound_va
 def _refusing_mixin(monkeypatch: pytest.MonkeyPatch, refusal: Exception) -> _Mixin:
     """A lifecycle whose epoch build raises ``refusal`` with the env left as it stood before the build."""
 
-    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Any:
+    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Any:
         raise refusal
 
     monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _build)
@@ -191,6 +193,45 @@ async def test_a_reload_refused_at_its_epoch_build_states_the_drift_left_standin
         "status": DISCARDED_BUILD_STATUS,
         "awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"],
     }
+
+
+class _UnreadConfig:
+    """A config manager no reload handed its env and manifest reads."""
+
+    def read_env(self) -> dict[str, str]:
+        raise AssertionError("the stored env is not read")
+
+    def read_manifest(self) -> dict[str, Any]:
+        raise AssertionError("the stored manifest is not read")
+
+
+@pytest.mark.parametrize(
+    ("bus", "ending"), [(FakeBus(origin="serve-1"), "swap"), (fork_child_bus(), "discard")], ids=["member", "job"]
+)
+async def test_a_reload_from_a_handed_config_builds_it_unread_and_swaps_only_on_a_bus_member(
+    monkeypatch: pytest.MonkeyPatch, bus: FakeBus, ending: str
+) -> None:
+    built: list[tuple[str, dict[str, str], DeploymentOwnership, Manifest]] = []
+
+    def _recording(name: str) -> Callable[..., Awaitable[None]]:
+        async def _build(
+            env: dict[str, str], *, ownership: DeploymentOwnership, read_manifest: Callable[[], Manifest]
+        ) -> None:
+            built.append((name, env, ownership, read_manifest()))
+
+        return _build
+
+    monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _recording("swap"))
+    monkeypatch.setattr(epoch_mod, "build_and_discard_epoch", _recording("discard"))
+    mixin = _Mixin()
+    mixin._bus = cast("Any", bus)
+    mixin._config_manager = _UnreadConfig()  # pyright: ignore[reportAttributeAccessIssue]
+    ownership, manifest = DeploymentOwnership(), Manifest.model_validate({})
+
+    result = await mixin._reload_from({"A": "1", "B": "2"}, lambda: manifest, ownership=ownership)
+
+    assert built == [(ending, {"A": "1", "B": "2"}, ownership, manifest)]
+    assert result == {"status": "ok", "env_keys": 2, "awaiting_respawn": []}
 
 
 async def test_a_reload_failing_any_other_way_states_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

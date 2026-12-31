@@ -82,7 +82,7 @@ async def test_the_profile_apply_refuses_it(key: str, value: str) -> None:
     swapped: list[dict[str, str]] = []
     saved: list[dict[str, str]] = []
 
-    async def build_and_swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def build_and_swap(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         swapped.append(dict(env))
         return Epoch(number=0)
 

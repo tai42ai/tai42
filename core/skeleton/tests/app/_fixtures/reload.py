@@ -1,9 +1,7 @@
 """Test helper: drive a reload for a GIVEN manifest through the real build-aside +
 swap path.
 
-Production reads the manifest from the config manager (``epoch_defaults.default_rebuild``); a unit
-reload test wants to hand a specific in-memory manifest instead. This drives the same
-``build_and_swap_epoch`` primitive with a rebuild that installs the given manifest —
+Drives the ``build_and_swap_epoch`` primitive handed that manifest and an env —
 so the build-aside-on-failure and swap-on-success contracts are exercised —
 but with a sentinel serving app in place of a real ``http_app`` (the unit reload tests
 assert the registry surface, not the ASGI dispatch).
@@ -17,6 +15,7 @@ from typing import Any
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
+from tai42_skeleton.manifest import Manifest
 
 
 class _SentinelServingApp:
@@ -24,11 +23,11 @@ class _SentinelServingApp:
         raise AssertionError("the unit reload helper's sentinel serving app is never dispatched")
 
 
-async def reload_with(app: Any, manifest: Any, env: Mapping[str, str] | None = None) -> Epoch:
+async def reload_with(app: Any, manifest: Manifest, env: Mapping[str, str] | None = None) -> Epoch:
     """Rebuild a fresh epoch under ``manifest`` and the proposed ``env`` and swap it in, or
     discard it and re-raise on a failed build (the live epoch keeps serving untouched)."""
 
-    async def _rebuild(epoch: Epoch) -> None:
+    async def _rebuild(epoch: Epoch, manifest: Manifest) -> None:
         epoch.core = app._build_serving_core()
         await app.lifecycle.reload_registries(manifest)
 
@@ -36,5 +35,9 @@ async def reload_with(app: Any, manifest: Any, env: Mapping[str, str] | None = N
         return _SentinelServingApp()
 
     return await epoch_mod.build_and_swap_epoch(
-        env or {}, rebuild=_rebuild, build_serving_app=_build_serving_app, ownership=DeploymentOwnership()
+        env or {},
+        rebuild=_rebuild,
+        build_serving_app=_build_serving_app,
+        ownership=DeploymentOwnership(),
+        read_manifest=lambda: manifest,
     )

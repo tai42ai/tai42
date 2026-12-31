@@ -91,7 +91,7 @@ async def _no_previous(_stored: dict[str, str]) -> None:
     return None
 
 
-async def _no_swap(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+async def _no_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
     return Epoch(number=0)
 
 

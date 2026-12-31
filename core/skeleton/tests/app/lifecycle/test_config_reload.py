@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 import pytest
 
@@ -91,6 +92,49 @@ def test_reload_config_without_a_stored_env_builds_on_an_empty_one(monkeypatch):
             out = await reload_gate.run(app.admin.reload_config, reimports=True)
             assert out == {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
             assert current_client_epoch() == before + 1
+
+    asyncio.run(run())
+
+
+# -- a handed config the server cannot start with is refused by its build --------------------------
+
+
+@pytest.mark.parametrize(
+    ("manifest", "env", "cause"),
+    [
+        (
+            {"default_routers": "none", "tools": [{"title": "absent", "module": "tai42_absent_plugin"}]},
+            {},
+            "tools plugin 'tai42_absent_plugin' failed to import: Cannot find module tai42_absent_plugin;",
+        ),
+        (
+            {"default_routers": "none"},
+            {"ACCESS_CONTROL_OLD_FLAG": "true"},
+            "stored env: unknown setting(s) under an owned env prefix: ACCESS_CONTROL_OLD_FLAG",
+        ),
+    ],
+    ids=["a plugin the server does not have", "a stored key no settings group accepts"],
+)
+@pytest.mark.usefixtures("process_env_restored")
+def test_a_reload_from_a_config_the_server_cannot_start_with_is_discarded(manifest, env, cause):
+    from tai42_skeleton.app.discarded_build import is_discarded_build_failure
+    from tai42_skeleton.app.epoch import current_epoch
+    from tai42_skeleton.app.reload_gate import reload_gate
+    from tai42_skeleton.config.deployment_env import DeploymentOwnership
+
+    async def run():
+        async with app.app_context(Manifest.model_validate({})):
+            live, live_manifest = current_epoch(), app.admin.live_manifest
+            with pytest.raises(Exception, match=re.escape(cause)) as refused:
+                await reload_gate.run(
+                    lambda: app.admin.reload_from(
+                        env, lambda: Manifest.model_validate(manifest), ownership=DeploymentOwnership()
+                    ),
+                    reimports=True,
+                )
+            assert is_discarded_build_failure(refused.value)
+            assert current_epoch() is live
+            assert app.admin.live_manifest == live_manifest
 
     asyncio.run(run())
 

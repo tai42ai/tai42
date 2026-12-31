@@ -104,7 +104,7 @@ async def test_a_profile_apply_whose_span_fails_to_release_still_saves_previous_
     async def save_previous(env: dict[str, str]) -> None:
         saved.append(dict(env))
 
-    async def build_and_swap(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def build_and_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
         return Epoch(number=0)
 
     with caplog.at_level(logging.ERROR, logger=_EXCLUSION_LOGGER):

@@ -131,7 +131,7 @@ class AppHarness:
             return None
 
         service = ConfigService(
-            config_manager=cast("Any", FakeConfigStore(env={})),
+            config_manager=cast("Any", FakeConfigStore(manifest=self.document(), env={})),
             admin=cast("Any", FakeReloadAdmin()),
             bus=cast("Any", FakeBus()),
             live_surface_checks=FakeLiveSurfaceChecks(),

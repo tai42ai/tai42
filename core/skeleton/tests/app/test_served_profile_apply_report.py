@@ -144,7 +144,7 @@ class _Pipeline(ConfigService):
     applied: list[ProfileApplyOutcome]
 
     async def apply_replace_env(self, profile_env: dict[str, str], **kwargs: Any) -> ProfileApplyOutcome:
-        async def swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+        async def swap(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
             return Epoch(number=0)
 
         async def save_previous(_stored: dict[str, str]) -> None:

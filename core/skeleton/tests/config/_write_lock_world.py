@@ -103,7 +103,7 @@ class WriteLockWorld:
     def build(self, *, entered: asyncio.Event | None = None, release: asyncio.Event | None = None) -> Any:
         """A build that records its env, optionally blocks, then applies it to the process env."""
 
-        async def build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+        async def build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
             self.builds.append(dict(env))
             if entered is not None:
                 entered.set()
