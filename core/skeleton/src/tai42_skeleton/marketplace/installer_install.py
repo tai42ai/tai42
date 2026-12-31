@@ -115,9 +115,9 @@ class _InstallFlow(_InstallerBase):
         ``route_mounts`` remaps a route-carrying item's base and any public route
         requires ``accept_public_routes`` — both checked BEFORE pip, as is a ``skill`` item on a
         deployment that keeps no stored files. Each step past
-        the swap unwinds on failure, the config put back first and the environment after it (a failed
-        unwind → :class:`InstallUnwindError`). A cancellation while the migrations run swaps
-        the environment back; one that lands while the change is written waits for that write
+        the swap unwinds on failure, the environment pointed back, the config put back and the new
+        build deleted after it (a failed unwind → :class:`InstallUnwindError`). A cancellation while
+        the migrations run swaps the environment back; one that lands while the change is written waits for that write
         to end whole — complete, or unwound when it fails — and then propagates.
         """
         async with guarded_operation(self._fleet_lock, self._svc, change=f"the install of {ref}") as operation:

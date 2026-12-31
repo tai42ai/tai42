@@ -62,7 +62,7 @@ async def test_the_undo_drops_a_key_the_restored_version_does_not_know_in_the_wr
 async def test_an_undo_the_server_cannot_start_with_leaves_the_forward_state_standing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Neither half is written, the row stays the operation's and no environment is swapped back."""
+    """Neither half is written, the row stays the operation's and the environment points forward again."""
     enable_bus(monkeypatch)
     store, undo = _landed({"SETTING": "new", _NEW_KEY: "of another write"})
     patched = copy.deepcopy(store.manifest)
@@ -73,7 +73,12 @@ async def test_an_undo_the_server_cannot_start_with_leaves_the_forward_state_sta
     async def _restore_row() -> None:
         undone.append("row")
 
-    change = SimpleNamespace(swap_back=lambda: undone.append("environment"), restores_builds=True)
+    change = SimpleNamespace(
+        point_back=lambda: undone.append("environment:point-back"),
+        point_forward=lambda: undone.append("environment:point-forward"),
+        delete_new=lambda: undone.append("environment:delete-new"),
+        restores_builds=True,
+    )
     step_error = RuntimeError("the operation's own failure")
     with pytest.raises(InstallUnwindError, match=_NEW_KEY) as raised:
         await unwind_operation(
@@ -89,7 +94,7 @@ async def test_an_undo_the_server_cannot_start_with_leaves_the_forward_state_sta
 
     assert isinstance(raised.value.unwind_error, UnstartableConfigError)
     assert "what the operation wrote stands; run it again or uninstall the plugin" in str(raised.value)
-    assert undone == []
+    assert undone == ["environment:point-back", "environment:point-forward"]
     assert store.manifest == patched
     assert store.env_writes == []
     assert bus.publish_calls == []
@@ -107,3 +112,65 @@ async def test_an_undo_over_a_key_another_write_replaced_writes_neither_half(mon
     assert store.manifest == patched
     assert store.env_writes == []
     assert admin.calls == 0
+
+
+async def _undo_with(change: SimpleNamespace, service: Any, store: FakeConfigStore, undo: Any) -> InstallUnwindError:
+    """The escalation of an undo whose ``change`` fails a step."""
+    with pytest.raises(InstallUnwindError) as raised:
+        await unwind_operation(
+            RuntimeError("the operation's own failure"),
+            change=cast("Any", change),
+            restore_row=None,
+            provides_undo=undo,
+            env_written=EnvWrite(values={"SETTING": ("old", "new")}),
+            written_folders=None,
+            svc=service,
+            cm=store,
+        )
+    return raised.value
+
+
+def _fail() -> None:
+    raise OSError("read-only file system")
+
+
+async def test_an_undo_that_cannot_point_the_environment_back_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    store, undo = _landed({"SETTING": "new"})
+    patched = copy.deepcopy(store.manifest)
+    service, admin, _bus = _service(store)
+
+    raised = await _undo_with(SimpleNamespace(point_back=_fail), service, store, undo)
+
+    assert str(raised.unwind_error) == "read-only file system"
+    assert "the environment was left partially changed" in str(raised)
+    assert (store.manifest, store.env_writes, admin.calls) == (patched, [], 0)
+
+
+async def test_a_refused_undo_that_cannot_point_the_environment_forward_again_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enable_bus(monkeypatch)
+    store, undo = _landed({"SETTING": "new", _NEW_KEY: "of another write"})
+    service, _admin, _bus = _service(store, admin=FakeReloadAdmin(build=_starts))
+
+    raised = await _undo_with(SimpleNamespace(point_back=lambda: None, point_forward=_fail), service, store, undo)
+
+    assert str(raised.unwind_error) == "read-only file system"
+    assert "the environment was left partially changed" in str(raised)
+    assert store.env_writes == []
+
+
+async def test_an_undo_that_cannot_delete_the_new_build_says_the_change_was_undone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enable_bus(monkeypatch)
+    store, undo = _landed({"SETTING": "new"})
+    service, _admin, _bus = _service(store)
+
+    raised = await _undo_with(SimpleNamespace(point_back=lambda: None, delete_new=_fail), service, store, undo)
+
+    assert store.manifest == _BEFORE
+    assert "the change was undone; the plugin build and the skill folders it created were not all deleted" in str(
+        raised
+    )

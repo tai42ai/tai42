@@ -448,26 +448,30 @@ async def test_install_reload_failure_restores_manifest_and_swaps_the_layer_back
     assert layer_inputs(h) is None
 
 
-async def test_the_undo_puts_the_config_back_then_the_row_then_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_undo_points_the_environment_back_writes_the_config_back_then_deletes_the_new_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
     h.svc.fail_reload_on = {0}
     h.registry.resolved = make_resolved(make_spec())
-    swap_back = OperationChange.swap_back
 
-    def _recorded(change: OperationChange) -> None:
-        h.events.append("environment:back")
-        swap_back(change)
+    def _record(step: str, event: str) -> None:
+        run = getattr(OperationChange, step)
 
-    monkeypatch.setattr(OperationChange, "swap_back", _recorded)
+        def _recorded(change: OperationChange) -> None:
+            h.events.append(event)
+            run(change)
+
+        monkeypatch.setattr(OperationChange, step, _recorded)
+
+    _record("point_back", "environment:point-back")
+    _record("delete_new", "environment:delete-new")
     with pytest.raises(FleetBroadcastError, match="reload failed"):
         await h.installer().install("tai42/toolbox")
+    steps = ("environment:point-back", "cm:write", "store:delete", "environment:delete-new")
     undone = h.events[h.events.index("cm:write") + 1 :]
-    assert [event for event in undone if event in ("cm:write", "store:delete", "environment:back")] == [
-        "cm:write",
-        "store:delete",
-        "environment:back",
-    ]
+    assert [event for event in undone if event in steps] == list(steps)
 
 
 async def test_an_install_refused_at_its_build_leaves_the_undo_nothing_to_write(
@@ -540,19 +544,19 @@ async def test_install_unwind_substep_failure_escalates(monkeypatch: pytest.Monk
     h = Harness()
     h.svc.fail_reload_on = {0}  # forward apply persists then its reload fails
 
-    def _swap_back_fails(self: OperationChange) -> None:
+    def _point_back_fails(self: OperationChange) -> None:
         raise OSError("current symlink not writable")
 
-    monkeypatch.setattr(OperationChange, "swap_back", _swap_back_fails)
+    monkeypatch.setattr(OperationChange, "point_back", _point_back_fails)
     spec = make_spec()
     h.registry.resolved = make_resolved(spec)
     with pytest.raises(InstallUnwindError) as exc:
         await h.installer().install("tai42/toolbox")
-    # The config and the row were put back before the swap back failed.
+    # Nothing else is undone while the environment cannot be.
     assert isinstance(exc.value.step_error, FleetBroadcastError)
     assert isinstance(exc.value.unwind_error, OSError)
-    assert h.svc.writes[-1] == {}
-    assert h.store.rows == {}
+    assert len(h.svc.writes) == 1
+    assert list(h.store.rows) == ["tai42/toolbox"]
     assert "the environment was left partially changed" in str(exc.value)
 
 

@@ -106,9 +106,9 @@ class _UpdateFlow(_InstallerBase):
         lands while the change is written waits for that write to end whole — complete, or
         unwound when it fails — and then propagates.
 
-        A failure after the swap unwinds in order — reverse the provides swap and the env write in
-        one write, put the old row back, swap the environment back to the build that served the OLD
-        pin, then delete the skill folders the update created — and a
+        A failure after the swap unwinds in order — make the build that served the OLD pin current
+        again, reverse the provides swap and the env write in one write, put the old row back, delete
+        the new build, then the skill folders the update created — and a
         failed sub-step escalates to :class:`InstallUnwindError`. A dropped skill item's
         deleted folders are not restored: its entry stands naming no folder, and re-running the
         update forward is the recovery.

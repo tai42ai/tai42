@@ -151,7 +151,8 @@ async def test_swapping_back_a_server_uninstall_restores_its_build(tmp_path: Pat
 
     change = await _change(tmp_path, _placed("tai42-fixture-srv", server=True), None)
     change.swap()
-    change.swap_back()
+    change.point_back()
+    change.delete_new()
 
     assert change.restores_builds is True
     assert before is not None
@@ -171,7 +172,8 @@ async def test_every_operation_withdraws_and_then_deletes_a_server_directory_the
     change = await _change(tmp_path, None, _placed("tai42-fixture-toolbox"))
     change.swap()
     assert current_build(environment) is None
-    change.swap_back()
+    change.point_back()
+    change.delete_new()
     assert current_build(environment) == before
 
     change = await _change(tmp_path, None, _placed("tai42-fixture-toolbox"))
@@ -213,7 +215,8 @@ async def test_a_server_update_that_renames_its_package_may_keep_its_script_name
 async def test_swapping_back_a_first_server_install_deletes_its_whole_directory(tmp_path: Path) -> None:
     change = await _change(tmp_path, None, _placed("tai42-fixture-srv", server=True))
     change.swap()
-    change.swap_back()
+    change.point_back()
+    change.delete_new()
 
     assert not server_dir(tmp_path, "tai42-fixture-srv").root.exists()
 
@@ -227,11 +230,75 @@ async def test_swapping_back_restores_the_build_in_use_before_and_deletes_the_ne
     change = await _change(tmp_path, _placed("tai42-fixture-toolbox"), _placed("tai42-fixture-toolbox", "2.0.0"))
     change.swap()
     assert current_build(layer_dir(tmp_path)) != before
-    change.swap_back()
+    change.point_back()
+    change.delete_new()
 
     assert change.restores_builds is True
     assert current_build(layer_dir(tmp_path)) == before
     assert build_ids(layer_dir(tmp_path).root) == [before]
+
+
+async def test_pointing_back_keeps_the_new_build_until_it_is_deleted(tmp_path: Path) -> None:
+    environment = layer_dir(tmp_path)
+    first = await _change(tmp_path, None, _placed("tai42-fixture-toolbox"))
+    first.swap()
+    first.finish()
+    before = current_build(environment)
+    change = await _change(tmp_path, _placed("tai42-fixture-toolbox"), _placed("tai42-fixture-toolbox", "2.0.0"))
+    change.swap()
+    new = current_build(environment)
+    assert before is not None
+    assert new is not None
+
+    change.point_back()
+    assert current_build(environment) == before
+    assert build_ids(environment.root) == sorted([before, new])
+
+    change.point_forward()
+    assert current_build(environment) == new
+
+    change.point_back()
+    change.delete_new()
+    assert current_build(environment) == before
+    assert build_ids(environment.root) == [before]
+
+
+async def test_pointing_back_a_first_install_keeps_its_directory_until_it_is_deleted(tmp_path: Path) -> None:
+    environment = server_dir(tmp_path, "tai42-fixture-srv")
+    change = await _change(tmp_path, None, _placed("tai42-fixture-srv", server=True))
+    change.swap()
+    new = current_build(environment)
+
+    change.point_back()
+    assert current_build(environment) is None
+    assert build_ids(environment.root) == [new]
+
+    change.point_forward()
+    assert current_build(environment) == new
+
+    change.point_back()
+    change.delete_new()
+    assert not environment.root.exists()
+
+
+async def test_pointing_a_server_uninstall_back_and_forward_restores_and_withdraws_its_build(tmp_path: Path) -> None:
+    environment = server_dir(tmp_path, "tai42-fixture-srv")
+    installed = await _change(tmp_path, None, _placed("tai42-fixture-srv", server=True))
+    installed.swap()
+    before = current_build(environment)
+    change = await _change(tmp_path, _placed("tai42-fixture-srv", server=True), None)
+    change.swap()
+
+    change.point_back()
+    assert current_build(environment) == before
+
+    change.point_forward()
+    assert current_build(environment) is None
+
+    change.point_back()
+    change.delete_new()
+    assert current_build(environment) == before
+    assert build_ids(environment.root) == [before]
 
 
 def _fail_the_second_swap(monkeypatch: pytest.MonkeyPatch, *, and_the_restoration: bool = False) -> None:
@@ -247,10 +314,10 @@ def _fail_the_second_swap(monkeypatch: pytest.MonkeyPatch, *, and_the_restoratio
     monkeypatch.setattr(change_module, "point_current", point_current)
     if and_the_restoration:
 
-        def swap_back(environment, previous: str | None, failed: str) -> None:
+        def restore_current(environment, previous: str | None) -> None:
             raise OSError("read-only file system")
 
-        monkeypatch.setattr(change_module, "swap_back", swap_back)
+        monkeypatch.setattr(change_module, "restore_current", restore_current)
 
 
 async def test_a_swap_that_fails_part_way_puts_every_environment_back(

@@ -121,6 +121,21 @@ def test_a_new_current_build_drops_the_layer_modules_so_they_import_from_it(plug
     assert importlib.import_module(_MODULE).VALUE == 2
 
 
+def test_a_current_pointed_back_drops_the_newer_builds_modules_and_imports_the_previous_ones(plugins_dir: Path) -> None:
+    _layer_build(plugins_dir, "b1", 1)
+    _layer_build(plugins_dir, "b2", 2)
+    point_current(layer_dir(plugins_dir), "b2")
+    activate_plugins_dir()
+    assert importlib.import_module(_MODULE).VALUE == 2
+    point_current(layer_dir(plugins_dir), "b1")
+
+    activate_plugins_dir()
+
+    assert _MODULE not in sys.modules
+    assert sys.path[-1] == str(layer_site_dirs(layer_dir(plugins_dir).current)[0])
+    assert importlib.import_module(_MODULE).VALUE == 1
+
+
 def test_dropping_the_layer_modules_leaves_every_other_module(plugins_dir: Path) -> None:
     build = current_layer_build(plugins_dir)
     install_fake_dist(build, _MODULE, "1.0.0")
