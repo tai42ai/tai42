@@ -11,10 +11,18 @@ extended, where the field also participates in the shared ``TAI_DEFAULT_*``
 namespace, with that alternative:
 
     ``<subject> is not configured: set <ENV_VAR> (or TAI_DEFAULT_REDIS_URL).``
+
+``unset_required_settings`` names the required settings of a group the deployment leaves unset,
+for the kinds row.
 """
 
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
+from pydantic_settings import BaseSettings
 from tai42_contract.errors import CallerFacingError
+
+from tai42_kit.settings.base import fold_env_name
+from tai42_kit.settings.default_namespace import default_wins_unlogged
+from tai42_kit.settings.value_refusals import _described, _fields_by_place
 
 
 class NotConfiguredError(CallerFacingError):
@@ -54,3 +62,24 @@ def require_secret(value: SecretStr | None, subject: str, env_var: str, default_
     if not secret:
         raise NotConfiguredError(f"{env_var} is set but empty")
     return secret
+
+
+def unset_required_settings(group: type[BaseSettings]) -> tuple[str, ...]:
+    """The env vars of the required settings of ``group`` the deployment has not set, in the group's field order.
+
+    ``()`` when the group reads. A refusal of a set value propagates: a wrong value is the deployment's
+    fault, said where the group is read, never folded into "not set".
+    """
+    try:
+        with default_wins_unlogged():
+            group()
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False)
+        unset = [error["loc"][0] for error in errors if error["type"] == "missing" and len(error["loc"]) == 1]
+        if len(unset) != len(errors):
+            raise
+        info = _described(group)
+        by_place = _fields_by_place(info)
+        unset_fields = [by_place[fold_env_name(str(place))] for place in unset]
+        return tuple(field.env_var for field in info.fields if field in unset_fields)
+    return ()

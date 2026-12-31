@@ -132,8 +132,8 @@ an engine.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SANDBOX_DOCKER_HOST` | required | The remote engine: a `unix:///var/run/...` socket path, a bare socket path, or a `tcp://host:port`, also written `http://` or `https://` (a network host naming no port is dialled on 2376 when dialled over TLS — under mTLS, or an `https://` host — and on 2375 when dialled plain). Any other form is refused. No default — a mis-wired deployment fails loudly at first use. |
-| `SANDBOX_DOCKER_NETFILTER_IMAGE` | required | The image of the one-shot container that programs the engine's packet filter: the engine's own image, which carries `iptables` and `ip6tables`, pinned by digest. Read at each run of that container. No default — an image named by a tag alone could change under the filter. |
+| `SANDBOX_DOCKER_HOST` | required | The remote engine: a `unix:///var/run/...` socket path, a bare socket path, or a `tcp://host:port`, also written `http://` or `https://` (a network host naming no port is dialled on 2376 when dialled over TLS — under mTLS, or an `https://` host — and on 2375 when dialled plain). Any other form is refused. No default: the kinds summary reports `sandbox` **off** naming it, and the first use fails loudly. |
+| `SANDBOX_DOCKER_NETFILTER_IMAGE` | required | The image of the one-shot container that programs the engine's packet filter: the engine's own image, which carries `iptables` and `ip6tables`, pinned by digest. Read at each run of that container. No default, since an image named by a tag alone could change under the filter: the kinds summary reports `sandbox` **off** naming it, and the first use fails loudly. |
 | `SANDBOX_DOCKER_TLS_VERIFY` | `true` | Verify the engine over mTLS for a `tcp://` host. An unauthenticated `tcp://` endpoint is never the documented shape. |
 | `SANDBOX_DOCKER_TLS_CERT_PATH` | `/certs/client/cert.pem` | The mTLS client certificate that speaks the engine control API. |
 | `SANDBOX_DOCKER_TLS_KEY_PATH` | `/certs/client/key.pem` | The mTLS client key. |

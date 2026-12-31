@@ -24,6 +24,8 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.monitoring.registry import reset_monitoring
 
+from ..._fakes.app_storage import install_app_storage
+from ..._fakes.memory_storage import InMemoryTextStorage
 from .._fixtures.hook_calls import CALLS
 from .._fixtures.reload import reload_with
 from ._doubles import _Mixin
@@ -432,6 +434,31 @@ def test_start_without_the_connectors_key_says_so_and_boots(monkeypatch, caplog)
     messages = [r.getMessage() for r in caplog.records if r.name == _BOOT_LOGGER]
     assert [m for m in messages if "connectors:" in m] == [
         "\t. connectors: off — CONNECTORS_KEK not configured, nothing can be connected, 0 connector(s)"
+    ]
+
+
+class _UnsetStorage(InMemoryTextStorage):
+    """A registered storage provider whose settings are not set."""
+
+    def missing_settings(self) -> tuple[str, ...]:
+        return ("A_VAR", "B_VAR")
+
+
+def test_start_with_a_storage_that_lacks_its_settings_says_so_and_boots(monkeypatch, caplog):
+    install_app_storage(monkeypatch, _UnsetStorage())
+    booted: list[bool] = []
+
+    async def run():
+        async with app.app_context(Manifest.model_validate({})):
+            booted.append(True)
+
+    with caplog.at_level(logging.INFO, logger=_BOOT_LOGGER):
+        asyncio.run(run())
+
+    assert booted == [True]
+    messages = [r.getMessage() for r in caplog.records if r.name == _BOOT_LOGGER]
+    assert [m for m in messages if "storage:" in m] == [
+        f"\t. storage: off ({_UnsetStorage.__module__}) — _UnsetStorage: A_VAR, B_VAR not configured"
     ]
 
 

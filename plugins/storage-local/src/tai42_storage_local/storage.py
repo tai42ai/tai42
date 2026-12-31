@@ -2,13 +2,15 @@
 
 Builds a stateless :class:`~tai42_storage_local.driver.AsyncLocalDriver` per call
 from cached settings, so a live-reloaded root path takes effect on the next call;
-every call that reaches the store refuses until ``STORAGE_LOCAL_ROOT_PATH`` is set.
+every call that reaches the store refuses until ``STORAGE_LOCAL_ROOT_PATH`` is set, and the
+store names it as missing.
 """
 
 from __future__ import annotations
 
 import logging
 import mimetypes
+from typing import Final
 
 from tai42_contract.app import tai42_app
 from tai42_contract.storage import ObjectStat, Storage, StoredObject
@@ -19,13 +21,15 @@ from tai42_storage_local.settings import storage_settings
 
 logger = logging.getLogger(__name__)
 
+_ROOT_PATH_VAR: Final = "STORAGE_LOCAL_ROOT_PATH"
+
 
 def _root_path() -> str:
     """The configured storage root; raises a clear config error when unset."""
     root_path = storage_settings().root_path
     if root_path is None:
         raise NotConfiguredError(
-            "local storage is not configured: set STORAGE_LOCAL_ROOT_PATH to the storage root directory."
+            f"local storage is not configured: set {_ROOT_PATH_VAR} to the storage root directory."
         )
     return root_path
 
@@ -38,6 +42,10 @@ class LocalStorage(Storage):
     def _driver(self) -> AsyncLocalDriver:
         settings = storage_settings()
         return AsyncLocalDriver(root_path=_root_path(), create_dirs=settings.create_dirs)
+
+    def missing_settings(self) -> tuple[str, ...]:
+        """``STORAGE_LOCAL_ROOT_PATH`` while the root is unset."""
+        return () if storage_settings().root_path is not None else (_ROOT_PATH_VAR,)
 
     async def load(self, path: str) -> str:
         """Read the text object at ``path``, raising ``FileNotFoundError`` on a miss."""

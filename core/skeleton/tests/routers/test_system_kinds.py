@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 from starlette.requests import Request
+from tai42_contract.needed_settings import NeedsSettings
 
 from tai42_skeleton.app.kind_status import KindStatus
 from tai42_skeleton.app.server import TaiMCP
@@ -19,6 +20,13 @@ def bound_app(process_app_with_empty_manifest: TaiMCP):
     """The process app singleton bound to ``tai42_app`` with an empty live manifest,
     so the collector reads a started app the way the route does at runtime."""
     return process_app_with_empty_manifest
+
+
+class _UnsetProvider(NeedsSettings):
+    """Stand-in for a registered provider whose settings are not set (the row reads its type and what it lacks)."""
+
+    def missing_settings(self) -> tuple[str, ...]:
+        return ("A_VAR", "B_VAR")
 
 
 def _get_request() -> Request:
@@ -71,3 +79,21 @@ async def test_the_connectors_row_names_the_key_not_set(bound_app, monkeypatch: 
         "plugin": None,
         "detail": "CONNECTORS_KEK not configured, nothing can be connected, 0 connector(s)",
     }
+
+
+async def test_a_provider_s_row_names_the_settings_it_lacks(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bound_app._storage_registry, "_provider", _UnsetProvider())
+    monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", _UnsetProvider())
+
+    resp = await router.list_system_kinds(_get_request())
+
+    rows = [row for row in response_json(resp)["data"] if row["kind"] in ("storage", "sandbox")]
+    assert rows == [
+        {
+            "kind": kind,
+            "state": "off",
+            "plugin": _UnsetProvider.__module__,
+            "detail": "_UnsetProvider: A_VAR, B_VAR not configured",
+        }
+        for kind in ("storage", "sandbox")
+    ]

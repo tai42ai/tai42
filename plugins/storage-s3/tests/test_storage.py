@@ -51,6 +51,19 @@ def test_settings_accessor_is_cached() -> None:
 # --- bucket config guard -----------------------------------------------------
 
 
+@pytest.mark.parametrize(("bucket", "missing"), [(None, ("STORAGE_S3_BUCKET",)), ("content", ())])
+def test_the_unset_bucket_is_named_as_missing(
+    monkeypatch: pytest.MonkeyPatch, bucket: str | None, missing: tuple[str, ...]
+) -> None:
+    from types import SimpleNamespace
+
+    from tai42_storage_s3 import storage as storage_module
+
+    monkeypatch.setattr(storage_module, "s3_settings", lambda: SimpleNamespace(bucket=bucket))
+
+    assert S3Storage().missing_settings() == missing
+
+
 @pytest.mark.parametrize(
     "operation",
     [

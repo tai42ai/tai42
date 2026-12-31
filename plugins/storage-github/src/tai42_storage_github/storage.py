@@ -98,17 +98,22 @@ def _contents_url(settings: GithubStorageSettings, path: str) -> str:
     return _join(base, path)
 
 
+def _missing_settings(settings: GithubStorageSettings) -> tuple[str, ...]:
+    """The repository vars that are unset, ``STORAGE_GITHUB_USERNAME`` then ``STORAGE_GITHUB_REPO``."""
+    return tuple(
+        env
+        for env, value in (("STORAGE_GITHUB_USERNAME", settings.username), ("STORAGE_GITHUB_REPO", settings.repo))
+        if not value
+    )
+
+
 def _configured_settings() -> GithubStorageSettings:
     """The cached settings; raises a clear config error when owner/repo is unset.
 
     The error names the env vars.
     """
     settings = github_storage_settings()
-    missing = [
-        env
-        for env, value in (("STORAGE_GITHUB_USERNAME", settings.username), ("STORAGE_GITHUB_REPO", settings.repo))
-        if not value
-    ]
+    missing = _missing_settings(settings)
     if missing:
         raise NotConfiguredError(
             f"GitHub storage is not configured: set {' and '.join(missing)} to the target repository."
@@ -162,6 +167,10 @@ def _raise_unless_ok(resp: httpx.Response, expected: int, action: str, path: str
 @tai42_app.storage.register_storage
 class GithubStorage(Storage):
     """GitHub-backed storage: reads and writes via the Contents API at the branch, ranged reads via the raw host."""
+
+    def missing_settings(self) -> tuple[str, ...]:
+        """The repository vars that are unset."""
+        return _missing_settings(github_storage_settings())
 
     async def load(self, path: str) -> str:
         """Read ``path`` as UTF-8 text; a missing object raises ``FileNotFoundError``.

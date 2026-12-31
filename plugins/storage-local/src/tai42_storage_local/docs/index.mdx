@@ -21,8 +21,8 @@ storage_module: tai42_storage_local
 | `STORAGE_LOCAL_CREATE_DIRS` | `true` | Make missing parent directories on write and remove the ones a delete empties. Off, the store makes and removes no directory a key needs: the operator makes every such directory; the store's own directory of partial uploads stays its own. |
 
 The root has no default: until `STORAGE_LOCAL_ROOT_PATH` is set, every call that reaches the store,
-`list` included, raises `NotConfiguredError` naming the setting, so a forgotten setting never reads as
-an empty store; a root that is set but does not exist lists as empty. Set
+`list` included, raises `NotConfiguredError` naming the setting, and the server's kinds summary reports `storage`
+**off**, naming it, so a forgotten setting never reads as an empty store; a root that is set but does not exist lists as empty. Set
 `STORAGE_LOCAL_ROOT_PATH=./templates` to keep files under the working directory's `templates/`.
 
 ## Quirks

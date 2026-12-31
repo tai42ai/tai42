@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import BaseModel
 from tai42_contract.app import tai42_app
+from tai42_contract.needed_settings import NeedsSettings
 from tai42_kit.access_control.registry import get_identity_provider_factory_staged
 from tai42_kit.accounts.registry import iter_accounts_provider_factories_staged
 from tai42_kit.db import component_binding, component_store_configured, database_password_env
@@ -135,19 +136,27 @@ def _monitoring_row() -> KindStatus:
     return KindStatus(kind="monitoring", state="active", plugin=cls.__module__, detail=cls.__qualname__)
 
 
+def _provider_row(kind: str, provider: NeedsSettings | None, absent_detail: str) -> KindStatus:
+    """The row of a kind one provider serves.
+
+    ``off`` with ``absent_detail`` while none is registered, ``off`` naming the settings the provider lacks,
+    else ``active`` naming its class.
+    """
+    if provider is None:
+        return KindStatus(kind=kind, state="off", plugin=None, detail=absent_detail)
+    cls = type(provider)
+    missing = provider.missing_settings()
+    if missing:
+        detail = f"{cls.__qualname__}: {', '.join(missing)} not configured"
+        return KindStatus(kind=kind, state="off", plugin=cls.__module__, detail=detail)
+    return KindStatus(kind=kind, state="active", plugin=cls.__module__, detail=cls.__qualname__)
+
+
 def _storage_row() -> KindStatus:
     # ``provider`` rides the skeleton ``StorageFacet``, not the tai42-contract
     # ``AppStorage`` protocol, so the bound handle is read through the concrete facet.
     provider = cast("StorageFacet", tai42_app.storage).provider
-    if provider is None:
-        return KindStatus(
-            kind="storage",
-            state="off",
-            plugin=None,
-            detail="dead by default — no storage provider installed",
-        )
-    cls = type(provider)
-    return KindStatus(kind="storage", state="active", plugin=cls.__module__, detail=cls.__qualname__)
+    return _provider_row("storage", provider, "dead by default — no storage provider installed")
 
 
 def _files_row() -> KindStatus:
@@ -167,11 +176,7 @@ def _backend_row() -> KindStatus:
 
 
 def _sandbox_row() -> KindStatus:
-    sandbox = tai42_app.sandboxes.sandbox
-    if sandbox is None:
-        return KindStatus(kind="sandbox", state="off", plugin=None, detail="no sandbox provider installed")
-    cls = type(sandbox)
-    return KindStatus(kind="sandbox", state="active", plugin=cls.__module__, detail=cls.__qualname__)
+    return _provider_row("sandbox", tai42_app.sandboxes.sandbox, "no sandbox provider installed")
 
 
 def _channels_row() -> KindStatus:

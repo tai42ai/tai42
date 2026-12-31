@@ -74,6 +74,7 @@ from tai42_kit.settings.require import (
     not_configured_message,
     require,
     require_secret,
+    unset_required_settings,
 )
 from tai42_kit.settings.respawn_class_env import (
     RespawnClassBindings,
@@ -152,4 +153,5 @@ __all__ = [
     "sweep_stale_settings",
     "unbind_respawn_class_env",
     "unknown_owned_env_keys",
+    "unset_required_settings",
 ]

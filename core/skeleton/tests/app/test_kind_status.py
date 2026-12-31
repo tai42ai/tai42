@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import SendOutcome
+from tai42_contract.needed_settings import NeedsSettings
 
 from tai42_skeleton.app import kind_status as ks
 from tai42_skeleton.app.kind_status import KindStatus, collect_kind_status
@@ -23,6 +24,7 @@ from tai42_skeleton.plugins.registry import StudioPluginError
 from tai42_skeleton.template import files_extra
 
 from .._fakes.addressing_channels import DeliverOnlyChannel
+from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.webhook_verifier import RecordingVerifier
 
 _PLUGGABLE_KINDS = [
@@ -71,9 +73,15 @@ class _RealMonitoring:
         return self._inner.reader
 
 
-class _FakeStorage:
-    """Stand-in for a registered storage provider — the collector reads only its
-    type for the row's plugin/detail."""
+class _FakeStorage(InMemoryTextStorage):
+    """A registered storage provider that needs no setting."""
+
+
+class _UnsetStorage(InMemoryTextStorage):
+    """A registered storage provider whose settings are not set."""
+
+    def missing_settings(self) -> tuple[str, ...]:
+        return ("A_VAR", "B_VAR")
 
 
 class _FakeBackend:
@@ -316,6 +324,16 @@ def test_storage_active_when_provider_registered(bound_app, monkeypatch: pytest.
     assert row.detail == "_FakeStorage"
 
 
+def test_storage_off_when_a_setting_is_missing(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bound_app._storage_registry, "_provider", _UnsetStorage())
+    assert _row("storage") == KindStatus(
+        kind="storage",
+        state="off",
+        plugin=_UnsetStorage.__module__,
+        detail="_UnsetStorage: A_VAR, B_VAR not configured",
+    )
+
+
 # -- backend -------------------------------------------------------------------
 
 
@@ -336,8 +354,16 @@ def test_backend_active_when_registered(bound_app, monkeypatch: pytest.MonkeyPat
 # -- sandbox -------------------------------------------------------------------
 
 
-class _FakeSandbox:
-    """Stand-in for a registered sandbox provider (kind-status reads only its type)."""
+class _FakeSandbox(NeedsSettings):
+    """Stand-in for a registered sandbox provider that needs no setting (kind-status reads its type and what it
+    lacks)."""
+
+
+class _UnsetSandbox(NeedsSettings):
+    """Stand-in for a registered sandbox provider whose settings are not set."""
+
+    def missing_settings(self) -> tuple[str, ...]:
+        return ("A_VAR", "B_VAR")
 
 
 def test_sandbox_off_when_empty(bound_app) -> None:
@@ -352,6 +378,16 @@ def test_sandbox_active_when_registered(bound_app, monkeypatch: pytest.MonkeyPat
     assert row.state == "active"
     assert row.plugin == _FakeSandbox.__module__
     assert row.detail == "_FakeSandbox"
+
+
+def test_sandbox_off_when_a_setting_is_missing(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", _UnsetSandbox())
+    assert _row("sandbox") == KindStatus(
+        kind="sandbox",
+        state="off",
+        plugin=_UnsetSandbox.__module__,
+        detail="_UnsetSandbox: A_VAR, B_VAR not configured",
+    )
 
 
 # -- channels ------------------------------------------------------------------
