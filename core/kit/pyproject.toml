@@ -125,7 +125,7 @@ huggingface = [
     "tai42-kit[llm]",
     "langchain-huggingface>=1.2.3",
     "sentence-transformers>=5.3",
-    # The embedding build hands its model loader ``use_kernels``.
+    # The embedding build hands its model loader ``use_kernels``; the floor is the release it is proven on.
     "transformers>=5.25.0",
 ]
 # The default classifier provider, imported lazily by the classifier factory.
@@ -185,7 +185,7 @@ dev = [
     "uvloop>=0.22; sys_platform != 'win32'",
     # The error-kind tests raise its errors.
     "aiohttp>=3.14",
-    # The vendor stubs of the model tests, the error-kind and the log-redaction tests use both directly.
+    # The vendor stubs of the model tests and the error-kind tests use httpx2, the log-redaction tests both.
     "httpx2>=2.13",
     "httpcore2>=2.13",
     # The reshaped-threads tests run asyncio under the two thread-reshaping process preludes
