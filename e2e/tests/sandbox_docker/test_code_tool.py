@@ -32,7 +32,7 @@ from tai42_e2e.seeded_records import seed_sandbox_profile, seed_variable
 from tai42_e2e.seeding import SeededKey
 from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tai_cli import cli_json, cli_refusal, cli_text, run_tai, table_fields, table_rows
+from tai42_e2e.tai_cli import cli_json, cli_refusal, cli_text, run_tai, table_fields
 from tai42_e2e.team_things import act_on_team_thing
 from tai42_e2e.tool_calls import wait_served
 from tai42_e2e.topology import Infra
@@ -651,8 +651,9 @@ async def test_the_command_line_makes_reads_and_edits_a_code_tool(
     tai = functools.partial(run_tai, stack.origin(stack.port_a), owner.token, tmp_path)
     connectors = functools.partial(tai, "connectors", json_flag=False)
 
-    types = {row["id"]: row for row in table_rows(cli_text(connectors("types")))}
-    assert (types[CODE_TOOL_TYPE]["label"], types[CODE_TOOL_TYPE]["credential"]) == ("Code tool (Python)", "none")
+    types = {each["id"]: each for each in cli_json(tai("connectors", "types"))}
+    code_tool = types[CODE_TOOL_TYPE]
+    assert (code_tool["label"], code_tool["credential"]["kinds"]) == ("Code tool (Python)", ["none"])
 
     add = ("add", name, "--type", CODE_TOOL_TYPE, "--display-name", "Version teller", "--no-credential")
     refused = connectors(*add, "--set", f"code=@{module}")

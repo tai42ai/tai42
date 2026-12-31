@@ -70,16 +70,26 @@ def render_json(data: Any) -> str:
     return json.dumps(data, indent=2, default=str, ensure_ascii=False)
 
 
+# A cell up to this many characters, a terminal line, aligns its column; a longer one runs past it and the rest of its
+# row follows it.
+_ALIGNED_CELL_WIDTH = 80
+
+
 def render_table(records: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> str:
-    """A column-aligned table of ``records`` restricted to ``columns``, each line ending where its text ends."""
+    """A column-aligned table of ``records`` restricted to ``columns``, each line ending where its text ends.
+
+    The last column is as wide as its heading, every other as wide as its heading and its cells of at most
+    80 characters. A longer cell is printed whole, past its column, and the rest of its row follows it.
+    """
     headers = [strip_control(column) for column in columns]
     rows = [[_cell(record.get(column)) for column in columns] for record in records]
 
-    # The last column is as wide as its heading and a longer cell runs past it: nothing stands to its right.
+    # Nothing stands to the right of the last column, so no cell widens it.
     widths = [len(header) for header in headers]
     for row in rows:
         for index, cell in enumerate(row[:-1]):
-            widths[index] = max(widths[index], len(cell))
+            if len(cell) <= _ALIGNED_CELL_WIDTH:
+                widths[index] = max(widths[index], len(cell))
 
     lines = [
         "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()

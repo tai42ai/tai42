@@ -96,6 +96,22 @@ def test_render_table_ends_each_line_where_its_text_ends() -> None:
     ]
 
 
+def test_render_table_lets_a_cell_longer_than_a_terminal_line_run_past_its_column() -> None:
+    records = [
+        {"id": "a", "kind": "f" * 80, "value": 1},
+        {"id": "b", "kind": "p" * 81, "value": 2},
+        {"id": "c", "kind": "k", "value": 3},
+    ]
+
+    assert render.render_table(records, ["id", "kind", "value"]).split("\n") == [
+        f"id  {'kind'.ljust(80)}  value",
+        f"--  {'-' * 80}  -----",
+        f"a   {'f' * 80}  1",
+        f"b   {'p' * 81}  2",
+        f"c   {'k'.ljust(80)}  3",
+    ]
+
+
 def test_render_table_keeps_words_apart_across_line_breaks() -> None:
     records = [{"name": "echo", "description": "Return it unchanged, the default subject for extension\n\tattachment."}]
     table = render.render_table(records, ["name", "description"])
