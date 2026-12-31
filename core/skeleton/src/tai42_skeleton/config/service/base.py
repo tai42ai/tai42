@@ -1,9 +1,9 @@
 """The internal cross-mixin seam of the composed pipeline.
 
 The shared seams the concrete :class:`ConfigService` wires in, the resolution methods the
-validation mixin reaches through the assembled class's MRO, and the pipeline steps the profile
-apply mixin reaches on the concrete class, declared once so each mixin type-checks its sibling
-calls. The concrete implementations live on the resolution mixin and the concrete class.
+validation mixin reaches through the assembled class's MRO, and the pipeline steps the mixins
+reach on each other and on the concrete class, declared once so each mixin type-checks its sibling
+calls. The concrete implementations live on the mixins and the concrete class.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from fastmcp.tools.base import Tool
     from tai42_contract.manifest import ExtensionElement
 
+    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
     from tai42_skeleton.config.service.results import (
@@ -34,8 +35,8 @@ class _ConfigServiceBase(ABC):
     """The cross-mixin contract every pipeline concern mixin builds on.
 
     The shared seams the concrete :class:`ConfigService` holds, the resolution methods the
-    validators call across the MRO, and the write steps the profile apply calls on the concrete
-    class.
+    validators call across the MRO, and the write steps the mixins call on each other and on the
+    concrete class.
     """
 
     _config_manager: _ManifestStore
@@ -77,6 +78,12 @@ class _ConfigServiceBase(ABC):
     @abstractmethod
     def _write_exclusion(self) -> AbstractAsyncContextManager[WriteSpan]:
         """Hold the process-wide config-write lock, then the config store's exclusive write span."""
+
+    @abstractmethod
+    async def _census_at_start(
+        self, writer: WorkerIdentity, op_name: str, *, targets: list[str] | None
+    ) -> tuple[dict[str, int] | None, dict[str, tuple[WorkerKind, int]]]:
+        """The census read once before the local apply: the expected membership and the pinned recycle targets."""
 
     @abstractmethod
     async def _build_and_persist(

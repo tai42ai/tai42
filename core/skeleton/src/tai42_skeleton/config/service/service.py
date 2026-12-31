@@ -13,7 +13,8 @@ discarded and refuses the write (:class:`~tai42_skeleton.config.errors.Unstartab
 with nothing written, the previous generation serving. Nothing runs between the persist and the
 swap, so a write the store refuses discards the build too and changes nothing, on this worker or in
 the store. A bus member swaps the build in, any other process discards it, and a process with no
-generation to build stores the write unproven (:meth:`ConfigService._build_and_persist`).
+generation to build stores the write unproven
+(:meth:`~tai42_skeleton.config.service.build._BuildMixin._build_and_persist`).
 
 A settings-profile apply (:meth:`ConfigService.apply_replace_env`) saves its ``@previous``
 snapshot before the build.
@@ -102,28 +103,23 @@ import copy
 import logging
 import os
 from typing import TYPE_CHECKING, Any, Final, cast
-from uuid import uuid4
 
 from pydantic import ValidationError
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.process_lock import ProcessLock
-from tai42_kit.utils.error_text import named_error_text
 
-from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
-from tai42_skeleton.app.discarded_build import is_discarded_build_failure
-from tai42_skeleton.app.lifecycle.errors import start_failure_caller_text
 from tai42_skeleton.app.recycle import RecycleReport, orchestrate_recycle
-from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.writer_exit import require_writer_exit_held
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, resolve_deployment_ownership
-from tai42_skeleton.config.errors import OrphanEnvWriteError, UnstartableConfigError
+from tai42_skeleton.config.errors import OrphanEnvWriteError
 from tai42_skeleton.config.service.broadcast import _BroadcastMixin
+from tai42_skeleton.config.service.build import _BuildMixin
 from tai42_skeleton.config.service.exclusion import WriteSpan, write_exclusion
 from tai42_skeleton.config.service.mounted_settings import _MountedSettingsMixin
 from tai42_skeleton.config.service.profile_apply import _ProfileApplyMixin
 from tai42_skeleton.config.service.resolution import _environ, _ResolutionMixin
-from tai42_skeleton.config.service.results import ApplyResult, BuiltGeneration, PersistedChange
+from tai42_skeleton.config.service.results import ApplyResult, PersistedChange
 from tai42_skeleton.config.service.selection_holders import refuse_held_unpicks
 from tai42_skeleton.config.service.titles import refuse_taken_titles, served_titles
 from tai42_skeleton.config.service.validation import _stored_after, _ValidationMixin, validated_manifest
@@ -181,20 +177,6 @@ def _mutated(preserved: Mapping[str, Any], mutator: Callable[[dict[str, Any]], N
     return copy.deepcopy(document)
 
 
-def _refusal_cause(failure: Exception) -> str:
-    """What a write whose build raised ``failure`` tells its caller: the words written for the caller, else its id.
-
-    A failure not written for the caller may carry internal detail, so it is logged whole under a
-    fresh ``error_id`` and the caller reads that id.
-    """
-    text = start_failure_caller_text(failure)
-    if text is not None:
-        return text
-    error_id = uuid4().hex
-    logger.error("a step of the start failed with a config being saved [error_id=%s]", error_id, exc_info=failure)
-    return f"a step of the start failed; the server log says why (error_id {error_id})"
-
-
 def _fill_missing_sections(document: dict[str, Any], defaults: Mapping[str, Any]) -> None:
     """Give ``document``, in place, its own copy of each top-level section only ``defaults`` holds."""
     for section, value in defaults.items():
@@ -202,7 +184,9 @@ def _fill_missing_sections(document: dict[str, Any], defaults: Mapping[str, Any]
             document[section] = copy.deepcopy(value)
 
 
-class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin, _ResolutionMixin, _BroadcastMixin):
+class ConfigService(
+    _ProfileApplyMixin, _MountedSettingsMixin, _BuildMixin, _ValidationMixin, _ResolutionMixin, _BroadcastMixin
+):
     """The one pipeline every manifest / env mutation crosses.
 
     Constructed per call site from the running app via :meth:`from_app`, or directly
@@ -372,71 +356,6 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
             span_release_error=persisted.span_release_error,
             roll_deferred=roll is None,
         ).rolled(roll)
-
-    async def _build_and_persist(
-        self,
-        env: Mapping[str, str],
-        read_document: Callable[[], dict[str, Any]],
-        ownership: DeploymentOwnership,
-        span: WriteSpan,
-        *,
-        revalidate: Callable[[], Awaitable[object]],
-        persist: Callable[[], dict[str, Any] | None],
-    ) -> PersistedChange:
-        """Build this process's generation from the env and the PRESERVED manifest a write leaves, then store the write.
-
-        Reads the census first, so the build cannot age out what the broadcast is judged against.
-        The build is a re-importing reload body (:meth:`ReloadGate.run`): ``revalidate`` runs first
-        in it, on the serving loop, so no await stands between a write's last validation and its
-        build, and ``read_document`` answers the manifest once ``env`` is applied. ``persist``, the
-        write's store call, answers the manifest it stored, ``None`` for a write of the env alone. It
-        runs over the proven build, with no await before the swap that follows it; then the exclusion
-        ``span`` is released, before the previous generation is retired. A bus member swaps the build
-        in; any other process proves it, stores and discards it; a process with no generation to
-        build stores the write unproven.
-
-        A build refused and discarded raises :class:`UnstartableConfigError` in the words written for
-        the caller (:func:`_refusal_cause`); a ``persist`` that raises discards the build and is raised
-        as itself; either way nothing is stored and nothing is swapped. What the reload raises once
-        the write is stored is the answer's ``failure``, which the broadcast tail raises.
-        """
-        bus = cast("WorkerBus", self._bus)
-        writer = bus.member_identity
-        at_start, pinned = await self._census_at_start(writer, "reload_config", targets=None)
-        stored: list[dict[str, Any] | None] = []
-
-        def read_manifest() -> Manifest:
-            document = read_document()
-            return validated_manifest(self._resolve(document), document)
-
-        async def build() -> dict[str, Any] | None:
-            await revalidate()
-            return await self._admin.reload_from(
-                env,
-                read_manifest,
-                ownership=ownership,
-                persist=lambda: stored.append(persist()),
-                settled=span.release,
-            )
-
-        result: dict[str, Any] | None = None
-        failure: Exception | None = None
-        try:
-            result = await reload_gate.run(build, reimports=True)
-        except Exception as raised:
-            if is_discarded_build_failure(raised):
-                raise UnstartableConfigError(_refusal_cause(raised)) from raised
-            if not stored:
-                raise
-            failure = raised
-        local: LocalApplyResult | None = None
-        if bus.identity.member:
-            if failure is not None:
-                local = LocalApplyResult(outcome=OpOutcome.failed, error=named_error_text(failure))
-            elif result is not None:
-                local = LocalApplyResult(outcome=OpOutcome.applied, payload=result)
-        built = BuiltGeneration(result, local, writer, at_start, pinned, failure)
-        return PersistedChange(stored[0], built, span.release_error)
 
     async def _build_manifest_write(
         self,
