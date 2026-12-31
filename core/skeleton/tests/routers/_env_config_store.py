@@ -24,6 +24,9 @@ class EnvConfigStore(ExclusiveWriteStore):
     def read_manifest_preserved(self) -> dict[str, str]:
         return {}
 
+    def read_defaults_manifest_preserved(self) -> dict[str, str]:
+        return {}
+
     def write_env(self, config: dict[str, str]) -> None:
         self.written.append(config)
         self.env = {**self.env, **config}

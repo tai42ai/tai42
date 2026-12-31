@@ -47,6 +47,9 @@ class _FakeConfigManager(ExclusiveWriteStore):
     def read_manifest_preserved(self):
         return deepcopy(self._manifest)
 
+    def read_defaults_manifest_preserved(self):
+        return {}
+
     def read_env(self):
         return dict(self._env)
 

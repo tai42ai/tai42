@@ -128,6 +128,9 @@ class _FakeConfigManager(ExclusiveWriteStore):
         preserved = self._manifest if self._manifest_preserved is None else self._manifest_preserved
         return dict(preserved)
 
+    def read_defaults_manifest_preserved(self) -> dict:
+        return {}
+
     def replace_manifest(self, document: dict) -> dict:
         # The transactional whole-document replace the manifest section imports
         # through :meth:`ConfigService.apply_replace`.

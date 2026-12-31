@@ -2,9 +2,10 @@
 
 Every manifest / env mutation crosses one pipeline so no writer can forget a step:
 
-    [write exclusion: read → mutate → VALIDATE → held-unpick / taken-title / unbound-extension
-     checks → SEAL → (reload gate + fork gate: re-VALIDATE when its inputs moved → BUILD this
-     process's generation from the env and the manifest the write leaves) → persist]
+    [write exclusion: read → mutate → FILL from the template defaults → VALIDATE → held-unpick /
+     taken-title / unbound-extension checks → SEAL → (reload gate + fork gate: re-VALIDATE when its
+     inputs moved → BUILD this process's generation from the env and the manifest the write leaves)
+     → persist]
      → broadcast → recycle settle
 
 The build is the judge of whether the server starts with the config: a build that fails is
@@ -36,6 +37,10 @@ recorded on the result under its name (``span_release_error``), and the broadcas
 stored files it newly names from their check through its env persist. Lock order: config-write
 lock → store write span → stored-file records → reload gate → fork gate, never the reverse;
 nothing that holds the reload gate writes config: the persist follows the gate's release.
+
+The FILL step (:func:`_fill_missing_sections`) gives a manifest write the top-level
+sections it leaves out and the template defaults hold, so what is validated and built is what the
+store then holds: a config manager stores exactly the document it is given.
 
 Validation resolves ``!ENV`` markers against the env the store converges every worker to
 (:meth:`_converged_env`), not against this process's env alone: a key another worker
@@ -171,6 +176,13 @@ def _mutated(preserved: Mapping[str, Any], mutator: Callable[[dict[str, Any]], N
     return copy.deepcopy(document)
 
 
+def _fill_missing_sections(document: dict[str, Any], defaults: Mapping[str, Any]) -> None:
+    """Give ``document``, in place, its own copy of each top-level section only ``defaults`` holds."""
+    for section, value in defaults.items():
+        if section not in document:
+            document[section] = copy.deepcopy(value)
+
+
 class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin, _ResolutionMixin, _BroadcastMixin):
     """The one pipeline every manifest / env mutation crosses.
 
@@ -292,12 +304,12 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
     async def persist_change(self, mutator: Callable[[dict[str, Any]], None]) -> PersistedChange:
         """Read-modify-write the manifest, build it on this process and persist it; no other worker converges here.
 
-        Under the write exclusion, runs ``mutator`` on a copy of the PRESERVED manifest,
-        VALIDATEs the resolved projection of the result before the held-unpick check lists any
-        MCP server, seals it and builds it (:meth:`_build_before_persist`); then runs ``mutator``
-        again inside the config-manager transaction and persists where that makes the document
-        built, else raises ``ValueError``: the stored manifest was changed by a write outside the
-        pipeline.
+        Under the write exclusion, runs ``mutator`` on a copy of the PRESERVED manifest, fills it
+        from the template defaults (:meth:`_filling_mutator`), VALIDATEs the resolved projection
+        of the result before the held-unpick check lists any MCP server, seals it and builds it
+        (:meth:`_build_before_persist`); then runs both again inside the config-manager transaction
+        and persists where that makes the document built, else raises ``ValueError``: the stored
+        manifest was changed by a write outside the pipeline.
 
         ``mutator`` edits the passed document IN PLACE and must be pure / re-runnable
         (the transaction may re-run it on a concurrency conflict). An invalid mutation, or one the
@@ -309,6 +321,7 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_change")
             preserved = self._read_preserved_manifest()
+            mutator = self._filling_mutator(mutator)
             candidate = _mutated(preserved, mutator)
             env = self.effective_env({}, ownership)
             built = await self._build_manifest_write(preserved, candidate, ownership, env)
@@ -403,6 +416,20 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
             self._read_stored_env(), lambda: document, ownership, revalidate=revalidate
         )
 
+    def _filling_mutator(self, mutator: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
+        """``mutator``, then the sections it leaves out of the document filled from the template defaults.
+
+        The defaults are read once, here: every run of the returned mutator fills from the same ones. The
+        caller holds the write exclusion.
+        """
+        defaults = self._config_manager.read_defaults_manifest_preserved()
+
+        def filling(document: dict[str, Any]) -> None:
+            mutator(document)
+            _fill_missing_sections(document, defaults)
+
+        return filling
+
     def _makes_the_built(
         self,
         document: dict[str, Any],
@@ -422,8 +449,9 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
     async def apply_replace(self, document: dict[str, Any]) -> ApplyResult:
         """Replace the whole manifest: build and persist it, then broadcast it to the fleet.
 
-        Under the write exclusion, VALIDATEs the resolved projection of ``document``, seals it and
-        builds it before it replaces the stored one; the exclusion is released before the broadcast.
+        Under the write exclusion, fills ``document`` in place from the template defaults
+        (:func:`_fill_missing_sections`), VALIDATEs its resolved projection, seals it and builds it
+        before it replaces the stored one; the exclusion is released before the broadcast.
 
         The caller supplies the PRESERVED-view document (``!ENV`` markers, never
         resolved values) — the seam persists it verbatim. The document is SEALED
@@ -435,6 +463,7 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_replace")
             env = self.effective_env({}, ownership)
+            _fill_missing_sections(document, self._config_manager.read_defaults_manifest_preserved())
             built = await self._build_manifest_write(self._read_replaced_manifest(env), document, ownership, env)
             persisted = self._config_manager.replace_manifest(document)
         return await self.converge(PersistedChange(persisted, built, span.release_error))
@@ -677,6 +706,7 @@ class ConfigService(_ProfileApplyMixin, _MountedSettingsMixin, _ValidationMixin,
         # (mutated manifest, X-band payload, dangling markers, backend-needs-bus), then build it. The
         # candidate is made OUTSIDE the store so both run BEFORE anything persists.
         preserved = self._read_preserved_manifest()
+        mutator = self._filling_mutator(mutator)
         candidate = _mutated(preserved, mutator)
 
         def validate(inputs: _ManifestValidationInputs) -> None:

@@ -102,10 +102,12 @@ class FakeConfigStore:
     document and persists it only if the mutator returns without raising — so an
     aborting mutator leaves the store untouched, exactly like the real transaction.
 
+    ``defaults`` is the template defaults manifest, handed out as it is held.
+
     ``exclusive_write`` is a conforming span: it holds ``span_lock`` from entry through exit,
     so no two spans over the store are held at once, whichever thread enters or exits; a test
     holds ``span_lock`` itself to stand for another process holding the span. ``events``
-    records, in order, each read, each persist, and each entry to and exit from the span. With
+    records, in order, each read of the stored config, each persist, and each entry to and exit from the span. With
     ``refuse_exclusive`` set, entering the span raises it. With ``fail_exit`` set, the span's
     release raises it after ``span_lock`` is released, whether the body completed or raised, as
     a provider whose release cannot complete raises from the exit.
@@ -118,7 +120,9 @@ class FakeConfigStore:
         env: dict[str, str] | None = None,
         refuse_exclusive: Exception | None = None,
         fail_exit: Exception | None = None,
+        defaults: dict[str, Any] | None = None,
     ) -> None:
+        self.defaults: dict[str, Any] = defaults if defaults is not None else {}
         self.manifest: dict[str, Any] = manifest if manifest is not None else {}
         self.env: dict[str, str] = env if env is not None else {}
         self.persisted: list[dict[str, Any]] = []
@@ -175,6 +179,9 @@ class FakeConfigStore:
     def read_manifest_preserved(self) -> dict[str, Any]:
         self.events.append("read_manifest_preserved")
         return copy.deepcopy(self.manifest)
+
+    def read_defaults_manifest_preserved(self) -> dict[str, Any]:
+        return self.defaults
 
 
 class RetryingConfigStore(FakeConfigStore):

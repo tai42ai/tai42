@@ -562,7 +562,7 @@ def test_config_manager_both_transaction_seams_required():
         def read_manifest_preserved(self) -> dict[str, Any]:
             return dict(self._manifest)
 
-        def read_defaults_manifest(self) -> dict[str, Any]:
+        def read_defaults_manifest_preserved(self) -> dict[str, Any]:
             return {}
 
         def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:

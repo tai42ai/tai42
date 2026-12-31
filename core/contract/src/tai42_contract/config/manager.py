@@ -150,8 +150,13 @@ class ConfigManager(ABC):
         """
 
     @abstractmethod
-    def read_defaults_manifest(self) -> dict[str, Any]:
-        """Read the defaults / template manifest (empty dict if not found)."""
+    def read_defaults_manifest_preserved(self) -> dict[str, Any]:
+        """Read the defaults / template manifest with ``!ENV`` tags preserved (empty dict if not found).
+
+        The view is :meth:`read_manifest_preserved`'s, and read-only to the caller as it is. A manifest
+        write takes from it the top-level sections its document leaves out; the caller of the write fills
+        them in, never the provider: what a write stores is the document it is given.
+        """
 
     @abstractmethod
     def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
@@ -160,7 +165,7 @@ class ConfigManager(ABC):
         Reads the current persisted manifest (the PRESERVED view — every
         ``!ENV <expr>`` kept as its literal marker string, never resolved to a
         secret) inside the write transaction, runs ``mutator`` to edit that
-        document IN PLACE, and persists the edited document — untouched keys
+        document IN PLACE, and persists exactly the edited document — untouched keys
         keep their values (and, in a round-trip implementation, their
         comments); no other writer's change can interleave between the read and
         the write. Returns the persisted dict. A ``mutator`` exception aborts
@@ -182,8 +187,7 @@ class ConfigManager(ABC):
 
         ``document`` becomes the entire stored manifest: a key absent from
         ``document`` is DELETED — nothing from the old document survives
-        uninvited (defaults may backfill missing keys per the implementation's
-        defaults contract). The seam persists ``document`` verbatim; it does
+        uninvited. The seam persists ``document`` verbatim; it does
         not read or re-preserve it. Its transactional guarantee matches
         :meth:`mutate_manifest` — exclusive access across the whole span and
         atomic persistence. The PRESERVED view is a CALLER obligation here, not

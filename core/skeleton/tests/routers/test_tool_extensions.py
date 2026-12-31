@@ -150,6 +150,7 @@ def cfg(monkeypatch) -> dict[str, Any]:
 
     monkeypatch.setattr(manager, "read_manifest", read_manifest)
     monkeypatch.setattr(manager, "read_manifest_preserved", read_manifest)
+    monkeypatch.setattr(manager, "read_defaults_manifest_preserved", dict)
     monkeypatch.setattr(manager, "mutate_manifest", mutate_manifest)
     monkeypatch.setattr(manager, "replace_manifest", replace_manifest)
     monkeypatch.setattr(manager, "read_env", dict)

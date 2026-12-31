@@ -145,6 +145,9 @@ class _ReplaceStore(ExclusiveWriteStore):
     def read_manifest_preserved(self) -> dict:
         return dict(self.manifest)
 
+    def read_defaults_manifest_preserved(self) -> dict:
+        return {}
+
     def read_env(self) -> dict:
         return dict(self.env)
 
@@ -170,6 +173,9 @@ class _MutateStore(ExclusiveWriteStore):
 
     def read_manifest_preserved(self) -> dict:
         return deepcopy(self.manifest)
+
+    def read_defaults_manifest_preserved(self) -> dict:
+        return {}
 
     def read_env(self) -> dict:
         return dict(self.env)

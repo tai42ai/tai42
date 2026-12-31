@@ -54,7 +54,7 @@ class _StandInManager(ConfigManager):
     def read_manifest_preserved(self) -> dict[str, Any]:
         raise NotImplementedError
 
-    def read_defaults_manifest(self) -> dict[str, Any]:
+    def read_defaults_manifest_preserved(self) -> dict[str, Any]:
         raise NotImplementedError
 
     def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:

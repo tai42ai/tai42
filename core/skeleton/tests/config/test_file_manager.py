@@ -4,7 +4,7 @@ Exercises the path resolution (constructor arg / ``TAI_CONFIG_DIR_PATH`` / ``/ap
 default and the ``TAI_MANIFEST_PATH`` override), the ``.env`` read/write merge
 (preserve + drop-empty), and the manifest read plus the ``mutate_manifest`` /
 ``replace_manifest`` write seams (``!ENV`` expansion vs preservation,
-missing-file behavior, defaults backfill)."""
+missing-file behavior, the template defaults read)."""
 
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from pydantic import ValidationError
+from ruamel.yaml.error import YAMLError
 from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.process_lock import ProcessLock
 from tai42_kit.process_testing import flock_pids, posix_lock_pids
@@ -540,7 +540,7 @@ def test_an_empty_manifest_file_is_an_empty_manifest(monkeypatch: pytest.MonkeyP
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
     assert mgr.read_manifest() == {}
     assert mgr.read_manifest_preserved() == {}
-    assert mgr.read_defaults_manifest() == {}
+    assert mgr.read_defaults_manifest_preserved() == {}
 
 
 @pytest.mark.parametrize("text", ["[]", "- a\n", "false", "0"])
@@ -589,7 +589,7 @@ manager = FileConfigManager(config_dir_path=sys.argv[1])
 calls = {
     "read_manifest": manager.read_manifest,
     "read_manifest_preserved": manager.read_manifest_preserved,
-    "read_defaults_manifest": manager.read_defaults_manifest,
+    "read_defaults_manifest_preserved": manager.read_defaults_manifest_preserved,
     "mutate_manifest": lambda: manager.mutate_manifest(lambda document: None),
     "replace_manifest": lambda: manager.replace_manifest({}),
     "read_env": manager.read_env,
@@ -604,9 +604,7 @@ calls[sys.argv[2]]()
     [
         ("manifest.yml", "read_manifest"),
         ("manifest.yml", "read_manifest_preserved"),
-        ("templates/manifest.yml", "read_defaults_manifest"),
-        ("templates/manifest.yml", "mutate_manifest"),
-        ("templates/manifest.yml", "replace_manifest"),
+        ("templates/manifest.yml", "read_defaults_manifest_preserved"),
         (".env", "read_env"),
         (".env.lock", "write_env"),
     ],
@@ -647,7 +645,7 @@ calls = {
     "read_env": manager.read_env,
     "read_manifest": manager.read_manifest,
     "read_manifest_preserved": manager.read_manifest_preserved,
-    "read_defaults_manifest": manager.read_defaults_manifest,
+    "read_defaults_manifest_preserved": manager.read_defaults_manifest_preserved,
     "write_env": lambda: manager.write_env({"WRITTEN": "caf\\u00e9"}),
     "replace_env": lambda: manager.replace_env({"WRITTEN": "caf\\u00e9"}),
     "mutate_manifest": lambda: manager.mutate_manifest(lambda document: document.update(written="caf\\u00e9")),
@@ -664,7 +662,9 @@ def _config_store_call_under_ascii_locale(config_dir: Path, call: str) -> str:
     return child.stdout
 
 
-@pytest.mark.parametrize("call", ["read_env", "read_manifest", "read_manifest_preserved", "read_defaults_manifest"])
+@pytest.mark.parametrize(
+    "call", ["read_env", "read_manifest", "read_manifest_preserved", "read_defaults_manifest_preserved"]
+)
 def test_a_config_store_read_decodes_utf8_whatever_the_locale(tmp_path: Path, call: str) -> None:
     config_dir = tmp_path / "config"
     (config_dir / "templates").mkdir(parents=True)
@@ -787,29 +787,29 @@ def test_manifest_preserved_export_import_fresh_host_round_trip(monkeypatch: pyt
     assert target.read_manifest()["key"] == "super-secret-value"
 
 
-def test_read_defaults_manifest_absent_returns_empty(tmp_path) -> None:
+def test_read_defaults_manifest_preserved_absent_returns_empty(tmp_path) -> None:
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    assert mgr.read_defaults_manifest() == {}
+    assert mgr.read_defaults_manifest_preserved() == {}
 
 
-def test_read_defaults_manifest_expands(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_read_defaults_manifest_preserved_keeps_the_env_marker(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     monkeypatch.setenv("DEF_VAL", "xyz")
     templates = tmp_path / "templates"
     templates.mkdir()
     (templates / "manifest.yml").write_text("k: !ENV ${DEF_VAL}\n", encoding="utf-8")
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    assert mgr.read_defaults_manifest() == {"k": "xyz"}
+    assert mgr.read_defaults_manifest_preserved() == {"k": "!ENV ${DEF_VAL}"}
 
 
-def test_read_defaults_manifest_bad_yaml_raises(tmp_path) -> None:
+def test_read_defaults_manifest_preserved_bad_yaml_raises(tmp_path) -> None:
     """A malformed defaults file raises rather than degrading to ``{}`` — a
-    broken template must surface, not silently drop defaults from the write merge."""
+    broken template must surface, not silently drop its sections from a write."""
     templates = tmp_path / "templates"
     templates.mkdir()
     (templates / "manifest.yml").write_text("a: [unterminated\n", encoding="utf-8")
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(yaml.YAMLError):
-        mgr.read_defaults_manifest()
+    with pytest.raises(YAMLError):
+        mgr.read_defaults_manifest_preserved()
 
 
 # --- read/write error propagation, probe & atomic write ---------------------
@@ -940,23 +940,24 @@ def test_mutate_manifest_reads_preserved_view_and_keeps_secret_tagged(
     assert mgr.read_manifest()["token"] == "super-secret-value"
 
 
-def test_mutate_manifest_backfills_defaults(tmp_path) -> None:
-    templates = tmp_path / "templates"
-    templates.mkdir()
-    (templates / "manifest.yml").write_text("from_defaults: 1\n", encoding="utf-8")
+def _manager_over_a_template(tmp_path: Path) -> FileConfigManager:
+    (tmp_path / "templates").mkdir()
+    (tmp_path / "templates" / "manifest.yml").write_text("from_defaults: 1\n", encoding="utf-8")
     (tmp_path / "manifest.yml").write_text("from_current: 2\n", encoding="utf-8")
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    mgr.mutate_manifest(lambda doc: doc.__setitem__("added", 3))
-    merged = mgr.read_manifest()
-    assert merged == {"from_defaults": 1, "from_current": 2, "added": 3}
+    return FileConfigManager(config_dir_path=str(tmp_path))
+
+
+def test_mutate_manifest_stores_what_the_mutator_leaves(tmp_path: Path) -> None:
+    mgr = _manager_over_a_template(tmp_path)
+    persisted = mgr.mutate_manifest(lambda doc: doc.__setitem__("added", 3))
+    assert persisted == mgr.read_manifest() == {"from_current": 2, "added": 3}
 
 
 # --- replace_manifest seam --------------------------------------------------
 
 
 def test_replace_manifest_deletes_absent_keys(tmp_path) -> None:
-    """A replace is a true replace: a key absent from the document is DELETED
-    (unlike the three-way write merge, which backfills old keys)."""
+    """A replace is a true replace: a key absent from the document is DELETED."""
     (tmp_path / "manifest.yml").write_text("keep: 1\ndrop: 2\n", encoding="utf-8")
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
     result = mgr.replace_manifest({"keep": 10})
@@ -964,27 +965,10 @@ def test_replace_manifest_deletes_absent_keys(tmp_path) -> None:
     assert mgr.read_manifest() == {"keep": 10}
 
 
-def test_replace_manifest_backfills_defaults_only(tmp_path) -> None:
-    templates = tmp_path / "templates"
-    templates.mkdir()
-    (templates / "manifest.yml").write_text("from_defaults: 1\n", encoding="utf-8")
-    (tmp_path / "manifest.yml").write_text("old: 9\n", encoding="utf-8")
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    mgr.replace_manifest({"new": 2})
-    merged = mgr.read_manifest()
-    # Defaults backfill the missing key; the old document's key is gone.
-    assert merged == {"from_defaults": 1, "new": 2}
-
-
-def test_replace_manifest_does_not_mutate_caller_dict(tmp_path) -> None:
-    templates = tmp_path / "templates"
-    templates.mkdir()
-    (templates / "manifest.yml").write_text("from_defaults: 1\n", encoding="utf-8")
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    document = {"new": 2}
-    mgr.replace_manifest(document)
-    # The backfilled default landed in the persisted copy, not the caller's dict.
-    assert document == {"new": 2}
+def test_replace_manifest_stores_the_document_it_is_given(tmp_path: Path) -> None:
+    mgr = _manager_over_a_template(tmp_path)
+    persisted = mgr.replace_manifest({"new": 2})
+    assert persisted == mgr.read_manifest() == {"new": 2}
 
 
 def test_replace_manifest_persists_env_marker_verbatim(tmp_path) -> None:

@@ -15,7 +15,6 @@ from tai42_kit.utils.data.yaml_util import (
     ManifestTagError,
     dump_manifest,
     load_manifest,
-    merge_and_dump_manifest,
     parse_manifest_expanded,
 )
 
@@ -75,35 +74,19 @@ def test_caller_authored_marker_string_emits_as_tag():
 
 
 def test_sequences_indented_under_parent_key():
-    out = merge_and_dump_manifest(defaults={"items": ["x", "y"]}, current=load_manifest(""), manifest={})
-    lines = out.splitlines()
+    document = load_manifest("")
+    document["items"] = ["x", "y"]
+    lines = dump_manifest(document).splitlines()
     assert lines[0] == "items:"
     assert lines[1] == "  - x"
     assert lines[2] == "  - y"
 
 
-def test_merge_values_identical_to_shallow_dict_merge():
-    defaults = {"a": 1, "b": 1}
-    current = load_manifest("b: 2\nc: 2\n")
-    manifest = {"c": 3}
-    out = merge_and_dump_manifest(defaults, current, manifest)
-    # defaults | current | manifest -> later sources win on conflict.
-    assert dict(load_manifest(out)) == {"a": 1, "b": 2, "c": 3}
-
-
-def test_merge_backfills_missing_defaults_only():
-    current = load_manifest("kept: existing\n")
-    out = merge_and_dump_manifest(defaults={"kept": "default", "added": "default"}, current=current, manifest={})
-    parsed = load_manifest(out)
-    assert parsed["kept"] == "existing"
-    assert parsed["added"] == "default"
-
-
-def test_merge_preserves_untouched_comments():
-    src = _FIXTURE.read_text()
-    current = load_manifest(src)
+def test_an_edited_document_keeps_its_untouched_comments():
+    document = load_manifest(_FIXTURE.read_text())
     # Edit one top-level key; every untouched key's comment must survive.
-    out = merge_and_dump_manifest(defaults={}, current=current, manifest={"backend_module": "myapp.backend"})
+    document["backend_module"] = "myapp.backend"
+    out = dump_manifest(document)
     assert "myapp.backend" in out
     # A comment attached to an untouched, unrelated section is intact.
     assert "modules with on_startup / on_reload handlers" in out
@@ -136,13 +119,12 @@ def test_dump_manifest_twice_gives_the_same_text():
     assert second == first
 
 
-def test_merge_and_dump_after_a_dump_of_the_same_document_reloads():
-    # A write dumps the document it validated (resolving it) and then merges and dumps it.
-    defaults = load_manifest(_BLANK_BEFORE_SEQUENCE)
-    document = copy.deepcopy(defaults)
-    document["mcp"] = [{"title": "server"}]
+def test_a_document_dumped_edited_and_dumped_again_reloads():
+    # A write dumps the document it validates (resolving it) and dumps it again to store it.
+    document = copy.deepcopy(load_manifest(_BLANK_BEFORE_SEQUENCE))
     dump_manifest(document)
-    out = merge_and_dump_manifest(defaults, document, {})
+    document["mcp"] = [{"title": "server"}]
+    out = dump_manifest(document)
     assert out == _BLANK_BEFORE_SEQUENCE_DUMPED + "mcp:\n  - title: server\n"
     assert load_manifest(out)["plugins"] == [{"title": "a"}]
 
@@ -282,7 +264,8 @@ def test_a_manifest_of_only_comments_keeps_them_through_the_first_write(source: 
     assert yaml.safe_load(untouched) == {}
     assert [line.strip() for line in untouched.splitlines() if line.strip().startswith("#")] == comments
 
-    written = merge_and_dump_manifest({"default": 1}, document, {"mcp": [{"title": "b"}]})
+    document.update({"default": 1, "mcp": [{"title": "b"}]})
+    written = dump_manifest(document)
     assert yaml.safe_load(written) == {"default": 1, "mcp": [{"title": "b"}]}
     assert [line.strip() for line in written.splitlines() if line.strip().startswith("#")] == comments
     assert "mcp:\n  - title: b\n" in written

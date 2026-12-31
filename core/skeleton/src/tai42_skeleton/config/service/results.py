@@ -59,6 +59,8 @@ class _ManifestStore(Protocol):
 
     def read_manifest_preserved(self) -> dict[str, Any]: ...
 
+    def read_defaults_manifest_preserved(self) -> dict[str, Any]: ...
+
 
 class _ReloadAdmin(Protocol):
     """The reload seam the pipeline drives on the local worker.
