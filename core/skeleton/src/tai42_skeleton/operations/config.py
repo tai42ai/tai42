@@ -242,9 +242,10 @@ async def write_env(env: dict[str, SecretText], secret_keys: list[str] | None = 
     bus namespace), a deployment / boot-identity (X-band) key no editor may set, a key the
     deployment sets (set it in the deployment's environment and restart; removing its stored
     copy is allowed), and a value its settings group refuses. A fault the group finds in its
-    settings as a whole is named by the group. What was already stored is not held against a write:
-    a group that could not be read before it refuses only what it names of the settings this write
-    changes. The few settings the server reads to check a write at all, the worker bus's among them,
+    settings as a whole is named by the group. A group that could not be read before the write
+    refuses only what it names of the settings this write changes. A config the server cannot start
+    with is refused with a 400 naming the cause, nothing written, also where the cause is a value
+    already stored. The few settings the server reads to check a write at all, the worker bus's among them,
     refuse every write while a bad value is stored there, until it is mended.
 
     ``secret_keys`` (when not ``None``) replaces the operator's secret marks in the same write;
@@ -265,9 +266,9 @@ async def write_env(env: dict[str, SecretText], secret_keys: list[str] | None = 
         if not ENV_KEY_RE.fullmatch(mark):
             raise BadRequestError(f"secret_keys entry {mark!r} is not a valid env key")
     # Merge the env changes through the pipeline: ConfigService validates the
-    # effective (resolved) config against the backend-needs-bus invariant, writes the
-    # env, reloads locally, and broadcasts the reload to the whole fleet. An invalid
-    # env key or effective config rejects before anything is written and maps to 400.
+    # effective (resolved) config against the backend-needs-bus invariant, builds it, writes
+    # the env, and broadcasts the reload to the whole fleet. An invalid env key or effective
+    # config, or one the server cannot start with, rejects before anything is written and maps to 400.
     with translate_config_invariants(BadRequestError):
         try:
             result = await ConfigService.from_app().apply_env_change(env, secret_keys)

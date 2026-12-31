@@ -475,7 +475,7 @@ def test_fleet_broadcast_error_surfaces_a_route_collision_cause():
 
 _SCHEMA_REFUSAL = (
     "database schema is out of date — refusing to start: probe-store: 1 pending (0001_items.sql). "
-    "Run 'tai db migrate' to apply the pending migrations, then restart."
+    "Run 'tai db migrate' to apply the pending migrations, then try again."
 )
 
 

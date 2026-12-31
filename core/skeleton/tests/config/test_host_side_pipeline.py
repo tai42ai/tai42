@@ -79,7 +79,7 @@ class _SpanRecordingManager(FileConfigManager):
         return super().mutate_manifest(mutator)
 
 
-async def test_a_host_side_write_after_the_boot_read_persists_under_the_write_span_and_reloads_nothing(
+async def test_a_host_side_write_after_the_boot_read_persists_under_the_write_span_and_builds_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
@@ -99,7 +99,11 @@ async def test_a_host_side_write_after_the_boot_read_persists_under_the_write_sp
 
     persisted = await ConfigService.host_side().persist_change(strip)
 
+    # It serves nothing, so it builds nothing: the write persists with no result of its own.
+    assert persisted.built.result is None
+    assert persisted.built.local is None
     assert manager.events == ["span:open", "persist:in-span", "span:close"]
+    assert persisted.document is not None
     assert persisted.document["tools"] == [{"title": "keep", "module": "keep.mod"}]
     assert load_manifest((tmp_path / "manifest.yml").read_text())["tools"] == [{"title": "keep", "module": "keep.mod"}]
 

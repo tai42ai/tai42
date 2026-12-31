@@ -1,4 +1,4 @@
-"""The persist tail: locally reload through the gate, broadcast the reload to the whole fleet, and settle its recycle.
+"""The persist tail: broadcast the reload to the whole fleet, and settle its recycle.
 
 Guarantees every post-persist failure surfaces as a fleet-report-carrying error rather
 than a raw exception.
@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence, Set
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, cast
 
 from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.bus import (
     FleetResult,
     LocalApplyResult,
-    OpOutcome,
     WorkerBus,
     WorkerIdentity,
     WorkerKind,
@@ -39,12 +38,11 @@ from tai42_skeleton.config.service.deferred_roll import (
     active_deferral,
 )
 from tai42_skeleton.config.service.results import (
-    ApplyResult,
     FleetReloadOutcome,
+    PersistedChange,
 )
 from tai42_skeleton.operations._broadcast import (
     FleetBroadcastError,
-    PublishedOp,
     apply_and_publish,
     log_non_convergence,
     op_start_census,
@@ -75,10 +73,10 @@ def _decision_report(report: FleetResult, writer: WorkerIdentity, local: LocalAp
 
 
 class _BroadcastMixin(_ConfigServiceBase):
-    """Post-persist reload and fleet-broadcast tail shared by the manifest/env and profile-apply pipelines.
+    """Post-persist fleet-broadcast tail shared by every pipeline, and the fleet soft restart.
 
     The tail also settles the fleet recycle, in one place for every pipeline: the census read
-    once before the local apply pins the recycle targets (:meth:`_census_at_start`), and once the
+    once before this process's build pins the recycle targets (:meth:`_census_at_start`), and once the
     reload's report is in, :meth:`_settle_recycle` decides from it which workers need a restart
     (:func:`~tai42_skeleton.config.recycle_policy.recycle_decision`) and rolls the recycle over
     them. Inside a :func:`~tai42_skeleton.config.service.deferred_roll.deferring_rolls` scope the
@@ -105,7 +103,7 @@ class _BroadcastMixin(_ConfigServiceBase):
         A census that cannot be read yields ``(None, {})`` (:func:`op_start_census`): no recycle
         target is pinned; the publish-time census stands in for a whole-fleet reload's membership,
         and a named target that census does not see is expected at the last life its slot minted.
-        The persist already landed, so the failed read never aborts the reload.
+        The failed read never aborts the change.
         """
         bus = cast("WorkerBus", self._bus)
         without = (
@@ -266,201 +264,51 @@ class _BroadcastMixin(_ConfigServiceBase):
             holds=holds,
         )
 
-    async def _broadcast_profile_reload(
-        self,
-        expected_at_start: dict[str, int] | None,
-        writer: WorkerIdentity,
-        pinned: Mapping[str, tuple[WorkerKind, int]],
-        *,
-        swapped: bool,
-        span_release_error: str | None = None,
-    ) -> PublishedOp:
-        """Broadcast the profile apply's reload to the whole fleet AFTER the local swap already landed.
+    async def _broadcast_reload(
+        self, persisted: PersistedChange, *, change: str
+    ) -> tuple[FleetResult, RollOutcome | None]:
+        """Broadcast the reload of ``persisted`` to the whole fleet, and settle its recycle.
 
-        Returns the fleet report and this worker's own entry, which the recycle decision reads.
-        The swap IS this worker's local apply, so no second local reload runs here; a process
-        that ran no swap (``swapped`` false: a non-member job child) publishes with no self
-        entry and its member converges as a sibling. Mirrors
-        the post-persist contract: a raw broadcast failure surfaces as a
-        :class:`FleetBroadcastError` carrying the honest bus-unreachable report, never a raw
-        exception, so the committed env change is never hidden behind a broadcast fault; the
-        recycle still settles on that report, with ``writer`` and the ``pinned`` recycle targets
-        (:meth:`_settle_failed_recycle`).
+        Returns the fleet report and the roll's outcome, ``None`` inside a
+        :func:`~tai42_skeleton.config.service.deferred_roll.deferring_rolls` scope, where the reload
+        is recorded and the scope's decision judges once (:meth:`run_deferred_rolls`). This process
+        built the change before it persisted, so nothing reloads here: its own entry is the build's
+        (:class:`~tai42_skeleton.config.service.results.BuiltGeneration`). A process that swapped
+        nothing publishes with no self entry; the member it acts for converges as a sibling and is
+        the writer the decision judges from its row. ``change`` names the change in the logs.
 
-        ``expected_at_start`` is the caller's PRE-SWAP membership snapshot. The swap is
-        this door's local apply and it is the slowest one in the codebase (a full epoch
-        rebuild), so it is exactly the window in which a sibling's presence can fade
-        unnoticed — the snapshot has to be read before the swap, hence passed in rather
-        than taken here. ``span_release_error`` names the apply's write exclusion's failed
-        releases; a raised :class:`FleetBroadcastError` carries it and names it in its report's
-        error, so it is not lost behind the broadcast fault.
+        Post-persist contract: this runs only after the persist has committed, and EVERY failure
+        surfaces as a :class:`FleetBroadcastError` carrying a fleet report, so a caller keys on one
+        shape: it means the change LANDED but its propagation failed, while a bare raise of a write
+        means nothing persisted. A broadcast that raises anything other than the
+        transport-unreachable shape the bus already folds into a returned report (e.g. a redis
+        ``ResponseError``, or a malformed presence key the census cannot parse) is re-raised as one
+        carrying the honest bus-unreachable report (no worker list, only the error); the recycle
+        still settles on it (:meth:`_settle_failed_recycle`). The write exclusion's failed releases
+        ride the raised error and are named in its report's error. An unconfirmed worker is a loud
+        ERROR log and an explicit report entry, and the call returns.
         """
-        # The swap was this worker's reload: its result states the same fact every reload does.
-        from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
-
-        local = (
-            LocalApplyResult(
-                outcome=OpOutcome.applied, payload={"status": "ok", "awaiting_respawn": awaiting_respawn()}
-            )
-            if swapped
-            else None
-        )
+        built, release_error = persisted.built, persisted.span_release_error
         try:
             report = await self._bus.publish(
-                ReloadConfig(op="reload_config"), None, local, expected_at_start=expected_at_start
+                ReloadConfig(op="reload_config"), None, built.local, expected_at_start=built.expected_at_start
             )
         except Exception as broadcast_error:
-            error = _noting_span_release(named_error_text(broadcast_error), span_release_error)
+            error = _noting_span_release(named_error_text(broadcast_error), release_error)
             report = FleetResult(op="reload_config", reachable=False, error=error)
             raise await self._settle_failed_recycle(
                 FleetBroadcastError(
-                    "reload_config", report, broadcast_error, span_release_error=span_release_error, local=local
+                    "reload_config", report, broadcast_error, span_release_error=release_error, local=built.local
                 ),
-                writer,
-                pinned,
-                change="the profile apply",
+                built.writer,
+                built.pinned,
+                change=change,
             ) from broadcast_error
         log_non_convergence(report)
-        return PublishedOp(report, local)
-
-    async def _local_reload(
-        self, bus: WorkerBus
-    ) -> tuple[LocalApplyResult | None, dict[str, Any] | None, Exception | None]:
-        """This process's own reload: ``(self entry, result, failure)``.
-
-        A member reloads through the gate; a failed reload is the ``failed`` self entry and the
-        failure, which the caller publishes before it re-raises. The entry's payload states a
-        reload refused at its epoch build
-        (:func:`~tai42_skeleton.app.discarded_build.discarded_build_statement`). A non-member (a
-        forked job child) has no serving surface to converge and is never a fleet target: it reloads
-        nothing and gives no self entry, its member converging as a sibling; its result states
-        the store write it made, and a stored env it cannot read back is its failure, the write
-        having landed.
-        """
-        if not bus.identity.member:
-            try:
-                return None, {"status": "ok", "env_keys": len(self._read_stored_env())}, None
-            except Exception as exc:
-                return None, None, exc
-        try:
-            result = await reload_gate.run(self._admin.reload_config, reimports=True)
-        except Exception as exc:
-            failed = LocalApplyResult(
-                outcome=OpOutcome.failed, payload=discarded_build_statement(exc), error=named_error_text(exc)
-            )
-            return failed, None, exc
-        return LocalApplyResult(outcome=OpOutcome.applied, payload=result), result, None
-
-    async def _reload_and_broadcast(
-        self,
-        *,
-        document: dict[str, Any] | None,
-        span_release_error: str | None = None,
-    ) -> ApplyResult:
-        """Locally reload through the gate, broadcast the reload to the whole fleet, and settle its recycle.
-
-        The census is read once before the local reload (:meth:`_census_at_start`): the publish's
-        expected membership and the recycle pin. Once the broadcast returned, the reload's report
-        decides which workers need a restart and the recycle rolls over them, the writer's own
-        restart, when it needs one, left to its post-response self-exit, armed only on a converged
-        roll (:meth:`_settle_recycle`); the result
-        carries the decision, the roll's report and the verdict. Inside a
-        :func:`~tai42_skeleton.config.service.deferred_roll.deferring_rolls` scope the reload is
-        recorded there instead: the result reads ``roll_deferred`` and carries no decision and no
-        verdict — the scope's decision judges once (:meth:`run_deferred_rolls`).
-
-        ``span_release_error`` names the write exclusion's releases that failed after the
-        persist. Its exit is a post-persist step too: its failures are recorded on the result and
-        never raised here; a raised :class:`FleetBroadcastError` carries them and names them in its
-        report's error.
-
-        The writer is the bus member this process acts for: a process that is not itself a
-        member (a job child a backend worker forked) runs no local reload — it has no serving
-        surface and the bus takes no self entry from it — and publishes the reload with no local
-        result; its member converges as a sibling and is the writer the decision judges from its
-        row.
-
-        Post-persist contract: this runs only after the persist has committed, and it
-        guarantees EVERY subsequent failure — the local reload, the broadcast itself, OR
-        the recycle roll it owes (:meth:`_settle_recycle`) — surfaces as a
-        :class:`FleetBroadcastError` carrying a fleet report, never a
-        raw exception. So every caller can key on one shape: a raised
-        ``FleetBroadcastError`` means the change LANDED but its propagation failed
-        (restore / converge), while a bare raise below this point would mean nothing
-        persisted. The recycle still settles on the report of a run that raises
-        (:meth:`_settle_failed_recycle`): outside a ``deferring_rolls`` scope the roll runs and
-        rides the raised error; inside one the report is recorded first, so the scope's decision
-        reads the latest statement of the fleet.
-
-        A local reload that raises after the persist landed does NOT abort the
-        broadcast — the siblings must still converge on the persisted state — so the
-        reload publishes anyway with a ``failed`` self entry and then re-raises the
-        local failure with the fleet report attached. A broadcast that raises anything
-        other than the transport-unreachable shape the bus already folds into a
-        returned report (e.g. a redis ``ResponseError``, or a malformed presence key
-        the census cannot parse) is caught here and re-raised as a
-        ``FleetBroadcastError`` carrying the honest bus-unreachable report (no worker
-        list, only the error) — the same shape the bus returns for a transport
-        failure — so a raw broadcast error can never escape the committed persist. An
-        unconfirmed worker on the happy path is a loud ERROR log and an explicit
-        report entry, but the call returns successfully.
-        """
-        op_name = "reload_config"
-        bus = cast("WorkerBus", self._bus)
-        # The writer is the member this process acts for (a forked job child writes on behalf of
-        # the worker that forked it): the decision judges it from its row, the roll excludes it.
-        writer = bus.member_identity
-        at_start, pinned = await self._census_at_start(writer, op_name, targets=None)
-        local, local_result, local_failure = await self._local_reload(bus)
-
-        try:
-            report = await self._bus.publish(ReloadConfig(op="reload_config"), None, local, expected_at_start=at_start)
-        except Exception as broadcast_error:
-            # The persist already committed, so a raw broadcast failure must not escape
-            # the post-persist contract. Surface it as a FleetBroadcastError carrying
-            # the honest bus-unreachable report (no worker list, only the error) — the
-            # same shape WorkerBus.publish returns for a transport failure — so every
-            # caller treats the change as landed-but-propagation-failed and restores or
-            # converges rather than half-writing. A local reload that ALSO failed is
-            # noted in the report error so it is not lost behind the broadcast error.
-            error = named_error_text(broadcast_error)
-            if local_failure is not None:
-                error = f"{error} (local reload also failed: {named_error_text(local_failure)})"
-            report = FleetResult(op=op_name, reachable=False, error=_noting_span_release(error, span_release_error))
-            raise await self._settle_failed_recycle(
-                FleetBroadcastError(
-                    op_name, report, broadcast_error, span_release_error=span_release_error, local=local
-                ),
-                writer,
-                pinned,
-                change="this config change",
-            ) from broadcast_error
-
-        # The report rides the response, but an unconfirmed worker is also a loud,
-        # visible failure — never a silently stale sibling.
-        log_non_convergence(report)
-        if local_failure is not None:
-            if span_release_error is not None:
-                report = report.model_copy(update={"error": _noting_span_release(report.error, span_release_error)})
-            raise await self._settle_failed_recycle(
-                FleetBroadcastError(
-                    report.op, report, local_failure, span_release_error=span_release_error, local=local
-                ),
-                writer,
-                pinned,
-                change="this config change",
-            ) from local_failure
         roll = await self._settle_recycle(
-            report, writer, pinned, local=local, change="this config change", span_release_error=span_release_error
+            report, built.writer, built.pinned, local=built.local, change=change, span_release_error=release_error
         )
-        # local_result is set on the success path (no local_failure).
-        return ApplyResult(
-            fleet=report,
-            local=cast("dict[str, Any]", local_result),
-            document=document,
-            span_release_error=span_release_error,
-            roll_deferred=roll is None,
-        ).rolled(roll)
+        return report, roll
 
     async def run_deferred_rolls(
         self, deferral: DeferredRolls, *, change: str, writer_exits: bool = True, holds: Sequence[str] = ()

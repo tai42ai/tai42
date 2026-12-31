@@ -75,7 +75,7 @@ def fake(monkeypatch):
     live = {"mcp": [{"title": "gh", "config": {"url": "https://x"}}], "user_tools": ["b", "a"]}
     cm = _FakeConfigManager({"mcp": [], "tools": []})
 
-    async def reload_config() -> dict[str, Any]:
+    async def reload_from(_env: Any, _read_manifest: Any, *, ownership: Any) -> dict[str, Any]:
         return {"status": "ok", "env_keys": 3, "awaiting_respawn": []}
 
     async def reload_mcp(title: str) -> dict[str, Any]:
@@ -84,7 +84,7 @@ def fake(monkeypatch):
     admin = SimpleNamespace(
         live_manifest=live,
         live_mcp_status=lambda: {"bound": {"gh": ["t1"]}, "failed": [], "skipped": {}, "health": {}},
-        reload_config=reload_config,
+        reload_from=reload_from,
         served_mcp_names=no_mcp_listing,
         reload_mcp=reload_mcp,
     )
@@ -696,7 +696,7 @@ def fake_full(monkeypatch):
     async def reload_mcp(title: str) -> dict[str, Any]:
         return {"title": title, "status": "ok"}
 
-    async def reload_config() -> dict[str, Any]:
+    async def reload_from(_env: Any, _read_manifest: Any, *, ownership: Any) -> dict[str, Any]:
         return {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
 
     admin = SimpleNamespace(
@@ -705,7 +705,7 @@ def fake_full(monkeypatch):
         reload_failed_mcps=reload_failed_mcps,
         deregister_mcp=deregister_mcp,
         reload_mcp=reload_mcp,
-        reload_config=reload_config,
+        reload_from=reload_from,
         served_mcp_names=no_mcp_listing,
     )
     fake_app = SimpleNamespace(

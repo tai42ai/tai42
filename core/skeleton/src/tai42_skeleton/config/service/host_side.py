@@ -3,7 +3,7 @@
 A command that runs on the deployment host with no server (``tai marketplace uninstall --offline``)
 writes the manifest through the same :class:`~tai42_skeleton.config.service.ConfigService` write
 stage a server runs, wired by :meth:`~tai42_skeleton.config.service.ConfigService.host_side`. It has
-nothing to reload, no tool served, no extension registered and no operation surface, so its
+no generation to build and nothing to reload, no tool served, no extension registered and no operation surface, so its
 admin and its live-surface checks say so.
 """
 
@@ -14,18 +14,27 @@ from typing import TYPE_CHECKING, Any
 from tai42_skeleton.manifest.curated_operation import CuratedOperation
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from fastmcp.tools.base import Tool
     from tai42_contract.manifest import ApiToolsConfig, ExtensionElement, TaiMCPConfig
+
+    from tai42_skeleton.config.deployment_env import DeploymentOwnership
+    from tai42_skeleton.manifest import Manifest
 
 
 class HostSideAdmin:
     """The reload seam of a host-side process.
 
-    It serves nothing, so neither method is reached by a manifest write that only removes
-    entries; a call is a wiring error and raises.
+    It has no generation to build, so a write is stored unproven and the deployment's next start
+    judges it. It serves nothing: the other two methods are not reached by a manifest write that only
+    removes entries, and a call is a wiring error and raises.
     """
+
+    async def reload_from(
+        self, env: Mapping[str, str], read_manifest: Callable[[], Manifest], *, ownership: DeploymentOwnership
+    ) -> None:
+        """Build nothing: the deployment loads the written config at its next start."""
 
     async def reload_config(self) -> dict[str, Any]:
         """Refuse: a host-side process has nothing to reload."""

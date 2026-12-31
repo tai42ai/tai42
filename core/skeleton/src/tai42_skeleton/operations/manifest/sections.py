@@ -47,8 +47,8 @@ from .reads import mounted_server_in_reach
 async def set_mcp_config(mcp: list[Any]) -> dict:
     """Replace the manifest's ``mcp`` section through the pipeline and hot-reload the fleet.
 
-    The mutator edits the PRESERVED document in place, then ConfigService validates, persists,
-    reloads locally, and broadcasts the reload to the whole fleet. A malformed entry fails
+    The mutator edits the PRESERVED document in place, then ConfigService validates, builds,
+    persists, and broadcasts the reload to the whole fleet. A malformed entry fails
     validation inside the transaction (nothing persisted) and maps to a loud 400.
     """
 

@@ -8,6 +8,7 @@ descriptors the stickiness tests drive."""
 from __future__ import annotations
 
 import copy
+import os
 import threading
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
@@ -28,6 +29,7 @@ from tai42_skeleton.app.recycle import RECYCLED, FreshLife, RecycleError, Recycl
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.resolution import _environ
 from tai42_skeleton.manifest.curated_operation import CuratedOperation
 from tai42_skeleton.operations.projection import refuse_curation_naming_no_face
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
@@ -42,8 +44,10 @@ if TYPE_CHECKING:
     from tai42_contract.manifest import ApiToolsConfig, ExtensionElement
     from tai42_kit.settings import EnvReader
 
+    from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.file_manager import FileConfigManager
     from tai42_skeleton.config.service.results import _LiveSurfaceChecks
+    from tai42_skeleton.manifest import Manifest
 
 
 class FakeLiveSurfaceChecks:
@@ -184,9 +188,13 @@ class RetryingConfigStore(FakeConfigStore):
 
 
 class FakeReloadAdmin:
-    """``during_reload`` runs inside the local reload, so a test can age the fleet the
-    way a slow reimporting reload does — the window the op-start membership snapshot
-    exists to cover."""
+    """Reloads nothing: ``reload_config`` is the reload from the store, ``reload_from`` the build of a write.
+
+    ``during_reload`` runs inside either, so a test can age the fleet the way a slow reimporting
+    reload does — the window the op-start membership snapshot exists to cover — or read what is
+    stored at build time. ``raise_reload`` fails either; ``calls`` counts both. ``build`` stands in
+    for the build and is awaited with what ``reload_from`` was handed. ``last_env`` and
+    ``last_manifest`` are the last build's env and the manifest it read under that env."""
 
     def __init__(
         self,
@@ -196,7 +204,11 @@ class FakeReloadAdmin:
         during_reload: Callable[[], None] | None = None,
         served: dict[str, list[str]] | None = None,
         raise_listing: Exception | None = None,
+        build: Callable[..., Awaitable[object]] | None = None,
     ) -> None:
+        self.build = build
+        self.last_env: dict[str, str] | None = None
+        self.last_manifest: Manifest | None = None
         self._result = result if result is not None else {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
         self._raise = raise_reload
         self._during_reload = during_reload
@@ -204,6 +216,16 @@ class FakeReloadAdmin:
         self._raise_listing = raise_listing
         self.calls = 0
         self.listed: list[str] = []
+
+    async def reload_from(
+        self, env: Mapping[str, str], read_manifest: Callable[[], Manifest], *, ownership: DeploymentOwnership
+    ) -> dict[str, Any]:
+        self.last_env = dict(env)
+        with _environ({**os.environ, **env}, stored_env_file=None):
+            self.last_manifest = read_manifest()
+        if self.build is not None:
+            await self.build(dict(env), ownership=ownership, read_manifest=read_manifest)
+        return await self.reload_config()
 
     async def reload_config(self) -> dict[str, Any]:
         self.calls += 1

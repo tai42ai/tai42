@@ -12,7 +12,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager
 
     from fastmcp.tools.base import Tool
@@ -20,7 +20,13 @@ if TYPE_CHECKING:
 
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
-    from tai42_skeleton.config.service.results import _FleetPublisher, _LiveSurfaceChecks, _ManifestStore, _ReloadAdmin
+    from tai42_skeleton.config.service.results import (
+        BuiltGeneration,
+        _FleetPublisher,
+        _LiveSurfaceChecks,
+        _ManifestStore,
+        _ReloadAdmin,
+    )
     from tai42_skeleton.manifest import Manifest
 
 
@@ -71,6 +77,17 @@ class _ConfigServiceBase(ABC):
     @abstractmethod
     def _write_exclusion(self) -> AbstractAsyncContextManager[WriteSpan]:
         """Hold the process-wide config-write lock, then the config store's exclusive write span."""
+
+    @abstractmethod
+    async def _build_before_persist(
+        self,
+        env: Mapping[str, str],
+        read_document: Callable[[], dict[str, Any]],
+        ownership: DeploymentOwnership,
+        *,
+        revalidate: Callable[[], Awaitable[object]],
+    ) -> BuiltGeneration:
+        """Build this process's generation from the stored env and PRESERVED manifest a write leaves."""
 
     @abstractmethod
     def _typed_projection(self, document: Mapping[str, Any], env: Mapping[str, str]) -> Manifest:

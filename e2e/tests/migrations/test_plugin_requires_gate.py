@@ -12,7 +12,8 @@ matches the store a starting server verifies it against:
   the serve process exits naming the plugin, the feature and the env var that turns it on;
 - with the database, the same manifest boots and the plugin's tool answers;
 - on a booted database-less stack, replacing the manifest with one that loads the plugin
-  is refused with a 500 carrying the same refusal, and the running epoch keeps serving.
+  is refused with a 400 carrying the same refusal, the stored manifest is unchanged and the
+  running epoch keeps serving.
 """
 
 from __future__ import annotations
@@ -110,7 +111,7 @@ async def test_boot_serves_a_plugin_whose_required_feature_is_on(
 
 
 @pytest.mark.needs("mutable")
-async def test_a_reload_loading_a_plugin_requiring_an_off_feature_is_refused(
+async def test_a_manifest_loading_a_plugin_requiring_an_off_feature_is_refused(
     fresh_stack: Callable[..., TaiStack], laid_plugin: LaidPlugin
 ) -> None:
     stack = fresh_stack(_layered_stack(laid_plugin, database=False, load_plugin=False))
@@ -119,7 +120,8 @@ async def test_a_reload_loading_a_plugin_requiring_an_off_feature_is_refused(
     assert _TOOL not in before
 
     manifest_path = stack.root / "config" / "manifest.yml"
-    document = yaml.safe_load(manifest_path.read_text(encoding="utf-8")) or {}
+    stored = manifest_path.read_text(encoding="utf-8")
+    document = yaml.safe_load(stored) or {}
     resp = await stack.api().request_raw(
         "POST",
         "/api/manifest/replace",
@@ -127,8 +129,9 @@ async def test_a_reload_loading_a_plugin_requiring_an_off_feature_is_refused(
         timeout=60.0,
     )
 
-    # The reload's epoch build refuses before it imports the plugin, and the running
-    # epoch keeps serving the tools it served.
-    assert resp.status_code == 500, f"{resp.status_code} {resp.text}"
+    # The epoch build that precedes the write refuses before it imports the plugin: nothing is
+    # stored, and the running epoch keeps serving the tools it served.
+    assert resp.status_code == 400, f"{resp.status_code} {resp.text}"
     _assert_names_the_refusal(resp.text)
+    assert manifest_path.read_text(encoding="utf-8") == stored
     assert await _tool_names(stack) == before

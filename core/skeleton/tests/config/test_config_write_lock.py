@@ -154,10 +154,12 @@ class _LockProbingBus(FakeBus):
         return await super().publish(op, targets, local, expected_at_start=expected_at_start)
 
 
-async def test_the_lock_is_free_during_every_reload_and_broadcast_tail(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_lock_is_held_through_every_build_and_free_during_every_broadcast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     world = WriteLockWorld(monkeypatch)
-    held_at_reload: list[bool] = []
-    admin = FakeReloadAdmin(during_reload=lambda: held_at_reload.append(_write_lock_held()))
+    held_at_build: list[bool] = []
+    admin = FakeReloadAdmin(during_reload=lambda: held_at_build.append(_write_lock_held()))
     bus = _LockProbingBus()
     service = world.service(admin=admin, bus=bus)
 
@@ -170,7 +172,7 @@ async def test_the_lock_is_free_during_every_reload_and_broadcast_tail(monkeypat
     await service.apply_env_and_change(prepare)
     await world.apply_profile(service, {"M_PICK": "m__b", "M_GONE": "1", "SEC": "s"}, world.build())
 
-    assert held_at_reload == [False, False, False, False]
+    assert held_at_build == [True, True, True, True, True]
     assert bus.held_at_publish == [False, False, False, False, False]
 
 
@@ -239,7 +241,7 @@ async def test_every_write_entry_holds_the_store_span_from_its_first_read_throug
 ) -> None:
     world = WriteLockWorld(monkeypatch)
     events = world.store.events
-    admin = FakeReloadAdmin(during_reload=lambda: events.append("reload"))
+    admin = FakeReloadAdmin(during_reload=lambda: events.append("build"))
     service = world.service(admin=admin, bus=_EventBus(events))
 
     for name, door in write_doors(world, service).items():
@@ -251,9 +253,8 @@ async def test_every_write_entry_holds_the_store_span_from_its_first_read_throug
         persists = [index for index, event in enumerate(events) if event in _PERSISTS]
         assert persists, (name, events)
         assert max(persists) < span_exit, (name, events)
-        tail = [index for index, event in enumerate(events) if event in {"reload", "publish"}]
-        assert tail, (name, events)
-        assert min(tail) > span_exit, (name, events)
+        assert events.index("build") < min(persists), (name, events)
+        assert events.index("publish") > span_exit, (name, events)
 
 
 class _BlockingSpanStore(LoggingStore):

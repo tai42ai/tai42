@@ -10,6 +10,7 @@ import pytest
 from tai42_contract.plugins import PluginSpec
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.marketplace import candidate as candidate_module
 from tai42_skeleton.marketplace.errors import (
     InstallStateError,
@@ -432,9 +433,11 @@ async def test_a_refused_update_preview_leaves_the_stores_shared_document_untouc
 # -- update: unwind escalation -----------------------------------------------
 
 
-async def test_update_unwind_reload_back_failure_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The update apply (call 0) persists then its reload fails, triggering the unwind;
-    # the unwind's own restore apply (call 1) then fails its reload too. A failed
+async def test_an_update_undo_refused_at_its_build_escalates_with_nothing_written_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The update apply (call 0) persists then its propagation fails, triggering the unwind;
+    # the unwind's one restore write (call 1) is then refused at its build. A failed
     # unwind sub-step escalates to InstallUnwindError carrying both the original step
     # error and the unwind error.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
@@ -443,12 +446,14 @@ async def test_update_unwind_reload_back_failure_escalates(monkeypatch: pytest.M
     h = Harness(manifest={"tools": [{"title": "pkg.old", "module": "pkg.old"}]})
     h.store.preload(old, version="1.0.0")
     h.registry.resolved = make_resolved(new, version="2.0.0")
-    h.svc.fail_reload_on = {0, 1}  # forward update apply AND the unwind restore apply both fail their reload
+    h.svc.fail_reload_on = {0}
+    h.svc.refuse_build_on = {1}
 
     with pytest.raises(InstallUnwindError) as exc:
         await h.installer().update("tai42/toolbox")
     assert isinstance(exc.value.step_error, FleetBroadcastError)
-    assert isinstance(exc.value.unwind_error, FleetBroadcastError)
+    assert isinstance(exc.value.unwind_error, UnstartableConfigError)
+    assert len(h.svc.writes) == 1
     # The update's layer build was the only pip call; the unwind swapped it back before
     # the failing restore apply.
     assert len(h.pip.calls) == 1

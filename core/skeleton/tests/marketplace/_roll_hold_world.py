@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -80,8 +81,9 @@ class _Bindings:
         self._store = store
         self.bound = {"serve-writer": "OLD", "serve-b": "OLD"}
 
-    def report(self, name: str) -> dict[str, Any]:
-        moved = self._store.env.get(RECYCLE_KEY) != self.bound[name]
+    def report(self, name: str, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+        """What ``name`` reports once it runs under ``env``, the stored env where none is given."""
+        moved = (self._store.env if env is None else env).get(RECYCLE_KEY) != self.bound[name]
         return {"status": "ok", "env_keys": 1, "awaiting_respawn": [RECYCLE_KEY] if moved else []}
 
     def restarted(self, name: str) -> None:
@@ -89,15 +91,15 @@ class _Bindings:
 
 
 class _WriterReload(FakeReloadAdmin):
-    """The writer's local reload, reporting the key from the value the writer bound."""
+    """The writer's build of a change, reporting the key from the value the writer bound."""
 
     def __init__(self, bindings: _Bindings) -> None:
         super().__init__()
         self._bindings = bindings
 
-    async def reload_config(self) -> dict[str, Any]:
-        await super().reload_config()
-        return self._bindings.report("serve-writer")
+    async def reload_from(self, env: Mapping[str, str], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        await super().reload_from(env, *args, **kwargs)
+        return self._bindings.report("serve-writer", env)
 
 
 class _ReportingBus(FakeBus):
@@ -106,6 +108,8 @@ class _ReportingBus(FakeBus):
     def __init__(self, bindings: _Bindings) -> None:
         super().__init__(origin="serve-writer", remotes=["serve-b"])
         self._bindings = bindings
+        # Set, the next broadcast raises it.
+        self.fail_next: Exception | None = None
 
     async def publish(
         self,
@@ -115,6 +119,9 @@ class _ReportingBus(FakeBus):
         *,
         expected_at_start: dict[str, int] | None = None,
     ) -> FleetResult:
+        if self.fail_next is not None:
+            error, self.fail_next = self.fail_next, None
+            raise error
         self.remote_payloads["serve-b"] = self._bindings.report("serve-b")
         return await super().publish(op, targets, local, expected_at_start=expected_at_start)
 

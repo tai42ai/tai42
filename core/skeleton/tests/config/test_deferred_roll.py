@@ -156,10 +156,10 @@ async def test_a_run_whose_broadcast_raised_keeps_the_writer_statement_and_the_s
     assert outcome.self_exit_armed is False
 
 
-async def test_a_run_whose_writer_build_was_refused_and_whose_broadcast_raised_records_the_writer_statement(
+async def test_a_reload_whose_writer_build_was_refused_and_whose_broadcast_raised_keeps_the_writer_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The recorded report keeps the writer's own refused build: the scope's roll asks the pinned
+    # The settled report keeps the writer's own refused build: the roll asks the pinned
     # sibling, whose state is unknown, once it is ready, and never restarts the writer.
     enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy()
@@ -178,9 +178,9 @@ async def test_a_run_whose_writer_build_was_refused_and_whose_broadcast_raised_r
         orchestrate=counted,
     )
 
-    with deferring_rolls() as deferral, pytest.raises(FleetBroadcastError) as exc:
-        await service.apply_env_change({_KEY: "NEW"})
-    outcome = await service.run_deferred_rolls(deferral, writer_exits=True, change="the failed op")
+    with pytest.raises(FleetBroadcastError) as exc:
+        await service.reload_fleet(None, change="the soft restart")
+    outcome = exc.value.roll
 
     assert exc.value.report.results == []
     assert calls == [1]

@@ -176,14 +176,22 @@ class _MutateStore(ExclusiveWriteStore):
 
 
 class _ReloadAdmin:
-    def __init__(self, result: dict | None = None, served: dict[str, list[str]] | None = None) -> None:
+    def __init__(
+        self,
+        result: dict | None = None,
+        served: dict[str, list[str]] | None = None,
+        raises: Exception | None = None,
+    ) -> None:
         self.result = result if result is not None else {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
+        self.raises = raises
         self.served = served if served is not None else {}
         self.calls = 0
         self.listed: list[str] = []
 
-    async def reload_config(self) -> dict:
+    async def reload_from(self, env: dict[str, str], read_manifest: Any, *, ownership: Any) -> dict:
         self.calls += 1
+        if self.raises is not None:
+            raise self.raises
         return self.result
 
     async def served_mcp_names(self, config: Any) -> list[str]:

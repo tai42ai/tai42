@@ -57,7 +57,7 @@ async def _import_manifest(payload: dict[str, Any]) -> BackupSectionReport:
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
     # Replaces the persisted manifest as a whole through the pipeline (validate on the
-    # resolved projection, persist, reload, broadcast). Validation failure raises here
+    # resolved projection, build, persist, broadcast). A refusal of either raises here
     # with nothing persisted; the router records it as this section's error.
     try:
         result = await ConfigService.from_app().apply_replace(payload)
@@ -88,7 +88,7 @@ async def _import_env(payload: dict[str, str]) -> BackupSectionReport:
         existing = {}
     created = sum(1 for key in payload if key not in existing)
     updated = sum(1 for key in payload if key in existing)
-    # Apply through the pipeline: validated, reloaded, broadcast to the fleet.
+    # Apply through the pipeline: validated, built, persisted, broadcast to the fleet.
     try:
         result = await ConfigService.from_app().apply_env_change(payload)
     except FleetBroadcastError as exc:

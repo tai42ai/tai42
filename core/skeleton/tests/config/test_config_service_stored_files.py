@@ -27,8 +27,6 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.epoch import Epoch
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
@@ -337,10 +335,6 @@ async def _no_previous(_stored: dict[str, str]) -> None:
     return None
 
 
-async def _no_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
-    return Epoch(number=0)
-
-
 async def test_a_profile_apply_naming_a_private_file_is_refused_and_replaces_nothing(
     files: MemoryStoredFileOwnership,
 ) -> None:
@@ -348,7 +342,7 @@ async def test_a_profile_apply_naming_a_private_file_is_refused_and_replaces_not
     service, _admin, _bus = _service(store)
 
     with pytest.raises(ValueError, match="not shared with everyone") as refused:
-        await service.apply_replace_env({PROMPT_ENV: _PRIVATE}, save_previous=_no_previous, build_and_swap=_no_swap)
+        await service.apply_replace_env({PROMPT_ENV: _PRIVATE}, save_previous=_no_previous)
 
     assert str(refused.value) == _refusal(PROMPT_ENV, "x/private")
     assert store.env == {"KEPT": "1"}
@@ -361,7 +355,7 @@ async def test_a_profile_apply_naming_a_file_shared_with_everyone_is_applied(
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, _admin, _bus = _service(store)
 
-    await service.apply_replace_env({PROMPT_ENV: _EVERYONE}, save_previous=_no_previous, build_and_swap=_no_swap)
+    await service.apply_replace_env({PROMPT_ENV: _EVERYONE}, save_previous=_no_previous)
 
     assert store.env == {PROMPT_ENV: _EVERYONE}
 
@@ -417,7 +411,7 @@ async def test_a_profile_apply_beside_a_deployment_setting_that_is_no_templated_
     store = FakeConfigStore(manifest={"mcp": []}, env={"KEPT": "1"})
     service, _admin, _bus = _service(store)
 
-    await service.apply_replace_env({"NEW_KEY": "v"}, save_previous=_no_previous, build_and_swap=_no_swap)
+    await service.apply_replace_env({"NEW_KEY": "v"}, save_previous=_no_previous)
 
     assert store.env == {"NEW_KEY": "v"}
 
@@ -477,13 +471,11 @@ _UNSHARE_REFUSED = "file x/everyone cannot be unshared — held by:"
 _DOORS = pytest.mark.parametrize(
     ("door", "after_persist"),
     [
-        (lambda service: service.apply_env_change({PROMPT_ENV: _EVERYONE}), "_reload_and_broadcast"),
-        (lambda service: service.apply_env_and_change(_prepare({PROMPT_ENV: _EVERYONE})), "_reload_and_broadcast"),
+        (lambda service: service.apply_env_change({PROMPT_ENV: _EVERYONE}), "_broadcast_reload"),
+        (lambda service: service.apply_env_and_change(_prepare({PROMPT_ENV: _EVERYONE})), "_broadcast_reload"),
         (
-            lambda service: service.apply_replace_env(
-                {PROMPT_ENV: _EVERYONE}, save_previous=_no_previous, build_and_swap=_no_swap
-            ),
-            "_broadcast_profile_reload",
+            lambda service: service.apply_replace_env({PROMPT_ENV: _EVERYONE}, save_previous=_no_previous),
+            "_broadcast_reload",
         ),
     ],
     ids=["save", "install", "profile"],

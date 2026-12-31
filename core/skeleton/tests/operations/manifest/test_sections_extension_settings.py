@@ -17,7 +17,6 @@ import pytest
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError
 
 from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.operations.manifest import sections as section_ops
 
 from ..._exception_chain import exception_chain
@@ -99,11 +98,12 @@ def test_settings_beside_an_unregistered_extension_are_still_checked(live_store:
         assert live_store.manifest_writes == 0
 
         passing = rewritten({"name": "labelled", "config": {"label": "x"}})
-        # The settings pass the gate and the write is stored; the reload then refuses the
-        # extension that is not loaded, as it refuses any name it cannot find.
-        with pytest.raises(FleetBroadcastError, match="'not_loaded' not found"):
+        # The settings pass the gate; the build then refuses the extension that is not loaded,
+        # as it refuses any name it cannot find.
+        with pytest.raises(BadRequestError, match=r"cannot start with this config: .*'not_loaded' not found"):
             await section_ops.add_tools_entries([passing], replace=True)
-        assert live_store.manifest["tools"][0] == passing
+        assert live_store.manifest == CHECK_DOCUMENT
+        assert live_store.manifest_writes == 0
 
     _booted(body)
 

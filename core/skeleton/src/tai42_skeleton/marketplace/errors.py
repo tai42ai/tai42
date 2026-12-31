@@ -213,8 +213,8 @@ class InstallUnwindError(MarketplaceError):
     Carries both the original ``step_error`` and the ``unwind_error`` raised
     while rolling back, and a composed message stating exactly what was left
     behind so the operator can finish the cleanup by hand. ``span_release_error`` names the
-    failed releases of the config writes the unwind landed before it failed, joined in
-    write order (``None`` when each released, or the unwind landed no write).
+    failed releases of the config write the unwind landed before it failed (``None`` when each
+    released, or the unwind landed no write).
     """
 
     def __init__(

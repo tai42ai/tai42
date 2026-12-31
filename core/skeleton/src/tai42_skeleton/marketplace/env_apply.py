@@ -1,6 +1,6 @@
 """The env-store side of a provides change.
 
-The pre-check, the combined env+manifest apply, and the revert of exactly that write.
+The pre-check, the combined env+manifest apply, and the plan that reverts exactly that write.
 Any plugin may read its own settings from the env, so every install and update takes env
 values: they are written in the SAME pipeline unit as the provides entry, so the entry
 lands exactly once alongside the values. The unwind derives its revert from the stored env
@@ -56,7 +56,7 @@ def precheck_required_env(cm: Any, spec: PluginSpec, env: dict[str, str] | None)
 
 @dataclass
 class EnvWrite:
-    """What one operation's env write changed, so :func:`revert_env_write` reverses exactly that.
+    """What one operation's env write changed, so :func:`revert_env_plan` reverses exactly that.
 
     ``values`` maps each value key written to its PRIOR store value and the value written
     (``""`` for an absent key). ``added_marks`` are the secret marks the write added to the
@@ -67,14 +67,17 @@ class EnvWrite:
     added_marks: list[str] = field(default_factory=list)
 
 
-def _revert_plan(written: EnvWrite, stored: dict[str, str]) -> tuple[dict[str, str], list[str]]:
-    """The env changes that revert ``written`` against ``stored``, and the keys that cannot be reverted.
+def revert_env_plan(written: EnvWrite | None, stored: dict[str, str]) -> dict[str, str]:
+    """The env changes that revert ``written`` against ``stored``; empty where nothing is left to revert.
 
     A value key still holding its prior value needs no change; one still holding the value
-    written goes back to its prior value; one holding any other value was rewritten by
-    another write and cannot be reverted. The marks var keeps every mark but the ones
-    ``written`` added, and is rewritten only while it still holds one of them.
+    written goes back to its prior value (``""`` deletes a key that was ABSENT before); one holding
+    any other value was rewritten by another write since and raises :class:`EnvRevertConflictError`
+    naming it. The marks var keeps every mark but the ones ``written`` added, and is rewritten only
+    while it still holds one of them.
     """
+    if written is None:
+        return {}
     changes: dict[str, str] = {}
     conflicts: list[str] = []
     for key, (prior, value) in written.values.items():
@@ -85,50 +88,18 @@ def _revert_plan(written: EnvWrite, stored: dict[str, str]) -> tuple[dict[str, s
             changes[key] = prior
         else:
             conflicts.append(key)
+    if conflicts:
+        raise EnvRevertConflictError(
+            "cannot revert the env key(s) another write replaced since this operation wrote them: "
+            + ", ".join(sorted(conflicts))
+        )
     if written.added_marks:
         current_marks = parse_secret_marks(stored.get(SECRET_MARKS_ENV_VAR))
         if any(mark in current_marks for mark in written.added_marks):
             changes[SECRET_MARKS_ENV_VAR] = format_secret_marks(
                 mark for mark in current_marks if mark not in written.added_marks
             )
-    return changes, conflicts
-
-
-async def revert_env_write(svc: ConfigService, cm: Any, written: EnvWrite | None) -> str | None:
-    """Revert THIS operation's env contribution through the ConfigService env door.
-
-    The revert is derived from the stored env read under the write exclusion
-    (:meth:`~tai42_skeleton.config.service.ConfigService.apply_derived_env_change`), so every
-    write another door landed since stands: a value key this operation wrote goes back to
-    its PRIOR store value (``""`` deletes a key that was ABSENT before) while the store still
-    holds the value written, and the ``TAI_ENV_SECRET_KEYS`` marks var loses only the marks
-    this operation added. A value key another write replaced since raises
-    :class:`EnvRevertConflictError` naming it, and the revert writes nothing. A store read
-    outside the exclusion first decides whether a revert is due, so when nothing persisted
-    (the pre-persist dangling refusal) no env change fires — no fleet broadcast on a no-op.
-    Runs AFTER any manifest reversal, so no restored marker references a dropped key. A prior
-    value its settings group refuses is put back as it stood, except one of the settings the
-    validation itself reads: that one refuses the revert.
-
-    Returns the revert write's failed span release (``None`` when it released, or nothing
-    needed reverting).
-    """
-    if written is None or not (written.values or written.added_marks):
-        return None
-    changes, conflicts = _revert_plan(written, stored_env(cm))
-    if not changes and not conflicts:
-        return None
-
-    def derive(stored: dict[str, str]) -> dict[str, str]:
-        changes, conflicts = _revert_plan(written, stored)
-        if conflicts:
-            raise EnvRevertConflictError(
-                "cannot revert the env key(s) another write replaced since this operation wrote them: "
-                + ", ".join(sorted(conflicts))
-            )
-        return changes
-
-    return (await svc.apply_derived_env_change(derive, judge_setting_values=False)).span_release_error
+    return changes
 
 
 async def apply_provides_change(
@@ -151,9 +122,9 @@ async def apply_provides_change(
     never runs a second time). Every supplied value is written, a key the stored env
     already holds included; a new value for a key the deployment sets is the
     pipeline's deployment-owned refusal (:func:`~tai42_skeleton.config.boundary.refuse_deployment_owned`),
-    before anything persists. A value is not judged by the loaded settings groups: the version that
-    reads it is not loaded yet, so a value it refuses is stored, a platform setting's included,
-    except one of the settings the validation itself reads.
+    before anything persists. The validation judges no value by the loaded settings groups, except
+    one of the settings it reads itself: the version that reads the values is not loaded yet. The
+    build loads it, so a value the server cannot start with is refused there.
     ``manifest_pointer`` is where the spec's items bind
     (:func:`~tai42_skeleton.marketplace.provides.env_manifest_pointer`), named in the orphan report. An
     unsatisfied required marker is the pipeline's unresolved-env
@@ -165,7 +136,7 @@ async def apply_provides_change(
     Under the pipeline's config-write lock (against the SAME stored-env snapshot the write
     derives from) this records into ``env_written`` each value key's prior store value and
     the value written (``""`` for an absent key) and, when ``secret_keys`` are supplied, the
-    marks the ``TAI_ENV_SECRET_KEYS`` merge adds. :func:`revert_env_write` reverts exactly
+    marks the ``TAI_ENV_SECRET_KEYS`` merge adds. :func:`revert_env_plan` reverts exactly
     those, so the unwind never deletes an operator's pre-existing store value or drops
     another write's secret marks.
 

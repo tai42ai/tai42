@@ -60,7 +60,7 @@ def _upgrade_row(
 
     ``span_release_error`` names the failed releases of the config writes the ref landed, each
     by what failed to release, joined in write order — an upgraded ref's manifest write, or a
-    failed ref's forward write and its unwind's restore writes (``None`` when each released, or
+    failed ref's forward write and its unwind's restoring write (``None`` when each released, or
     the ref wrote nothing).
     """
     return {"ref": ref, "outcome": outcome, "detail": detail, "span_release_error": span_release_error}
@@ -107,7 +107,7 @@ class _UpdateFlow(_InstallerBase):
         unwound when it fails — and then propagates.
 
         A failure after the swap unwinds in order — swap the environment back to the build
-        that served the OLD pin and put the old row back (BEFORE the reversal's reload), then
+        that served the OLD pin and put the old row back (BEFORE the reversal's build), then
         reverse the provides swap, then delete the skill folders the update created — and a
         failed sub-step escalates to :class:`InstallUnwindError`. A dropped skill item's
         deleted folders are not restored: its entry stands naming no folder, and re-running the
@@ -239,7 +239,7 @@ class _UpdateFlow(_InstallerBase):
         (:meth:`OperationChange.finish`); returns the change's result and the environment notes
         of that finish. A failure appends to ``landed_release_errors`` the span release error of
         the forward write (from the :class:`FleetBroadcastError` it raised after landing), then
-        those of the unwind's restore writes (returned, or carried on the escalated
+        those of the unwind's restoring write (returned, or carried on the escalated
         :class:`InstallUnwindError`), and re-raises.
         """
         row_written = False
@@ -294,7 +294,7 @@ class _UpdateFlow(_InstallerBase):
         ``up-to-date`` / ``no-compatible-version`` / ``failed``). ``span_release_error`` names the
         failed releases of the config writes the ref landed, each by what failed to release,
         joined in write order — an ``upgraded`` ref's manifest write, or a ``failed`` ref's
-        forward write and its unwind's restore writes — else ``None``. A per-ref failure
+        forward write and its unwind's restoring write — else ``None``. A per-ref failure
         NEVER aborts the batch — it is logged and reported so one broken ref never hides the rest.
 
         The fleet recycle decision over every reload the batch made — an upgrade's, or a failed

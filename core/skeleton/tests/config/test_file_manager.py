@@ -210,6 +210,7 @@ async def test_a_blank_stored_line_does_not_block_a_save(tmp_path, monkeypatch: 
     disable_bus(monkeypatch)
     monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
+    (tmp_path / "manifest.yml").write_text("tools: []\n", encoding="utf-8")
     (tmp_path / ".env").write_text("TAI_BUS_REDIS_URL=\nOTHER=1\n", encoding="utf-8")
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
     service, _admin, _bus = _service(mgr)

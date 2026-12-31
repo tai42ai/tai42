@@ -260,7 +260,13 @@ def _install(monkeypatch, *, registry=None, **facets) -> SimpleNamespace:
     async def reload_config() -> dict[str, Any]:
         return {"status": "ok", "reloaded": True}
 
-    facets.setdefault("admin", SimpleNamespace(reload_config=reload_config, served_mcp_names=no_mcp_listing))
+    async def reload_from(*_args: object, **_kwargs: object) -> dict[str, Any]:
+        return await reload_config()
+
+    facets.setdefault(
+        "admin",
+        SimpleNamespace(reload_config=reload_config, reload_from=reload_from, served_mcp_names=no_mcp_listing),
+    )
     impl = SimpleNamespace(backup=registry or _registry(), **facets)
     monkeypatch.setattr(tai42_app, "_impl", impl)
     if "storage" in facets:

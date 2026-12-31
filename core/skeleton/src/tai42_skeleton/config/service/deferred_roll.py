@@ -1,8 +1,8 @@
 """Deferring the fleet recycle decision of a caller's changes until the caller has finished its own work.
 
 A caller whose own work must be finished before any worker restarts opens a
-:func:`deferring_rolls` scope around its changes. Inside it, every pipeline run persists, reloads
-locally, broadcasts and pins the census as always, then records its reload in the scope's
+:func:`deferring_rolls` scope around its changes. Inside it, every pipeline run builds, persists,
+broadcasts and pins the census as always, then records its reload in the scope's
 :class:`DeferredRolls` (:class:`DeferredReload`: the writer, the pin, the reload report) instead
 of deciding and rolling; its :class:`~tai42_skeleton.config.service.ApplyResult` reads
 ``roll_deferred`` and carries no verdict yet. A run whose propagation raised records its reload
@@ -29,8 +29,8 @@ if TYPE_CHECKING:
 class DeferredReload:
     """One run's reload awaiting its recycle decision.
 
-    The writer it was written for, the recycle targets pinned from the census before its local
-    reload, and the report its recycle decision reads: its reload report, with the writer's own
+    The writer it was written for, the recycle targets pinned from the census before its
+    build, and the report its recycle decision reads: its reload report, with the writer's own
     row kept when the broadcast could not reach the bus and the writer's entry answers for its env
     (:func:`~tai42_skeleton.config.service.broadcast._decision_report`).
     """

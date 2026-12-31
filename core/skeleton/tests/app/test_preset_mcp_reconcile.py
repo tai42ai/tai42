@@ -244,7 +244,7 @@ def _store_spy(monkeypatch) -> list[str]:
     return opened
 
 
-_MIGRATE_FIX = "Run 'tai db migrate' to apply the pending migrations, then restart."
+_MIGRATE_FIX = "Run 'tai db migrate' to apply the pending migrations, then try again."
 
 
 def test_boot_refuses_a_pending_migration_before_any_probe_or_store_read(versioning_pg, monkeypatch):

@@ -70,13 +70,6 @@ async def test_an_apply_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
     store = FakeConfigStore(env={"MY_APP_FLAG": "old"})
     bus = FakeBus()
     admit_change(bus)
-    service = ConfigService(
-        config_manager=store,
-        admin=FakeReloadAdmin(),
-        bus=cast("Any", bus),
-        live_surface_checks=FakeLiveSurfaceChecks(),
-        orchestrate=orchestrate_recycle,
-    )
     built_on: list[asyncio.AbstractEventLoop] = []
     closed: list[str] = []
 
@@ -84,9 +77,17 @@ async def test_an_apply_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
         built_on.append(asyncio.get_running_loop())
         return await _build_resetting_settings(env, ownership=ownership)
 
+    service = ConfigService(
+        config_manager=store,
+        admin=FakeReloadAdmin(build=_build),
+        bus=cast("Any", bus),
+        live_surface_checks=FakeLiveSurfaceChecks(),
+        orchestrate=orchestrate_recycle,
+    )
+
     async def _job() -> None:
         await _cache_saver(closed, "job")
-        await service.apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy(), build_and_swap=_build)
+        await service.apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy())
 
     with job_loop() as job:
         await job.run_awaited(_job())

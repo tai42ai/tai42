@@ -308,7 +308,7 @@ async def test_mutation_during_outage_reports_and_fleet_recovers(
     pre_lives = worker_generations(stack, "serve")
     bus_relay.sever()
 
-    # A 200 (so the local persist + reload committed — a failed local reload would raise)
+    # A 200 (so the change was built here and persisted — a failed build would refuse it)
     # whose fanout is the honest unreachable shape (connection error, no worker list).
     title = uniq("outage_mcp")
     result = await api.post("/api/mcp-config", json={"mcp": [{"title": title, "config": _UNREACHABLE}]})
@@ -358,7 +358,7 @@ async def test_mutation_during_outage_reports_and_fleet_recovers(
 # scenario window (the stopped worker's slot claim and presence key survive, so the verdict is
 # ``missing`` — alive but silent — never ``departed``). A ``missing`` verdict needs the stopped worker's
 # row still FRESH (beat age under 2/3 of the TTL) at the mutation's publish census, which
-# comes after the mutation's own local reload: the slowest measured under host load on 20
+# comes after the mutation's own local build: the slowest measured under host load on 20
 # cores took 50.1s, so 2/3 of the TTL is twice that.
 _SHORT_APPLY_TIMEOUT = "3"
 # The apply window covers the retire's drain floor (three drain budgets), so the short window
@@ -559,7 +559,7 @@ async def test_stale_worker_flag_flips_and_broadcast_reports_stale(fresh_stack: 
         # freshness gate as a quiet ``ready`` row, so the report names it ``stale`` (never a
         # silent skip, never ``missing`` — that verdict needs a FRESH key). The broadcast is
         # the failed-MCP re-probe, whose local apply re-probes nothing here: the publish
-        # census lands well inside the ~10s stale window. A config mutation's local reload
+        # census lands well inside the ~10s stale window. A config mutation's local build
         # outlasts that window on a loaded host (up to 21.4s measured), and the row would
         # expire before the census.
         result = await api_a.post("/api/mcp-status/reload-failed", json={})

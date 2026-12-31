@@ -28,10 +28,8 @@ import tai42_skeleton.app.lifecycle.bus_subscription as bus_subscription_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, WorkerBus, WorkerIdentity, WorkerKind
 from tai42_skeleton.app.bus.ops import FleetOp
-from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.recycle import RecycleReport
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, writer_exit_scope
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
 from .._fakes.bus import FakeBus
 from .._worker_bus import enable_bus
@@ -86,18 +84,13 @@ async def _write_env(bus: FakeBus, writer_keys: list[str], _monkeypatch: pytest.
 
 
 async def _apply_profile(bus: FakeBus, writer_keys: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.app.lifecycle import config_reload
-
-    monkeypatch.setattr(config_reload, "awaiting_respawn", lambda: list(writer_keys))
-    service, _admin, _bus = _service(FakeConfigStore(env={_KEY: "5"}), bus=bus, orchestrate=_no_roll)
+    admin = FakeReloadAdmin(result={"status": "ok", "env_keys": 1, "awaiting_respawn": writer_keys})
+    service, _admin, _bus = _service(FakeConfigStore(env={_KEY: "5"}), admin=admin, bus=bus, orchestrate=_no_roll)
 
     async def save_previous(_env: dict[str, str]) -> None:
         return None
 
-    async def build_and_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
-        return Epoch(number=0)
-
-    await service.apply_replace_env({_KEY: "7"}, save_previous=save_previous, build_and_swap=build_and_swap)
+    await service.apply_replace_env({_KEY: "7"}, save_previous=save_previous)
 
 
 async def _soft_restart(bus: FakeBus, writer_keys: list[str], _monkeypatch: pytest.MonkeyPatch) -> None:

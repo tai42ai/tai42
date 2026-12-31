@@ -17,7 +17,7 @@ Reads (each returns its shape directly; the adapter envelopes it):
   selection, read from the listing the answering worker bound it from; it never starts the server.
 
 Mutations cross the single :class:`~tai42_skeleton.config.service.ConfigService`
-pipeline (validate → persist → local reload → broadcast) or, for pure runtime ops,
+pipeline (validate → build → persist → broadcast) or, for pure runtime ops,
 the shared :func:`~tai42_skeleton.operations._broadcast.broadcast` primitive. Each is
 ``destructive`` + ``reload_gated`` and its response embeds the per-worker fleet
 report as a ``fanout`` summary:

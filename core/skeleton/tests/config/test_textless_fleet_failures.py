@@ -115,27 +115,26 @@ def test_a_report_s_note_of_the_roll_that_failed(error: Exception) -> None:
     assert report.error == f"the recycle roll the change owes failed: {type(error).__name__}"
 
 
+@pytest.mark.usefixtures("writer_exit_edge")
 @textless_errors
 async def test_a_broadcast_and_a_reload_that_raise(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     enable_bus(monkeypatch)
     bus = RecordingBus(publish_error=error)
     service, _, _ = _service(FakeConfigStore(manifest={"mcp": []}), admin=FakeReloadAdmin(raise_reload=error), bus=bus)
     with pytest.raises(FleetBroadcastError) as raised:
-        await service.apply_change(
-            lambda document: document.update(mcp=[{"title": "s", "config": {"url": "http://x"}}])
-        )
+        await service.reload_fleet(None, change="the soft restart")
     name = type(error).__name__
-    assert (raised.value.report.error or "").startswith(f"{name} (local reload also failed: {name})")
+    assert (raised.value.report.error or "").startswith(f"{name} (local apply also failed: {name})")
     assert raised.value.local is not None
     assert raised.value.local.error == name
 
 
 @textless_errors
-async def test_a_profile_s_broadcast_that_raises(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+async def test_a_write_s_broadcast_that_raises(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
     enable_bus(monkeypatch)
-    service, _, bus = _service(FakeConfigStore(manifest={"mcp": []}), bus=RecordingBus(publish_error=error))
+    service, _, _ = _service(FakeConfigStore(manifest={"mcp": []}), bus=RecordingBus(publish_error=error))
     with pytest.raises(FleetBroadcastError) as raised:
-        await service._broadcast_profile_reload({}, bus.member_identity, {}, swapped=True)
+        await service.apply_env_change({"SOME_KEY": "v"})
     assert (raised.value.report.error or "").startswith(type(error).__name__)
     assert not (raised.value.report.error or "").startswith(f"{type(error).__name__}:")
 

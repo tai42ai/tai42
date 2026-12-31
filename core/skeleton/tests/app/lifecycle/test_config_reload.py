@@ -11,6 +11,7 @@ import pytest
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
+from ...config.fake_pipeline import FakeConfigStore
 from ...connectors import mcp_fakes
 from ...connectors.credential_path import as_the_owner
 from ._credential_app import DOORS, AppHarness, bound
@@ -137,6 +138,58 @@ def test_a_reload_from_a_config_the_server_cannot_start_with_is_discarded(manife
             assert app.admin.live_manifest == live_manifest
 
     asyncio.run(run())
+
+
+@pytest.mark.usefixtures("process_env_restored")
+def test_a_replaced_manifest_naming_a_plugin_the_server_does_not_have_is_refused_and_not_stored(monkeypatch):
+    stored = {"default_routers": "none"}
+    store = FakeConfigStore(manifest=dict(stored))
+    document = {"default_routers": "none", "tools": [{"title": "absent", "module": "tai42_absent_plugin"}]}
+
+    refusal = _refused_write(monkeypatch, store, lambda service: service.apply_replace(document))
+
+    assert refusal.startswith(
+        "the server cannot start with this config: tools plugin 'tai42_absent_plugin' failed to import: "
+        "Cannot find module tai42_absent_plugin"
+    )
+    assert store.manifest == stored
+    assert store.persisted == []
+
+
+@pytest.mark.usefixtures("process_env_restored")
+def test_a_manifest_write_beside_a_stored_key_no_settings_group_accepts_is_refused_and_not_stored(monkeypatch):
+    stored = {"default_routers": "none"}
+    store = FakeConfigStore(manifest=dict(stored), env={"ACCESS_CONTROL_OLD_FLAG": "true"})
+
+    refusal = _refused_write(
+        monkeypatch, store, lambda service: service.apply_change(lambda document: document.update(mcp=[]))
+    )
+
+    assert refusal.startswith(
+        "the server cannot start with this config: stored env: unknown setting(s) under an owned env prefix: "
+        "ACCESS_CONTROL_OLD_FLAG"
+    )
+    assert store.manifest == stored
+    assert store.persisted == []
+
+
+def _refused_write(monkeypatch, store, write) -> str:
+    """Drive ``write`` on the running app's config service over ``store``; the refusal, the live generation kept."""
+    from tai42_skeleton.app.epoch import current_epoch
+    from tai42_skeleton.config.errors import UnstartableConfigError
+    from tai42_skeleton.config.service import ConfigService
+
+    async def run() -> str:
+        async with app.app_context(Manifest.model_validate({})):
+            monkeypatch.setattr(app, "_config_manager", store)
+            live, live_manifest = current_epoch(), app.admin.live_manifest
+            with pytest.raises(UnstartableConfigError) as refused:
+                await write(ConfigService.from_app())
+            assert current_epoch() is live
+            assert app.admin.live_manifest == live_manifest
+            return str(refused.value)
+
+    return asyncio.run(run())
 
 
 # -- a reload binds no principal and resolves no credential ---------------------------------------

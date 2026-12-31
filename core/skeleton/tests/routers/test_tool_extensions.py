@@ -14,6 +14,7 @@ branch tools — the same flow
 from __future__ import annotations
 
 import asyncio
+import copy
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from typing import Any
@@ -625,27 +626,20 @@ def test_post_on_mcp_provided_tool_applies(cfg, monkeypatch):
     asyncio.run(run())
 
 
-def test_post_apply_local_reload_failure_after_manifest_write_propagates(cfg, monkeypatch):
+def test_a_build_failure_propagates_with_the_manifest_unwritten(cfg, monkeypatch):
     async def run():
         async with _running(cfg, _single()):
-            # The manifest write lands through the transaction; the LOCAL reload then
-            # fails. Per the pipeline's failure discipline the reload is still
-            # broadcast (siblings converge on the persisted state) and the call
-            # re-raises with the fleet report attached.
-            async def _boom() -> dict[str, Any]:
-                raise RuntimeError("local reload boom")
+            # The change is built before the manifest write, so a build that fails leaves the
+            # stored manifest as it was and re-raises.
+            before = copy.deepcopy(cfg["manifest"])
 
-            monkeypatch.setattr(instance.app, "_reload_config", _boom)
-            # The failed reload leaves this worker's state unknown, so the change owes its own
-            # restart, which the edge runs on a fake bus rather than on this process. The fake bus
-            # stands in for the request only, so the lifespan tears down the bus it joined.
-            with monkeypatch.context() as patch:
-                patch.setattr(instance.app, "_bus", FakeBus(origin="serve-x"))
-                with pytest.raises(RuntimeError, match="local reload boom"):
-                    await _post("shout", [["marka"]])
-            # The write already landed before the reload/broadcast — the new combos
-            # are persisted, so re-running the apply is the recovery.
-            assert cfg["manifest"]["tools"][0]["extensions"] == {"shout": [["marka"]]}
+            async def _boom(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+                raise RuntimeError("build boom")
+
+            monkeypatch.setattr(instance.app, "_reload_from", _boom)
+            with pytest.raises(RuntimeError, match="build boom"):
+                await _post("shout", [["marka"]])
+            assert cfg["manifest"] == before
 
     asyncio.run(run())
 

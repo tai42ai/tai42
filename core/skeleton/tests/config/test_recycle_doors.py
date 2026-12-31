@@ -20,9 +20,7 @@ import pytest
 import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerKind
-from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.operations._broadcast import SELF_DEFERRED, apply_response, profile_apply_response
 
@@ -101,21 +99,16 @@ async def _write_env(case: _Case, monkeypatch: pytest.MonkeyPatch, bus: FakeBus,
 async def _apply_profile(
     case: _Case, monkeypatch: pytest.MonkeyPatch, bus: FakeBus, orchestrate: Any
 ) -> dict[str, Any]:
-    from tai42_skeleton.app.lifecycle import config_reload
-
     writer_keys = [_KEY] if "serve-writer" in case.reporting else []
-    monkeypatch.setattr(config_reload, "awaiting_respawn", lambda: list(writer_keys))
-    service, _admin, _bus = _service(FakeConfigStore(env=dict(case.stored)), bus=bus, orchestrate=orchestrate)
+    admin = FakeReloadAdmin(result={"status": "ok", "env_keys": 1, "awaiting_respawn": writer_keys})
+    service, _admin, _bus = _service(
+        FakeConfigStore(env=dict(case.stored)), admin=admin, bus=bus, orchestrate=orchestrate
+    )
 
     async def save_previous(_env: dict[str, str]) -> None:
         return None
 
-    async def build_and_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
-        return Epoch(number=0)
-
-    outcome = await service.apply_replace_env(
-        dict(case.stored) | dict(case.change), save_previous=save_previous, build_and_swap=build_and_swap
-    )
+    outcome = await service.apply_replace_env(dict(case.stored) | dict(case.change), save_previous=save_previous)
     return profile_apply_response(outcome)
 
 

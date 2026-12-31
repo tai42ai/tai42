@@ -28,6 +28,7 @@ from tai42_skeleton.operations.response_models.manifest import McpAdvertisedTool
 
 from ..._fakes.bus import FakeBus
 from ..._worker_bus import disable_bus
+from ...config.fake_pipeline import discarded_build_failure
 from .conftest import (
     _Admin,
     _install,
@@ -67,6 +68,24 @@ async def test_update_manifest_persists_through_and_reloads(monkeypatch: pytest.
         "roll_deferred_to": None,
         "span_release_error": None,
     }
+
+
+async def test_a_manifest_the_server_cannot_start_with_is_a_bad_request_with_nothing_persisted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failure = await discarded_build_failure(RuntimeError("tools plugin 'pkg.absent' failed to import"))
+    store = _ReplaceStore()
+    bus = _install_pipeline(monkeypatch, store=store, admin=_ReloadAdmin(raises=failure))
+
+    with pytest.raises(
+        BadRequestError,
+        match=r"^invalid manifest: the server cannot start with this config: "
+        r"tools plugin 'pkg\.absent' failed to import$",
+    ):
+        await manifest_ops.update_manifest("mcp: []\n")
+
+    assert store.replaced == []
+    assert bus.publish_calls == []
 
 
 async def test_update_manifest_persists_env_markers_intact(monkeypatch: pytest.MonkeyPatch) -> None:

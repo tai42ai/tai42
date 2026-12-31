@@ -19,8 +19,6 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.app.epoch import Epoch
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.sessions import kind_registry
 
 from .._worker_bus import disable_bus
@@ -89,10 +87,6 @@ def _prepare(
 
 async def _no_previous(_stored: dict[str, str]) -> None:
     return None
-
-
-async def _no_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
-    return Epoch(number=0)
 
 
 async def test_a_save_of_a_value_that_is_no_credential_is_refused_and_writes_nothing() -> None:
@@ -174,7 +168,7 @@ async def test_a_profile_s_apply_of_such_a_value_is_refused_and_replaces_nothing
     service, _admin, _bus = _service(store)
 
     with pytest.raises(ValueError, match=_SETTING) as refused:
-        await service.apply_replace_env({_SETTING: _BARE}, save_previous=_no_previous, build_and_swap=_no_swap)
+        await service.apply_replace_env({_SETTING: _BARE}, save_previous=_no_previous)
 
     assert str(refused.value) == _REFUSAL
     assert store.env == {"KEPT": "1"}
@@ -185,7 +179,7 @@ async def test_a_profile_s_apply_of_a_credential_is_applied() -> None:
     store = FakeConfigStore(manifest=dict(_LOADING), env={})
     service, _admin, _bus = _service(store)
 
-    await service.apply_replace_env({_SETTING: _VALID}, save_previous=_no_previous, build_and_swap=_no_swap)
+    await service.apply_replace_env({_SETTING: _VALID}, save_previous=_no_previous)
 
     assert store.env == {_SETTING: _VALID}
 

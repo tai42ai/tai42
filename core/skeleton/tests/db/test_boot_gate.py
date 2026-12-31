@@ -50,7 +50,7 @@ from . import _chain_plugin as probe
 _REMEDIATION = (
     "For a database ahead of the code: run the version that wrote it, or restore the database. "
     "For a changed migration file: recreate that component's schema. "
-    "For a pending migration: Run 'tai db migrate' to apply the pending migrations, then restart."
+    "For a pending migration: Run 'tai db migrate' to apply the pending migrations, then try again."
 )
 _REFUSAL = "database schema is out of date — refusing to start: "
 _PROBE_PENDING = f"{probe.COMPONENT}: 1 pending ({probe.CHAIN_FILE})"

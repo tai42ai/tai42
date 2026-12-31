@@ -29,7 +29,8 @@ from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.boundary import refuse_incomplete_admin_pair
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService, validation
-from tai42_skeleton.marketplace.env_apply import EnvWrite, apply_provides_change, revert_env_write
+from tai42_skeleton.marketplace.env_apply import EnvWrite, apply_provides_change
+from tai42_skeleton.marketplace.unwind import _put_config_back
 from tai42_skeleton.operations import BadRequestError, versioning_gate
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.plugins.settings import HostedUiSettings
@@ -154,7 +155,7 @@ async def _no_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_:
 
 
 async def _profile_apply(service: ConfigService, changes: dict[str, str]) -> object:
-    return await service.apply_replace_env(changes, save_previous=_no_previous, build_and_swap=_no_swap)
+    return await service.apply_replace_env(changes, save_previous=_no_previous)
 
 
 _DOORS: dict[str, Callable[[ConfigService, dict[str, str]], Awaitable[object]]] = {
@@ -310,7 +311,9 @@ async def test_a_failed_install_s_undo_clears_the_required_settings_it_wrote() -
     store = FakeConfigStore(manifest={"mcp": []}, env={"KEPT": "1", **_FEATURE})
     service, _admin, _bus = _service(store)
 
-    await revert_env_write(service, store, EnvWrite(values={name: ("", value) for name, value in _FEATURE.items()}))
+    await _put_config_back(
+        service, store, None, EnvWrite(values={name: ("", value) for name, value in _FEATURE.items()})
+    )
 
     assert {name: value for name, value in store.env.items() if value != ""} == {"KEPT": "1"}
 
@@ -319,7 +322,7 @@ async def test_a_failed_install_s_undo_puts_back_a_stored_value_its_setting_refu
     store = FakeConfigStore(manifest={"mcp": []}, env={"NEUTRAL_SIZE_LIMIT": "3"})
     service, _admin, _bus = _service(store)
 
-    await revert_env_write(service, store, EnvWrite(values={"NEUTRAL_SIZE_LIMIT": ("x", "3")}))
+    await _put_config_back(service, store, None, EnvWrite(values={"NEUTRAL_SIZE_LIMIT": ("x", "3")}))
 
     assert store.env == {"NEUTRAL_SIZE_LIMIT": "x"}
 
@@ -330,7 +333,7 @@ async def _provides_change(service: ConfigService, changes: dict[str, str]) -> o
     )
 
 
-async def test_an_update_s_value_the_loaded_version_refuses_is_stored() -> None:
+async def test_an_update_s_value_the_loaded_version_refuses_is_judged_by_the_build_alone() -> None:
     store = FakeConfigStore(manifest={"mcp": []}, env={"NEUTRAL_SIZE_LIMIT": "3"})
     service, admin, _bus = _service(store)
 
@@ -341,14 +344,14 @@ async def test_an_update_s_value_the_loaded_version_refuses_is_stored() -> None:
 
 
 @pytest.mark.parametrize(
-    ("write", "readings"), [(_provides_change, 0), (_combined_write, 3)], ids=["marketplace", "combined write"]
+    ("write", "readings"), [(_provides_change, 0), (_combined_write, 2)], ids=["marketplace", "combined write"]
 )
 async def test_each_validation_of_a_combined_write_reads_the_groups_or_none_does(
     monkeypatch: pytest.MonkeyPatch,
     write: Callable[[ConfigService, dict[str, str]], Awaitable[object]],
     readings: int,
 ) -> None:
-    """The validations: the first, the one run again when its inputs moved, and the manifest transaction's."""
+    """The validations: the first, and the one run again when its inputs moved."""
     service, _admin, _bus = _service(FakeConfigStore(manifest={"mcp": []}, env={}))
     done: list[str] = []
 
@@ -369,7 +372,7 @@ async def test_each_validation_of_a_combined_write_reads_the_groups_or_none_does
 
     await write(service, {"NEUTRAL_SIZE_LIMIT": "3"})
 
-    assert (done.count("validation"), done.count("reading")) == (3, readings)
+    assert (done.count("validation"), done.count("reading")) == (2, readings)
 
 
 async def test_a_group_registered_after_its_value_was_stored_is_read_from_the_next_write_on() -> None:
@@ -616,7 +619,7 @@ async def test_each_validation_of_a_profile_s_apply_reads_the_groups_or_none_doe
     monkeypatch.setattr(service, "_refuse_held_unpicks", moved)
 
     await service.apply_replace_env(
-        {"NEUTRAL_SIZE_LIMIT": "3"}, save_previous=moved_again, build_and_swap=_swapped, puts_back_what_stood=put_back
+        {"NEUTRAL_SIZE_LIMIT": "3"}, save_previous=moved_again, puts_back_what_stood=put_back
     )
 
     assert (done.count("validation"), done.count("reading")) == (3, readings)
@@ -640,7 +643,7 @@ async def _applied(monkeypatch: pytest.MonkeyPatch, store: FakeConfigStore, name
     pipeline = service.apply_replace_env
 
     async def unbuilt(profile_env: dict[str, str], **kwargs: Any) -> object:
-        return await pipeline(profile_env, build_and_swap=_swapped, **kwargs)
+        return await pipeline(profile_env, **kwargs)
 
     with monkeypatch.context() as patched:
         patched.setattr(service, "apply_replace_env", unbuilt)

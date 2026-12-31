@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from typing import Any
 
 from .._fakes.mcp_listing import no_mcp_listing
@@ -40,5 +41,8 @@ class EnvReloadAdmin:
         self.reloads += 1
         self.reload_loop = asyncio.get_running_loop()
         return {"status": "ok", "env_keys": len(self._store.env), "awaiting_respawn": []}
+
+    async def reload_from(self, env: Mapping[str, str], *_args: object, **_kwargs: object) -> dict[str, Any]:
+        return {**await self.reload_config(), "env_keys": len(env)}
 
     served_mcp_names = staticmethod(no_mcp_listing)

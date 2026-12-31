@@ -7,7 +7,7 @@ persists as the last statement inside it, so the exit is the first step after th
 exit makes every release — the write's holds, innermost first, then the store's span, then the
 lock — whatever an earlier one raised. A release that raises is ERROR-logged under its name.
 After the write's body completed it is a failed release of a write that landed: recorded on the
-yielded :class:`WriteSpan`, and the write goes on to its reload and broadcast tail. After the body
+yielded :class:`WriteSpan`, and the write goes on to its broadcast tail. After the body
 raised, the body's own error propagates, so the caller reads the error of the write it made. A
 cancellation a release held (its ``__context__``) is re-raised after the log instead, so a
 cancelled writer stays cancelled.
@@ -139,11 +139,10 @@ def _log_release_failure(name: str, error: Exception, *, completed: bool, cancel
         outcome = f"the write raised before it completed, and {raised} is raised"
     elif cancelled:
         outcome = (
-            "the write persisted and the change stands, but the writer was cancelled, so its reload and broadcast "
-            "do not run"
+            "the write persisted and the change stands, but the writer was cancelled, so its broadcast does not run"
         )
     else:
-        outcome = "the write persisted and the change stands; its reload and broadcast still run"
+        outcome = "the write persisted and the change stands; its broadcast still runs"
     logger.error(
         "the config write failed to release %s: %s — %s; what it held may stay held until this process exits, "
         "so a later write can block or be refused until then",

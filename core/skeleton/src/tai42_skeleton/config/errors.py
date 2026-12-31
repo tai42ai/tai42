@@ -33,3 +33,15 @@ class ManifestSchemaError(ValueError):
     ``ValueError`` so an operation's ``except ValueError`` answers it as a 400; typed so a writer that
     composed the document itself can tell a schema break from a refusal of the caller's input.
     """
+
+
+class UnstartableConfigError(ValueError):
+    """A config the server cannot start with, refused before anything is written.
+
+    ``cause`` is the text of what the build under that config raised. A ``ValueError`` so an
+    operation's ``except ValueError`` answers it as a 400.
+    """
+
+    def __init__(self, cause: str) -> None:
+        """Refuse with the words of ``cause``."""
+        super().__init__(f"the server cannot start with this config: {cause}")

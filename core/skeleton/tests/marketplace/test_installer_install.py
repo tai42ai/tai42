@@ -9,6 +9,7 @@ import pytest
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import BackendNeedsBusError
+from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.marketplace.environments import build as build_module
 from tai42_skeleton.marketplace.environments.change import OperationChange
 from tai42_skeleton.marketplace.environments.settings import PLUGINS_DIR_UNSET
@@ -20,6 +21,7 @@ from tai42_skeleton.marketplace.errors import (
     MalformedRefError,
     ManifestCollisionError,
     ManifestComposeError,
+    ManifestRefusedError,
     PipFailedError,
     PluginsDirError,
     RegistryResponseError,
@@ -430,7 +432,7 @@ async def test_install_reload_failure_restores_manifest_and_swaps_the_layer_back
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
-    # The apply persists but its local reload fails afterwards (FleetBroadcastError):
+    # The apply persists but its propagation fails afterwards (FleetBroadcastError):
     # the change landed, so the unwind must restore the manifest through the pipeline.
     h.svc.fail_reload_on = {0}
     spec = make_spec()
@@ -446,12 +448,27 @@ async def test_install_reload_failure_restores_manifest_and_swaps_the_layer_back
     assert layer_inputs(h) is None
 
 
+async def test_an_install_refused_at_its_build_leaves_the_undo_nothing_to_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.svc.refuse_build_on = {0}
+    h.registry.resolved = make_resolved(make_spec())
+    with pytest.raises(ManifestRefusedError, match=r"^the server cannot start with this config: build refused"):
+        await h.installer().install("tai42/toolbox")
+    assert h.svc.calls == 1
+    assert h.svc.writes == []
+    assert h.store.rows == {}
+    assert layer_inputs(h) is None
+
+
 async def test_install_broadcast_failure_after_persist_restores_manifest_and_swaps_the_layer_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
-    # The apply persists and the local reload succeeds, but the FLEET BROADCAST then
+    # The apply persists, but the FLEET BROADCAST then
     # raises. ConfigService wraps that raw broadcast fault as a FleetBroadcastError with
     # the bus-unreachable report — so the change LANDED and the installer's persist
     # detector (persisted=True on a FleetBroadcastError) MUST restore the manifest. This
@@ -583,19 +600,21 @@ async def test_install_backend_needs_bus_maps_to_manifest_compose_error(monkeypa
 # -- install: unwind reload-back escalation ----------------------------------
 
 
-async def test_install_unwind_reload_back_failure_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The forward apply (call 0) persists then its reload fails, triggering the
-    # unwind; the layer is swapped back, then the unwind's restore apply (call 1) fails
-    # its reload too. That failed sub-step escalates to InstallUnwindError.
+async def test_an_install_undo_refused_at_its_build_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The forward apply (call 0) persists then its propagation fails, triggering the
+    # unwind; the layer is swapped back, then the unwind's one restore write (call 1) is refused
+    # at its build. That failed sub-step escalates to InstallUnwindError, nothing written by it.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
-    h.svc.fail_reload_on = {0, 1}  # forward apply AND the unwind restore apply both fail their reload
+    h.svc.fail_reload_on = {0}
+    h.svc.refuse_build_on = {1}
     spec = make_spec()
     h.registry.resolved = make_resolved(spec)
     with pytest.raises(InstallUnwindError) as exc:
         await h.installer().install("tai42/toolbox")
     assert isinstance(exc.value.step_error, FleetBroadcastError)
-    assert isinstance(exc.value.unwind_error, FleetBroadcastError)
+    assert isinstance(exc.value.unwind_error, UnstartableConfigError)
+    assert len(h.svc.writes) == 1
     # The layer build was the only pip call, and it was swapped back before the restore.
     assert [c[0] for c in h.pip.calls] == ["install"]
     assert layer_inputs(h) is None

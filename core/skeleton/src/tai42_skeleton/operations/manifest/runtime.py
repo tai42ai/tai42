@@ -137,9 +137,10 @@ async def update_manifest(manifest_text: str) -> Any:
 
     The posted ``manifest_text`` is the PRESERVED view (``!ENV`` markers intact); the
     server loads it to the preserved document and pushes it through the pipeline —
-    validate the RESOLVED projection, persist verbatim (no secret bakes to disk),
-    reload locally, and broadcast the reload so every worker re-reads the persisted
-    store. The response embeds the per-worker fleet report as its ``fanout`` summary.
+    validate the RESOLVED projection, build it on this worker, persist verbatim (no secret
+    bakes to disk), and broadcast the reload so every worker re-reads the persisted
+    store. A config the server cannot start with is refused with a 400 naming the cause,
+    nothing written. The response embeds the per-worker fleet report as its ``fanout`` summary.
     A persisted replacement reaches the whole fleet, so there is no ``targets``.
 
     Authority-changing — the manifest governs ``api_tools`` + module loading — so it

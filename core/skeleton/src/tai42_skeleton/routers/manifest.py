@@ -8,15 +8,15 @@ stays behind the credential):
 - ``GET  /api/manifest/preserved``           — the PRESERVED manifest view an MCP config editor reads.
 - ``GET  /api/manifest/mcp-env-refs``         — the MCP section's !ENV marker refs (names + set/unset only).
 - ``POST /api/manifest/replace``             — replace the WHOLE persisted manifest, fleet-wide (tier-2).
-- ``POST /api/mcp-config``                   — replace the MCP section (persist + reload).
-- ``POST /api/mcp-config/entries``           — add/replace MCP entries by title (persist + reload).
-- ``DELETE /api/mcp-config/entries/{title}`` — remove one MCP entry by title (persist + reload).
-- ``PUT /api/mcp-config/entries/{title}/tool-filter`` — set a server's include/exclude by title (persist + reload).
-- ``PUT /api/mcp-config/entries/{title}/settings`` — set a server's own timeouts and depth (persist + reload).
-- ``POST /api/tools-config/entries``         — add/replace tools entries by title (persist + reload).
-- ``DELETE /api/tools-config/entries/{title}``— remove one tools entry by title (persist + reload).
-- ``POST /api/agents-config/entries``        — add/replace agents entries by title (persist + reload).
-- ``DELETE /api/agents-config/entries/{title}``— remove one agents entry by title (persist + reload).
+- ``POST /api/mcp-config``                   — replace the MCP section (build + persist).
+- ``POST /api/mcp-config/entries``           — add/replace MCP entries by title (build + persist).
+- ``DELETE /api/mcp-config/entries/{title}`` — remove one MCP entry by title (build + persist).
+- ``PUT /api/mcp-config/entries/{title}/tool-filter`` — set a server's include/exclude by title (build + persist).
+- ``PUT /api/mcp-config/entries/{title}/settings`` — set a server's own timeouts and depth (build + persist).
+- ``POST /api/tools-config/entries``         — add/replace tools entries by title (build + persist).
+- ``DELETE /api/tools-config/entries/{title}``— remove one tools entry by title (build + persist).
+- ``POST /api/agents-config/entries``        — add/replace agents entries by title (build + persist).
+- ``DELETE /api/agents-config/entries/{title}``— remove one agents entry by title (build + persist).
 - ``POST /api/api-tools``                    — add/remove names on the api_tools include/exclude lists (tier-2).
 - ``POST /api/mcp-config/secret-env``        — write a secret env value + its manifest !ENV marker together.
 - ``GET  /api/mcp-config/schema``            — the JSON Schema for one MCP-config entry.

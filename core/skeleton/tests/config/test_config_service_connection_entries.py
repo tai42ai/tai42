@@ -16,8 +16,6 @@ from typing import Any
 import pytest
 from tai42_contract.agent_kinds import ConnectionsSetting
 
-from tai42_skeleton.app.epoch import Epoch
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.sessions import kind_registry
 
@@ -133,16 +131,12 @@ async def _no_previous(_stored: dict[str, str]) -> None:
     return None
 
 
-async def _no_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
-    return Epoch(number=0)
-
-
 async def _profile_save(service: ConfigService, changes: dict[str, str]) -> object:
     return await service.validate_profile_env(changes, await service.deployment_ownership("validate_profile_env"))
 
 
 async def _profile_apply(service: ConfigService, changes: dict[str, str]) -> object:
-    return await service.apply_replace_env(changes, save_previous=_no_previous, build_and_swap=_no_swap)
+    return await service.apply_replace_env(changes, save_previous=_no_previous)
 
 
 _DOORS: dict[str, Callable[[ConfigService, dict[str, str]], Awaitable[object]]] = {

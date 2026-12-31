@@ -3,7 +3,8 @@
 A profile apply replaces the whole stored env. It validates, snapshots the stored env as
 ``@previous``, builds the epoch under the proposed env, and persists that env only after the
 build succeeded; then it broadcasts the reload and settles the fleet recycle the reload's report
-calls for, through the tail every pipeline shares (:meth:`_BroadcastMixin._settle_recycle`).
+calls for. The build and the tail are the ones every pipeline shares
+(:meth:`_ConfigServiceBase._build_before_persist`, :meth:`_BroadcastMixin._broadcast_reload`).
 
 The recycle roll follows the broadcast under the pipeline's post-persist contract: a roll
 that stops (a target timed out, failed, or never returned to ready, or the bus could not
@@ -19,21 +20,17 @@ carrying the fleet report and the outcome the failed roll left
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
-from tai42_skeleton.app.epoch import Epoch, build_and_discard_epoch, build_and_swap_epoch
-from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.boundary import refuse_unrecyclable_env_change
 from tai42_skeleton.config.service.broadcast import _BroadcastMixin
-from tai42_skeleton.config.service.results import ProfileApplyOutcome
-from tai42_skeleton.config.service.validation import _ValidationMixin, validated_manifest
+from tai42_skeleton.config.service.results import PersistedChange, ProfileApplyOutcome
+from tai42_skeleton.config.service.validation import _ValidationMixin
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
-    from tai42_skeleton.app.bus import WorkerBus
     from tai42_skeleton.config.service.validation import _ManifestValidationInputs
-    from tai42_skeleton.manifest import Manifest
 
 
 class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
@@ -45,13 +42,11 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
         *,
         save_previous: Callable[[dict[str, str]], Awaitable[None]],
         puts_back_what_stood: bool = False,
-        build_and_swap: Callable[..., Awaitable[Epoch]] = build_and_swap_epoch,
-        build_and_discard: Callable[..., Awaitable[None]] = build_and_discard_epoch,
     ) -> ProfileApplyOutcome:
         """Apply a settings profile: the env-write-LAST reload pipeline.
 
         Ordered so a failed build leaves the STORE untouched and the old surface serving
-        (``os.environ`` restored by :func:`build_and_swap_epoch`). Steps 1-4 hold the
+        (``os.environ`` restored by the discard). Steps 1-4 hold the
         write exclusion, so no other write, in this process or another sharing the store,
         lands between the validation and the env persist, and hold the records of the stored
         files the profile newly names from their check through the persist; step 5 runs once
@@ -62,27 +57,24 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
            refusal + dangling ``!ENV`` + backend-needs-bus), then the held-unpick and
            unbound-extension checks, validated again after them when its inputs moved; diff
            the proposed env against the stored env, both without the keys the deployment sets
-           (the change the reload really produces); refuse a diff no recycle can carry; read
-           the applier's own identity and, in one census read, the fleet membership the step-5
-           report is judged against and the recycle targets.
+           (the change the reload really produces); refuse a diff no recycle can carry.
         2. Snapshot the stored env that counts — the stored keys the deployment does not set —
            as the reserved ``@previous`` version. A stored copy of a deployment key is not
            snapshotted: it never applies, and no write may set one, so applying ``@previous``
            restores every key that counted before this apply, as the deployment env stood at
            this apply. A key the deployment sets later is refused on ``@previous`` as on any
            profile.
-        3. Build the epoch under ``profile_env`` as a re-importing reload body
-           (:meth:`ReloadGate.run`), on the serving loop: a bus member builds and swaps it in
-           (``build_and_swap_epoch``), so the retire waits for THIS door's own request to
-           answer apart from the drain budget; a process that is not a bus member (a job
-           child a backend worker forked) has no serving surface to swap into, so it builds
-           the same epoch and discards it (``build_and_discard_epoch``) — the env is proven
-           to build on every door. Right before the build, ``_validate_replace`` runs again when
-           its inputs moved since step 1. A build failure re-raises and this method returns
-           nothing persisted.
+        3. Build the stored manifest under ``profile_env``
+           (:meth:`_ConfigServiceBase._build_before_persist`): a bus member swaps the build in, so
+           the retire waits for THIS door's own request to answer apart from the drain budget; a
+           process that is not a bus member (a job child a backend worker forked) has no serving
+           surface to swap into and discards it. The fleet membership the step-5 report is judged
+           against and the recycle targets are read before it. Right before the build,
+           ``_validate_replace`` runs again when its inputs moved since step 1. A refused build
+           raises :class:`~tai42_skeleton.config.errors.UnstartableConfigError`, nothing persisted.
         4. ``replace_env`` — the LAST env write, reached only after a successful build.
         5. Broadcast the reload to the fleet, then settle its recycle: the reload's report
-           decides which workers need a restart (the targets pinned in step 1 among them)
+           decides which workers need a restart (the targets pinned before the build among them)
            and the recycle rolls over them, the applier's own restart a deferred self-exit,
            armed only when it needs one and the roll converged. A roll that stops — on a
            target, or because the bus could not be read — is logged at ERROR and returned as
@@ -100,9 +92,6 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
         again, except one of the settings the validation itself reads, and so does key material
         the stored env no longer holds; a value over a stored one stays refused. Every other refusal still
         runs, and a build that cannot read the env still fails it.
-        ``build_and_swap`` defaults to the running primitive and is injectable (the recycle roll
-        through the service's ``orchestrate``) so the ordering / drain / recycle contract is
-        exercised in isolation.
         """
         # STEP 1-4 run under the write exclusion, so no other write, in this process or another
         # sharing the store, lands between this apply's validation and its env persist. The broadcast and the recycle
@@ -136,47 +125,19 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
             stored = self._read_stored_env()
             hot = refuse_unrecyclable_env_change(stored, profile_env, ownership, change="this settings profile")
 
-            # STEP 1c — the applying worker's own identity (name + generation), the source
-            # for the self-deferred row's ``generation_before`` and the recycle exclusion.
-            # The applier is the bus member this process acts for: a job child a backend worker
-            # forked applies on that worker's behalf.
-            bus = cast("WorkerBus", self._bus)
-            writer = bus.member_identity
-
-            # STEP 1d — pin what the STEP 5 report is judged against BEFORE the swap in STEP 3
-            # can age it out: the reload's expected-confirmation membership and the recycle
-            # targets, from one census read. The swap is this door's local apply and the slowest
-            # one there is; a sibling whose presence faded across the rebuild (or whose slot was
-            # lost and is re-minting) would otherwise never be expected by the reload nor
-            # targeted by the roll, and either would report converged without it.
-            at_start, pinned = await self._census_at_start(writer, "reload_config", targets=None)
-
             # STEP 2 (persist reserved snapshot) — save the stored env that counts as @previous
             # BEFORE the swap. A later failed build leaves it harmlessly reflecting the
             # unchanged live state.
             await save_previous(ownership.counting(stored))
 
-            # STEP 3 — build a fresh epoch under the proposed env and swap it in atomically,
-            # entering the reload gate like every reload body (``reload_gate.run``, re-importing):
-            # it holds the gate as its driver and the fork gate, and runs the build on the serving
-            # loop; a build failure re-raises here (env restored, store untouched) — STEP 4 never
-            # runs. A process that is not a bus member (a job child a backend worker forked) has
-            # no serving surface to swap into: it builds the same epoch and discards it.
-            def _read_stored_manifest() -> Manifest:
-                stored_document = self._config_manager.read_manifest_preserved()
-                return validated_manifest(self._resolve(stored_document), stored_document)
-
-            async def _build() -> None:
-                # Validated again, last, against its inputs re-taken here on the serving loop, when
-                # the process env, the stored env or manifest, the live serving
-                # generation or its tool surface changed since the check above: no await stands
-                # between this check and the build, and the write exclusion keeps every other write
-                # out until the env persists.
-                await self._validate_again_if_moved(validated, validate)
-                build = build_and_swap if bus.identity.member else build_and_discard
-                await build(profile_env, ownership=ownership, read_manifest=_read_stored_manifest)
-
-            await reload_gate.run(_build, reimports=True)
+            # STEP 3 — build the stored manifest under the proposed env; a refused build raises here
+            # (env restored, store untouched) and STEP 4 never runs.
+            built = await self._build_before_persist(
+                profile_env,
+                self._config_manager.read_manifest_preserved,
+                ownership,
+                revalidate=lambda: self._validate_again_if_moved(validated, validate),
+            )
 
             # STEP 4 — env-write-LAST: persist the proposed env as the WHOLE stored map only
             # after the build succeeded. A failed build never reaches this line.
@@ -186,11 +147,8 @@ class _ProfileApplyMixin(_ValidationMixin, _BroadcastMixin):
         # store), then settle the recycle its report calls for. The applier's own restart, when
         # it needs one, is left to the post-response self-exit, armed only on a converged roll
         # and then reported as the applier self-entry.
-        fleet, local = await self._broadcast_profile_reload(
-            at_start, writer, pinned, swapped=bus.identity.member, span_release_error=span.release_error
-        )
-        roll = await self._settle_recycle(
-            fleet, writer, pinned, local=local, change="the profile apply", span_release_error=span.release_error
+        fleet, roll = await self._broadcast_reload(
+            PersistedChange(None, built, span.release_error), change="the profile apply"
         )
         if roll is None:
             return ProfileApplyOutcome(
