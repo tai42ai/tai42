@@ -39,7 +39,8 @@ from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
-from .._env_gated_tiers import require_real_redis
+from .._env_gated_tiers import real_pg_given, require_real_redis
+from .._platform_chains import apply_platform_chains
 from ._fixtures.pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
 from ._served_app import (
     ADMIN_KEY,
@@ -233,6 +234,9 @@ def test_a_pooled_redis_connection_a_request_opened_keeps_no_retired_generation_
     monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: served_manifest)
 
     async def scenario() -> None:
+        if real_pg_given():
+            # The platform's start reads its tables wherever a database is configured.
+            await apply_platform_chains()
         async with served(monkeypatch, served_manifest) as server, httpx.AsyncClient() as client:
             surface = _boot_surface()
             request = asyncio.create_task(client.get(f"{server.base_url}{POOLED_STORE_PATH}", timeout=WAIT_TIMEOUT_S))
