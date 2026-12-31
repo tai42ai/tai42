@@ -6,7 +6,7 @@ A bad edit is a loud 400 that never persists a version that cannot bind.
 from __future__ import annotations
 
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
@@ -22,6 +22,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations._authority import require_admin
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.reference_graph import (
     RegistryReference,
@@ -37,6 +38,7 @@ from tai42_skeleton.presets.definition import (
 )
 from tai42_skeleton.presets.manager import branch_input_schema_error, output_schema_extension_clash
 from tai42_skeleton.presets.owner_view import texts_owner
+from tai42_skeleton.presets.secret_refs import keep_masked_values
 from tai42_skeleton.tools.binding.branch import refuse_ambiguous_branches
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding_save import is_binding_refusal
@@ -61,6 +63,22 @@ def _combo_error(name: str, extensions: Sequence[Sequence[ExtensionElement]]) ->
     except TaiValidationError as exc:
         return str(exc)
     return None
+
+
+def sent_preset_body(fields: dict[str, Any], *, stored_fixed_kwargs: Mapping[str, Any]) -> PresetBody:
+    """The body a write door stores of the ``fields`` sent.
+
+    A mask among its ``fixed_kwargs`` is read as the value ``stored_fixed_kwargs`` holds at its place.
+
+    The one reading of sent fields every write that takes a body runs — the create's and the new
+    version's, and their dry runs — so no door takes the mask as a value: a mask standing for no stored
+    value is the 400 "send the value itself"; a body the model refuses is the mapped 400.
+    """
+    try:
+        fixed_kwargs = keep_masked_values(fields["fixed_kwargs"], stored_fixed_kwargs)
+    except ValueError as exc:
+        raise BadRequestError(f"invalid fixed_kwargs: {exc}") from exc
+    return validate_body(PresetBody, {**fields, "fixed_kwargs": fixed_kwargs}, "preset body")
 
 
 async def _output_schema_error(

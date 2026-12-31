@@ -11,6 +11,7 @@ import pytest
 from tai42_contract.conversations import ApiConversationRoute, ConversationRoute, ConversationRouteCreate
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.presets import PresetBody
+from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.ownership import STATE_KIND
@@ -187,6 +188,16 @@ async def test_a_binding_naming_a_state_the_author_may_not_use_is_an_invalid_dra
         }
         with pytest.raises(refusal):
             await preset_ops.save_version(name="p", state_binding=_BINDING)
+
+
+@pytest.mark.usefixtures("versioning_pg")
+async def test_a_draft_sending_the_mask_as_a_value_is_invalid_in_the_create_s_words() -> None:
+    async with instance.app.app_context(_manifest()):
+        refusal = await _assert_create_refused_alike(
+            name="q", base_tool="weather", description="d", fixed_kwargs={"units": SECRET_PLACEHOLDER}
+        )
+        assert "/units" in refusal
+        assert "send the value itself" in refusal
 
 
 @pytest.mark.usefixtures("versioning_pg")

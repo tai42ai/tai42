@@ -57,7 +57,8 @@ async def validate_preset(
     """Report whether a create would accept the draft, a taken name refused as the create refuses it.
 
     Both verdicts return 200; only a malformed request is a 400. A draft may leave ``description`` out,
-    which the create needs: every other rule is then judged. Nothing is written.
+    which the create needs: every other rule is then judged. A mask sent as a value is an invalid
+    draft, as the create refuses it. Nothing is written.
     """
     require_versioned_store()
     try:

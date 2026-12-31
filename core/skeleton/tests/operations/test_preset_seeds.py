@@ -25,6 +25,7 @@ import pytest
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
 from tai42_contract.presets.errors import PresetNotFoundError
+from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tool_meta import FolderNameConflictError
 from tai42_kit.time_testing import poll_until, wait_reached
 
@@ -587,6 +588,24 @@ def test_a_seed_whose_map_the_create_path_refuses_raises_loudly(versioning_pg) -
                 await preset_ops.apply_preset_seeds()
             with pytest.raises(PresetNotFoundError):
                 await instance.app.presets.store.get_preset("echo_unpaired")
+
+    asyncio.run(run())
+
+
+def test_a_seed_whose_fixed_kwargs_hold_the_mask_is_refused_by_name(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            seed = PresetSeed(
+                name="masked", description="d", base_tool="weather", fixed_kwargs={"units": SECRET_PLACEHOLDER}
+            )
+            instance.app.presets.register_seed(seed)
+
+            with pytest.raises(
+                PresetSeedRefusedError, match=r"^preset seed 'masked' cannot .*/units .*send the value itself$"
+            ):
+                await preset_ops.apply_preset_seeds()
+            with pytest.raises(PresetNotFoundError):
+                await instance.app.presets.store.get_preset("masked")
 
     asyncio.run(run())
 

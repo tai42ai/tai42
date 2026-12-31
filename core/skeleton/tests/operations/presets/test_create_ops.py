@@ -13,13 +13,15 @@ from tai42_contract.presets.errors import (
     PresetNameConflictError,
     PresetNotFoundError,
 )
+from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import ConflictError, OperationRegistry, operation_metadata_of
+from tai42_skeleton.operations import BadRequestError, ConflictError, OperationRegistry, operation_metadata_of
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.presets import create as create_door
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .conftest import _create, _manifest, preset_stored, take_after_the_check
 
@@ -481,5 +483,28 @@ def test_a_create_whose_clean_slate_fails_stores_nothing_and_is_accepted_again(v
 
             assert await preset_stored("p")
             assert instance.app.preset_manager.is_registered("p")
+
+    asyncio.run(run())
+
+
+def test_a_mask_a_read_answered_is_refused_at_a_create_and_nothing_is_stored(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p", base_tool="secret_sink", fixed_kwargs={"token": "s3kr3t-literal", "label": "one"})
+
+            async def unregistered(_key: str) -> None:
+                raise UnknownToolError("secret_sink")
+
+            with monkeypatch.context() as patched:
+                patched.setattr(instance.app.tools, "get_tool", unregistered)
+                shown = (await preset_ops.get_preset(name="p"))["fixed_kwargs"]
+            assert shown == {"token": SECRET_PLACEHOLDER, "label": SECRET_PLACEHOLDER}
+
+            with pytest.raises(BadRequestError) as caught:
+                await _create("q", base_tool="secret_sink", fixed_kwargs=shown)
+            assert "/token" in caught.value.message
+            assert "send the value itself" in caught.value.message
+            assert not await preset_stored("q")
+            assert not instance.app.preset_manager.is_registered("q")
 
     asyncio.run(run())

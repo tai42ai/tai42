@@ -6,7 +6,6 @@ Plus the shared save core that validates before it persists, and the check of a 
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
@@ -34,13 +33,16 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._broadcast import fleet_fanout
-from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.holders import dropped_branch_holders, holders_refusal
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.activation import ActivationNotAnnouncedError, announce_activation
-from tai42_skeleton.operations.presets.authoring import _assert_body_accepted, _body_save_at_door
+from tai42_skeleton.operations.presets.authoring import (
+    _assert_body_accepted,
+    _body_save_at_door,
+    sent_preset_body,
+)
 from tai42_skeleton.operations.presets.bound_route_gate import (
     PresetWrite,
     RollbackWrite,
@@ -66,7 +68,6 @@ from tai42_skeleton.operations.response_models.presets import (
     PresetVersionTagsResult,
 )
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
-from tai42_skeleton.presets.secret_refs import keep_masked_values
 from tai42_skeleton.presets.store import stored_preset_body
 from tai42_skeleton.presets.version_draft import VersionDraft
 from tai42_skeleton.tools.binding.branch import added_branch_names, branch_names
@@ -104,12 +105,7 @@ def _body_over(active: PresetBody, draft: VersionDraft) -> PresetBody:
 
     One the body model refuses is the mapped 400.
     """
-    if draft.fixed_kwargs is not None:
-        try:
-            draft = replace(draft, fixed_kwargs=keep_masked_values(draft.fixed_kwargs, active.fixed_kwargs))
-        except ValueError as exc:
-            raise BadRequestError(f"invalid fixed_kwargs: {exc}") from exc
-    return validate_body(PresetBody, draft.fields_over(active), "preset body")
+    return sent_preset_body(draft.fields_over(active), stored_fixed_kwargs=active.fixed_kwargs)
 
 
 async def checked_version_body(

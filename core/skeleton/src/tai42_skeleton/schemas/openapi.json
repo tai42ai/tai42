@@ -51220,7 +51220,7 @@
         ]
       },
       "post": {
-        "description": "Create a preset, atomically.\n\nThe shared :func:`_create_preset_core` runs the ordered name pre-checks,\nvalidation, store write THEN register (rolling the row fully back on a register\nfailure), one ``list_changed``, and the bus rebind fan-out. The response embeds\nthe per-worker fleet report under ``fanout``.\n\nA preset's NAME is its identity everywhere — it IS the live tool binding, and every\nreference keys on it deliberately; there are no surrogate ids.",
+        "description": "Create a preset, atomically.\n\nThe shared :func:`_create_preset_core` runs the ordered name pre-checks,\nvalidation, store write THEN register (rolling the row fully back on a register\nfailure), one ``list_changed``, and the bus rebind fan-out. The response embeds\nthe per-worker fleet report under ``fanout``.\n\nA preset's NAME is its identity everywhere — it IS the live tool binding, and every\nreference keys on it deliberately; there are no surrogate ids.\n\nA value sent as the mask a read answers, ``[secret]``, is refused: a create stores nothing it could\nstand for; send the value itself.",
         "operationId": "post_api_presets",
         "requestBody": {
           "content": {
@@ -51354,7 +51354,7 @@
     },
     "/api/presets/validate": {
       "post": {
-        "description": "Report whether a create would accept the draft, a taken name refused as the create refuses it.\n\nBoth verdicts return 200; only a malformed request is a 400. A draft may leave ``description`` out,\nwhich the create needs: every other rule is then judged. Nothing is written.",
+        "description": "Report whether a create would accept the draft, a taken name refused as the create refuses it.\n\nBoth verdicts return 200; only a malformed request is a 400. A draft may leave ``description`` out,\nwhich the create needs: every other rule is then judged. A mask sent as a value is an invalid\ndraft, as the create refuses it. Nothing is written.",
         "operationId": "post_api_presets_validate",
         "requestBody": {
           "content": {
