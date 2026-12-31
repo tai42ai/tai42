@@ -9,6 +9,9 @@ unconfigured connection, a rewritten chain).
 
 from __future__ import annotations
 
+import importlib
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
@@ -24,12 +27,15 @@ from tai42_kit.db import (
     MigrationEntry,
     MigrationScript,
 )
+from tai42_kit.transport import stdio_launch
 
 from tai42_skeleton.cli.native import db_migrations
 from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.db import MigrationChainDiscovery
+from tai42_skeleton.marketplace.environments import activate
 
 from .._fakes.migration_connection import install_migration_connections
+from .._fakes.plugin_environment_dists import current_layer_build, install_fake_dist
 
 
 def _script(version: int, name: str) -> MigrationScript:
@@ -88,6 +94,31 @@ def test_migrate_applies_every_discovered_chain(monkeypatch: pytest.MonkeyPatch)
 
     assert result.exit_code == 0, result.output
     assert calls == ["discover", "apply:skeleton,states,tai42-widget"]
+
+
+def test_migrate_activates_the_plugin_layer_before_it_applies(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # A Python member imports its own package, which the layer's current build holds.
+    package = "tai42_fixture_migrated"
+    install_fake_dist(current_layer_build(tmp_path), package, "1.0.0")
+    monkeypatch.setattr(activate, "configured_plugins_dir", lambda: tmp_path)
+    monkeypatch.setattr(activate._ACTIVE, "target", None)
+    monkeypatch.setattr(stdio_launch, "_LAUNCH", stdio_launch._no_exposed_commands)
+    monkeypatch.setattr(sys, "path", [*sys.path])
+    imported: list[int] = []
+
+    async def _apply(entries: object) -> list[AppliedMigration]:
+        imported.append(importlib.import_module(package).VALUE)
+        return []
+
+    monkeypatch.setattr(db_migrations, "apply_migrations", _apply)
+
+    try:
+        result = CliRunner().invoke(app_module.app, ["db", "migrate"])
+    finally:
+        sys.modules.pop(package, None)
+
+    assert result.exit_code == 0, result.output
+    assert imported == [1]
 
 
 def test_migrate_json_reports_applied(monkeypatch: pytest.MonkeyPatch) -> None:
