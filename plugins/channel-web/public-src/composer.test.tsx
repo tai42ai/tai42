@@ -249,3 +249,19 @@ describe('when a send may go out', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 });
+
+describe('the height of the message field', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('counts the border in, so the last line is not cut', () => {
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(64);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(64);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(66);
+
+    renderComposer({ value: 'one\ntwo' });
+
+    expect(screen.getByLabelText('Message')).toHaveStyle({ height: '66px' });
+  });
+});

@@ -202,7 +202,7 @@ function CardOptions({
   readonly locked: boolean;
 }): ReactElement {
   return (
-    <div className="tcw-media-options" role="group" aria-label={groupLabel}>
+    <div className="tcw-buttons" role="group" aria-label={groupLabel}>
       {options.map((option, index) =>
         option.kind === 'link' ? (
           <LinkAction key={`link-${index}-${option.url}`} option={option} />
@@ -235,7 +235,7 @@ function CardSections({
       {sections.map((section, index) => (
         <div className="tcw-media-section" key={`section-${index}-${section.title}`}>
           <p className="tcw-section-title">{section.title}</p>
-          <div className="tcw-media-options" role="group" aria-label={section.title}>
+          <div className="tcw-buttons" role="group" aria-label={section.title}>
             {section.rows.map((row, rowIndex) => (
               <ReplyChip
                 key={`row-${rowIndex}-${row.text}`}

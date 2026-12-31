@@ -123,7 +123,7 @@ function FormNav({
 }): ReactElement {
   const terminalLabel = stepped ? steppedSubmitLabel : submitLabel;
   return (
-    <div className="tcw-form-nav">
+    <div className="tcw-buttons tcw-buttons--row">
       {stepped && pageIndex > 0 ? (
         <Button type="button" variant="secondary" aria-disabled={busy} onClick={onBack}>
           {backLabel}
@@ -236,7 +236,7 @@ function FormSurface({
   const objectValue = isRecord(value) ? value : {};
   const properties = isRecord(schema.properties) ? schema.properties : {};
   return (
-    <div className="tcw-question-actions tcw-question-form">
+    <div className="tcw-question-form">
       {stepped ? (
         <p className="tcw-form-progress" role="status" ref={headingRef} tabIndex={-1}>
           {stepProgress(stepProgressLine, pageIndex + 1, pageCount)} · {page.title}

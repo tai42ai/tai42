@@ -80,7 +80,7 @@ export function QuestionControls(props: ControlsProps): ReactElement {
       // carries one. An unusable URL is neutralized into plain text by
       // `ExternalLinkButton`.
       return (
-        <div className="tcw-question-actions">
+        <div className="tcw-buttons">
           <ExternalLinkButton url={question.callbackUrl}>
             {question.wording?.answer?.open ?? OPEN_LABEL}
           </ExternalLinkButton>
@@ -125,25 +125,27 @@ function ConfirmAnswer({ question, sending, onSubmit }: ControlsProps): ReactEle
   const answer = question.wording?.answer;
   const sendingLabel = question.wording?.status?.sending ?? SENDING_LABEL;
   return (
-    <div className="tcw-question-actions">
-      <Button
-        type="button"
-        variant="primary"
-        aria-disabled={sending}
-        onClick={() => onSubmit(true)}
-      >
-        {answer?.confirm ?? CONFIRM_LABEL}
-      </Button>
-      <Button
-        type="button"
-        variant="secondary"
-        aria-disabled={sending}
-        onClick={() => onSubmit(false)}
-      >
-        {answer?.decline ?? DECLINE_LABEL}
-      </Button>
+    <>
+      <div className="tcw-buttons tcw-buttons--row">
+        <Button
+          type="button"
+          variant="primary"
+          aria-disabled={sending}
+          onClick={() => onSubmit(true)}
+        >
+          {answer?.confirm ?? CONFIRM_LABEL}
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          aria-disabled={sending}
+          onClick={() => onSubmit(false)}
+        >
+          {answer?.decline ?? DECLINE_LABEL}
+        </Button>
+      </div>
       {sending ? <Spinner label={sendingLabel} /> : null}
-    </div>
+    </>
   );
 }
 
@@ -155,24 +157,26 @@ function SelectAnswer({
 }: ControlsProps & { readonly options: readonly string[] }): ReactElement {
   const sendingLabel = question.wording?.status?.sending ?? SENDING_LABEL;
   return (
-    <div
-      className="tcw-question-actions"
-      role="group"
-      aria-label={question.wording?.choice?.groupLabel ?? SELECT_GROUP_LABEL}
-    >
-      {options.map((option) => (
-        <Button
-          key={option}
-          type="button"
-          variant="secondary"
-          aria-disabled={sending}
-          onClick={() => onSubmit(option)}
-        >
-          {option}
-        </Button>
-      ))}
+    <>
+      <div
+        className="tcw-buttons"
+        role="group"
+        aria-label={question.wording?.choice?.groupLabel ?? SELECT_GROUP_LABEL}
+      >
+        {options.map((option) => (
+          <Button
+            key={option}
+            type="button"
+            variant="secondary"
+            aria-disabled={sending}
+            onClick={() => onSubmit(option)}
+          >
+            {option}
+          </Button>
+        ))}
+      </div>
       {sending ? <Spinner label={sendingLabel} /> : null}
-    </div>
+    </>
   );
 }
 

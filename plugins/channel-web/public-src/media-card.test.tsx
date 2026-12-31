@@ -284,6 +284,22 @@ describe('MediaCard', () => {
     expect(screen.getByRole('group', { name: 'Quick answers' })).toBeInTheDocument();
   });
 
+  it('lays flat options, links and list rows out as the shared button group', () => {
+    renderCard(card({ options: [reply('Red'), linkOption('Guide', 'https://example.com/a')] }));
+    renderCard(
+      card({
+        sections: [
+          { title: 'Sizes', rows: [{ kind: 'reply', text: 'Small', description: null, id: null }] },
+        ],
+      }),
+    );
+
+    const groups = screen.getAllByRole('group');
+    expect(groups).toHaveLength(2);
+    for (const group of groups) expect(group).toHaveClass('tcw-buttons');
+    expect(screen.getByRole('link', { name: 'Guide' }).parentElement).toBe(groups[0]);
+  });
+
   it('rides the tapped reply option authored id back on the send', async () => {
     const user = userEvent.setup();
     const { onSend } = renderCard(card({ options: [reply('Item A', { id: 'opt-a' })] }));

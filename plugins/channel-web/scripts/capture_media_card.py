@@ -214,7 +214,7 @@ def _capture(stack: TaiStack, image_url: str, out_path: Path, *, headed: bool) -
                 timeout=20000,
             )
             page.wait_for_function(
-                f"() => document.querySelectorAll('.tcw-media-options button').length >= {len(_OPTIONS)}",
+                f"() => document.querySelectorAll('.tcw-media .tcw-buttons button').length >= {len(_OPTIONS)}",
                 timeout=20000,
             )
 

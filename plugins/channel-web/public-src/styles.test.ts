@@ -12,7 +12,8 @@ import { describe, expect, it } from 'vitest';
  * pins `color-scheme` to the dark scheme so native control internals (number
  * spinners, the composer's resize grip, autofill, scrollbars) follow the tokens,
  * and its own native control paints from the `--tai-*` surface tokens rather
- * than a colour of its own.
+ * than a colour of its own. The later ones guard the layout that makes the page's
+ * buttons and fields share their edges.
  */
 const css = readFileSync(resolve(process.cwd(), 'public-src/styles.css'), 'utf8');
 
@@ -34,5 +35,34 @@ describe('the chat page stylesheet', () => {
     // placeholder legible under the dark preference without a hard-coded colour.
     const notice = /\.tcw-unavailable \{[^}]*\}/.exec(css)?.[0] ?? '';
     expect(notice).toMatch(/color: var\(--tai-color-text-muted\)/);
+  });
+
+  it('lays every button group and chip row out as a grid of equal columns', () => {
+    const chips = '\\.tcw-form-page \\.tai-row:has\\(> \\.tai-chip\\)';
+    expect(flat).toMatch(
+      new RegExp(
+        `\\.tcw-buttons, ${chips} \\{ display: grid; grid-template-columns: minmax\\(0, 1fr\\);`,
+      ),
+    );
+    expect(flat).toMatch(/\.tcw-buttons--row \{[^}]*grid-auto-columns: minmax\(0, 1fr\);/);
+    expect(flat).toMatch(
+      new RegExp(`${chips} \\{ grid-template-columns: repeat\\(2, minmax\\(0, 1fr\\)\\);`),
+    );
+  });
+
+  it('rests the message field at the height of the buttons beside it, on touch too', () => {
+    const field = String.raw`\.tcw-composer-input:not\(:disabled\) \{`;
+    expect(flat).toMatch(
+      new RegExp(`${field} --tcw-line-height: var\\(--tai-control-height\\);[^}]*min-height`),
+    );
+    expect(flat).toMatch(
+      new RegExp(
+        `@media \\(pointer: coarse\\) \\{.*?${field} --tcw-line-height: var\\(--tai-control-height-coarse\\);`,
+      ),
+    );
+  });
+
+  it('keeps the attachments inside the composer however long a file name is', () => {
+    expect(flat).toMatch(/\.tcw-compose-tray \{[^}]*min-width: 0;/);
   });
 });
