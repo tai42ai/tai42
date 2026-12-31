@@ -16,6 +16,7 @@ import pytest
 from tai42_contract.connectors import types as contract_types
 from tai42_contract.connectors.types import CustomConnectorRecord, OAuthCredential
 from tai42_contract.ownership import HeldNameGoneError, RecordDisabledError, RecordOutOfReachError
+from tai42_contract.presets import PresetBody
 from tai42_contract.sandbox_profiles import SANDBOX_PROFILE_KIND
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.clients import client_ctx
@@ -24,6 +25,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.config.service.selection_holders import unpick_holders
 from tai42_skeleton.connectors.command_server.server_save import ListedServer, SaveStepFailedError
 from tai42_skeleton.connectors.custom import edit, ownership, save
 from tai42_skeleton.connectors.custom.descriptor import SUB_SERVICE_ID
@@ -38,10 +40,13 @@ from tai42_skeleton.connectors.store.mounted_settings_store import (
 )
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
+from tai42_skeleton.operations.holders import JudgedConfig
+from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.sandbox_profiles import pointer
 from tai42_skeleton.tools import holder_kinds
 
 from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.owned_records import FixtureRecord, registered_records
 from ..._fakes.ownership_check import every_role_reads_every_feature, set_ownership_gate
 from ..._fakes.stored_settings import serve_stored_settings
 from ._records import AT, custom_record
@@ -201,6 +206,31 @@ async def test_a_used_tool_stays_offered(monkeypatch: pytest.MonkeyPatch) -> Non
     with pytest.raises(ConflictError) as caught:
         await edit_connector("relay_0a1b2c3d", ConnectorEdit(exclude_tools=["send", "read"]))
     assert caught.value.message == "Relay: relay__send is used by:\n- setting 'HOOK' names a tool"
+
+
+@pytest.mark.usefixtures("admin_caller")
+@pytest.mark.parametrize("given", [{"name": "beacon"}, {"exclude_tools": ["send"]}])
+async def test_a_preset_on_a_branch_of_a_tool_holds_it_though_no_worker_bound_the_branch(
+    monkeypatch: pytest.MonkeyPatch, given: dict[str, Any]
+) -> None:
+    _stands(monkeypatch, by_url(), "send", "read")
+    monkeypatch.setenv("WRAP", "later")
+    stored = MountedServerSettings(
+        connector_id="relay_0a1b2c3d", sub_service=SUB_SERVICE_ID, extensions={"send": [["!ENV ${WRAP}"]]}
+    )
+    on_branch = PresetBody(base_tool="relay__send_later", description="d", fixed_kwargs={}, extensions=[])
+
+    async def live(_op_name: str, extensions: Any) -> JudgedConfig:
+        return await JudgedConfig.build(StoredPresets({"notify": on_branch}), {}, {}, extensions)
+
+    monkeypatch.setattr(edit, "read_mounted_settings", AsyncMock(return_value=[stored]))
+    monkeypatch.setattr(edit.JudgedConfig, "live", live)
+    monkeypatch.setattr(edit, "unpick_holders", unpick_holders)
+    shared = FixtureRecord(owner="maker", visibility="shared", shared_with="*")
+    registered_records(monkeypatch, {"presets": {"notify": shared}})
+
+    with pytest.raises(ConflictError, match="preset 'notify' has base tool 'relay__send_later'"):
+        await edit_connector("relay_0a1b2c3d", ConnectorEdit.model_validate(given))
 
 
 async def test_a_changed_server_that_does_not_start_is_not_written(monkeypatch: pytest.MonkeyPatch) -> None:

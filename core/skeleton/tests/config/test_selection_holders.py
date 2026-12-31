@@ -464,6 +464,87 @@ async def test_a_write_that_drops_the_extension_entry_of_the_tool_it_unpicks_is_
     assert world.stored() == _entry(include=["acme__read"])
 
 
+# -- a preset over an extension branch of the leaving tool, which this worker has not bound ----
+
+_SEND_EXT = {"acme__send": [["ext"]]}
+_ON_BRANCH = "acme: acme__send is used by:\n- preset 'notify' has base tool 'acme__send_ext'"
+
+
+def _extended_in(block: str) -> dict[str, Any]:
+    """The stored manifest whose ``block`` extends ``acme__send``."""
+    if block == "tools":
+        return {"mcp": [_entry()], "tools": [{"title": "t", "module": "m", "extensions": _SEND_EXT}]}
+    if block == "api_tools":
+        return {"mcp": [_entry()], "api_tools": {"extensions": _SEND_EXT}}
+    return {"mcp": [{**_entry(), "extensions": _SEND_EXT}]}
+
+
+@pytest.mark.parametrize("change", [{"include": ["acme__read"]}, {"exclude": ["acme__send"]}])
+@pytest.mark.parametrize("block", ["mcp", "tools", "api_tools"])
+async def test_an_unpick_that_drops_the_tools_extension_is_refused_while_a_preset_stands_on_its_branch(
+    world: _World, block: str, change: dict
+) -> None:
+    world.store.manifest = _extended_in(block)
+    world.bodies = {"notify": _body("acme__send_ext")}
+
+    with pytest.raises(ConflictError) as caught:
+        await manifest_ops.update_manifest(yaml.safe_dump({"mcp": [_entry(**change)]}))
+
+    assert caught.value.message == _ON_BRANCH
+    assert world.store.manifest == _extended_in(block)
+
+
+async def test_an_unpick_over_a_held_branch_is_refused_when_the_server_cannot_be_listed(world: _World) -> None:
+    world.store.manifest = _extended_in("mcp")
+    world.bodies = {"notify": _body("acme__send_ext")}
+    world.listing_error = ConnectionError("down")
+
+    with pytest.raises(UpstreamError, match="the server did not list its tools"):
+        await _set_mcp_config(world, _entry(exclude=["acme__send"]))
+
+    assert world.store.manifest == _extended_in("mcp")
+
+
+async def test_a_referee_is_asked_for_the_branch_of_a_leaving_tool(world: _World) -> None:
+    world.store.manifest = _extended_in("mcp")
+    world.referee("acme__send_ext", "schedule", "nightly")
+
+    with pytest.raises(ConflictError, match="schedule 'nightly' uses 'acme__send_ext'"):
+        await _set_mcp_config(world, _entry(exclude=["acme__send"]))
+
+
+async def test_a_preset_that_composes_the_branch_of_a_leaving_tool_holds_it(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_skeleton.operations import reference_graph
+
+    async def composes(_name: str, _stored: PresetBody) -> set[str]:
+        return {"acme__send_ext"}
+
+    monkeypatch.setattr(reference_graph, "_preset_references", composes)
+    world.store.manifest = _extended_in("mcp")
+    world.bodies = {"notify": _body("echo")}
+
+    with pytest.raises(ConflictError, match="preset 'notify' composes 'acme__send_ext'"):
+        await _set_mcp_config(world, _entry(exclude=["acme__send"]))
+
+
+async def test_an_env_write_that_moves_a_tools_pick_and_extension_is_refused_over_its_held_branch(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ACME_PICK", "acme__send")
+    marked = {**_entry(include=["!ENV ${ACME_PICK}"]), "extensions": {"!ENV ${ACME_PICK}": [["ext"]]}}
+    world.store.manifest = {"mcp": [marked]}
+    world.store.env = {"ACME_PICK": "acme__send"}
+    world.bodies = {"notify": _body("acme__send_ext")}
+
+    with pytest.raises(ConflictError) as caught:
+        await config_ops.write_env({"ACME_PICK": "acme__read"})
+
+    assert caught.value.message == _ON_BRANCH
+    assert world.store.env_writes == []
+
+
 # -- a setting naming a tool, judged on the env the write leaves ------------------------------
 
 

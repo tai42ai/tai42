@@ -86,6 +86,22 @@ async def test_unpicking_a_tool_the_settings_extend_is_refused(deployment: Mount
     assert deployment.writes == []
 
 
+async def test_unpicking_a_tool_names_a_preset_on_a_branch_this_worker_has_not_bound(
+    deployment: MountedDeployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_branch = PresetBody(base_tool="acme__send_plainwrap", description="d", fixed_kwargs={}, extensions=[])
+    shared = FixtureRecord(owner="maker", visibility="shared", shared_with="*")
+
+    async with deployment.serving():
+        deployment.settings = deployment.settings.model_copy(update={"extensions": {"send": [["plainwrap"]]}})
+        deployment.presets = {"notify": on_branch}
+        registered_records(monkeypatch, {"presets": {"notify": shared}})
+        with pytest.raises(ConflictError, match="preset 'notify' has base tool 'acme__send_plainwrap'"):
+            await manifest_ops.set_mcp_tool_filter("acme", [], ["acme__send"])
+
+    assert deployment.writes == []
+
+
 async def test_a_manifest_that_extends_the_servers_tool_is_stored_and_starts(deployment: MountedDeployment) -> None:
     async with deployment.serving():
         served = app.admin.live_manifest_typed.model_dump(mode="json", include={"connectors", "extensions_modules"})

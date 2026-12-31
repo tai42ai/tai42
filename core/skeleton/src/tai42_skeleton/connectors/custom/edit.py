@@ -31,6 +31,7 @@ from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.selection_holders import unpick_holders
 from tai42_skeleton.connectors.command_server.server_save import ListedServer
 from tai42_skeleton.connectors.custom.descriptor import SUB_SERVICE_ID
+from tai42_skeleton.connectors.custom.entry import custom_connector_entry
 from tai42_skeleton.connectors.custom.ownership import stored_connector
 from tai42_skeleton.connectors.custom.record import served_tool_names
 from tai42_skeleton.connectors.custom.save import (
@@ -50,7 +51,7 @@ from tai42_skeleton.connectors.custom.save import (
 from tai42_skeleton.connectors.custom.store import replace_custom_connector
 from tai42_skeleton.connectors.custom.validation import check_credential_kind, check_definition, declared_type
 from tai42_skeleton.connectors.fleet import remount_on_every_worker
-from tai42_skeleton.connectors.managed_listing import mounted_title
+from tai42_skeleton.connectors.managed_listing import mounted_server, mounted_title
 from tai42_skeleton.connectors.service.connection_service.ending import (
     ConnectorEnding,
     changed_text,
@@ -203,11 +204,18 @@ async def _credential(
 # -- under the lock --------------------------------------------------------------------------------
 
 
-async def _still_used(names: Sequence[str]) -> list[tuple[str, list[ReferenceHolder]]]:
-    """Each of the served ``names`` something still uses, with what uses it."""
+async def _still_used(
+    standing: CustomConnectorRecord, stored: MountedServerSettings, names: Sequence[str]
+) -> list[tuple[str, list[ReferenceHolder]]]:
+    """Each of the served ``names`` something still uses, with what uses it.
+
+    ``stored`` are the settings of ``standing``'s server, which give its tools their extension branches.
+    """
     if not names:
         return []
-    by_tool = await unpick_holders(names, await JudgedConfig.live(_OP_NAME))
+    with refused_as_bad_request():
+        server = mounted_server(custom_connector_entry(standing), SUB_SERVICE_ID, stored, None)
+    by_tool = await unpick_holders(names, await JudgedConfig.live(_OP_NAME, server.config.extensions))
     return [(name, by_tool[name]) for name in names if by_tool[name]]
 
 
@@ -230,7 +238,7 @@ async def _offering(
         if selection_admits(tool, stored.include, stored.exclude)
         and not selection_admits(tool, stored.include, exclude)
     ]
-    if used := await _still_used(leaving):
+    if used := await _still_used(standing, stored, leaving):
         raise await used_by_refusal([(f"{standing.display_name}: {name}", holders) for name, holders in used])
     seal = await ConfigService.from_app().mounted_settings_seal(_OP_NAME)
     with refused_as_bad_request():
@@ -245,16 +253,16 @@ async def _write(
     record, descriptor = declared_record({**standing.model_dump(), **prepared.fields})
     connector_type = declared_type(record.name, record.type)
     listings = await read_connector_listings(connector_id)
+    rows = await read_mounted_settings(connector_id)
+    settings = rows[0] if rows else MountedServerSettings(connector_id=connector_id, sub_service=SUB_SERVICE_ID)
     if record.name != standing.name:
-        used = await _still_used(served_tool_names(standing.name, listings))
+        used = await _still_used(standing, settings, served_tool_names(standing.name, listings))
         if used:
             raise await holders_refusal(
                 f"connector {standing.name} cannot be renamed",
                 [holder for _name, holders in used for holder in holders],
                 "remove those references first",
             )
-    rows = await read_mounted_settings(connector_id)
-    settings = rows[0] if rows else MountedServerSettings(connector_id=connector_id, sub_service=SUB_SERVICE_ID)
     offered = None
     if prepared.exclude_tools is not None:
         offered = await _offering(standing, settings, prepared.exclude_tools, listings, first=not rows)

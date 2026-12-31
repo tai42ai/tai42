@@ -104,8 +104,8 @@ import logging
 import os
 from typing import TYPE_CHECKING, Any, Final, cast
 
-from pydantic import ValidationError
-from tai42_contract.manifest import TaiMCPConfig
+from pydantic import BaseModel, ValidationError
+from tai42_contract.manifest import ApiToolsConfig, TaiMCPConfig, ToolsConfig
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.process_lock import ProcessLock
 
@@ -123,7 +123,7 @@ from tai42_skeleton.config.service.results import ApplyResult, PersistedChange
 from tai42_skeleton.config.service.selection_holders import refuse_held_unpicks
 from tai42_skeleton.config.service.titles import refuse_taken_titles, served_titles
 from tai42_skeleton.config.service.validation import _stored_after, _ValidationMixin, validated_manifest
-from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.manifest import Manifest, union_tool_extensions
 from tai42_skeleton.manifest.extended_tools import refuse_extensions_of_unbound_tools
 from tai42_skeleton.operations.errors import operator_message
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, format_secret_marks
@@ -164,6 +164,33 @@ os.register_at_fork(after_in_child=_config_write_lock.reset_after_fork)
 
 #: Why a manifest whose transaction does not make the built document is not written.
 _MANIFEST_MOVED: Final = "the stored manifest changed while this change was checked"
+
+
+def _readable_rows[Row: BaseModel](
+    model: type[Row], section: str, document: Mapping[str, Any], resolved: Mapping[str, Any], loss: str
+) -> list[Row]:
+    """The rows of ``section`` that read as ``model``, of the stored ``document`` as ``resolved``.
+
+    A section that is one block is one row. A row broken by hand is left out and logged with its ``loss``.
+    """
+    held = resolved.get(section)
+    rows: list[tuple[str, Any, Any]] = []
+    if isinstance(held, list):
+        rows = [(f"{section}.{index}", row, document[section][index]) for index, row in enumerate(held)]
+    elif isinstance(held, dict):
+        rows = [(section, held, document[section])]
+    readable: list[Row] = []
+    for where, row, given in rows:
+        try:
+            readable.append(model.model_validate(row))
+        except ValidationError as exc:
+            logger.warning(
+                "the stored manifest's %s does not read, so %s: %s",
+                where,
+                loss,
+                refusals_text(model, exc, given=given, markers=True),
+            )
+    return readable
 
 
 def _mutated(preserved: Mapping[str, Any], mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
@@ -501,9 +528,10 @@ class ConfigService(
         ``before`` resolves its ``!ENV`` markers against the deployment's settings judged by the
         caller's ``ownership``, ``after`` against ``env`` when given (the post-change env of a write that
         changes the env), else against the same. ``after`` is projected to the typed manifest; of
-        ``before``, which may be broken, the ``mcp`` entries that read are taken. The holders
-        are judged in the write's candidate: ``after`` and the settings of ``env``, or, for a write
-        that keeps the env, the deployment's settings judged by the caller's ``ownership``. Raises
+        ``before``, which may be broken, the ``mcp`` entries that read are taken, and the extensions of
+        its other blocks that read. The holders are judged in the write's candidate: ``after`` and the
+        settings of ``env``, or, for a write that keeps the env, the deployment's settings judged by the
+        caller's ``ownership``. Raises
         the 409, 503 or 502 of :func:`refuse_held_unpicks` before anything persists. A write that keeps
         the env and leaves the ``mcp`` section as stored changes no selection and is not projected.
         """
@@ -511,30 +539,24 @@ class ConfigService(
             return
         current = self.effective_env({}, ownership)
         settings_env = env if env is not None else current
-        stored = self._readable_entries(before, current)
+        with _environ(current, stored_env_file=self._stored_env_file()):
+            resolved = self._resolve(before)
+        stored = _readable_rows(TaiMCPConfig, "mcp", before, resolved, "it picks no tool")
+        blocks = [
+            *stored,
+            *_readable_rows(ToolsConfig, "tools", before, resolved, "it extends no tool"),
+            *_readable_rows(ApiToolsConfig, "api_tools", before, resolved, "it extends no tool"),
+        ]
+        stored_extensions = union_tool_extensions([block.extensions for block in blocks], {})
         after_manifest = self._typed_projection(after, settings_env)
-        await refuse_held_unpicks(stored, after_manifest, self._admin.served_mcp_names, settings_env)
+        await refuse_held_unpicks(
+            stored, after_manifest, self._admin.served_mcp_names, settings_env, stored_extensions=stored_extensions
+        )
 
     def _typed_projection(self, document: Mapping[str, Any], env: Mapping[str, str]) -> Manifest:
         """The ``Manifest`` of a PRESERVED document resolved against ``env``, its combos not dry-run."""
         with _environ(env, stored_env_file=self._stored_env_file()):
             return validated_manifest(self._resolve(document), document)
-
-    def _readable_entries(self, document: Mapping[str, Any], env: Mapping[str, str]) -> list[TaiMCPConfig]:
-        """The ``mcp`` entries of the stored ``document`` that read; one broken by hand picks no tool and is logged."""
-        with _environ(env, stored_env_file=self._stored_env_file()):
-            section = self._resolve(document).get("mcp")
-        entries: list[TaiMCPConfig] = []
-        for index, entry in enumerate(section if isinstance(section, list) else []):
-            try:
-                entries.append(TaiMCPConfig.model_validate(entry))
-            except ValidationError as exc:
-                logger.warning(
-                    "the stored manifest's mcp.%d does not read, so it picks no tool: %s",
-                    index,
-                    refusals_text(TaiMCPConfig, exc, given=document["mcp"][index], markers=True),
-                )
-        return entries
 
     async def apply_env_change(self, changes: dict[str, str], secret_keys: list[str] | None = None) -> ApplyResult:
         """Apply env changes, validating the effective config before anything is written.
