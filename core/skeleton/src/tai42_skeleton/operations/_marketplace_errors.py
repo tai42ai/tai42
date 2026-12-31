@@ -14,7 +14,7 @@ marketplace surface proxies the registry, so an upstream failure is never a this
 an ``mcp-server`` command its package does not declare as a console script, or a console
 script another installed server package already exposes, or a ``skill`` item whose folder
 holds no file in the installed package, is a :class:`ConflictError` (409); a pip failure, a
-github artifact-integrity mismatch, a failed unwind, a plugin migration the runner refused, a
+github artifact-integrity mismatch, a failed unwind, a plugin migrate that exited non-zero, a
 manifest-compose fault, an unknown-item-kind binding drift, corrupt local state, or landed
 config changes whose fleet recycle roll did not complete is an :class:`OperationFailedError`
 (500). A failed operation whose landed changes

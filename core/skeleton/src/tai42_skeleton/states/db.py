@@ -114,7 +114,7 @@ def states_settings() -> StatesSettings:
 
 
 def states_migrations_dir() -> Traversable:
-    """The packaged directory holding the state store's chain SQL files."""
+    """The packaged directory holding the members of the state store's chain."""
     root = importlib.resources.files("tai42_skeleton")
     return root.joinpath(*_STATES_MIGRATIONS_SUBPATH)
 
