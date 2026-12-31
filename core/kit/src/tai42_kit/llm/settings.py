@@ -337,7 +337,9 @@ class EmbeddingSettings(TaiBaseSettings):
     model_kwargs: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Extra model parameters as a JSON object: call parameters for OpenAI, loader parameters for HuggingFace."
+            "Extra model parameters as a JSON object: call parameters for OpenAI, loader parameters for HuggingFace. "
+            "A HuggingFace model runs on the server; the download of ready-made compiled code from Hugging Face "
+            "for it stays off unless the server's environment sets USE_HUB_KERNELS=YES."
         ),
     )
 

@@ -563,6 +563,7 @@ class _RecordingSentenceTransformer:
         revision: str | None = None,
         token: bool | str | None = None,
         model_kwargs: dict[str, Any] | None = None,
+        backend: str = "torch",
     ) -> None:
         loaded = {"device": device, "revision": revision, "token": token, "model_kwargs": model_kwargs}
         load = {"name": model_name_or_path, "cache_folder": cache_folder}
@@ -586,6 +587,7 @@ def test_the_huggingface_embedding_key_loads_the_model_as_the_hub_token(monkeypa
     from tai42_kit.llm.settings import EmbeddingSettings
 
     loads = _install_sentence_transformers(monkeypatch)
+    monkeypatch.setenv("USE_HUB_KERNELS", "NO")
     embedding._cached_embedding.cache_clear()
     # The harness's real embedding leg: ``EMBEDDING_API_KEY`` carries the hub token.
     settings = EmbeddingSettings(model="org/private-model", api_key=SecretStr("hf-k"))
@@ -601,6 +603,28 @@ def test_the_huggingface_embedding_key_given_twice_is_refused(monkeypatch: pytes
     ):
         embedding._build_embedding("huggingface", model="m", api_key="k", model_kwargs={"token": "other"})
     assert loads == []
+
+
+@pytest.mark.parametrize(
+    ("host", "given", "loaded"),
+    [
+        (None, {}, {"use_kernels": False}),
+        (None, {"model_kwargs": {"model_kwargs": {"dtype": "auto"}}}, {"dtype": "auto", "use_kernels": False}),
+        (None, {"model_kwargs": {"model_kwargs": {"use_kernels": True}}}, {"use_kernels": True}),
+        (None, {"backend": "onnx"}, None),
+        ("YES", {}, None),
+        ("NO", {}, None),
+    ],
+)
+def test_a_local_embedding_model_takes_no_hub_kernel_unless_the_host_or_the_settings_say(
+    monkeypatch: pytest.MonkeyPatch, host: str | None, given: dict[str, Any], loaded: dict[str, Any] | None
+) -> None:
+    loads = _install_sentence_transformers(monkeypatch)
+    monkeypatch.delenv("USE_HUB_KERNELS", raising=False)
+    if host is not None:
+        monkeypatch.setenv("USE_HUB_KERNELS", host)
+    embedding._build_embedding("huggingface", model="m", **given)
+    assert [load.get("model_kwargs") for load in loads] == [loaded]
 
 
 # -- a setting given twice ----------------------------------------------------------------------------

@@ -534,6 +534,7 @@ def test_build_embedding_selects_provider_backend(monkeypatch, provider, module_
     loader = types.SimpleNamespace(__init__=_fake_sentence_transformer_init)
     _set_module_attr(monkeypatch, "sentence_transformers", "SentenceTransformer", loader)
     captured = _install_fake_backend(monkeypatch, module_name, class_name)
+    monkeypatch.setenv("USE_HUB_KERNELS", "NO")
     built = embedding._build_embedding(provider, model="e")
     assert getattr(built, "_is_fake", False) is True
     assert captured == {"model": "e"}

@@ -125,6 +125,8 @@ huggingface = [
     "tai42-kit[llm]",
     "langchain-huggingface>=1.2.3",
     "sentence-transformers>=5.3",
+    # The embedding build hands its model loader ``use_kernels``.
+    "transformers>=5.25.0",
 ]
 # The default classifier provider, imported lazily by the classifier factory.
 typesafe = ["tai42-kit[llm]", "langchain-typesafe>=0.1.0,<0.2"]
