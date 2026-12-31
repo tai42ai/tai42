@@ -339,7 +339,8 @@ class EmbeddingSettings(TaiBaseSettings):
         description=(
             "Extra model parameters as a JSON object: call parameters for OpenAI, loader parameters for HuggingFace. "
             "A HuggingFace model runs on the server; the download of ready-made compiled code from Hugging Face "
-            "for it stays off unless the server's environment sets USE_HUB_KERNELS=YES."
+            "for it stays off unless the server's environment sets USE_HUB_KERNELS=YES. The model types yoso, mra "
+            "and rwkv fetch their own on a GPU all the same."
         ),
     )
 
