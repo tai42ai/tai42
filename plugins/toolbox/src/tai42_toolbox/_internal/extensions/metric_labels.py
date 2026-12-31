@@ -124,7 +124,8 @@ def _holds_read_once(value: Any) -> bool:
     if isinstance(value, (list, tuple, set, frozenset, deque)):
         return any(map(_holds_read_once, value))
     if isinstance(value, BaseModel):
-        return any(_holds_read_once(getattr(value, name)) for name in type(value).model_fields)
+        held = [*(getattr(value, name) for name in type(value).model_fields), *(value.model_extra or {}).values()]
+        return any(map(_holds_read_once, held))
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return any(_holds_read_once(getattr(value, field.name)) for field in dataclasses.fields(value))
     return False

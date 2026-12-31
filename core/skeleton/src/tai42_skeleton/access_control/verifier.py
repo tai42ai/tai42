@@ -103,9 +103,9 @@ def spa_shell_fallback_admits(path: str, method: str | None, settings: AccessCon
     """SPA-shell public fallback (GET-only, last tier).
 
     A GET to an UNMAPPED routed path outside the control plane that is NOT a registered route is
-    served by the SPA catch-all as the dataless index.html shell — treat it as public so a
-    deep-link refresh reaches the shell. It never opens a mutation (GET only) nor the
-    API/control-plane surface.
+    answered by the SPA catch-all, with the dataless index.html shell or, where it names a
+    document, a 404 — treat it as public so a deep-link refresh reaches the shell. It never opens
+    a mutation (GET only) nor the API/control-plane surface.
 
     The registered-route check is CONCRETE-only:
     ``served_reserved_get_paths()`` holds the routed paths of concrete

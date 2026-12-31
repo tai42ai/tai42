@@ -198,8 +198,8 @@ class AccessControlSettings(TaiBaseSettings):
     spa_shell_public: bool = Field(
         default=True,
         description=(
-            "Whether an unmatched GET outside the API and reserved paths serves the public web app shell, so a deep "
-            "link in the studio loads; turn off for an API-only deployment."
+            "Whether an unmatched GET outside the API and reserved paths is public, so a deep link in the studio "
+            "loads the web app shell; turn off for an API-only deployment."
         ),
     )
 

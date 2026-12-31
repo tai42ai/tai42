@@ -18,7 +18,6 @@ from tai42_kit.registry import StagedSlot
 import tai42_skeleton.plugins.registry as reg
 import tai42_skeleton.routers.plugins as router
 from tai42_skeleton.plugins.registry import build_registry, set_current_registry
-from tai42_skeleton.routers.well_known import protected_resource_metadata
 
 from ._auth_boundary import AUTHED, PUBLIC, boundary_client
 
@@ -91,10 +90,6 @@ def test_broad_public_matcher_does_not_unauth_registry(guarded_client):
 
 # -- ``/.well-known/`` paths, public through the shell tier alone (no route row) --------------
 
-_WELL_KNOWN_ROUTES = [
-    Route("/.well-known/oauth-protected-resource/{endpoint_path:path}", protected_resource_metadata, methods=["GET"]),
-    *_ROUTES,
-]
 _UNREGISTERED_DOCUMENTS = [
     "/.well-known/oauth-authorization-server",
     "/.well-known/oauth-authorization-server/mcp",
@@ -104,7 +99,7 @@ _UNREGISTERED_DOCUMENTS = [
 
 @pytest.fixture
 def shell_tier_client(guarded_client, monkeypatch):
-    return boundary_client(monkeypatch, _WELL_KNOWN_ROUTES, {})
+    return boundary_client(monkeypatch, _ROUTES, {})
 
 
 @pytest.mark.parametrize("path", _UNREGISTERED_DOCUMENTS)
@@ -123,5 +118,5 @@ def test_deep_link_reaches_the_shell_through_the_shell_tier(shell_tier_client):
 @pytest.mark.parametrize("path", [*_UNREGISTERED_DOCUMENTS, "/agents/settings"])
 def test_unmatched_path_is_denied_with_the_shell_tier_off(guarded_client, monkeypatch, path):
     monkeypatch.setenv("ACCESS_CONTROL_SPA_SHELL_PUBLIC", "false")
-    resp = boundary_client(monkeypatch, _WELL_KNOWN_ROUTES, {}).get(path)
+    resp = boundary_client(monkeypatch, _ROUTES, {}).get(path)
     assert resp.status_code == 403

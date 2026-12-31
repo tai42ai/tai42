@@ -150,6 +150,10 @@ class _Items(BaseModel):
     items: Iterable[int]
 
 
+class _ExtraItems(BaseModel, extra="allow"):
+    __pydantic_extra__: dict[str, Iterable[int]]
+
+
 class _RootItems(RootModel[Iterable[int]]):
     def __iter__(self) -> Iterator[int]:  # pyright: ignore[reportIncompatibleMethodOverride]
         return iter(self.root)
@@ -170,6 +174,7 @@ class _Row:
     [
         (Iterable[int], [1, 2, 3], lambda items: items),
         (_Items, {"items": [1, 2, 3]}, lambda items: items.items),
+        (_ExtraItems, {"items": [1, 2, 3]}, lambda items: items.items),
         (_RootItems, [1, 2, 3], lambda items: items.root),
         (_Row, {"items": [1, 2, 3]}, lambda items: items.items),
         (dict[str, Iterable[int]], {"b": [1, 2, 3]}, lambda items: items["b"]),
