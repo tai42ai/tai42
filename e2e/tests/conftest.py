@@ -518,9 +518,15 @@ def runs_scope_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> 
 def accounts_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """REPLICAS access-control stack with the Postgres accounts provider (password
     login, sessions, invites) alongside the redis key provider — so a spec resolves
-    ``tai-sess-`` sessions and ``sk-`` keys against one deployment. Seeded with a
-    root key like ``auth_stack``."""
-    yield from _boot(infra, tmp_path_factory.mktemp("accounts"), build_accounts_stack, seed_auth=True)
+    ``tai-sess-`` sessions and ``sk-`` keys against one deployment. Its connector keys
+    turn the connectors on. Seeded with a root key like ``auth_stack``."""
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("accounts"),
+        build_accounts_stack,
+        resource_kwargs=connector_keys(),
+        seed_auth=True,
+    )
 
 
 @pytest.fixture(scope="module")

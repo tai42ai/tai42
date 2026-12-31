@@ -163,6 +163,11 @@ def connector_crypto_secrets() -> ConnectorCryptoSecrets:
     return ConnectorCryptoSecrets()
 
 
+def connector_kek_configured() -> bool:
+    """Whether ``CONNECTORS_KEK`` is set; whether its value is a usable key is checked where it is used."""
+    return connector_crypto_secrets().kek is not None
+
+
 # -- Engine config -----------------------------------------------------------
 
 

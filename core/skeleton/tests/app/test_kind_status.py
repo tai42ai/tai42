@@ -114,12 +114,13 @@ def test_exact_kind_set(bound_app) -> None:
 
 def test_gated_features_off_when_unconfigured(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
     # With no store env, every DB-backed gated feature reports ``off`` naming the env
-    # var that turns it on — the honest introspection state, never an error.
+    # vars not set — the honest introspection state, never an error.
     for var in (
         "TAI_TOOL_RUNS_REDIS_URL",
         "INTERACTIONS_REDIS_URL",
         "TAI_RATE_LIMIT_REDIS_URL",
         "TAI_DATABASE_DEFAULT_PG_PASSWORD",
+        "CONNECTORS_KEK",
         "TAI_DEFAULT_REDIS_URL",
     ):
         monkeypatch.delenv(var, raising=False)
@@ -142,6 +143,66 @@ def test_gated_feature_active_when_configured(bound_app, monkeypatch: pytest.Mon
     assert _row("tool_runs").state == "active"
 
 
+@pytest.mark.parametrize(
+    ("password", "key", "expected"),
+    [
+        (
+            "pw",
+            None,
+            KindStatus(
+                kind="connectors",
+                state="off",
+                plugin=None,
+                detail="CONNECTORS_KEK not configured, nothing can be connected, 0 connector(s)",
+            ),
+        ),
+        (
+            None,
+            "a2V5",
+            KindStatus(
+                kind="connectors",
+                state="off",
+                plugin=None,
+                detail="TAI_DATABASE_DEFAULT_PG_PASSWORD not configured, nothing can be connected, 0 connector(s)",
+            ),
+        ),
+        (
+            None,
+            None,
+            KindStatus(
+                kind="connectors",
+                state="off",
+                plugin=None,
+                detail=(
+                    "TAI_DATABASE_DEFAULT_PG_PASSWORD, CONNECTORS_KEK not configured, "
+                    "nothing can be connected, 0 connector(s)"
+                ),
+            ),
+        ),
+        (
+            "pw",
+            "a2V5",
+            KindStatus(
+                kind="connectors",
+                state="active",
+                plugin=None,
+                detail="TAI_DATABASE_DEFAULT_PG_PASSWORD, CONNECTORS_KEK configured, 0 connector(s)",
+            ),
+        ),
+    ],
+    ids=["key unset", "store unset", "both unset", "both set"],
+)
+def test_connectors_row_is_on_only_with_its_store_and_its_key(
+    bound_app, monkeypatch: pytest.MonkeyPatch, password: str | None, key: str | None, expected: KindStatus
+) -> None:
+    for var, value in (("TAI_DATABASE_DEFAULT_PG_PASSWORD", password), ("CONNECTORS_KEK", key)):
+        if value is None:
+            monkeypatch.delenv(var, raising=False)
+        else:
+            monkeypatch.setenv(var, value)
+    assert _row("connectors") == expected
+
+
 # -- gated-feature descriptor registry -----------------------------------------
 
 
@@ -153,12 +214,13 @@ def test_registry_covers_every_gated_kind() -> None:
 
 
 def test_every_gated_feature_has_offline_readable_metadata() -> None:
-    # Each descriptor carries a non-empty human label, enabling var, and one-line
+    # Each descriptor carries a non-empty human label, the env vars it needs, and a one-line
     # off-behavior contract — the offline-readable fields the doc generator renders;
-    # enabling_var reads env only, so it resolves without booting any store.
+    # vars() reads env only, so it resolves without booting any store.
     for feature in ks._GATED_FEATURES:
         assert feature.label.strip(), f"{feature.kind}: empty label"
-        assert feature.enabling_var().strip(), f"{feature.kind}: empty enabling_var"
+        assert feature.vars(), f"{feature.kind}: no env var"
+        assert all(var.strip() for var in feature.vars()), f"{feature.kind}: blank env var"
         assert feature.off_behavior.strip(), f"{feature.kind}: empty off_behavior"
 
 

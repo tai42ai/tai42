@@ -106,6 +106,27 @@ def _probe_config_mode() -> Check:
     return Check("config-mode", INFO, mode)
 
 
+def _feature_checks() -> list[Check]:
+    """One check per gated feature: ``ok`` when on, ``info`` when off, a legal state.
+
+    A setting the server could not read either fails the check of the feature that needs it.
+    """
+    from tai42_skeleton.app.kind_status import gated_feature_row, gated_features, summary_line
+
+    checks: list[Check] = []
+    for kind, feature in gated_features().items():
+        try:
+            row = gated_feature_row(feature)
+        except ValidationError as exc:
+            # The error's own text quotes the values it refuses.
+            checks.append(Check(kind, FAIL, refused_fields_text(exc)))
+        except SettingsError as exc:
+            checks.append(Check(kind, FAIL, str(exc)))
+        else:
+            checks.append(Check(kind, OK if row.state == "active" else INFO, summary_line(row)))
+    return checks
+
+
 async def _probe_postgres(settings: PostgresConnectionSettings) -> Check:
     import psycopg
 
@@ -255,6 +276,7 @@ async def run_checks() -> list[Check]:
     # Without the stored settings, no later check would read the services the server uses.
     if checks[-1].status == FAIL:
         return checks
+    checks += _feature_checks()
     try:
         settings = component_migrator_settings(SKELETON_COMPONENT)
     except DatabaseNotConfiguredError as exc:

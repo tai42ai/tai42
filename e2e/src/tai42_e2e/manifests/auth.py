@@ -6,6 +6,7 @@ import json
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from tai42_e2e.manifests.connectors import connector_keys_env
 from tai42_e2e.manifests.core import build_async_park_stack
 from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, STUB_CHANNEL_MODULE, _base_env
 from tai42_e2e.manifests.neutral_accounts import with_accounts_sign_in, with_neutral_accounts
@@ -257,6 +258,7 @@ def build_accounts_stack(res: StackResources, variants: Variants) -> StackConfig
     # component); the accounts plugin binds to the SAME clone (its component's binding
     # also defaults to ``default``), the template carrying both schemas — both resolve
     # through the default database _base_env already declares; no per-store PG env here.
+    env.update(connector_keys_env(res))
     env["TAI_SETUP_TOKEN"] = _SETUP_TOKEN
     # The accounts plugin's login-throttle counters ride its own TAI_ACCOUNTS_REDIS_URL,
     # the Redis identity provider reads TAI_IDENTITY_REDIS_URL, and the access-control gate

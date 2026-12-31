@@ -56,3 +56,18 @@ async def test_returns_data_envelope_of_kind_rows(bound_app) -> None:
         "versioning",
         "states",
     }
+
+
+async def test_the_connectors_row_names_the_key_not_set(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "pw")
+    monkeypatch.delenv("CONNECTORS_KEK", raising=False)
+
+    resp = await router.list_system_kinds(_get_request())
+
+    row = next(row for row in response_json(resp)["data"] if row["kind"] == "connectors")
+    assert row == {
+        "kind": "connectors",
+        "state": "off",
+        "plugin": None,
+        "detail": "CONNECTORS_KEK not configured, nothing can be connected, 0 connector(s)",
+    }

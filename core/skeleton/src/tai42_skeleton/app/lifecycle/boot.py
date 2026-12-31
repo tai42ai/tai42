@@ -25,7 +25,7 @@ from tai42_skeleton.app.boot_rules import (
     require_hooks_store_for_workers,
     require_sub_mcp_store_for_workers,
 )
-from tai42_skeleton.app.kind_status import warn_if_noop_monitoring
+from tai42_skeleton.app.kind_status import summary_line, warn_if_noop_monitoring
 from tai42_skeleton.app.lifecycle.manifest_imports import prepare_manifest_imports
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.connectors import connect_ask_steps, connection_steps
@@ -173,8 +173,7 @@ class BootMixin(LifecycleState):
         kind_rows = _lifecycle.collect_kind_status()
         logger.info("[kinds]")
         for row in kind_rows:
-            suffix = f" ({row.plugin})" if row.plugin else ""
-            logger.info(f"\t. {row.kind}: {row.state}{suffix} — {row.detail}")
+            logger.info(f"\t. {row.kind}: {summary_line(row)}")
         warn_if_noop_monitoring(kind_rows, logger)
         # The public routes run unthrottled when no Redis backs the rate limiter —
         # one loud once-per-process WARNING here (never a boot refusal).

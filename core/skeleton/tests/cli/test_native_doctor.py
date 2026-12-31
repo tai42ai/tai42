@@ -27,6 +27,7 @@ from tai42_kit.settings import NotConfiguredError, reset_all_settings
 from tests.marketplace._specs import install_row, make_spec
 
 import tai42_skeleton.app.instance as instance
+from tai42_skeleton.app.kind_status import gated_features
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.cli.native import doctor_checks
 from tai42_skeleton.cli.native.doctor_checks import Check
@@ -449,6 +450,80 @@ def test_probe_redis_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "connected to redis://cache:6379/0" in check.detail
 
 
+# One check per gated feature, after the config mode on every path that reads the settings.
+_FEATURES = list(gated_features())
+
+
+@pytest.fixture
+def no_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No probe of a run of the checks reaches a service."""
+
+    async def _down(settings: object) -> Check:
+        return Check("postgres", doctor_checks.FAIL, "down")
+
+    async def _redis() -> Check:
+        return Check("redis", doctor_checks.OK, "connected")
+
+    monkeypatch.setattr(doctor_checks, "_probe_postgres", _down)
+    monkeypatch.setattr(doctor_checks, "_probe_redis", _redis)
+
+
+@pytest.mark.usefixtures("no_database")
+@pytest.mark.parametrize(
+    ("key", "expected"),
+    [
+        (None, Check("connectors", "info", "off — CONNECTORS_KEK not configured, nothing can be connected")),
+        ("a2V5", Check("connectors", "ok", "active — TAI_DATABASE_DEFAULT_PG_PASSWORD, CONNECTORS_KEK configured")),
+    ],
+    ids=["key unset", "both set"],
+)
+def test_run_checks_says_whether_the_connectors_have_what_they_need(
+    monkeypatch: pytest.MonkeyPatch, key: str | None, expected: Check
+) -> None:
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "pw")
+    if key is None:
+        monkeypatch.delenv("CONNECTORS_KEK", raising=False)
+    else:
+        monkeypatch.setenv("CONNECTORS_KEK", key)
+
+    checks = asyncio.run(doctor_checks.run_checks())
+
+    assert [c for c in checks if c.name == "connectors"] == [expected]
+
+
+def test_doctor_exits_zero_with_a_feature_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _checks() -> list[Check]:
+        return [Check("connectors", doctor_checks.INFO, "off — CONNECTORS_KEK not configured")]
+
+    monkeypatch.setattr(doctor_checks, "run_checks", _checks)
+
+    result = CliRunner().invoke(app_module.app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.usefixtures("no_database")
+@pytest.mark.parametrize(
+    ("variable", "value", "refusal"),
+    [
+        ("TAI_RATE_LIMIT_DEFAULT_LIMIT", "s3cr3t-value", "default_limit: int_parsing"),
+        ("TAI_RATE_LIMIT_FAMILIES", "s3cr3t-value", "families"),
+    ],
+    ids=["malformed", "not JSON"],
+)
+def test_run_checks_fails_a_feature_whose_setting_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, variable: str, value: str, refusal: str
+) -> None:
+    monkeypatch.setenv(variable, value)
+
+    checks = asyncio.run(doctor_checks.run_checks())
+
+    check = next(c for c in checks if c.name == "rate_limit")
+    assert check.status == doctor_checks.FAIL
+    assert refusal in check.detail
+    assert value not in check.detail
+
+
 def test_run_checks_includes_schema_when_postgres_up(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doctor_checks, "component_migrator_settings", lambda component: _TARGET)
 
@@ -471,7 +546,7 @@ def test_run_checks_includes_schema_when_postgres_up(monkeypatch: pytest.MonkeyP
 
     checks = asyncio.run(doctor_checks.run_checks())
     names = [c.name for c in checks]
-    assert names == ["python", "config-mode", "postgres", "schema", "plugins: layer", "redis"]
+    assert names == ["python", "config-mode", *_FEATURES, "postgres", "schema", "plugins: layer", "redis"]
 
 
 def test_run_checks_skips_schema_when_postgres_down(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -493,7 +568,7 @@ def test_run_checks_skips_schema_when_postgres_down(monkeypatch: pytest.MonkeyPa
     checks = asyncio.run(doctor_checks.run_checks())
     names = [c.name for c in checks]
     assert "schema" not in names
-    assert names == ["python", "config-mode", "postgres", "redis"]
+    assert names == ["python", "config-mode", *_FEATURES, "postgres", "redis"]
 
 
 def test_run_checks_reports_postgres_fail_when_database_not_configured(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -524,7 +599,7 @@ def test_run_checks_reports_postgres_fail_when_database_not_configured(monkeypat
 
     checks = asyncio.run(doctor_checks.run_checks())
     names = [c.name for c in checks]
-    assert names == ["python", "config-mode", "postgres", "schema", "redis"]
+    assert names == ["python", "config-mode", *_FEATURES, "postgres", "schema", "redis"]
     schema = next(c for c in checks if c.name == "schema")
     assert schema.status == doctor_checks.FAIL
     assert "acme-notes" in schema.detail
@@ -546,8 +621,8 @@ def test_run_checks_names_a_malformed_database_setting_beside_the_other_results(
 
     checks = asyncio.run(doctor_checks.run_checks())
 
-    assert [c.name for c in checks] == ["python", "config-mode", "postgres", "redis"]
-    postgres = checks[2]
+    assert [c.name for c in checks] == ["python", "config-mode", *_FEATURES, "postgres", "redis"]
+    postgres = next(c for c in checks if c.name == "postgres")
     assert postgres.status == doctor_checks.FAIL
     assert postgres.detail.startswith("TAI_DATABASE_DEFAULT_PG_PORT: ")
     assert "no-number" not in postgres.detail
@@ -583,7 +658,8 @@ def test_run_checks_reads_a_database_and_a_redis_kept_only_in_the_stored_setting
 
     checks = asyncio.run(doctor_checks.run_checks())
 
-    assert [(c.name, c.detail) for c in checks[2:]] == [
+    assert next(c for c in checks if c.name == "versioning").status == doctor_checks.OK
+    assert [(c.name, c.detail) for c in checks if c.name in ("postgres", "redis")] == [
         ("postgres", "cannot connect to stored-host"),
         ("redis", "cannot connect to redis://stored-cache:6379/0: refused"),
     ]
@@ -640,7 +716,7 @@ def test_run_checks_reports_postgres_fail_when_admin_identity_half_set(monkeypat
 
     checks = asyncio.run(doctor_checks.run_checks())
     names = [c.name for c in checks]
-    assert names == ["python", "config-mode", "postgres", "redis"]
+    assert names == ["python", "config-mode", *_FEATURES, "postgres", "redis"]
     postgres = next(c for c in checks if c.name == "postgres")
     assert postgres.status == doctor_checks.FAIL
     assert "half-set admin identity" in postgres.detail

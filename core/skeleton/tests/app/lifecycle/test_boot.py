@@ -416,6 +416,25 @@ def test_start_logs_kind_summary_and_warns_once_on_noop_monitoring(monkeypatch, 
     assert len(noop_warnings) == 1
 
 
+def test_start_without_the_connectors_key_says_so_and_boots(monkeypatch, caplog):
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "pw")
+    monkeypatch.delenv("CONNECTORS_KEK", raising=False)
+    booted: list[bool] = []
+
+    async def run():
+        async with app.app_context(Manifest.model_validate({})):
+            booted.append(True)
+
+    with caplog.at_level(logging.INFO, logger=_BOOT_LOGGER):
+        asyncio.run(run())
+
+    assert booted == [True]
+    messages = [r.getMessage() for r in caplog.records if r.name == _BOOT_LOGGER]
+    assert [m for m in messages if "connectors:" in m] == [
+        "\t. connectors: off — CONNECTORS_KEK not configured, nothing can be connected, 0 connector(s)"
+    ]
+
+
 @pytest.mark.usefixtures("files_extra_missing")
 def test_start_without_the_files_extra_logs_the_files_row_off_and_boots(caplog):
     booted: list[bool] = []
