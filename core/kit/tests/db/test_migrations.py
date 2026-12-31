@@ -11,6 +11,7 @@ is the e2e harness's job.
 
 import asyncio
 import hashlib
+import sys
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -46,6 +47,12 @@ _DENIED = "-- DENIED"
 _SLOW = "-- SLOW"
 _SHORT_TIMEOUT = 0.05
 _SLOW_SECONDS = 0.2
+
+# A Python member: one statement on the runner's connection.
+_STEP = """\
+async def run(conn) -> None:
+    await conn.execute("CREATE TABLE b();")
+"""
 
 
 # --------------------------------------------------------------------------- #
@@ -84,7 +91,8 @@ class _FakeTransaction:
         if exc_type is not None:
             del self._db.history[self._history_len :]
             del self._db.applied_ddl[self._ddl_len :]
-        return False
+        # psycopg ends a block left by its own ``Rollback`` as if nothing was raised.
+        return isinstance(exc, psycopg.Rollback)
 
 
 class _FakeConnection:
@@ -223,6 +231,31 @@ def test_discover_rejects_malformed_filename(tmp_path: Path) -> None:
 
 def test_discover_rejects_duplicate_version(tmp_path: Path) -> None:
     root = _write_chain(tmp_path / "m", {"0001_a.sql": "SELECT 1;", "0001_b.sql": "SELECT 2;"})
+    with pytest.raises(MigrationDiscoveryError, match="duplicate migration version 1"):
+        discover_migrations(root)
+
+
+def test_discover_takes_both_forms_and_passes_over_a_python_file_of_another_shape(tmp_path: Path) -> None:
+    root = _write_chain(
+        tmp_path / "m",
+        {
+            "0002_second.py": _STEP,
+            "0001_first.sql": "SELECT 1;",
+            "__init__.py": "",
+            "helper.py": "raise RuntimeError('not a member')",
+        },
+    )
+    scripts = discover_migrations(root)
+    assert [(s.version, s.name, s.filename) for s in scripts] == [
+        (1, "first", "0001_first.sql"),
+        (2, "second", "0002_second.py"),
+    ]
+    assert scripts[1].checksum == _checksum(_STEP)
+    assert scripts[1].sql == _STEP
+
+
+def test_discover_rejects_one_version_in_both_forms(tmp_path: Path) -> None:
+    root = _write_chain(tmp_path / "m", {"0001_a.sql": "SELECT 1;", "0001_b.py": _STEP})
     with pytest.raises(MigrationDiscoveryError, match="duplicate migration version 1"):
         discover_migrations(root)
 
@@ -370,6 +403,143 @@ async def test_apply_names_the_component_and_the_file_a_database_error_stopped(
     db = cluster.db_for(settings)
     assert [row[1] for row in db.history] == [1]
     assert db.lock.locked() is False
+
+
+async def test_a_python_member_is_applied_recorded_and_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    settings = _settings()
+    root = _write_chain(
+        tmp_path / "m",
+        {"0001_first.sql": "CREATE TABLE a();", "0002_second.py": _STEP, "0003_third.sql": "CREATE TABLE c();"},
+    )
+    entry = MigrationEntry("skeleton", root, settings)
+    modules = set(sys.modules)
+
+    before = await migration_status([entry])
+    applied = await apply_migrations([entry])
+    after = await migration_status([entry])
+
+    assert [s.filename for s in before[0].pending] == ["0001_first.sql", "0002_second.py", "0003_third.sql"]
+    assert [(a.version, a.name) for a in applied] == [(1, "first"), (2, "second"), (3, "third")]
+    db = cluster.db_for(settings)
+    assert db.applied_ddl == ["CREATE TABLE a();", "CREATE TABLE b();", "CREATE TABLE c();"]
+    assert db.history[1] == ("skeleton", 2, "second", _checksum(_STEP))
+    assert after[0].applied_versions == (1, 2, 3)
+    assert after[0].is_up_to_date is True
+    assert set(sys.modules) == modules
+
+
+async def test_status_runs_no_code_of_a_python_member(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _FakeCluster().install(monkeypatch)
+    root = _write_chain(tmp_path / "m", {"0001_first.py": "raise RuntimeError('loaded')"})
+
+    status = await migration_status([MigrationEntry("skeleton", root, _settings())])
+
+    assert [s.filename for s in status[0].pending] == ["0001_first.py"]
+
+
+async def test_a_python_member_with_postponed_annotations_declares_a_dataclass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    settings = _settings()
+    step = """\
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import get_type_hints
+
+
+@dataclass
+class Table:
+    name: str
+
+
+async def run(conn) -> None:
+    assert get_type_hints(Table) == {"name": str}
+    await conn.execute(f"CREATE TABLE {Table('b').name}();")
+"""
+    root = _write_chain(tmp_path / "m", {"0001_first.py": step})
+
+    await apply_migrations([MigrationEntry("skeleton", root, settings)])
+
+    assert cluster.db_for(settings).applied_ddl == ["CREATE TABLE b();"]
+
+
+async def test_a_python_member_postpones_its_annotations_only_where_it_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    settings = _settings()
+    step = """\
+async def run(conn, size: int = 0) -> None:
+    assert run.__annotations__["size"] is int
+    await conn.execute("CREATE TABLE b();")
+"""
+    root = _write_chain(tmp_path / "m", {"0001_first.py": step})
+
+    await apply_migrations([MigrationEntry("skeleton", root, settings)])
+
+    assert cluster.db_for(settings).applied_ddl == ["CREATE TABLE b();"]
+
+
+@pytest.mark.parametrize(
+    ("step", "cause", "text"),
+    [
+        (_STEP + "    raise ValueError('no such name')\n", ValueError, "no such name"),
+        (_STEP + "    import psycopg\n    raise psycopg.Rollback\n", psycopg.Rollback, ""),
+        (f"async def run(conn) -> None:\n    await conn.execute({_DENIED!r})\n", InsufficientPrivilege, "denied"),
+        ("async def run(conn) -> None\n", SyntaxError, "expected ':'"),
+        ("import tai42_absent\n", ModuleNotFoundError, "tai42_absent"),
+        ("from . import helper\n", ImportError, "no known parent package"),
+        ("async def convert(conn) -> None: ...\n", AttributeError, "'run'"),
+        ("def run(conn) -> None: ...\n", TypeError, "await"),
+    ],
+)
+async def test_a_python_member_that_raises_leaves_no_row_stops_the_chain_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, cause: type[Exception], text: str
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    settings = _settings()
+    root = _write_chain(
+        tmp_path / "m", {"0001_ok.sql": "CREATE TABLE a();", "0002_bad.py": step, "0003_later.sql": "CREATE TABLE c();"}
+    )
+    modules = set(sys.modules)
+
+    with pytest.raises(MigrationError) as refused:
+        await apply_migrations([MigrationEntry("acme-notes", root, settings)])
+
+    assert str(refused.value) == f"component 'acme-notes' migration 0002_bad.py failed: {refused.value.__cause__}"
+    assert type(refused.value.__cause__) is cause
+    assert text in str(refused.value.__cause__)
+    db = cluster.db_for(settings)
+    assert [row[1] for row in db.history] == [1]
+    assert db.applied_ddl == ["CREATE TABLE a();"]
+    assert db.lock.locked() is False
+    assert set(sys.modules) == modules
+
+
+async def test_an_edited_python_member_is_no_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    settings = _settings()
+    root = _write_chain(tmp_path / "m", {"0001_first.py": _STEP})
+    db = cluster.db_for(settings)
+    _seed(db, "skeleton", 1, "first", _checksum("the text it was applied with"))
+    entry = MigrationEntry("skeleton", root, settings)
+
+    status = await migration_status([entry])
+    applied = await apply_migrations([entry])
+
+    assert status[0].is_up_to_date is True
+    assert applied == []
+    assert db.applied_ddl == []
 
 
 async def test_a_second_runner_waits_for_the_lock_past_the_statement_timeout(

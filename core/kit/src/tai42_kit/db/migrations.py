@@ -1,16 +1,20 @@
-"""Flyway-model SQL migration runner.
+"""Flyway-model migration runner.
 
 A *component* is one named schema chain (the core skeleton, or a table-owning
-plugin identified by its distribution name). Its migrations are plain-SQL files
-named ``NNNN_short_name.sql`` in a packaged directory, ordered by the zero-padded
-numeric prefix. There are no down-migrations: chains roll forward only.
+plugin identified by its distribution name). Its migrations are the files named
+``NNNN_short_name.sql`` or ``NNNN_short_name.py`` in a packaged directory, ordered by
+the zero-padded numeric prefix. A ``.sql`` file is run as one SQL text; a ``.py`` file
+defines one coroutine, ``run``, called with the runner's connection. There are no
+down-migrations: chains roll forward only.
 
 Applying a chain: discover its files, read the versions already recorded in the
-per-database ``tai_schema_history`` table, verify every recorded version still
-matches the file that produced it (a checksum change on an applied version means
-the chain was rewritten — a hard error, never a silent re-run), then run each
-pending file in its own transaction, recording its history row in that same
-transaction so the file and its record commit or roll back together.
+per-database ``tai_schema_history`` table, verify every recorded version still has
+its file and every recorded ``.sql`` file is unchanged (a checksum change on an applied
+version means the chain was rewritten — a hard error, never a silent re-run; a ``.py``
+file's checksum is recorded and compared with nothing), then run each pending file in
+its own transaction, recording its history row in that same transaction so the file and
+its record commit or roll back together. What a ``.py`` file commits on a connection it
+opened itself is outside that transaction.
 
 Concurrency and identity invariants:
 
@@ -34,11 +38,13 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import sys
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from importlib.resources.abc import Traversable
 from itertools import pairwise
+from types import ModuleType
 from typing import Final, LiteralString, cast
 
 import psycopg
@@ -76,10 +82,10 @@ CREATE TABLE IF NOT EXISTS tai_schema_history (
 GRANT SELECT ON tai_schema_history TO PUBLIC;
 """
 
-# ``NNNN_short_name.sql`` — one or more leading digits, an underscore, a non-empty
-# name, the ``.sql`` suffix. A ``.sql`` file that does not match is a loud error,
-# never silently skipped.
-_FILENAME_RE = re.compile(r"^(\d+)_(.+)\.sql$")
+# ``NNNN_short_name.sql`` or ``NNNN_short_name.py`` — one or more leading digits, an
+# underscore, a non-empty name, the suffix. A ``.sql`` file that does not match is a
+# loud error; a ``.py`` file that does not (``__init__.py``, a helper) is no migration.
+_FILENAME_RE = re.compile(r"^(\d+)_(.+)\.(?:sql|py)$")
 
 
 class MigrationError(Exception):
@@ -93,9 +99,9 @@ class MigrationDiscoveryError(MigrationError, CallerFacingError):
 class ChecksumMismatchError(MigrationError, CallerFacingError):
     """An already-applied version has no matching file in the chain.
 
-    Its file changed (the chain was rewritten), or this version of the code has none (the
+    Its ``.sql`` file changed (the chain was rewritten), or this version of the code has none (the
     database is ahead of the code): the applied schema and the source have diverged, so
-    continuing could apply the wrong SQL on top of the wrong state. Recovery is an explicit
+    continuing could apply the wrong change on top of the wrong state. Recovery is an explicit
     operator decision, never automatic.
     """
 
@@ -111,13 +117,21 @@ class SchemaOutOfDateError(MigrationError, CallerFacingError):
 
 @dataclass(frozen=True)
 class MigrationScript:
-    """One discovered migration file, with its content and checksum."""
+    """One discovered migration file, with its content and checksum.
+
+    ``sql`` is the file's text: SQL, or the Python source of a ``.py`` file.
+    """
 
     version: int
     name: str
     filename: str
     checksum: str
     sql: str
+
+    @property
+    def is_python(self) -> bool:
+        """True for a ``.py`` file, False for a ``.sql`` one."""
+        return self.filename.endswith(".py")
 
 
 @dataclass(frozen=True)
@@ -144,7 +158,7 @@ class AppliedMigration:
 
 @dataclass(frozen=True)
 class ChecksumMismatch:
-    """A recorded version whose file changed or disappeared.
+    """A recorded version whose ``.sql`` file changed, or whose file disappeared.
 
     ``current_checksum`` differs when the file changed, or is ``None`` when the running code has
     no such file: the database is ahead of the code.
@@ -178,20 +192,22 @@ class ComponentStatus:
 def discover_migrations(migrations_dir: Traversable) -> list[MigrationScript]:
     """Return the chain in ``migrations_dir`` ordered by version.
 
-    Reads every ``*.sql`` file, parses its ``NNNN_short_name`` prefix, and
-    computes a SHA-256 of the file bytes. Raises :class:`MigrationDiscoveryError`
-    if the directory is absent, a ``.sql`` file is misnamed, or two files claim
-    the same version.
+    Reads every ``NNNN_short_name.sql`` and ``NNNN_short_name.py`` file and computes a
+    SHA-256 of its bytes; no code of a ``.py`` file runs. Any other entry that is not
+    a ``.sql`` file is passed over. Raises :class:`MigrationDiscoveryError` if the
+    directory is absent, a ``.sql`` file is misnamed, or two files claim the same version.
     """
     if not migrations_dir.is_dir():
         raise MigrationDiscoveryError(f"migrations directory not found: {migrations_dir}")
 
     scripts: list[MigrationScript] = []
     for child in migrations_dir.iterdir():
-        if not child.is_file() or not child.name.endswith(".sql"):
+        if not child.is_file():
             continue
         match = _FILENAME_RE.match(child.name)
         if match is None:
+            if not child.name.endswith(".sql"):
+                continue
             raise MigrationDiscoveryError(
                 f"migration file {child.name!r} does not match the required 'NNNN_short_name.sql' form"
             )
@@ -223,7 +239,7 @@ def _reconcile(
     """Split a chain against the recorded history into (pending, mismatches).
 
     ``applied`` maps a recorded version to its ``(name, checksum)``. A recorded
-    version whose current file changed — or is now absent — is a mismatch.
+    version whose current ``.sql`` file changed, or whose file is now absent, is a mismatch.
     """
     by_version = {s.version: s for s in scripts}
     mismatches: list[ChecksumMismatch] = []
@@ -231,7 +247,7 @@ def _reconcile(
         script = by_version.get(version)
         if script is None:
             mismatches.append(ChecksumMismatch(component, version, name, checksum, None))
-        elif script.checksum != checksum:
+        elif not script.is_python and script.checksum != checksum:
             mismatches.append(ChecksumMismatch(component, version, name, checksum, script.checksum))
     pending = tuple(s for s in scripts if s.version not in applied)
     return pending, tuple(mismatches)
@@ -252,6 +268,25 @@ async def _read_history(conn: AsyncConnection, component: str) -> dict[int, tupl
         # crashing. The caller runs autocommit, so the failed SELECT poisons nothing.
         return {}
     return {int(version): (name, checksum) for version, name, checksum in rows}
+
+
+def _file_failure(component: str, script: MigrationScript, exc: Exception) -> MigrationError:
+    return MigrationError(f"component {component!r} migration {script.filename} failed: {exc}")
+
+
+async def _run_python(conn: AsyncConnection, entry: MigrationEntry, script: MigrationScript) -> None:
+    """Load a ``.py`` file from its text as a module of its own and await its ``run`` with ``conn``."""
+    module = ModuleType(f"{entry.component}/{script.filename}")
+    module.__file__ = str(entry.migrations_dir / script.filename)
+    module.__package__ = ""
+    # A dataclass resolves postponed annotations through its module's entry here.
+    sys.modules[module.__name__] = module
+    try:
+        code = compile(script.sql, module.__file__, "exec", dont_inherit=True)
+        exec(code, module.__dict__)  # noqa: S102 packaged, trusted code, run as the chain's own
+        await module.run(conn)
+    finally:
+        sys.modules.pop(module.__name__, None)
 
 
 async def _apply_component(conn: AsyncConnection, entry: MigrationEntry) -> list[AppliedMigration]:
@@ -290,16 +325,24 @@ async def _apply_component(conn: AsyncConnection, entry: MigrationEntry) -> list
     for script in pending:
         try:
             async with conn.transaction():
-                # ``script.sql`` is packaged, trusted schema text (never user input), so
-                # it is a valid literal query; the cast satisfies psycopg's LiteralString
-                # guard, which exists to catch injected dynamic SQL.
-                await conn.execute(cast(LiteralString, script.sql))
+                if script.is_python:
+                    # Caught inside the transaction, which would swallow a psycopg ``Rollback``
+                    # and let the file pass for applied.
+                    try:
+                        await _run_python(conn, entry, script)
+                    except Exception as exc:
+                        raise _file_failure(entry.component, script, exc) from exc
+                else:
+                    # ``script.sql`` is packaged, trusted schema text (never user input), so
+                    # it is a valid literal query; the cast satisfies psycopg's LiteralString
+                    # guard, which exists to catch injected dynamic SQL.
+                    await conn.execute(cast(LiteralString, script.sql))
                 await conn.execute(
                     "INSERT INTO tai_schema_history (component, version, name, checksum) VALUES (%s, %s, %s, %s)",
                     (entry.component, script.version, script.name, script.checksum),
                 )
         except psycopg.Error as exc:
-            raise MigrationError(f"component {entry.component!r} migration {script.filename} failed: {exc}") from exc
+            raise _file_failure(entry.component, script, exc) from exc
         outcomes.append(AppliedMigration(entry.component, script.version, script.name, script.checksum))
     return outcomes
 
@@ -359,8 +402,8 @@ async def apply_migrations(entries: Sequence[MigrationEntry]) -> list[AppliedMig
     advisory lock on a single pinned connection, creating its ``tai_schema_history``
     table if absent. A checksum mismatch on any component raises
     :class:`ChecksumMismatchError` before that group applies anything further; a database
-    error of a file raises :class:`MigrationError` naming the component and the file. A
-    failed connect raises the driver's own error class, naming the database.
+    error of a file, and any error of a ``.py`` file, raises :class:`MigrationError` naming
+    the component and the file. A failed connect raises the driver's own error class, naming the database.
     """
     results: list[AppliedMigration] = []
     for group in _group_by_dsn(entries):
