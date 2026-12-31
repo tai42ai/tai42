@@ -15,10 +15,12 @@ import sys
 from collections.abc import Awaitable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
 from psycopg.errors import InsufficientPrivilege, QueryCanceled, UndefinedTable
+from psycopg.rows import dict_row, tuple_row
 from psycopg_pool import PoolTimeout
 from pydantic import SecretStr
 
@@ -48,7 +50,7 @@ _SLOW = "-- SLOW"
 _SHORT_TIMEOUT = 0.05
 _SLOW_SECONDS = 0.2
 
-# A Python member: one statement on the runner's connection.
+# A Python file: one statement on the runner's connection.
 _STEP = """\
 async def run(conn) -> None:
     await conn.execute("CREATE TABLE b();")
@@ -58,6 +60,9 @@ async def run(conn) -> None:
 # --------------------------------------------------------------------------- #
 # Fake Postgres cluster                                                        #
 # --------------------------------------------------------------------------- #
+_HISTORY_COLUMNS = ("version", "name", "checksum")
+
+
 class _FakeDb:
     def __init__(self) -> None:
         self.history: list[tuple[str, int, str, str]] = []
@@ -68,14 +73,23 @@ class _FakeDb:
 
 
 class _FakeCursor:
-    def __init__(self, rows: list[tuple]) -> None:
+    def __init__(self, rows: list[Any], conn: "_FakeConnection | None" = None) -> None:
         self._rows = rows
+        self._conn = conn
 
-    async def fetchall(self) -> list[tuple]:
+    async def __aenter__(self) -> "_FakeCursor":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def execute(self, sql: str, params: tuple | None = None) -> "_FakeCursor":
+        assert self._conn is not None
+        self._rows = await self._conn.run(sql, params)
+        return self
+
+    async def fetchall(self) -> list[Any]:
         return self._rows
-
-    async def fetchone(self) -> tuple | None:
-        return self._rows[0] if self._rows else None
 
 
 class _FakeTransaction:
@@ -99,6 +113,7 @@ class _FakeConnection:
     def __init__(self, db: _FakeDb, statement_timeout: float = 60) -> None:
         self._db = db
         self.autocommit = False
+        self.row_factory: Any = tuple_row
         # Seconds, as the DSN sets it for the session; 0 lifts it.
         self._statement_timeout = statement_timeout
 
@@ -114,23 +129,33 @@ class _FakeConnection:
     def transaction(self) -> _FakeTransaction:
         return _FakeTransaction(self._db)
 
+    def cursor(self, *, row_factory: Any) -> _FakeCursor:
+        assert row_factory is tuple_row
+        return _FakeCursor([], self)
+
     async def execute(self, sql: str, params: tuple | None = None) -> _FakeCursor:
+        rows = await self.run(sql, params)
+        return _FakeCursor(
+            [dict(zip(_HISTORY_COLUMNS, row, strict=False)) for row in rows] if self.row_factory is dict_row else rows
+        )
+
+    async def run(self, sql: str, params: tuple | None) -> list[tuple]:
         text = " ".join(sql.split())
         upper = text.upper()
         if upper == "SET STATEMENT_TIMEOUT = 0":
             self._statement_timeout = 0
-            return _FakeCursor([])
+            return []
         if "PG_ADVISORY_LOCK" in upper:
             await self._within_statement_timeout(self._db.lock.acquire())
-            return _FakeCursor([(True,)])
+            return [(True,)]
         if "PG_ADVISORY_UNLOCK" in upper:
             if self._db.fail_unlock:
                 raise RuntimeError("advisory unlock boom")
             self._db.lock.release()
-            return _FakeCursor([(True,)])
+            return [(True,)]
         if upper.startswith("CREATE TABLE") and "TAI_SCHEMA_HISTORY" in upper:
             self._db.history_table_created = True
-            return _FakeCursor([])
+            return []
         if upper.startswith("SELECT VERSION, NAME, CHECKSUM FROM TAI_SCHEMA_HISTORY"):
             assert params is not None
             if not self._db.history_table_created:
@@ -138,12 +163,11 @@ class _FakeConnection:
                 # UndefinedTable (SQLSTATE 42P01); the reader must treat it as empty.
                 raise UndefinedTable('relation "tai_schema_history" does not exist')
             component = params[0]
-            rows = [(v, n, c) for (comp, v, n, c) in self._db.history if comp == component]
-            return _FakeCursor(rows)
+            return [(v, n, c) for (comp, v, n, c) in self._db.history if comp == component]
         if upper.startswith("INSERT INTO TAI_SCHEMA_HISTORY"):
             assert params is not None
             self._db.history.append((params[0], params[1], params[2], params[3]))
-            return _FakeCursor([])
+            return []
         # A migration file's own DDL.
         if text.strip() == _BOOM:
             raise RuntimeError("migration DDL failed")
@@ -152,7 +176,7 @@ class _FakeConnection:
         if text.strip() == _SLOW:
             await self._within_statement_timeout(asyncio.sleep(_SLOW_SECONDS))
         self._db.applied_ddl.append(text)
-        return _FakeCursor([])
+        return []
 
 
 class _FakeCluster:
@@ -242,7 +266,7 @@ def test_discover_takes_both_forms_and_passes_over_a_python_file_of_another_shap
             "0002_second.py": _STEP,
             "0001_first.sql": "SELECT 1;",
             "__init__.py": "",
-            "helper.py": "raise RuntimeError('not a member')",
+            "helper.py": "raise RuntimeError('not a migration')",
         },
     )
     scripts = discover_migrations(root)
@@ -405,9 +429,7 @@ async def test_apply_names_the_component_and_the_file_a_database_error_stopped(
     assert db.lock.locked() is False
 
 
-async def test_a_python_member_is_applied_recorded_and_reported(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_python_file_is_applied_recorded_and_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cluster = _FakeCluster()
     cluster.install(monkeypatch)
     settings = _settings()
@@ -432,7 +454,7 @@ async def test_a_python_member_is_applied_recorded_and_reported(
     assert set(sys.modules) == modules
 
 
-async def test_status_runs_no_code_of_a_python_member(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_status_runs_no_code_of_a_python_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _FakeCluster().install(monkeypatch)
     root = _write_chain(tmp_path / "m", {"0001_first.py": "raise RuntimeError('loaded')"})
 
@@ -441,7 +463,7 @@ async def test_status_runs_no_code_of_a_python_member(tmp_path: Path, monkeypatc
     assert [s.filename for s in status[0].pending] == ["0001_first.py"]
 
 
-async def test_a_python_member_with_postponed_annotations_declares_a_dataclass(
+async def test_a_python_file_with_postponed_annotations_declares_a_dataclass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cluster = _FakeCluster()
@@ -470,7 +492,7 @@ async def run(conn) -> None:
     assert cluster.db_for(settings).applied_ddl == ["CREATE TABLE b();"]
 
 
-async def test_a_python_member_postpones_its_annotations_only_where_it_says_so(
+async def test_a_python_file_postpones_its_annotations_only_where_it_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cluster = _FakeCluster()
@@ -491,8 +513,10 @@ async def run(conn, size: int = 0) -> None:
 @pytest.mark.parametrize(
     ("step", "cause", "text"),
     [
-        (_STEP + "    raise ValueError('no such name')\n", ValueError, "no such name"),
-        (_STEP + "    import psycopg\n    raise psycopg.Rollback\n", psycopg.Rollback, ""),
+        (_STEP + "    raise ValueError('no such name')\n", ValueError, "ValueError: no such name"),
+        (_STEP + "    import psycopg\n    raise psycopg.Rollback\n", psycopg.Rollback, "Rollback"),
+        (_STEP + "    raise TimeoutError\n", TimeoutError, "TimeoutError"),
+        (_STEP + "    {}['target_name']\n", KeyError, "KeyError: 'target_name'"),
         (f"async def run(conn) -> None:\n    await conn.execute({_DENIED!r})\n", InsufficientPrivilege, "denied"),
         ("async def run(conn) -> None\n", SyntaxError, "expected ':'"),
         ("import tai42_absent\n", ModuleNotFoundError, "tai42_absent"),
@@ -501,7 +525,7 @@ async def run(conn, size: int = 0) -> None:
         ("def run(conn) -> None: ...\n", TypeError, "await"),
     ],
 )
-async def test_a_python_member_that_raises_leaves_no_row_stops_the_chain_and_is_named(
+async def test_a_python_file_that_raises_leaves_no_row_stops_the_chain_and_is_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str, cause: type[Exception], text: str
 ) -> None:
     cluster = _FakeCluster()
@@ -515,14 +539,36 @@ async def test_a_python_member_that_raises_leaves_no_row_stops_the_chain_and_is_
     with pytest.raises(MigrationError) as refused:
         await apply_migrations([MigrationEntry("acme-notes", root, settings)])
 
-    assert str(refused.value) == f"component 'acme-notes' migration 0002_bad.py failed: {refused.value.__cause__}"
+    told = str(refused.value)
+    assert told.startswith(f"component 'acme-notes' migration 0002_bad.py failed: {cause.__name__}")
+    assert text in told
     assert type(refused.value.__cause__) is cause
-    assert text in str(refused.value.__cause__)
     db = cluster.db_for(settings)
     assert [row[1] for row in db.history] == [1]
     assert db.applied_ddl == ["CREATE TABLE a();"]
     assert db.lock.locked() is False
     assert set(sys.modules) == modules
+
+
+async def test_the_row_factory_a_python_file_sets_reaches_no_other_chain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cluster = _FakeCluster()
+    cluster.install(monkeypatch)
+    settings = _settings()
+    step = "from psycopg.rows import dict_row\n\n\nasync def run(conn) -> None:\n    conn.row_factory = dict_row\n"
+    first = _write_chain(tmp_path / "first", {"0001_step.py": step})
+    second = _write_chain(
+        tmp_path / "second", {"0001_old.sql": "CREATE TABLE a();", "0002_new.sql": "CREATE TABLE b();"}
+    )
+    db = cluster.db_for(settings)
+    _seed(db, "acme-notes", 1, "old", _checksum("CREATE TABLE a();"))
+
+    await apply_migrations(
+        [MigrationEntry("skeleton", first, settings), MigrationEntry("acme-notes", second, settings)]
+    )
+
+    assert db.applied_ddl == ["CREATE TABLE b();"]
 
 
 async def test_an_edited_python_member_is_no_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

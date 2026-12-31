@@ -15,6 +15,9 @@ from tai42_kit.db import migrations as kit_migrations
 class _Cursor:
     """A result with no row: every chain's history is empty."""
 
+    async def execute(self, query: str, params: object = None) -> None:
+        return None
+
     async def fetchall(self) -> list[Any]:
         return []
 
@@ -27,10 +30,13 @@ class _Connection:
     async def set_autocommit(self, value: bool) -> None:
         return None
 
-    async def execute(self, query: str, params: object = None) -> _Cursor:
+    async def execute(self, query: str, params: object = None) -> None:
         if self._reason is not None and query == self._refused_script:
             raise self._reason
-        return _Cursor()
+
+    @asynccontextmanager
+    async def cursor(self, *, row_factory: object) -> AsyncIterator[_Cursor]:
+        yield _Cursor()
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[None]:

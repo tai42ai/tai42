@@ -50,10 +50,12 @@ from typing import Final, LiteralString, cast
 import psycopg
 from psycopg import AsyncConnection
 from psycopg.errors import UndefinedTable
+from psycopg.rows import tuple_row
 from tai42_contract.errors import CallerFacingError
 
 from tai42_kit.clients.impl.postgres import _pool_owner, pinned_connection
 from tai42_kit.clients.settings import PostgresConnectionSettings
+from tai42_kit.utils.error_text import named_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -255,11 +257,13 @@ def _reconcile(
 
 async def _read_history(conn: AsyncConnection, component: str) -> dict[int, tuple[str, str]]:
     try:
-        cur = await conn.execute(
-            "SELECT version, name, checksum FROM tai_schema_history WHERE component = %s",
-            (component,),
-        )
-        rows = await cur.fetchall()
+        # A ``.py`` file of a chain before this one may have set the connection's own row factory.
+        async with conn.cursor(row_factory=tuple_row) as cur:
+            await cur.execute(
+                "SELECT version, name, checksum FROM tai_schema_history WHERE component = %s",
+                (component,),
+            )
+            rows = await cur.fetchall()
     except UndefinedTable:
         # A never-migrated database has no ``tai_schema_history`` table yet. That is
         # not an error to a reader: the component is simply fully pending. Creating
@@ -270,8 +274,8 @@ async def _read_history(conn: AsyncConnection, component: str) -> dict[int, tupl
     return {int(version): (name, checksum) for version, name, checksum in rows}
 
 
-def _file_failure(component: str, script: MigrationScript, exc: Exception) -> MigrationError:
-    return MigrationError(f"component {component!r} migration {script.filename} failed: {exc}")
+def _file_failure(component: str, script: MigrationScript, reason: str) -> MigrationError:
+    return MigrationError(f"component {component!r} migration {script.filename} failed: {reason}")
 
 
 async def _run_python(conn: AsyncConnection, entry: MigrationEntry, script: MigrationScript) -> None:
@@ -331,7 +335,7 @@ async def _apply_component(conn: AsyncConnection, entry: MigrationEntry) -> list
                     try:
                         await _run_python(conn, entry, script)
                     except Exception as exc:
-                        raise _file_failure(entry.component, script, exc) from exc
+                        raise _file_failure(entry.component, script, named_error_text(exc)) from exc
                 else:
                     # ``script.sql`` is packaged, trusted schema text (never user input), so
                     # it is a valid literal query; the cast satisfies psycopg's LiteralString
@@ -342,7 +346,7 @@ async def _apply_component(conn: AsyncConnection, entry: MigrationEntry) -> list
                     (entry.component, script.version, script.name, script.checksum),
                 )
         except psycopg.Error as exc:
-            raise _file_failure(entry.component, script, exc) from exc
+            raise _file_failure(entry.component, script, str(exc)) from exc
         outcomes.append(AppliedMigration(entry.component, script.version, script.name, script.checksum))
     return outcomes
 
