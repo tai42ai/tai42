@@ -68,7 +68,9 @@ from tai42_contract.tools.retry import (
     failure_state,
     failure_state_scope,
     note_failure_state,
+    note_retry_in_vain,
     raised_state,
+    retry_in_vain,
 )
 
 if TYPE_CHECKING:
@@ -689,10 +691,12 @@ __all__ = [
     "get_run_delivery_id",
     "note_failure_state",
     "note_person_waited",
+    "note_retry_in_vain",
     "person_wait_scope",
     "raised_state",
     "report_dispatch_usage",
     "reset_current_tool_invocation",
+    "retry_in_vain",
     "run_delivery",
     "set_current_tool_invocation",
     "tool_call_frame",

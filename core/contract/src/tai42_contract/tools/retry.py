@@ -2,7 +2,8 @@
 
 Every record that names a tool carries one :data:`ToolRetry`. The host's dispatch seam makes a failed call once
 more where the record's :class:`RetryLevel` admits the failed attempt's :class:`FailureState`. The owner of the
-fact writes that state with :func:`note_failure_state` before its failure leaves it.
+fact writes that state with :func:`note_failure_state` before its failure leaves it, and with
+:func:`note_retry_in_vain` that no second attempt could do better, after which none is made at any level.
 """
 
 from __future__ import annotations
@@ -63,17 +64,20 @@ ToolRetry = Annotated[
 _UNANSWERED_KINDS: Final = frozenset({ErrorKind.TIMED_OUT, ErrorKind.UNAVAILABLE})
 
 _failure_state: ContextVar[FailureState | None] = ContextVar("tai42_failure_state", default=None)
+_retry_in_vain: ContextVar[bool] = ContextVar("tai42_retry_in_vain", default=False)
 _caller_stops: ContextVar[tuple[Callable[[], bool], ...]] = ContextVar("tai42_caller_stops", default=())
 
 
 @contextmanager
 def failure_state_scope() -> Generator[None]:
-    """One attempt: no state is noted as it begins, and what is noted inside it ends with it."""
-    token = _failure_state.set(None)
+    """One attempt: nothing is noted of it as it begins, and what is noted inside it ends with it."""
+    state = _failure_state.set(None)
+    in_vain = _retry_in_vain.set(False)
     try:
         yield
     finally:
-        _failure_state.reset(token)
+        _retry_in_vain.reset(in_vain)
+        _failure_state.reset(state)
 
 
 def note_failure_state(state: FailureState) -> None:
@@ -91,6 +95,20 @@ def note_failure_state(state: FailureState) -> None:
 def failure_state() -> FailureState | None:
     """The state noted of the attempt in flight, ``None`` where nobody wrote one."""
     return _failure_state.get()
+
+
+def note_retry_in_vain() -> None:
+    """Write that a second attempt would gain nothing: what it needs was sought during this one and not obtained.
+
+    The attempt's state stays what it is; the call is not made again at any level, and this attempt's failure is its
+    outcome. It is read in the context it is written in, as the state is.
+    """
+    _retry_in_vain.set(True)
+
+
+def retry_in_vain() -> bool:
+    """Whether a second attempt was noted to gain nothing over the attempt in flight."""
+    return _retry_in_vain.get()
 
 
 def raised_state(exc: BaseException) -> FailureState:
@@ -130,5 +148,7 @@ __all__ = [
     "failure_state",
     "failure_state_scope",
     "note_failure_state",
+    "note_retry_in_vain",
     "raised_state",
+    "retry_in_vain",
 ]

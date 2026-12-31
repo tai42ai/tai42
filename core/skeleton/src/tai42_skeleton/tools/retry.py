@@ -11,8 +11,9 @@ failure ran, and a raise is read by :func:`~tai42_contract.tools.raised_state`.
 
 The second attempt starts at once and its outcome is final. Whatever the level, none is made after an attempt that
 waited for a person's answer, however the question ended, after a failure that is no failure of the tool to pass (a
-cancelled call, an act that landed with its completion owed, a run taken down), once a caller above the call was
-stopped, or once the run's time is spent. A cancellation and any other ``BaseException`` propagate at once.
+cancelled call, an act that landed with its completion owed, a run taken down), after one whose owner noted that a
+second attempt would gain nothing (:func:`~tai42_contract.tools.note_retry_in_vain`), once a caller above the call
+was stopped, or once the run's time is spent. A cancellation and any other ``BaseException`` propagate at once.
 
 A call made once opens no span. The second attempt is one ``tool-attempt:<name>`` span where a trace is ambient, with
 what was known of the first failure; its own failure marks it ERROR. It carries no input or output.
@@ -36,6 +37,7 @@ from tai42_contract.tools import (
     failure_state_scope,
     person_wait_scope,
     raised_state,
+    retry_in_vain,
 )
 from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.run_bound import run_bound
@@ -51,19 +53,22 @@ _FINAL_KINDS: Final = frozenset({ErrorKind.CANCELLED, ErrorKind.COMPLETION_OWED}
 
 @dataclass(frozen=True, slots=True)
 class _FailedAttempt:
-    """One failed attempt: its failure, its kind, what is known of it and whether it waited for a person's answer."""
+    """One failed attempt: its failure, its kind, and what was noted of it."""
 
     failure: Exception | ResultFailure
     kind: ErrorKind
     state: FailureState
     person_waited: bool
+    in_vain: bool
 
 
 def _is_made_again(retry: RetryLevel, failed: _FailedAttempt) -> bool:
     """Whether a call at ``retry`` is made once more after its first attempt failed as ``failed``."""
     if not retry.admits(failed.state) or failed.kind in _FINAL_KINDS:
         return False
-    if failed.person_waited or isinstance(failed.failure, ParkRunTakenDownError) or caller_stopped():
+    if failed.person_waited or failed.in_vain:
+        return False
+    if isinstance(failed.failure, ParkRunTakenDownError) or caller_stopped():
         return False
     bound = run_bound()
     return bound is None or not bound.timed_out()
@@ -75,11 +80,13 @@ async def _attempted(attempt_fn: Callable[[], Awaitable[Any]]) -> tuple[Any, _Fa
         try:
             returned = await attempt_fn()
         except Exception as exc:
-            return None, _FailedAttempt(exc, error_kind(exc), failure_state() or raised_state(exc), wait.waited)
+            state = failure_state() or raised_state(exc)
+            return None, _FailedAttempt(exc, error_kind(exc), state, wait.waited, retry_in_vain())
         failure = result_failure(returned)
         if failure is None:
             return returned, None
-        return returned, _FailedAttempt(failure, failure.kind, failure_state() or FailureState.RAN, wait.waited)
+        state = failure_state() or FailureState.RAN
+        return returned, _FailedAttempt(failure, failure.kind, state, wait.waited, retry_in_vain())
 
 
 async def _attempted_again(

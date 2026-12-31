@@ -43,7 +43,7 @@ from tai42_contract.errors import (
     is_transport_error,
 )
 from tai42_contract.manifest import TaiMCPConfig, clean_header_value
-from tai42_contract.tools import FailureState, note_failure_state
+from tai42_contract.tools import FailureState, note_failure_state, note_retry_in_vain
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
 from tai42_skeleton.connectors.command_entry import entry_transport
@@ -551,7 +551,8 @@ async def with_token_refresh[A: ManagedAuth | None](
 
     The call itself is not sent again: what is known of it is noted
     (:func:`~tai42_contract.tools.note_failure_state`) before the refresh, whose own failure says nothing of the
-    call, and :class:`ConnectorAuthExpiredError` is raised.
+    call, and :class:`ConnectorAuthExpiredError` is raised. A refresh that fails leaves no token to send the call
+    with again, which is noted (:func:`~tai42_contract.tools.note_retry_in_vain`) as its failure is raised.
     """
     outcome = await once(auth)
     if not isinstance(outcome, TokenExpired):
@@ -559,7 +560,11 @@ async def with_token_refresh[A: ManagedAuth | None](
     note_failure_state(outcome.state)
     managed = require_managed(config)
     assert auth is not None  # noqa: S101 a token expiry is read only of a request that carried a token
-    await _force_refresh(config, auth, _sent_token(config, auth))
+    try:
+        await _force_refresh(config, auth, _sent_token(config, auth))
+    except Exception:
+        note_retry_in_vain()
+        raise
     expired = ConnectorAuthExpiredError(
         connection_id=auth.connection_id,
         connector_id=managed.connector_id,

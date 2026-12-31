@@ -15,7 +15,9 @@ from tai42_contract.tools import (
     failure_state,
     failure_state_scope,
     note_failure_state,
+    note_retry_in_vain,
     raised_state,
+    retry_in_vain,
 )
 
 
@@ -66,6 +68,16 @@ def test_a_noted_state_is_read_within_its_attempt_and_never_after_it() -> None:
     assert failure_state() is None
     with failure_state_scope():
         assert failure_state() is None
+
+
+def test_a_retry_noted_in_vain_is_read_within_its_attempt_alone_and_says_nothing_of_its_state() -> None:
+    with failure_state_scope():
+        assert retry_in_vain() is False
+        note_retry_in_vain()
+        with failure_state_scope():
+            assert retry_in_vain() is False
+        assert (retry_in_vain(), failure_state()) == (True, None)
+    assert retry_in_vain() is False
 
 
 class _TimedOutError(Exception):

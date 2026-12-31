@@ -22,6 +22,7 @@ from tai42_contract.tools import (
     failure_state,
     failure_state_scope,
     note_failure_state,
+    note_retry_in_vain,
 )
 from tai42_kit.utils.run_bound import bounded_run
 
@@ -236,6 +237,40 @@ async def test_a_failure_that_no_second_attempt_mends_is_the_call_s_at_every_lev
     with pytest.raises(type(error)):
         await call.at(level)
     assert (call.made, call.outcomes[0]["retried"]) == (1, False)
+
+
+@pytest.mark.parametrize("returned", [False, True], ids=["raised", "returned"])
+@_EVERY_LEVEL
+async def test_a_call_whose_second_attempt_was_noted_to_gain_nothing_is_made_once(
+    level: RetryLevel, returned: bool
+) -> None:
+    fail = _returning(_FAILED) if returned else _raising(RuntimeError("it broke"))
+
+    def noted() -> Any:
+        note_failure_state(FailureState.NEVER_REACHED)
+        note_retry_in_vain()
+        return fail()
+
+    call = _Call(noted)
+    with contextlib.nullcontext() if returned else pytest.raises(RuntimeError, match="it broke"):
+        assert await call.at(level) is _FAILED
+    assert call.made == 1
+    assert (call.outcomes[0]["state"], call.outcomes[0]["retried"]) == ("never_reached", False)
+
+
+async def test_a_retry_a_nested_call_noted_in_vain_is_not_the_outer_call_s() -> None:
+    def noted() -> Any:
+        note_retry_in_vain()
+        raise RuntimeError("it broke")
+
+    nested = _Call(noted)
+
+    async def attempt() -> Any:
+        return await nested.at(RetryLevel.NEVER)
+
+    with pytest.raises(RuntimeError, match="it broke"):
+        await dispatch_with_retry("outer", RetryLevel.RETURNED_FAILURE, attempt)
+    assert nested.made == 2
 
 
 @pytest.mark.parametrize("error", [asyncio.CancelledError(), TurnSupersededError("newer-1")], ids=["cancel", "turn"])

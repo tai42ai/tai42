@@ -17,7 +17,7 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.connectors.providers import ConfigFieldSpec
 from tai42_contract.errors import ErrorKind, error_kind
-from tai42_contract.tools import ClientToolError
+from tai42_contract.tools import ClientToolError, RetryLevel
 from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until
@@ -43,6 +43,7 @@ from tai42_skeleton.connectors.managed_listing import (
     list_with_connection,
 )
 from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.connectors.runtime.refresh import ConnectorErroredError
 from tai42_skeleton.connectors.settings import connector_adapter_settings
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
@@ -53,6 +54,7 @@ from tai42_skeleton.tools import mcp_health, mcp_start
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_call_wrapper
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.mcp_start import McpStartPending
+from tai42_skeleton.tools.retry import dispatch_with_retry
 
 from ..._fakes.resolved_connection import resolved_connection
 from ..._http_requests import http_request
@@ -423,28 +425,50 @@ async def test_a_failure_of_the_request_is_a_structured_result_and_a_health_fail
     assert last_error["message"] == "no such answer"
 
 
-async def test_a_tool_that_answers_its_token_expired_is_not_called_again_and_the_sign_in_is_renewed(
-    mounted: _Mounted, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _answering_its_token_expired(mounted: _Mounted, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Have the server's tool answer that its access token expired; each token it was called with."""
     mounted.connection = resolved_connection(CID, "acme", token="stale", enabled_sub_services=["mail"])
     sent: list[str] = []
-    refreshed: list[str] = []
 
     async def call(asking: Any, *_: Any) -> mcp.types.CallToolResult:
         sent.append(asking.access_token.get_secret_value())
         text = f'{CONNECTOR_ERROR_PREFIX}{{"code": "token_expired"}}'
         return mcp.types.CallToolResult(content=[mcp.types.TextContent(type="text", text=text)], isError=True)
 
+    monkeypatch.setattr(doors, "call_command_server", call)
+    return sent
+
+
+async def test_a_tool_that_answers_its_token_expired_is_not_called_again_and_the_sign_in_is_renewed(
+    mounted: _Mounted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = _answering_its_token_expired(mounted, monkeypatch)
+    refreshed: list[str] = []
+
     async def refresh(_config: Any, _served: Any, failed: str) -> None:
         refreshed.append(failed)
 
-    monkeypatch.setattr(doors, "call_command_server", call)
     monkeypatch.setattr(ti, "_force_refresh", refresh)
     payload = extract_connector_error_payload(cast("mcp.types.CallToolResult", await mounted.call()))
     assert payload is not None
     assert payload["code"] == "auth_expired"
     assert payload["message"].startswith("the tool answered that the sign-in had expired")
     assert (sent, refreshed) == (["stale"], ["stale"])
+
+
+async def test_a_tool_that_answers_its_token_expired_is_called_once_where_the_sign_in_cannot_be_renewed(
+    mounted: _Mounted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = _answering_its_token_expired(mounted, monkeypatch)
+
+    async def refresh(*_: Any) -> None:
+        raise ConnectorErroredError("the grant was refused", connection_id=CID)
+
+    monkeypatch.setattr(ti, "_force_refresh", refresh)
+    answer = await dispatch_with_retry("acme__where", RetryLevel.RETURNED_FAILURE, mounted.call)
+    payload = extract_connector_error_payload(answer)
+    assert payload is not None
+    assert (payload["code"], sent) == ("reconnect_required", ["stale"])
 
 
 async def test_an_access_token_reaches_the_process_with_the_call(mounted: _Mounted) -> None:
