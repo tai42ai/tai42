@@ -15,6 +15,7 @@ from collections.abc import Callable, Coroutine
 import pytest
 
 from tai42_kit.referrer_testing import referrer_chains
+from tai42_kit.time_testing import park_until
 
 from ._event_loops import on_every_loop
 
@@ -49,7 +50,7 @@ def _run(scenario: Coroutine[object, object, None], loop_factory: Callable[[], a
 
 
 async def _parked(released: asyncio.Event) -> None:
-    await released.wait()
+    await park_until(released)
 
 
 def _on_timer(_argument: str) -> None:
