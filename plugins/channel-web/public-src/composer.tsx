@@ -114,11 +114,11 @@ export function Composer({
     if (images.length > 0) onAddFiles(images);
   };
 
-  // Grow to fit the text, up to the cap. Measured after layout and reset to `auto`
-  // first, because scrollHeight of an element already sized to its content only
-  // ever grows. A zero height means nothing has been laid out (no measurable
-  // geometry), so the field is left at its CSS size rather than collapsed to 0.
-  // The height set is the border box, and scrollHeight leaves the border out.
+  // Grow to fit the text, or the placeholder in its place, up to the cap. Measured
+  // after layout and reset to `auto` first, because scrollHeight of an element already
+  // sized to its content only ever grows. A zero height means nothing has been laid out
+  // (no measurable geometry), so the field is left at its CSS size rather than collapsed
+  // to 0. The height set is the border box, and scrollHeight leaves the border out.
   useLayoutEffect(() => {
     const el = localRef.current;
     if (el === null) return;
@@ -126,7 +126,7 @@ export function Composer({
     const border = el.offsetHeight - el.clientHeight;
     if (el.scrollHeight > 0)
       el.style.height = `${Math.min(el.scrollHeight + border, MAX_HEIGHT_PX)}px`;
-  }, [value]);
+  }, [value, placeholder]);
 
   // Enter while an IME is composing CONFIRMS a candidate — it is not the end of the
   // message — so the key must reach the IME untouched: no send, and no
