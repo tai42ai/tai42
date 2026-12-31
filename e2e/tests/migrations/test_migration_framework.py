@@ -1,6 +1,7 @@
 """The migration framework, exercised against a live Postgres.
 
-Three legs cover the runner's behaviour on the model the product ships on:
+Three legs cover the runner's behaviour on the model the product ships on, a fourth the
+schema its chains make:
 
 - *fresh-install replay*: applying the product chains (skeleton + the
   accounts-postgres plugin) to a clean database applies every baseline, records
@@ -12,8 +13,10 @@ Three legs cover the runner's behaviour on the model the product ships on:
 - *tamper*: rewriting an already-applied file's bytes makes ``apply`` a hard
   ``ChecksumMismatchError`` and ``migration_status`` report the mismatch (the data
   a boot gate turns into a loud refusal) — a rewritten chain is never re-run.
+- *structure*: the schema of the template DB is the one the committed ``structure.sql``
+  describes.
 
-These need only the shared Postgres, not a booted stack: each leg owns a scratch
+These need only the shared Postgres, not a booted stack: each runner leg owns a scratch
 database it drops at teardown.
 """
 
@@ -31,6 +34,7 @@ from tai42_e2e.db_schema import public_tables
 from tai42_e2e.harness_postgres import connect_harness_postgres, harness_postgres_settings
 from tai42_e2e.pg import _TEMPLATE_DB, PostgresAdmin, product_migration_entries
 from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.structure import check_structure
 
 pytestmark = pytest.mark.needs("no-stack", "store:postgres")
 
@@ -174,3 +178,9 @@ def test_tampered_checksum_is_a_hard_error(harness_settings: HarnessSettings, sc
     assert not status.is_up_to_date
     assert [mismatch.version for mismatch in status.mismatches] == [1]
     assert _history(harness_settings, scratch_db, _TAMPER_COMPONENT) == recorded
+
+
+def test_the_structure_file_describes_the_template(harness_settings: HarnessSettings, pg_admin: PostgresAdmin) -> None:
+    pg_admin.ensure_template()
+
+    check_structure(harness_settings)

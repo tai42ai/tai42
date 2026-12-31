@@ -281,7 +281,7 @@ class HarnessSettings(BaseSettings):
     """Infra coordinates the harness itself connects to. These describe the
     Redis and Postgres that ``docker compose up -d`` (locally) or the CI
     ``services:`` block provide; the harness owns only logical isolation on top
-    of them and never talks to Docker."""
+    of them, and asks Docker one thing of them: ``pg_dump``, run in the Postgres container."""
 
     # ``populate_by_name`` so a field carrying an explicit env alias (public_base_url
     # <- E2E_PUBLIC_BASE_URL) is still constructible by its field name in-process.
@@ -319,6 +319,8 @@ class HarnessSettings(BaseSettings):
     pg_password: str = "postgres"
     # The maintenance DB to connect to for CREATE/DROP DATABASE statements.
     pg_admin_db: str = "postgres"
+    # The container that server runs in, by name or id: the structure check runs its ``pg_dump``.
+    pg_container: str = "tai42-e2e-postgres"
 
     # Deadline for a stack to reach readiness (all app ports healthy, metrics
     # up, backend present in the census), and for a restarted process to rejoin.

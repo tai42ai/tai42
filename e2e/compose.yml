@@ -1,7 +1,8 @@
 # Local dev infrastructure ONLY. The harness consumes whatever Redis + Postgres
 # it is pointed at, these services or any other, and owns only logical
-# isolation on top of them; the docker sandbox leg alone drives a service here,
-# restarting the `sandbox` profile's engine.
+# isolation on top of them. Two legs drive a service here: the docker sandbox leg
+# restarts the `sandbox` profile's engine, and the structure check runs `pg_dump`
+# in the `postgres` container.
 #
 # Profiles (opt in with `--profile <name>`, except the always-on core):
 #   core       — always needed: a plain module-free redis:7-alpine (access
@@ -49,6 +50,8 @@ services:
 
   postgres:
     image: postgres:16-alpine
+    # The default of TAI_E2E_PG_CONTAINER.
+    container_name: tai42-e2e-postgres
     environment:
       POSTGRES_USER: "${TAI_E2E_PG_USER:-postgres}"
       POSTGRES_PASSWORD: "${TAI_E2E_PG_PASSWORD:-postgres}"

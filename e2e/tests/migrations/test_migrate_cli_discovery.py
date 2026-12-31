@@ -9,7 +9,8 @@ Two legs pin the CLI's own discovery where a hand-built entry list cannot:
   with no traceback.
 - *plugin layer*: a neutral chain-declaring plugin laid into the current build of
   the plugin layer the way ``pip install --prefix`` leaves it, with NO marketplace
-  install row, has its chain applied in the same run; a second copy of
+  install row, has its chain applied in the same run, its Python member importing the
+  plugin's own package from the layer; a second copy of
   accounts-postgres in the layer (shadowed by the environment copy) still gives
   exactly one entry for that distribution, and a second run is an inert no-op.
 - *server environment*: a neutral chain-declaring ``mcp-server`` package laid into
@@ -31,10 +32,11 @@ import secrets
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
+from psycopg import sql
 from tai42_skeleton.marketplace.environments.layout import (
     layer_dir,
     layer_site_dirs,
@@ -75,6 +77,18 @@ provides:
     description: Answer a fixed reply
 migrations: migrations
 """
+_PROBE_FIRST_ITEM = 42
+# The probe's second member and the module of its own package that member imports.
+_PROBE_STEP_FILES = {
+    "items.py": f"FIRST_ITEM = {_PROBE_FIRST_ITEM}\n",
+    "migrations/0002_first_item.py": f"""\
+from {_PROBE_IMPORT_PACKAGE}.items import FIRST_ITEM
+
+
+async def run(conn) -> None:
+    await conn.execute("INSERT INTO {_PROBE_TABLE} (id) VALUES (%s)", (FIRST_ITEM,))
+""",
+}
 
 _SERVER_PROBE_DISTRIBUTION = "tai42-serverprobe"
 _SERVER_PROBE_IMPORT_PACKAGE = "tai42_serverprobe"
@@ -178,14 +192,19 @@ def _current_server_site(plugins_dir: Path, package: str) -> Path:
     return site
 
 
-def _lay_probe(site: Path, *, dist_name: str, import_package: str, spec: str, table: str) -> None:
+def _lay_probe(
+    site: Path, *, dist_name: str, import_package: str, spec: str, table: str, files: Mapping[str, str] | None = None
+) -> None:
     """Lay a neutral chain-declaring plugin into a site dir: the import package, its
-    packaged ``tai-plugin.yml`` and its one-file chain creating ``table``."""
+    packaged ``tai-plugin.yml``, its chain's baseline creating ``table``, and ``files``, the
+    package's further files by their path in it."""
     package = site / import_package
     (package / "migrations").mkdir(parents=True)
     (package / "__init__.py").write_text("")
     (package / "tai-plugin.yml").write_text(spec)
     (package / "migrations" / "0001_baseline.sql").write_text(f"CREATE TABLE {table} (id integer PRIMARY KEY);\n")
+    for name, text in (files or {}).items():
+        (package / name).write_text(text)
     _write_distribution(site, dist_name, "1.0.0", package)
 
 
@@ -234,6 +253,7 @@ def test_a_plugin_layer_chain_applies_with_skeleton(
         import_package=_PROBE_IMPORT_PACKAGE,
         spec=_PROBE_SPEC,
         table=_PROBE_TABLE,
+        files=_PROBE_STEP_FILES,
     )
     _lay_accounts_into_layer(site)
     env = _migrate_env(harness_settings, scratch_db, plugins_dir=plugins_dir)
@@ -243,6 +263,7 @@ def test_a_plugin_layer_chain_applies_with_skeleton(
     assert result.returncode == 0, f"exit {result.returncode}; stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
     assert "Applied skeleton 0001_baseline." in result.stdout
     assert f"Applied {_PROBE_DISTRIBUTION} 0001_baseline." in result.stdout
+    assert f"Applied {_PROBE_DISTRIBUTION} 0002_first_item." in result.stdout
     assert result.stdout.count(f"Applied {_ACCOUNTS_DISTRIBUTION} 0001_baseline.") == 1, result.stdout
 
     history = history_components(harness_settings, scratch_db)
@@ -253,6 +274,15 @@ def test_a_plugin_layer_chain_applies_with_skeleton(
     with connect_harness_postgres(harness_settings, scratch_db) as conn, conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM marketplace_installs")
         assert cur.fetchone() == (0,)
+
+        # The Python member's row, written through the chain's connection, and the history of both members.
+        cur.execute(sql.SQL("SELECT id FROM {}").format(sql.Identifier(_PROBE_TABLE)))
+        assert cur.fetchall() == [(_PROBE_FIRST_ITEM,)]
+        cur.execute(
+            "SELECT version, name FROM tai_schema_history WHERE component = %s ORDER BY version",
+            (_PROBE_DISTRIBUTION,),
+        )
+        assert cur.fetchall() == [(1, "baseline"), (2, "first_item")]
 
     # A second run discovers the same single entry per distribution and is an
     # inert no-op — nothing double-applies.
