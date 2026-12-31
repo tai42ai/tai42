@@ -388,7 +388,10 @@ class LLMSettings(TaiBaseSettings):
     )
     timeout: int | None = Field(
         default=None,
-        description="Seconds one model request may take; empty uses the provider's default.",
+        description=(
+            "Seconds one try of a model request may wait for the provider's answer: for the whole of it or for each "
+            "next piece, as the provider's client counts; empty uses the provider's default."
+        ),
     )
     total_timeout: TotalTimeout | None = Field(
         default=None,
