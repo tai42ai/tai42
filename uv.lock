@@ -6699,6 +6699,7 @@ http = [
 ]
 prometheus = [
     { name = "prometheus-client" },
+    { name = "tai42-kit", extra = ["jq"] },
 ]
 proxy = [
     { name = "pysocks" },
@@ -6731,6 +6732,7 @@ requires-dist = [
     { name = "tai42-kit", editable = "core/kit" },
     { name = "tai42-kit", extras = ["curl"], marker = "extra == 'http'", editable = "core/kit" },
     { name = "tai42-kit", extras = ["jq"], marker = "extra == 'chain'", editable = "core/kit" },
+    { name = "tai42-kit", extras = ["jq"], marker = "extra == 'prometheus'", editable = "core/kit" },
     { name = "tai42-kit", extras = ["llm"], marker = "extra == 'embeddings'", editable = "core/kit" },
     { name = "tai42-kit", extras = ["typesafe"], marker = "extra == 'classifier'", editable = "core/kit" },
     { name = "tai42-toolbox", extras = ["http", "prometheus", "chain", "embeddings", "classifier", "proxy"], marker = "extra == 'dev'" },

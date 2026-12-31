@@ -53,7 +53,8 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/plugins/toolbox/CHANGELO
 # missing fails loudly at import with a copy-pasteable "install tai42-toolbox[extra]"
 # hint — never a silent skip. The base install stays light.
 http = ["tai42-kit[curl]"]           # kit's curl client backs the `request` tool
-prometheus = ["prometheus-client>=0.24"] # the prometheus extension's counter emitter
+# the prometheus extension's counter emitter, and jq for the labels it reads from a call
+prometheus = ["prometheus-client>=0.24", "tai42-kit[jq]"]
 chain = ["tai42-kit[jq]"]            # jq expression compilation lives in kit's jq extra
 embeddings = ["tai42-kit[llm]"]      # tai42_kit.llm.embedding needs kit's llm extra
 classifier = ["tai42-kit[typesafe]"] # tai42_kit.llm.classifier needs kit's typesafe extra

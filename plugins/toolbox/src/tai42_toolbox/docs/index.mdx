@@ -103,7 +103,27 @@ and what it answers once resumed is not checked.
 
 ### prometheus_metrics
 
-Branches a tool into a variant that records a Prometheus call metric.
+Branches a tool into a variant that records three Prometheus metrics: the number of calls, the
+number of calls that raised, and the run time. Each carries the labels `title`, `name` and
+`runtime`.
+
+The setting `labels` adds labels of your own: any keys, each with a fixed text or with a jq
+expression that reads its value from the call's arguments.
+
+```yaml
+extensions:
+  relay_event:
+    - - name: prometheus_metrics
+        config:
+          labels:
+            area: north
+            source: {jq: .event.source}
+```
+
+A value that is no text is written as JSON. Where the expression finds nothing or fails, the
+label is empty, a warning in the log says why, and the call goes on and is counted. An expression
+calls jq's own functions, not those of a jq library. A key that Prometheus does not take as a label
+name, or that is one of the three above, is refused when the extension is attached.
 
 ### proxy
 

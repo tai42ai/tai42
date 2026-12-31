@@ -11,8 +11,7 @@ from typing import Annotated, Any
 
 from fastmcp.server.dependencies import without_injected_parameters
 from makefun import create_function
-from pydantic import AliasChoices, Field
-from pydantic.fields import FieldInfo
+from pydantic import Field
 from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
@@ -21,7 +20,7 @@ from tai42_kit.utils.data import makefun_func_name
 
 from tai42_toolbox._internal.extensions.base_call import chosen_connection
 from tai42_toolbox._internal.extensions.chain_executor import execute_chain
-from tai42_toolbox._internal.extensions.signature import with_added_params
+from tai42_toolbox._internal.extensions.signature import accepted_name, with_added_params
 
 # The jq-typed parameter's schema annotation: the composed variant renders the
 # templated expression, runs it over the wrapped tool's raw output, and hands the result to
@@ -42,15 +41,6 @@ _JQ_EXPRESSION_PARAM = Annotated[
 ]
 
 
-def _accepted_name(param: inspect.Parameter) -> str:
-    """The name a call of the tool gives ``param`` under: its alias where it declares one."""
-    default = ... if param.default is param.empty else param.default
-    alias = FieldInfo.from_annotated_attribute(param.annotation, default).validation_alias
-    if isinstance(alias, AliasChoices):
-        alias = alias.choices[0]
-    return alias if isinstance(alias, str) else param.name
-
-
 def _composed_tools(extended_tool: str, kwargs: dict[str, Any]) -> list[ComposedToolRef]:
     """The tools a chained call names: the extended one with its own arguments, then the next one where it is given."""
     arguments = {name: value for name, value in kwargs.items() if name not in ("jq_expression", "next_tool_name")}
@@ -68,7 +58,7 @@ def chain(func, orig_name, orig_desc):
     """Branch ``func`` into a chained ``<orig_name>_chain`` variant."""
     # A caller gives no argument the server injects, and the tool's call takes none.
     sig = inspect.signature(without_injected_parameters(func))
-    accepted_names = {name: _accepted_name(param) for name, param in sig.parameters.items()}
+    accepted_names = {name: accepted_name(param) for name, param in sig.parameters.items()}
     defaults = {name: param.default for name, param in sig.parameters.items()}
 
     # Keyword-only so the required controls can follow any defaulted parameter and arrive in ``kwargs``.
