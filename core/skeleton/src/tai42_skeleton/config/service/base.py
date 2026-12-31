@@ -43,6 +43,7 @@ class _ConfigServiceBase(ABC):
     _admin: _ReloadAdmin
     _bus: _FleetPublisher
     _live_surface_checks: _LiveSurfaceChecks
+    _broadcasts: bool
 
     @abstractmethod
     def _resolve(self, document: Mapping[str, Any]) -> dict[str, Any]:

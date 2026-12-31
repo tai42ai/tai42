@@ -291,9 +291,12 @@ class _BroadcastMixin(_ConfigServiceBase):
         ERROR log and an explicit report entry, and the call returns.
         """
         built, release_error = persisted.built, persisted.span_release_error
+        start = built.start
+        if start is None:
+            raise RuntimeError("a host-side process has no place on the worker bus to broadcast a write from")
         try:
             report = await self._bus.publish(
-                ReloadConfig(op="reload_config"), None, built.local, expected_at_start=built.expected_at_start
+                ReloadConfig(op="reload_config"), None, built.local, expected_at_start=start.expected_at_start
             )
         except Exception as broadcast_error:
             error = named_error_text(broadcast_error)
@@ -305,8 +308,8 @@ class _BroadcastMixin(_ConfigServiceBase):
                 FleetBroadcastError(
                     "reload_config", report, broadcast_error, span_release_error=release_error, local=built.local
                 ),
-                built.writer,
-                built.pinned,
+                start.writer,
+                start.pinned,
                 change=change,
             ) from broadcast_error
         log_non_convergence(report)
@@ -317,12 +320,12 @@ class _BroadcastMixin(_ConfigServiceBase):
                 FleetBroadcastError(
                     report.op, report, built.failure, span_release_error=release_error, local=built.local
                 ),
-                built.writer,
-                built.pinned,
+                start.writer,
+                start.pinned,
                 change=change,
             ) from built.failure
         roll = await self._settle_recycle(
-            report, built.writer, built.pinned, local=built.local, change=change, span_release_error=release_error
+            report, start.writer, start.pinned, local=built.local, change=change, span_release_error=release_error
         )
         return report, roll
 

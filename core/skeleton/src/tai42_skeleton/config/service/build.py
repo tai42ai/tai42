@@ -17,7 +17,7 @@ from tai42_skeleton.app.lifecycle.errors import start_failure_caller_text
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.service.base import _ConfigServiceBase
-from tai42_skeleton.config.service.results import BuiltGeneration, PersistedChange
+from tai42_skeleton.config.service.results import BroadcastStart, BuiltGeneration, PersistedChange
 from tai42_skeleton.config.service.validation import validated_manifest
 
 if TYPE_CHECKING:
@@ -60,15 +60,15 @@ class _BuildMixin(_ConfigServiceBase):
     ) -> PersistedChange:
         """Build this process's generation from the env and the PRESERVED manifest a write leaves, then store the write.
 
-        Reads the census first, so the build cannot age out what the broadcast is judged against.
-        The build is a re-importing reload body (:meth:`ReloadGate.run`): ``revalidate`` runs first
-        in it, on the serving loop, so no await stands between a write's last validation and its
-        build, and ``read_document`` answers the manifest once ``env`` is applied. ``persist``, the
-        write's store call, answers the manifest it stored, ``None`` for a write of the env alone. It
-        runs over the proven build, with no await before the swap that follows it; then the exclusion
-        ``span`` is released, before the previous generation is retired. A bus member swaps the build
-        in; any other process proves it, stores and discards it; a process with no generation to
-        build stores the write unproven.
+        A service that broadcasts reads the census first, so the build cannot age out what the
+        broadcast is judged against. The build is a re-importing reload body
+        (:meth:`ReloadGate.run`): ``revalidate`` runs first in it, on the serving loop, so no await
+        stands between a write's last validation and its build, and ``read_document`` answers the
+        manifest once ``env`` is applied. ``persist``, the write's store call, answers the manifest
+        it stored, ``None`` for a write of the env alone. It runs over the proven build, with no
+        await before the swap that follows it; then the exclusion ``span`` is released, before the
+        previous generation is retired. A bus member swaps the build in; any other process proves
+        it, stores and discards it; a process with no generation to build stores the write unproven.
 
         A build refused and discarded raises :class:`UnstartableConfigError` in the words written for
         the caller (:func:`_refusal_cause`); a ``persist`` that raises discards the build and is raised
@@ -76,8 +76,11 @@ class _BuildMixin(_ConfigServiceBase):
         the write is stored is the answer's ``failure``, which the broadcast tail raises.
         """
         bus = cast("WorkerBus", self._bus)
-        writer = bus.member_identity
-        at_start, pinned = await self._census_at_start(writer, "reload_config", targets=None)
+        start: BroadcastStart | None = None
+        if self._broadcasts:
+            writer = bus.member_identity
+            at_start, pinned = await self._census_at_start(writer, "reload_config", targets=None)
+            start = BroadcastStart(writer, at_start, pinned)
         stored: list[dict[str, Any] | None] = []
 
         def read_manifest() -> Manifest:
@@ -105,10 +108,10 @@ class _BuildMixin(_ConfigServiceBase):
                 raise
             failure = raised
         local: LocalApplyResult | None = None
-        if bus.identity.member:
+        if start is not None and bus.identity.member:
             if failure is not None:
                 local = LocalApplyResult(outcome=OpOutcome.failed, error=named_error_text(failure))
             elif result is not None:
                 local = LocalApplyResult(outcome=OpOutcome.applied, payload=result)
-        built = BuiltGeneration(result, local, writer, at_start, pinned, failure)
+        built = BuiltGeneration(result, local, start, failure)
         return PersistedChange(stored[0], built, span.release_error)

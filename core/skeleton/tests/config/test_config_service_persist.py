@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
-from tai42_skeleton.config.service.results import BuiltGeneration, PersistedChange
+from tai42_skeleton.config.service.results import BroadcastStart, BuiltGeneration, PersistedChange
 
 from .._worker_bus import enable_bus
 from .fake_pipeline import FakeConfigStore, _service
@@ -52,7 +52,7 @@ async def test_converge_builds_nothing_and_broadcasts_the_persisted_change_once(
     local = LocalApplyResult(outcome=OpOutcome.applied, payload=result)
     persisted = PersistedChange(
         document={"mcp": []},
-        built=BuiltGeneration(result, local, bus.member_identity, None, {}),
+        built=BuiltGeneration(result, local, BroadcastStart(bus.member_identity, None, {})),
         span_release_error="the store's write span: OSError: the span stayed held",
     )
 

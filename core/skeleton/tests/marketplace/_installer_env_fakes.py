@@ -24,7 +24,6 @@ from tai42_skeleton.config.service.results import BuiltGeneration
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.store import InstallRecord
 
-from .._fakes.bus import FakeBus
 from ._installer_fakes import listed_versions, no_name_held
 
 
@@ -137,7 +136,7 @@ class _FakeSvc:
         document = copy.deepcopy(self._cm._manifest)
         mutator(document)
         self._cm._manifest = document
-        return PersistedChange(document=document, built=BuiltGeneration(None, None, FakeBus().identity, None, {}))
+        return PersistedChange(document=document, built=BuiltGeneration(None, None, None))
 
     async def converge(self, persisted: PersistedChange) -> ApplyResult:
         return ApplyResult(fleet=_fleet_report(), local={"reloaded": True}, document=persisted.document)

@@ -201,6 +201,7 @@ class ConfigService(
         *,
         live_surface_checks: _LiveSurfaceChecks,
         orchestrate: Callable[..., Awaitable[RecycleReport]] = orchestrate_recycle,
+        broadcasts: bool = True,
     ) -> None:
         """Bind the config manager, the admin reload seam, the worker bus, the live-surface checks and the recycle roll.
 
@@ -209,13 +210,15 @@ class ConfigService(
         checks the ``api_tools`` curation against the live operation faces, raising on a refusal;
         the gate runs them on every candidate manifest. ``orchestrate`` is the fleet recycle
         roll a reload's recycle decision runs; it defaults to the running primitive
-        and is injectable so the roll is exercised in isolation.
+        and is injectable so the roll is exercised in isolation. ``broadcasts`` is ``False`` for a
+        process that never joins the bus: its writes end at the persist.
         """
         self._config_manager = config_manager
         self._admin = admin
         self._bus = bus
         self._live_surface_checks = live_surface_checks
         self._orchestrate = orchestrate
+        self._broadcasts = broadcasts
 
     def _write_exclusion(self) -> AbstractAsyncContextManager[WriteSpan]:
         """Hold the process-wide config-write lock, then the config store's exclusive write span.
@@ -273,7 +276,8 @@ class ConfigService(
         A host-side process serves nothing: it runs the pipeline's write stage
         (:meth:`persist_change`) and the deployment converges on the change at its next start.
         It writes through the deployment's config manager, and reads the bus the boot read built
-        for the deployment-ownership census only. Its admin and live-surface checks are the host-side
+        for the deployment-ownership census only: it never joins that bus, so it has no identity
+        there and broadcasts nothing. Its admin and live-surface checks are the host-side
         ones (:mod:`~tai42_skeleton.config.service.host_side`). Raises when the boot read did not
         run, as the process app's bus does.
         """
@@ -286,6 +290,7 @@ class ConfigService(
             admin=HostSideAdmin(),
             bus=app.bus,
             live_surface_checks=HostSideChecks(),
+            broadcasts=False,
         )
 
     def read_manifest_document(self) -> dict[str, Any]:

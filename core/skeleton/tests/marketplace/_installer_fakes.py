@@ -21,7 +21,6 @@ from typing import Any, cast
 import pytest
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.utils.data import dump_manifest, parse_manifest_expanded
-from tests._fakes.bus import FakeBus
 from tests._fakes.plugin_environment_dists import lay_layer_requirements, lay_server_requirement
 
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerResult
@@ -368,7 +367,7 @@ class FakeConfigService:
         self._events.append("cm:write")
         self._cm._manifest = copy.deepcopy(document)
         self.writes.append(copy.deepcopy(document))
-        return PersistedChange(document=document, built=BuiltGeneration(None, None, FakeBus().identity, None, {}))
+        return PersistedChange(document=document, built=BuiltGeneration(None, None, None))
 
     def _reload(self, persisted: PersistedChange) -> ApplyResult:
         # The persist this convergence follows is the latest one.

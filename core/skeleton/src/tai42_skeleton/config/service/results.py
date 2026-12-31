@@ -134,6 +134,20 @@ class _FleetPublisher(Protocol):
 
 
 @dataclass(frozen=True)
+class BroadcastStart:
+    """What a write's broadcast is judged against, read before the build.
+
+    ``writer`` is the bus member this process acts for. ``expected_at_start`` is the membership the
+    report is judged against and ``pinned`` the recycle targets, both of one census read: a
+    sibling's presence can fade while the build runs.
+    """
+
+    writer: WorkerIdentity
+    expected_at_start: dict[str, int] | None
+    pinned: Mapping[str, tuple[WorkerKind, int]]
+
+
+@dataclass(frozen=True)
 class BuiltGeneration:
     """What building a write's config on this process answered, and what its broadcast is judged against.
 
@@ -141,16 +155,12 @@ class BuiltGeneration:
     where the reload failed. ``local`` is this worker's entry in the reload's report, ``None`` where it
     swapped nothing. ``failure`` is what the reload raised once the write was stored (the retire of the
     previous generation, a post-swap handler), ``None`` where it raised nothing.
-    ``writer`` is the bus member this process acts for. ``expected_at_start`` is the membership the
-    report is judged against and ``pinned`` the recycle targets, both of one census read before the
-    build: a sibling's presence can fade while the build runs.
+    ``start`` is ``None`` for a process that broadcasts nothing.
     """
 
     result: dict[str, Any] | None
     local: LocalApplyResult | None
-    writer: WorkerIdentity
-    expected_at_start: dict[str, int] | None
-    pinned: Mapping[str, tuple[WorkerKind, int]]
+    start: BroadcastStart | None
     failure: Exception | None = None
 
 
