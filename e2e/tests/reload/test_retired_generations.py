@@ -22,6 +22,7 @@ short.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
@@ -98,6 +99,7 @@ async def test_reloads_with_access_control_on_release_every_retired_generation_a
         assert during["settings_epoch"] >= stream_epoch + 3, f"the reloads did not advance the epoch: {during}"
         # The generation serving the open stream stays reachable by design.
         assert stream_epoch in during["retired_generations_alive"], during["retired_generations_alive"]
+        assert during["retired_generation_holders"][str(stream_epoch)], "nothing is named as holding the generation"
         assert during["stale_holders"] == [], f"a released generation left a settings instance held: {during}"
         assert during["stale_pool_epochs"] == [], f"a retired client-pool epoch is still present: {during}"
 
@@ -114,7 +116,8 @@ async def test_reloads_with_access_control_on_release_every_retired_generation_a
         )
     except WaitTimeoutError as exc:
         raise AssertionError(
-            f"a retired generation was not released once the stream closed: {latest['retired_generations_alive']}"
+            "a retired generation was not released once the stream closed; what holds each one, by number: "
+            f"{json.dumps(latest['retired_generation_holders'], indent=2)}"
         ) from exc
     assert after["stale_holders"] == [], f"a released generation left a settings instance held: {after}"
     assert after["stale_pool_epochs"] == [], f"a retired client-pool epoch is still present: {after}"

@@ -92,6 +92,23 @@ async def e2e_worker_info() -> dict:
     }
 
 
+def _holders_of_retired_generation(number: int) -> list[str]:
+    """The referrer chains that keep the serving surface of the retired generation ``number`` reachable.
+
+    A plain function, so the surface it reads is in no local of the tool's own coroutine.
+    """
+    from tai42_kit.referrer_testing import referrer_chains
+    from tai42_skeleton.app import retired_generations
+
+    armed = retired_generations._pending[number].peek()
+    if armed is None:
+        return []
+    surface = armed[0]
+    # The tuple refers to the surface too.
+    del armed
+    return referrer_chains(surface)
+
+
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_settings_snapshot() -> dict:
     """Report this process's live settings-epoch posture — the observable the profile
@@ -104,7 +121,9 @@ async def e2e_settings_snapshot() -> dict:
     process counter (``current_client_epoch``). ``retired_generations_alive`` are the
     retired serving generations whose serving surface is still reachable (a task, timer,
     transport or stream of the runtime still carries one of their requests' contexts, an
-    open inbox stream among them) — such a generation is not judged. ``stale_holders`` is
+    open inbox stream among them) — such a generation is not judged;
+    ``retired_generation_holders`` names, by generation number, the referrer chains that
+    keep each one's surface reachable. ``stale_holders`` is
     the sanctioned :func:`sweep_stale_settings` run over every other RETIRED epoch — a
     settings instance of a retired epoch a holder still keeps alive once nothing a request
     left behind reaches it; a clean flip leaves ZERO. ``stale_pool_epochs`` are retired
@@ -186,6 +205,9 @@ async def e2e_settings_snapshot() -> dict:
         "settings_epoch": current,
         "client_pool_epoch": current,
         "retired_generations_alive": retired_generations_alive,
+        "retired_generation_holders": {
+            str(number): _holders_of_retired_generation(number) for number in retired_generations_alive
+        },
         "stale_holder_count": len(stale_holders),
         "stale_holders": stale_holders,
         "pool_leases_by_epoch": {str(epoch): count for epoch, count in sorted(leases_by_epoch.items())},

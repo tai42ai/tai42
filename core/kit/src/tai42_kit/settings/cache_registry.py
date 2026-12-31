@@ -317,9 +317,13 @@ def _describe_frame(kind: str, name: str, frame: types.FrameType | None) -> str:
     return f"{kind} {name} ({frame.f_code.co_filename}:{frame.f_lineno})"
 
 
-def _describe_referrer(referrer: object) -> str:
-    # A frame or a suspended coroutine/generator is named by its function and the
-    # line it stands at, so an ERROR line points at the code that keeps the instance.
+def describe_referrer(referrer: object) -> str:
+    """Name an object that refers to another, showing no value it holds.
+
+    A frame or a suspended coroutine/generator is named by its function and the line it
+    stands at, so the name points at the code that keeps the other object; anything else
+    is named by its type.
+    """
     if isinstance(referrer, types.FrameType):
         return _describe_frame("frame", referrer.f_code.co_qualname, referrer)
     if isinstance(referrer, types.CoroutineType):
@@ -370,7 +374,7 @@ def _summarize_holders(instance: object, sweep_frame: types.FrameType) -> tuple[
     # The referrers list itself is this sweep's own scaffolding, never a holder.
     referrers = gc.get_referrers(instance)
     try:
-        held_by = [_describe_referrer(r) for r in referrers if r is not referrers]
+        held_by = [describe_referrer(r) for r in referrers if r is not referrers]
     finally:
         del referrers
     return (*held_by, *_executing_frame_holders(instance, sweep_frame))
