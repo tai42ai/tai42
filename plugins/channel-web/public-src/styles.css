@@ -374,12 +374,26 @@
 }
 
 /* A form's chips are short words, so they stand two in a row. The width is what they ask of
-   a card that fits its content; the row itself is always as wide as the fields around it. */
+   a card that fits its content, never more than a phone's card has; the row itself is always
+   as wide as the fields around it. */
 .tcw-form-page .tai-row:has(> .tai-chip) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  width: 20rem;
+  width: min(20rem, 95vw - 3.5rem);
   min-width: 100%;
   max-width: 100%;
+}
+
+/* Inside a group of fields the room is narrower than the card. */
+.tcw-form-page .tai-card .tai-row:has(> .tai-chip) {
+  width: min(20rem, 60vw);
+}
+
+/* A button gives way between its words, never inside one, unless a single word is wider than
+   the room the button has. */
+.tai-btn {
+  min-width: auto;
+  max-width: 100%;
+  overflow-wrap: break-word;
 }
 
 .tcw-buttons > .tai-btn,
@@ -488,19 +502,119 @@
   padding: 0;
 }
 
-/* A list item's Remove button stands beside the item's control, not beside its label. */
-.tcw-form-page .tai-row:has(> div:not(.tai-stack) > .tai-field) {
-  align-items: flex-end;
+/* Fields that share a row share its lines: label, description, control, then what follows the
+   control. So the controls, and a Remove button beside them, stand level whatever one field
+   alone carries. The space between two parts is the part's own, so an unused line takes none. */
+.tcw-form-page .tai-row:has(> div > .tai-field) {
+  display: grid;
+  align-items: start;
+  gap: 0 var(--tai-space-3);
 }
 
-/* The two ends of a date range share their row equally, each starting at its top. */
+.tcw-form-page .tai-row > div:not(.tai-stack):has(> .tai-field) {
+  display: contents;
+}
+
+.tcw-form-page .tai-row:has(> div > .tai-field) > .tai-field,
+.tcw-form-page .tai-row > div > .tai-field:first-child {
+  display: grid;
+  grid-row: 1 / span 8;
+  grid-template-rows: subgrid;
+  align-items: start;
+  gap: 0;
+  min-width: 0;
+}
+
+.tcw-form-page .tai-row > .tai-field > * + *,
+.tcw-form-page .tai-row > div > .tai-field:first-child > * + * {
+  margin-top: var(--tai-space-2);
+}
+
+/* The design system sets a paragraph's margin on the element. */
+.tcw-form-page .tai-row > .tai-field > p,
+.tcw-form-page .tai-row > div > .tai-field:first-child > p {
+  padding-top: var(--tai-space-2);
+}
+
+.tcw-form-page .tai-row > .tai-field > .tai-field-label:not(:has(+ .tai-field-hint)),
+.tcw-form-page
+  .tai-row
+  > div
+  > .tai-field:first-child
+  > .tai-field-label:not(:has(+ .tai-field-hint)) {
+  grid-row: 1 / span 2;
+  align-self: end;
+}
+
+.tcw-form-page .tai-row > .tai-field > .tai-field-label + :not(.tai-field-hint),
+.tcw-form-page .tai-row > .tai-field > .tai-field-label + .tai-field-hint + *,
+.tcw-form-page .tai-row > div > .tai-field:first-child > .tai-field-label + :not(.tai-field-hint),
+.tcw-form-page .tai-row > div > .tai-field:first-child > .tai-field-label + .tai-field-hint + * {
+  grid-row: 3;
+}
+
+/* A list item: its field, and Remove beside the control. */
+.tcw-form-page .tai-row:has(> div:not(.tai-stack) > .tai-field) {
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
+}
+
+.tcw-form-page .tai-row > div:has(> .tai-field) + .tai-btn {
+  grid-area: 3 / 2;
+  margin-top: var(--tai-space-2);
+}
+
+/* A named value: its name, its value, and Remove beside the two. */
+.tcw-form-page .tai-row:has(> .tai-field):has(> div > .tai-field) {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+}
+
+.tcw-form-page .tai-row > .tai-field + div:has(> .tai-field) + .tai-btn {
+  grid-column: 3;
+}
+
+/* A narrow screen has no room for Remove beside a name and a value, nor beside a date, whose
+   picker sets the control a least width; there it stands under them. */
+@media (max-width: 40rem) {
+  .tcw-form-page .tai-row:has(> .tai-field):has(> div > .tai-field) {
+    grid-template-columns: minmax(0, 1fr) minmax(min-content, 1fr);
+  }
+
+  .tcw-form-page
+    .tai-row:has(> div:not(.tai-stack) > .tai-field > [type^='date']):not(:has(> .tai-field)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tcw-form-page .tai-row > .tai-field + div:has(> .tai-field) + .tai-btn,
+  .tcw-form-page .tai-row > div:has(> .tai-field > [type^='date']) + .tai-btn {
+    grid-area: 9 / 1 / auto / -1;
+    justify-self: start;
+    margin-top: var(--tai-space-3);
+  }
+}
+
+/* A date range: its two ends in equal shares, or under each other where two do not fit, each
+   with its time on the line after its date's. The width is what they ask of a card that fits
+   its content. */
 .tcw-form-page .tai-row:has(> .tai-stack > .tai-field) {
-  align-items: flex-start;
+  grid-template-columns: repeat(auto-fit, minmax(min(10.5rem, 100%), 1fr));
+  width: min(22rem, 60vw);
+  min-width: 100%;
+  max-width: 100%;
+  margin-bottom: calc(-1 * var(--tai-space-3));
 }
 
 .tcw-form-page .tai-row > .tai-stack {
-  flex: 1 1 9rem;
+  display: grid;
+  grid-row: span 9;
+  grid-template-rows: subgrid;
+  gap: 0;
   min-width: 0;
+  margin-bottom: var(--tai-space-3);
+}
+
+.tcw-form-page .tai-row > .tai-stack > .tai-field + * {
+  grid-row: 9;
+  margin-top: var(--tai-space-3);
 }
 
 /* -- Display blocks + review step ------------------------------------------- */

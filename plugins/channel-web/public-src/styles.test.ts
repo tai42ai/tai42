@@ -65,4 +65,25 @@ describe('the chat page stylesheet', () => {
   it('keeps the attachments inside the composer however long a file name is', () => {
     expect(flat).toMatch(/\.tcw-compose-tray \{[^}]*min-width: 0;/);
   });
+
+  it('gives fields that share a row the same lines, their controls on one of them', () => {
+    expect(flat).toMatch(/\.tai-row:has\(> div > \.tai-field\) \{ display: grid;/);
+    expect(flat).toMatch(
+      /\.tai-row > div > \.tai-field:first-child \{ display: grid; grid-row: 1 \/ span 8; grid-template-rows: subgrid;/,
+    );
+    expect(flat).toMatch(
+      /\.tai-field-label \+ :not\(\.tai-field-hint\), [^{]*\.tai-field-label \+ \.tai-field-hint \+ \* \{ grid-row: 3; \}/,
+    );
+  });
+
+  it("puts a list item's Remove button on the line of the control", () => {
+    expect(flat).toContain('> div:has(> .tai-field) + .tai-btn { grid-area: 3 / 2;');
+    expect(flat).toContain('> .tai-field + div:has(> .tai-field) + .tai-btn { grid-column: 3; }');
+  });
+
+  it('breaks a button between its words, never inside one', () => {
+    expect(flat).toMatch(
+      /\} (\/\*[^/]*\*\/ )?\.tai-btn \{ min-width: auto;[^}]*overflow-wrap: break-word;/,
+    );
+  });
 });
