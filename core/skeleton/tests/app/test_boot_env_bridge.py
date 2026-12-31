@@ -567,7 +567,7 @@ def test_a_discarded_reload_leaves_the_log_redactor_on_the_live_connector_meta_t
 
 
 @pytest.fixture
-def _fastmcp_settings_of_its_own(fastmcp_followed_by_no_later_reset):
+def _fastmcp_settings_of_its_own():
     """fastmcp's process-wide settings and its logger, as they stood before the test, come back after it."""
     import copy
 

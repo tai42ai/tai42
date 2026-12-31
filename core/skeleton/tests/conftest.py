@@ -965,9 +965,17 @@ def _reset_settings_caches_between_tests():
     unset then read the same stale value. Resetting before and after each test keeps
     a value cached under one env from being read by a test running under the other —
     the leak parallel workers hit, running tests from different files in an
-    unpredictable order within one process."""
+    unpredictable order within one process.
+
+    A test that registers a CLI process's state leaves a reset hook that reads fastmcp's
+    process-wide settings again; it goes first, so no reset after the test runs it."""
+    from tai42_kit.settings import cache_registry
+
+    from tai42_skeleton.app.fastmcp_settings import follow_applied_env
+
     reset_all_settings()
     yield
+    cache_registry._RESET_HOOKS.pop(cache_registry._key(follow_applied_env), None)
     reset_all_settings()
 
 
@@ -1185,17 +1193,6 @@ def _identity_probe_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     import tai42_skeleton.access_control.setup_gate as setup_gate
 
     monkeypatch.setattr(setup_gate, "client_ctx", probe_client_ctx)
-
-
-@pytest.fixture
-def fastmcp_followed_by_no_later_reset():
-    """After a test that registers a CLI process's state, no settings reset sets fastmcp's process-wide settings."""
-    from tai42_kit.settings import cache_registry
-
-    from tai42_skeleton.app.fastmcp_settings import follow_applied_env
-
-    yield
-    cache_registry._RESET_HOOKS.pop(cache_registry._key(follow_applied_env), None)
 
 
 @pytest.fixture
