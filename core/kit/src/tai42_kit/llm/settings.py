@@ -322,7 +322,8 @@ class EmbeddingSettings(TaiBaseSettings):
     timeout: int | None = Field(
         default=None,
         description=(
-            "Seconds one embedding request may take; empty uses the provider's default. "
+            "Seconds one try of an embedding request may wait for the provider's answer: for the whole of it or for "
+            "each next piece, as the provider's client counts; empty uses the provider's default. "
             "Used by OpenAI, Mistral and Ollama; refused by Google and HuggingFace."
         ),
     )
@@ -368,7 +369,10 @@ class ClassifierSettings(TaiBaseSettings):
     )
     timeout: int | None = Field(
         default=None,
-        description="Seconds one classifier request may take; empty uses the provider's default.",
+        description=(
+            "Seconds one try of a classifier request may wait for the provider's answer: for the whole of it or for "
+            "each next piece, as the provider's client counts; empty uses the provider's default."
+        ),
     )
 
 
