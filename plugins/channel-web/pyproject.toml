@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-channel-web"
-version = "25.0.0"
+version = "26.0.0"
 description = "Public web chat channel plugin for the TAI ecosystem — hosts a visitor chat page, delivers ask questions into it, and bridges the reply back."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -26,9 +26,9 @@ dependencies = [
     # The pure interface contract — Channel/ChannelDelivery/ChannelDeliveryError,
     # the caller-identity context, and the tai42_app handle the plugin registers through.
     # The release rewrites the contract floor.
-    "tai42-contract>=44.0,<45",
+    "tai42-contract>=45.0,<46",
     # RedisClient (store), TaiBaseSettings + the settings cache registry. [redis] pulls redis-py.
-    "tai42-kit[redis]>=42.0,<43",
+    "tai42-kit[redis]>=43.0,<44",
     # Imported directly: the routes, the stream and the visitor session use its request, response,
     # upload and error types.
     "starlette>=0.40",
@@ -59,7 +59,7 @@ dev = [
     "httpx>=0.28",
     # Test-only, never a runtime dependency (the banned-api guard below keeps it out of the
     # package): the served-chat tests drive the chat through the skeleton's published surface.
-    "tai42-skeleton>=68.0,<69",
+    "tai42-skeleton>=69.0,<70",
 ]
 
 [tool.setuptools]

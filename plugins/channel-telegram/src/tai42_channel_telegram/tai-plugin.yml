@@ -2,14 +2,14 @@ spec_version: 1
 namespace: tai42
 name: channel-telegram
 package: tai42-channel-telegram
-version: 18.0.1
+version: 19.0.0
 description: >-
   Telegram channel plugin for the TAI ecosystem — connects Telegram bots,
   delivers ask questions to a Telegram chat and bridges the typed reply back.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/channel-telegram
-contract: '>=44.0,<45'
+contract: '>=45.0,<46'
 categories:
   - channels
 tags:
