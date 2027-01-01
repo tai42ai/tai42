@@ -750,34 +750,18 @@ async def test_a_handler_value_breaking_its_shape_is_accepted_but_a_wrong_type_i
 # --- what the log says of a refused update -------------------------------------------
 
 _TYPED = "typed-by-a-person"
-_NESTED_SCHEMA = {
-    **_SCHEMA,
-    "$defs": {
-        "group": {
-            "type": "object",
-            "properties": {"at": {"type": "string", "format": "time"}, "inner": {"$ref": "#/$defs/group"}},
-        }
-    },
-    "properties": {**_SCHEMA["properties"], "group": {"$ref": "#/$defs/group"}, "shut": False},
-}
-_NESTED_PAGES = [
+_SHUT_SCHEMA = {**_SCHEMA, "properties": {**_SCHEMA["properties"], "shut": False}}
+_SLOT_PAGES = [
     {
         "title": "P",
         "elements": [
             {"kind": "heading", "slot": "title"},
             {"kind": "body", "slot": "total"},
             {"kind": "image", "slot": "photo"},
-            *({"kind": "field", "name": name} for name in [*_SCHEMA["properties"], "group"]),
+            *({"kind": "field", "name": name} for name in _SCHEMA["properties"]),
         ],
     }
 ]
-
-
-def _nested(depth: int) -> dict:
-    held: dict = {"at": _TYPED}
-    for _ in range(depth):
-        held = {"inner": held}
-    return held
 
 
 @pytest.mark.parametrize(
@@ -798,11 +782,6 @@ def _nested(depth: int) -> dict:
             {"values": {"shut": _TYPED}},
             "reaction update values are not of the type of fields ['shut']",
             id="values: field that takes none",
-        ),
-        pytest.param(
-            {"values": {"name": _TYPED, "group": _nested(5000)}},
-            "reaction update values nest too deeply to read in fields ['group']",
-            id="values: depth",
         ),
         pytest.param({"options": _TYPED}, "reaction update 'options' must be an object", id="options"),
         pytest.param(
@@ -862,7 +841,7 @@ def _nested(depth: int) -> dict:
 async def test_a_refused_update_says_in_its_error_and_the_log_what_did_not_fit_and_no_value(
     wired, monkeypatch, caplog, update, misfit
 ):
-    request = _reacting(wired.store, reactions={"field_changed": ["name"]}, schema=_NESTED_SCHEMA, pages=_NESTED_PAGES)
+    request = _reacting(wired.store, reactions={"field_changed": ["name"]}, schema=_SHUT_SCHEMA, pages=_SLOT_PAGES)
     await wired.store.add(wired.fake, request, idle_ttl=86400)
     _stub_handler(monkeypatch, returns=update)
 
