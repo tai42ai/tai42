@@ -230,6 +230,8 @@ class StackConfig:
     path_prefix: str = ""
     # The MCP transport the ``tai serve`` fleet runs (``tai serve --transport``).
     transport: str = "http"
+    # How many seconds the app servers keep an idle connection; ``None`` keeps it longer than any test lives.
+    keep_alive_seconds: int | None = None
     # Run a respawn-on-exit supervisor that re-launches a serve/backend process the instant
     # it exits — the process manager a deployment runs the app under, which every restart a
     # reload decides relies on (a worker reporting a recycle-class key off its bound value, or

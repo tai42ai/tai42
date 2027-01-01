@@ -16,9 +16,15 @@ if TYPE_CHECKING:
     from tai42_e2e.stack import TaiStack
 
 
-# How long every server started for the tests keeps an idle connection: longer than any test lives, so the
-# server never closes a connection a test still sends on.
+# How long a server started for the tests keeps an idle connection, unless its stack names its own time: longer
+# than any test lives, so the server never closes a connection a test still sends on.
 KEEP_ALIVE_SECONDS = 3600
+
+
+def _keep_alive_args(stack: TaiStack) -> list[str]:
+    """The uvicorn option that says how long the stack's app servers keep an idle connection."""
+    own = stack.config.keep_alive_seconds
+    return ["--timeout-keep-alive", str(KEEP_ALIVE_SECONDS if own is None else own)]
 
 
 def make_family_dirs(root: Path, n_app: int) -> list[str]:
@@ -135,8 +141,7 @@ def spawn_serve_fleet(stack: TaiStack, tai: str, manifest_path: Path, family_dir
             # health ping before the master kills it (see the harness setting).
             "--timeout-worker-healthcheck",
             str(stack.infra.settings.worker_healthcheck_timeout),
-            "--timeout-keep-alive",
-            str(KEEP_ALIVE_SECONDS),
+            *_keep_alive_args(stack),
         ]
         # Multiple workers on the stateful http transport pin each MCP session
         # to the worker that created it, which the skeleton refuses to start;
@@ -178,8 +183,7 @@ def spawn_embed_host(stack: TaiStack, family_dir: str) -> None:
         stack.host,
         "--port",
         str(port),
-        "--timeout-keep-alive",
-        str(KEEP_ALIVE_SECONDS),
+        *_keep_alive_args(stack),
     ]
     spawn(
         stack,

@@ -1,4 +1,5 @@
-"""Every server the harness starts for the tests keeps an idle connection longer than any test lives. No stack boots."""
+"""Every server the harness starts for the tests keeps an idle connection longer than any test lives, or as long as
+its stack says. No stack boots."""
 
 from __future__ import annotations
 
@@ -27,9 +28,15 @@ def _embed(stack: TaiStack, root: Path) -> None:
     spawn_embed_host(stack, "a")
 
 
+@pytest.mark.parametrize(("own", "window"), [(None, KEEP_ALIVE_SECONDS), (5, 5)])
 @pytest.mark.parametrize(("start", "servers"), [(_serve, 2), (_embed, 1)])
 def test_every_server_of_a_stack_is_given_the_window(
-    start: Callable[[TaiStack, Path], None], servers: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    start: Callable[[TaiStack, Path], None],
+    servers: int,
+    own: int | None,
+    window: int,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     argvs: list[list[str]] = []
     monkeypatch.setattr(spawning, "spawn", lambda stack, spec: argvs.append(spec.argv))
@@ -39,7 +46,12 @@ def test_every_server_of_a_stack_is_given_the_window(
         app_ports=[1, 2],
         host="127.0.0.1",
         config=SimpleNamespace(
-            topology=Topology.REPLICAS, workers=1, transport="http", cwd_overrides={}, embed_app="host:app"
+            topology=Topology.REPLICAS,
+            workers=1,
+            transport="http",
+            cwd_overrides={},
+            embed_app="host:app",
+            keep_alive_seconds=own,
         ),
         infra=SimpleNamespace(settings=SimpleNamespace(worker_healthcheck_timeout=60)),
         config_dir=tmp_path,
@@ -48,7 +60,7 @@ def test_every_server_of_a_stack_is_given_the_window(
     start(cast(TaiStack, stack), tmp_path)
     assert len(argvs) == servers
     for argv in argvs:
-        assert argv[argv.index("--timeout-keep-alive") + 1] == str(KEEP_ALIVE_SECONDS)
+        assert argv[argv.index("--timeout-keep-alive") + 1] == str(window)
 
 
 def test_the_registry_is_given_the_window_after_its_separator(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

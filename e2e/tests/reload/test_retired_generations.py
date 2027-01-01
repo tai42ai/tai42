@@ -17,7 +17,10 @@ opens holds the request that opened it until its client epoch's pool is drained 
 epoch's retire, a hold this suite does not exercise. Every released
 generation is judged: no settings instance of it whose values can change within the
 process is still held. The stack sets both cache TTLs low so the wait for release stays
-short.
+short, and has the server keep an idle connection as long as it does by default: a client
+that closes before it read an answer's last bytes resets the connection, and the server
+then leaves that connection's keep-alive timer, which holds the generation that answered,
+to run out.
 """
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ pytestmark = pytest.mark.needs(
     "mutable",
     "setting:seeded-access-control",
     "setting:short-cache-ttl",
+    "setting:default-keep-alive",
     "setting:one-worker-per-address",
     "topology:replicas",
 )
@@ -51,6 +55,8 @@ pytestmark = pytest.mark.needs(
 # The access-control and template cache TTLs: a served request's cache entries (and the
 # timers that expire them) last this long.
 _CACHE_TTL_SECONDS = 2
+# How long the server keeps an idle connection: uvicorn's default.
+_KEEP_ALIVE_SECONDS = 5
 # How long the retired generations may take to be released once the stream closes: above
 # the cache TTL and the server's keep-alive, with room for a loaded host.
 _RELEASE_DEADLINE_SECONDS = 60.0
@@ -59,7 +65,11 @@ _RELEASE_DEADLINE_SECONDS = 60.0
 def _build_short_ttl_auth_stack(res: StackResources, variants: Variants) -> StackConfig:
     config = build_auth_stack(res, variants)
     ttl = str(_CACHE_TTL_SECONDS)
-    return replace(config, env={**config.env, "ACCESS_CONTROL_CACHE_TTL_SECONDS": ttl, "TEMPLATE_CACHE_TTL": ttl})
+    return replace(
+        config,
+        env={**config.env, "ACCESS_CONTROL_CACHE_TTL_SECONDS": ttl, "TEMPLATE_CACHE_TTL": ttl},
+        keep_alive_seconds=_KEEP_ALIVE_SECONDS,
+    )
 
 
 @pytest.fixture(scope="module")
