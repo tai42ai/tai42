@@ -131,6 +131,7 @@ export function webRoute(
     callback_url: null,
     connection: null,
     connection_id: null,
+    conversions: [],
     turns_per_hour_override: null,
     answer_retention_ttl_seconds: null,
     working_signal_max_seconds: null,
