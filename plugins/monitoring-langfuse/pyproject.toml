@@ -26,10 +26,10 @@ dependencies = [
     # The pure interface contract the plugin registers through — the Monitoring
     # protocols, the neutral data models, and the tai42_app handle.
     # The release rewrites the contract floor.
-    "tai42-contract>=44.0,<45",
+    "tai42-contract>=45.0,<46",
     # TaiBaseSettings + the settings cache registry, and the monitoring feature's
     # OpenTelemetry writer every record is written through (the monitoring extra).
-    "tai42-kit[monitoring]>=42.0,<43",
+    "tai42-kit[monitoring]>=43.0,<44",
     # The HTTP client the reader queries Langfuse's public REST API through.
     "httpx>=0.28",
     # Decodes the REST answers.
