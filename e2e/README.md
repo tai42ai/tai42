@@ -258,7 +258,7 @@ in three jobs, each under a gate the `changes` job sets: `e2e` under `run_e2e`
 `ui-e2e` under `run_ui`, and `e2e-memory` under `run_memory`. `e2e` and `ui-e2e`
 also skip a release-please train (its branch, and its release merge on `main`) and a
 diff that carries only release bookkeeping (`needs_heavy`), but for a forced-full
-dispatch, the weekly schedule, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane:
+dispatch, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane:
 
 - `e2e` — one matrix leg per triggered backend (`arq`, `rq`, `celery`), each split
   into suite shards; with no e2e target set, the arq leg adds two entries of its
@@ -277,15 +277,14 @@ dispatch, the weekly schedule, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane
   `scripts/claude_code_real_legs.py` for the vendor credentials the run holds. The
   langfuse monitoring profile runs on the arq leg's suite shards only when the
   `run_monitoring` gate is on (a change under `plugins/monitoring-langfuse`, `core`,
-  or `e2e`, a manual `workflow_dispatch` of the `full` lane, or the weekly
-  schedule). When the private-repo token is present it also runs
+  or `e2e`, or a manual `workflow_dispatch` of the `full` lane). When the private-repo token is present it also runs
   the marketplace suite (`TAI_E2E_MARKETPLACE=1`), installing the git-sourced
   `tai42-marketplace` and booting it as harness processes.
 - `ui-e2e` — needs `e2e`; boots redis + postgres, clones `tai-studio`, builds the
   Studio SPA and the reference plugin, and runs the Playwright chromium suite in
   `ui/`. When the `run_browsers` gate is on (a change under `e2e/ui` or
-  `e2e/playwright-target`, a manual `workflow_dispatch` of the `full` or `ui-e2e`
-  lane, or the weekly schedule; a dispatch with `browsers=chromium` keeps it off) it also
+  `e2e/playwright-target`, or a manual `workflow_dispatch` of the `full` or `ui-e2e`
+  lane; a dispatch with `browsers=chromium` keeps it off) it also
   widens the matrix onto firefox + webkit. With the token it also runs the Studio's
   marketplace spec (`marketplace.spec.ts`) over the registry, under
   `TAI_E2E_MARKETPLACE=1`. The specs of the registry's public site

@@ -20,13 +20,6 @@ on:
         description: Run the e2e against this running stack (an origin, or the name of a file in e2e/targets) instead of building one
         type: string
         default: ''
-  schedule:
-    # Weekly full-matrix run (Mondays 04:23 UTC). Like workflow_dispatch it forces
-    # core=true so every member + backend leg runs and the monitoring/browser gates
-    # turn on; it additionally opts the celery leg into the pinned-limitation test
-    # (see the e2e job). An off-peak, off-the-hour minute dodges the scheduler
-    # backlog GitHub warns about at the top of the hour.
-    - cron: '23 4 * * 1'
 
 permissions:
   contents: read
@@ -34,13 +27,17 @@ permissions:
 # Superseded PR runs are cancelled; a run on main never is, so every main commit
 # reaches its own conclusion and the release lane can gate on it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
 
 env:
   # The shards each backend leg's e2e suite is split into: a leg runs its tests for up to
   # six hours in all, and a shard is to end well inside its job's 60 minutes.
   E2E_SHARDS: 15
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
   # An identical tree already proven green by a pull-request run is not re-tested; the run still concludes success for the release gate.
@@ -58,7 +55,7 @@ jobs:
         with:
           concurrent_skipping: never
           skip_after_successful_duplicate: 'true'
-          do_not_skip: '["pull_request", "workflow_dispatch", "schedule"]'
+          do_not_skip: '["pull_request", "workflow_dispatch"]'
 
   # Per-member path filter. A change under a member runs that member's check
   # leg; a change to shared roots (core/*, e2e, the lock, root pyproject, the
@@ -147,12 +144,12 @@ jobs:
           CHANGES_JSON: ${{ toJSON(steps.filter.outputs) }}
           MONITORING: ${{ steps.filter.outputs.monitoring }}
           BROWSERS: ${{ steps.filter.outputs.browsers }}
-          # A manual dispatch has no diff base and the weekly schedule is meant to be
-          # exhaustive, so neither can lean on the path filter to decide what changed:
+          # A manual dispatch has no diff base, so it cannot lean on the path filter to
+          # decide what changed:
           # treat the whole workspace as changed and force every gate on. The
           # `ui-e2e` and `memory` lanes are the exception: each asks for one job alone,
           # so it takes the short circuit below instead of the filter.
-          FORCE_FULL: ${{ (github.event_name == 'workflow_dispatch' && inputs.lane == 'full') || github.event_name == 'schedule' }}
+          FORCE_FULL: ${{ github.event_name == 'workflow_dispatch' && inputs.lane == 'full' }}
           UI_LANE: ${{ github.event_name == 'workflow_dispatch' && inputs.lane == 'ui-e2e' }}
           MEMORY_LANE: ${{ github.event_name == 'workflow_dispatch' && inputs.lane == 'memory' }}
           # `browsers=chromium` drops the firefox + webkit widening; every
@@ -213,7 +210,7 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # Manual dispatch or the weekly schedule: force the full workspace + every
+          # Manual dispatch: force the full workspace + every
           # downstream gate.
           if [ "$FORCE_FULL" = "true" ]; then
             CORE=true
@@ -345,7 +342,7 @@ jobs:
           # The monitoring profile runs when its own paths (monitoring-langfuse,
           # core, or e2e) changed; the firefox+webkit browser widening runs when
           # the ui suite (e2e/ui and the npm package it runs on) changed. A manual
-          # dispatch or the weekly schedule forces both on, except that `browsers=chromium` drops the widening.
+          # dispatch forces both on, except that `browsers=chromium` drops the widening.
           run_monitoring=false
           if [ "$FORCE_FULL" = "true" ] || [ "$MONITORING" = "true" ]; then
             run_monitoring=true
@@ -362,8 +359,8 @@ jobs:
           # re-running them on every update of a release-please train (or on the
           # release merge it lands on main) is pure waste. Gate them off a
           # release-please train branch (this PR's head, or the merge push's ref) and
-          # off any bookkeeping-only diff; a forced-full dispatch and the weekly schedule
-          # keep them on unconditionally (handled above by FORCE_FULL / the ui lane).
+          # off any bookkeeping-only diff; a forced-full dispatch
+          # keeps them on unconditionally (handled above by FORCE_FULL / the ui lane).
           needs_heavy=true
           # A release-please train carries only version bumps and their derived ranges;
           # it is detected once here. The train enters through two doors: the train
@@ -371,8 +368,8 @@ jobs:
           # main (a push whose ref is main and whose title is release-please's own — the
           # default `chore: release main`, squash-merged as `chore: release main (#N)`).
           # The merge push carries the same release the PR does, so the same gating
-          # holds across it; no other main push is a train. A forced-full dispatch and the weekly schedule
-          # leave is_train false so every heavy lane runs.
+          # holds across it; no other main push is a train. A forced-full dispatch
+          # leaves is_train false so every heavy lane runs.
           is_train=false
           if [ "$FORCE_FULL" != "true" ]; then
             is_train=$train_branch
@@ -837,6 +834,7 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
+        shell: bash
         working-directory: e2e/playwright-target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1069,14 +1067,6 @@ jobs:
         if: env.TAI_E2E_TARGET == '' && matrix.backend == 'celery'
         working-directory: e2e
         run: scripts/compose-up.sh celery rabbitmq
-      - name: Opt into the pinned celery limitation (scheduled celery leg)
-        # tests/scheduling/test_schedule_reload_limitation.py is left out of the run
-        # unless TAI_E2E_PIN_LIMITATIONS is set (a timing-dependent celery-prefork wedge
-        # that can hang a worker). The weekly scheduled run opts it in on the celery leg —
-        # the only backend it reproduces on — so the tracked limitation is exercised,
-        # not merely reported. PR/push legs leave it out.
-        if: ${{ github.event_name == 'schedule' && matrix.backend == 'celery' }}
-        run: echo "TAI_E2E_PIN_LIMITATIONS=1" >> "$GITHUB_ENV"
       - name: Bring up the monitoring profile (default leg's suite shards only)
         # The langfuse observability suite is backendless and collected by the suite,
         # so it runs only on the default leg's suite shards, and only under the

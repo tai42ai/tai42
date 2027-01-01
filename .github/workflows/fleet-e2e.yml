@@ -33,6 +33,10 @@ concurrency:
   group: fleet-e2e-${{ github.event.client_payload.repo }}-${{ github.event.client_payload.ref_name }}
   cancel-in-progress: true
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   pending:
     runs-on: ubuntu-latest

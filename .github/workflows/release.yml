@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   # Builds the tagged package and publishes to PyPI with an API token held as a
   # repository secret. The `pypi` environment scopes that secret to this job.
