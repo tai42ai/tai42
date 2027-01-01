@@ -186,20 +186,6 @@ def _validate_update_values(values: Any, schema: dict[str, Any], declared: set[s
         raise _InvalidUpdateError(f"reaction update values are not of the type of fields {mistyped}")
 
 
-def _update_values_written(values: dict[str, Any], schema: dict[str, Any], time_zone: str | None) -> dict[str, Any]:
-    def written(some: dict[str, Any]) -> dict[str, Any] | None:
-        try:
-            return with_times_written(schema, some, time_zone)
-        except ValueError:
-            return None
-
-    update = written(values)
-    if update is None:
-        deep = sorted(name for name in values if written({name: values[name]}) is None)
-        raise _InvalidUpdateError(f"reaction update values nest too deeply to read in fields {deep}")
-    return update
-
-
 def _validate_update_options(options: Any, properties: dict[str, Any]) -> None:
     if not isinstance(options, dict):
         raise _InvalidUpdateError("reaction update 'options' must be an object")
@@ -286,7 +272,7 @@ def _validate_update(
     declared = set(properties)
     if update.get("values") is not None:
         _validate_update_values(update["values"], schema, declared)
-        update = {**update, "values": _update_values_written(update["values"], schema, time_zone)}
+        update = {**update, "values": with_times_written(schema, update["values"], time_zone)}
     if update.get("options") is not None:
         _validate_update_options(update["options"], properties)
         update = {**update, "options": options_with_times_written(schema, update["options"], time_zone)}
