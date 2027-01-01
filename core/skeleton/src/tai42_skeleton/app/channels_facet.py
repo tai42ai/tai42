@@ -8,7 +8,6 @@ at ask time, and the channels catalog route lists the registered names.
 
 from __future__ import annotations
 
-import logging
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.channels import (
@@ -29,8 +28,6 @@ from tai42_skeleton.app.mount_map import packaged_spec_for_module
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
-
-logger = logging.getLogger(__name__)
 
 
 class ChannelsFacet:
@@ -141,14 +138,13 @@ class ChannelsFacet:
             return ReactionClaim(gone=True)
         interaction_id, state = resolved
         try:
-            update = await react(interaction_id, event, values, log_invalid_update=True, locale=locale)
+            update = await react(interaction_id, event, values, locale=locale)
             return ReactionClaim(update=update)
         except FormReactionClosedError:
             return ReactionClaim(gone=True)
         except FormReactionRequestError as exc:
             return ReactionClaim(refused=exc.reason)
         except FormReactionHandlerError:
-            logger.exception("reaction: handler failed for interaction %s", interaction_id)
             replies = question_replies(interaction_id, state, inbound_locale=locale)
             return ReactionClaim(failed=await replies.text("form_update_failed", reason=""))
 

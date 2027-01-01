@@ -37,6 +37,7 @@ from tai42_contract.interactions import (
     FormReactionError,
     FormReactionEvent,
     FormReactionEventKind,
+    FormReactionHandlerError,
     FormReactions,
     FormShapeKind,
     PageAdvancedEvent,
@@ -189,7 +190,7 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
         return await _translate_update(event, update, screen, token, form, partial, data, every_screen=every_screen)
     except FormReactionError as exc:
         # The reaction door refused or failed; its reason fills the could-not-update line.
-        logger.exception("whatsapp flow request for %s: the reaction failed; surfacing the vendor error", token.name)
+        _log_reaction_failure(token, exc)
         return await _error_response(token, form, screen, data, exc.reason, answer=shown)
     except ChannelInputError:
         # A date bound carrier the request lacks or echoes in a shape the send never gave it, or a reaction
@@ -204,6 +205,14 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
     except Exception:
         logger.exception("whatsapp flow request for %s failed; surfacing the vendor error", token.name)
         return await _error_response(token, form, screen, data, "", answer=shown)
+
+
+def _log_reaction_failure(token: FlowToken, exc: FormReactionError) -> None:
+    # The reaction logged its handler's failure itself.
+    if not isinstance(exc, FormReactionHandlerError):
+        logger.error(
+            "whatsapp flow request for %s: the reaction failed; surfacing the vendor error", token.name, exc_info=exc
+        )
 
 
 async def _answer_field_change(
