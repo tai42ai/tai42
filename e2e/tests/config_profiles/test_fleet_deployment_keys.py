@@ -48,7 +48,7 @@ from tai42_e2e.readiness import expected_fleet_present
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import BusWorker, bus_key_root
-from tai42_e2e.worker_lives import census_lives, lives_of
+from tai42_e2e.worker_lives import census_lives, generations_of, lives_of
 from tai42_e2e_waiting import WaitTimeoutError, wait_absent_async
 
 from ._settings_schema_support import schema_field
@@ -295,7 +295,7 @@ async def test_a_worker_that_ran_a_stored_copy_is_recycled_when_a_deployment_sta
     assert (field["value_source"], field["value"]) == ("stored", _RECYCLE_STORED), field
 
     before = census_lives(stack)
-    serve_before = {name: gen for name, (kind, gen) in before.items() if kind == "serve"}
+    serve_before = generations_of(before, "serve")
     assert serve_before, f"no serve life before the respawn: {before}"
     backend_log = stack.process("backend").log_path
     offset = len(backend_log.read_text(encoding="utf-8", errors="replace"))
@@ -306,7 +306,7 @@ async def test_a_worker_that_ran_a_stored_copy_is_recycled_when_a_deployment_sta
     # The backend that joined recycles the serve worker, which ran the stored copy: one new life.
     stack.wait_generation_bump("serve", serve_before, deadline=240.0)
     await _wait_no_worker_awaits_a_respawn(stack)
-    serve_after = {name: gen for name, (kind, gen) in census_lives(stack).items() if kind == "serve"}
+    serve_after = generations_of(census_lives(stack), "serve")
     assert serve_after == {name: gen + 1 for name, gen in serve_before.items()}, (serve_before, serve_after)
     await _assert_serve_runs_the_field_default(stack)
 

@@ -48,7 +48,7 @@ from tai42_e2e.child_env import child_env
 from tai42_e2e.fixture_catalog import ETA_MCP_TITLE, ETA_MCP_TOOL, LAMBDA_TOOL
 from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.worker_lives import census_lives
+from tai42_e2e.worker_lives import generations_of
 from tai42_e2e_waiting import wait_for_async
 
 #: Every marketplace spec: the mock leg of the ``marketplace-pypi`` seam. The suite's registry is
@@ -300,16 +300,10 @@ async def uninstall_complete(stack: TaiStack, ref: str, package: str, *, mcp_tit
     return plugin_absent(stack, package)
 
 
-async def wait_every_worker_respawned(stack: TaiStack, before: dict[str, tuple[str, int]]) -> None:
-    """Wait until every serve worker of ``before`` bumped its generation and every worker of ``before`` left the census
-    or came back at a later generation."""
-    stack.wait_generation_bump("serve", {n: g for n, (k, g) in before.items() if k == "serve"}, deadline=150.0)
-
-    async def everyone_respawned() -> bool:
-        now = census_lives(stack)
-        return all(name not in now or now[name][1] > generation for name, (_kind, generation) in before.items())
-
-    await wait_for_async(everyone_respawned, deadline=150.0, message="a worker never respawned after the roll")
+def wait_every_worker_respawned(stack: TaiStack, before: dict[str, tuple[str, int]]) -> None:
+    """Wait until every serve and backend worker of ``before`` is ready at a later generation."""
+    stack.wait_generation_bump("serve", generations_of(before, "serve"), deadline=150.0)
+    stack.wait_generation_bump("backend", generations_of(before, "backend"), deadline=150.0)
 
 
 async def probe_pool_url(stack: TaiStack) -> str:
