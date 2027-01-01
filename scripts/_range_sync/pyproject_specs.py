@@ -143,8 +143,7 @@ def _replace_quoted(text: str, old: str, new: str) -> tuple[str, int]:
     The single or double quote style used in the file is kept. The match is the full
     quoted requirement literal (name+extras+specifier), which in a pyproject occurs only
     as a dependency entry — never in a comment — so a first-party pin repeated verbatim
-    (e.g. under [dependency-groups]) is normalized too, keeping every first-party range
-    in sync. Returns (text, count).
+    in another table is rewritten with it. Returns (text, count).
     """
     for quote in ('"', "'"):
         literal = f"{quote}{old}{quote}"

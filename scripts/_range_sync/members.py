@@ -66,16 +66,15 @@ def first_party_versions(members: list[Path]) -> dict[str, str]:
 
 
 def _requirement_strings(pyproject: dict) -> list[str]:
-    """Every requirement string in [project].dependencies and the optional-dependencies arrays.
+    """Every requirement string of [project].dependencies, the optional-dependencies arrays and the [dependency-groups].
 
-    These are the tables scanned as change SOURCES. [tool.uv.sources] and
-    [dependency-groups] are not scanned here. (Application is by locating the full
-    quoted requirement literal in the file text — see ``_replace_quoted`` — so a
-    first-party pin duplicated verbatim in another table is still brought in sync,
-    which is the intended outcome.).
+    These are the tables scanned as change SOURCES; a group's ``include-group`` table is no
+    requirement string, and [tool.uv.sources] is not scanned.
     """
     project = pyproject.get("project", {})
     out: list[str] = list(project.get("dependencies", []) or [])
     for extra_deps in (project.get("optional-dependencies", {}) or {}).values():
         out.extend(extra_deps or [])
+    for group_deps in (pyproject.get("dependency-groups", {}) or {}).values():
+        out.extend(group_deps or [])
     return [r for r in out if isinstance(r, str)]

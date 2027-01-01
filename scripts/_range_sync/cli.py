@@ -5,8 +5,8 @@ Two surfaces are kept in lockstep with the released versions:
 
   (A) first-party ``tai42-*`` dependency ranges in every workspace member's
       ``pyproject.toml`` and every SCAFFOLD ``pyproject.toml`` a non-plugin
-      member ships inside its own ``src/`` tree (``[project].dependencies`` +
-      ``[project.optional-dependencies]``);
+      member ships inside its own ``src/`` tree (``[project].dependencies``,
+      ``[project.optional-dependencies]`` and ``[dependency-groups]``);
   (B) the ``contract:`` pin in every ``tai-plugin.yml`` (both the root copy and
       the packaged ``src/.../tai-plugin.yml`` copy of each plugin, plus the root
       copy of every DESCRIPTOR-ONLY component — a workspace-glob dir carrying a
