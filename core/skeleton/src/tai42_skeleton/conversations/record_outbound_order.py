@@ -25,7 +25,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
-from tai42_skeleton.conversations.stored_text import stored_text
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 # Writes a receipt flag only where none stands: the first report of a message is its flag, with its
@@ -102,7 +102,7 @@ class RecordOutboundOrderMixin(RecordStoreBase):
         """The last message sent to the participant conversation, or ``None`` when no send there is still held for."""
         key = self.settings.keyspace.outbound_order_key(channel, our_identity, client_address)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            raw = await stored_text(r, key)
+            raw = await redis_key_text(r, key)
         if raw is None:
             return None
         payload = json.loads(raw)

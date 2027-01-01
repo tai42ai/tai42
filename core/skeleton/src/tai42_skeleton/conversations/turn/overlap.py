@@ -35,8 +35,8 @@ from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.stored_text import stored_text
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.utils.redis_typing import awaited
 
@@ -291,7 +291,7 @@ async def set_cancel_marker(record: ConversationRecord) -> None:
 
 async def _read_cancel_marker(settings: ConversationsSettings, key: str) -> _CancelMarker | None:
     async with client_ctx(RedisClient, settings.redis) as r:
-        raw = await stored_text(r, key)
+        raw = await redis_key_text(r, key)
     if raw is None:
         return None
     data = json.loads(raw)

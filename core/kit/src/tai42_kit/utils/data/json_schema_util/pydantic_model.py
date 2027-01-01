@@ -33,7 +33,7 @@ from tai42_kit.utils.data.json_schema_util.constraints import (
     _map_json_type,
     _pattern_constraint,
     _some_subschemas,
-    _union_of,
+    union_of,
 )
 from tai42_kit.utils.data.json_schema_util.object_shape import (
     _keeps_own_properties,
@@ -234,7 +234,7 @@ def _handle_union_schema(
     keyword: str, schema: dict[str, Any], model_name: str, conversion: _Conversion, depth: int
 ) -> Any:
     subschemas = _some_subschemas(schema[keyword], repr(keyword), model_name)
-    return _union_of(
+    return union_of(
         _convert(s, f"{model_name}_{keyword[:3]}{i}", conversion, depth + 1) for i, s in enumerate(subschemas)
     )
 
@@ -359,8 +359,8 @@ def _undeclared_keys(schema: dict[str, Any], model_name: str, conversion: _Conve
         return dict[str, conversion.standing_for(value, patterns.values())]
     if not patterns:
         return None
-    key_type = _union_of(Annotated[str, _pattern_constraint(pattern)] for pattern in patterns)
-    value_type = _union_of(
+    key_type = union_of(Annotated[str, _pattern_constraint(pattern)] for pattern in patterns)
+    value_type = union_of(
         _convert(s, f"{model_name}_Value{i}", conversion, depth + 1) for i, s in enumerate(patterns.values())
     )
     return dict[key_type, value_type]
@@ -490,7 +490,7 @@ def _handle_array_schema(schema: dict[str, Any], model_name: str, conversion: _C
         by_place = item_schema if isinstance(item_schema, list) else []
         return list[conversion.standing_for(Any, (*places, *by_place))]
     # A signature cannot say which type stands at which place, so an element may be of the type of any.
-    element = _union_of(
+    element = union_of(
         (
             *(_convert(s, f"{model_name}_Item{i}", conversion, depth + 1) for i, s in enumerate(places)),
             _convert(item_schema, f"{model_name}_Item", conversion, depth + 1),
@@ -507,7 +507,7 @@ def _pydantic_from_type(
     Each type of a list is converted as it would be alone.
     """
     if isinstance(json_type, list):
-        return _union_of(_pydantic_from_type(schema, member, model_name, conversion, depth) for member in json_type)
+        return union_of(_pydantic_from_type(schema, member, model_name, conversion, depth) for member in json_type)
     if json_type == "object":
         return _handle_object_schema(schema, model_name, conversion, depth)
     if json_type == "array":

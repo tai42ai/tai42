@@ -61,8 +61,8 @@ def operation(
     and curated under where the face's name differs from the operation's; ``None``: the
     operation's name. ``errors`` names the typed error classes the operation may raise (the
     adapter maps them to statuses; the coverage gate asserts each is exercised). ``notes`` are
-    paragraphs its description carries after the docstring: the words it shares with other
-    operations. ``meta_executor`` marks a
+    the words its description carries after the docstring, each from a new line: those it shares
+    with other operations. ``meta_executor`` marks a
     "run a tool/agent by name" operation — hardcode-blocked from MCP projection
     (tier 1). ``caller_context`` marks an operation whose parameters are the
     caller's OWN identity, injected at the HTTP edge from the authenticated request

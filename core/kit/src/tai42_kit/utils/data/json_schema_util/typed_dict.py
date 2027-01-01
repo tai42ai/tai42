@@ -14,7 +14,7 @@ from tai42_kit.utils.data.json_schema_util.constraints import (
     _literal,
     _map_json_type,
     _some_subschemas,
-    _union_of,
+    union_of,
 )
 from tai42_kit.utils.data.json_schema_util.object_shape import _keeps_own_properties, _merged_object
 from tai42_kit.utils.data.json_schema_util.schema_places import referenced_place
@@ -52,7 +52,7 @@ def _typed_from_type(schema: dict[str, Any], name: str, ctx: "_TypedContext", ma
     """The ``type``-driven tail: list-union, object, array, scalar."""
     json_type = schema.get("type", "object")
     if isinstance(json_type, list):
-        return _union_of(_typed_from_one_type(schema, member, name, ctx, max_depth, depth) for member in json_type)
+        return union_of(_typed_from_one_type(schema, member, name, ctx, max_depth, depth) for member in json_type)
     return _typed_from_one_type(schema, json_type, name, ctx, max_depth, depth)
 
 
@@ -122,7 +122,7 @@ def _typed_union(subschemas: list[Any], name: str, tag: str, ctx: "_TypedContext
         _to_typed_annotation(sub, f"{name}_{tag}{i}", ctx, max_depth, depth + 1)
         for i, sub in enumerate(_some_subschemas(subschemas, "union", name))
     ]
-    return _union_of(members)
+    return union_of(members)
 
 
 def _typed_allof(schema: dict[str, Any], name: str, ctx: "_TypedContext", max_depth: int, depth: int) -> Any:
@@ -171,4 +171,4 @@ def _typed_array(schema: dict[str, Any], name: str, ctx: "_TypedContext", max_de
         variants.append(_to_typed_annotation(item_schema, f"{name}_Item", ctx, max_depth, depth + 1))
     if not variants:
         return list[Any]
-    return list[_union_of(variants)]
+    return list[union_of(variants)]

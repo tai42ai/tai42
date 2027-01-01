@@ -12,8 +12,7 @@ and blocks the detach when any answer is non-empty; a referee raising fails the 
 from __future__ import annotations
 
 from tai42_contract.tools import StateTemplateDetachReferee
-
-from tai42_skeleton.tools.provider_registry import ProviderRegistry
+from tai42_kit.registry import ProviderRegistry
 
 
 class StateTemplateDetachRefereeRegistry(ProviderRegistry[StateTemplateDetachReferee]):

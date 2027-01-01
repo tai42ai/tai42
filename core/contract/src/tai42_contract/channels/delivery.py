@@ -12,7 +12,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
-from tai42_contract.channels.addresses import address_within_cap
+from tai42_contract.channels.addresses import address_within_cap, non_blank_address
 from tai42_contract.channels.delivered_question import DeliveredQuestion, QuestionDeadline
 from tai42_contract.interactions.models import (
     AnswerFormat,
@@ -192,9 +192,7 @@ with warnings.catch_warnings():
 
 
 def _check_address(value: str) -> str:
-    if not value.strip():
-        raise ValueError("must be a non-empty address")
-    return address_within_cap(value)
+    return address_within_cap(non_blank_address(value))
 
 
 class ChannelAddress(BaseModel):

@@ -18,7 +18,7 @@ from pydantic_core import SchemaError, SchemaValidator, core_schema
 from tai42_kit.utils.data.json_schema_util.portable import _json_type_of
 
 
-def _union_of(members: Iterable[Any]) -> Any:
+def union_of(members: Iterable[Any]) -> Any:
     """The ``Union`` of ``members``, types known only at run time."""
     return Union[tuple(members)]  # noqa: UP007 - typing caches a union by its members alone, so a fold with ``|`` can change their order
 
@@ -121,4 +121,4 @@ def _literal(values: list[Any], schema: dict[str, Any]) -> Any:
         by_type.setdefault(_json_type_of(value), []).append(value)
     if not any(_value_constraint_metadata(schema, json_type) for json_type in by_type):
         return Literal[tuple(values)]
-    return _union_of(_constrained(Literal[tuple(members)], schema, json_type) for json_type, members in by_type.items())
+    return union_of(_constrained(Literal[tuple(members)], schema, json_type) for json_type, members in by_type.items())

@@ -32,7 +32,7 @@ reports that window as a :class:`ReplyWindow` through its optional ``reply_windo
 
 from __future__ import annotations
 
-# Message/address caps and per-option caps are part of the channels attribute surface
+# The caps imported ``as`` their own names, here and below, are part of the channels attribute surface
 # (read by the conversations part shapes and by the ask/notify helpers) though not in the
 # ``*`` export; the explicit-alias re-export keeps them importable from this package.
 from tai42_contract.channels.addresses import NOTIFICATION_ADDRESS_MAX_CHARS as NOTIFICATION_ADDRESS_MAX_CHARS

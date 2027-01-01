@@ -89,8 +89,8 @@ class OperationMetadata:
 
     @property
     def description(self) -> str:
-        """What the operation's route and its tool say of it: its docstring, then its ``notes``; empty with neither."""
-        return "\n\n".join(part for part in (inspect.cleandoc(self.func.__doc__ or ""), *self.notes) if part)
+        """What the operation's route and tool say of it: its docstring, then its ``notes``, each from a new line."""
+        return "\n".join(part for part in (inspect.cleandoc(self.func.__doc__ or ""), *self.notes) if part)
 
     @property
     def face_name(self) -> str:

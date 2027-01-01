@@ -37,14 +37,17 @@ def _absent(value: object) -> bool:
 class AnswerPart(MessageContent):
     """One message of an ordered multi-message answer — the platform's rich part shape.
 
-    It carries the content a :class:`~tai42_contract.channels.ChannelNotification` carries (``message``
-    plus the optional ``media`` / ``location`` / ``template`` / ``options`` / ``sections`` / ``header``
-    / ``footer`` / ``schema``) by the same rules: ``options`` or ``sections``, never both; ``schema``
-    with neither; ``header`` and ``footer`` only with ``options`` or ``sections``; ``template`` with the
-    ``message`` alone. The per-delivery routing fields (``recipient`` / ``sender_identity``) stay on the
-    single delivery, never per part. The delivery machine sends each part as its own
-    ``ChannelNotification``, in order, chunking the ``message`` text at the channel width and carrying
-    the part's richer forms alongside it, exactly as a single notification does.
+    It mirrors :class:`ChannelNotification`'s CONTENT surface exactly (``message`` plus the
+    optional ``media`` / ``location`` / ``template`` / ``options`` / ``sections`` / ``header``
+    / ``footer`` / ``schema`` richer-send forms and their validators), MINUS the per-delivery
+    routing fields (``recipient`` / ``sender_identity``) — those stay on the single delivery,
+    never per part. The delivery machine sends each part as its own ``ChannelNotification``,
+    in order, chunking the ``message`` text at the channel width and carrying the part's
+    richer forms alongside it, exactly as a single notification does today. Every
+    cross-field rule (content-only blank message, ``options`` XOR ``sections``, ``schema``
+    excludes both, ``header``/``footer`` require a choice surface, ``template`` standalone) is
+    the SHARED :func:`~tai42_contract.channels.check_interactive_composition`, so an authored
+    part and a delivered notification can never diverge.
 
     A part is a NEW authoring surface, so it is STRICT FROM BIRTH: unknown keys are refused
     (``extra="forbid"``) rather than silently dropped. A tool route authors parts as a JSON

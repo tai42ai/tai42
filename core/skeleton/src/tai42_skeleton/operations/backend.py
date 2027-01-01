@@ -113,7 +113,7 @@ async def list_workers() -> WorkerListing:
 @operation(
     name="fleet_reload_config",
     summary="Soft-restart the worker fleet, restarting the drifted workers whose reload built",
-    notes=(RELOADED_WORKERS_ARE_RESTARTED, CALLING_SESSION_ENDS_WHERE_TARGETED),
+    notes=(CALLING_SESSION_ENDS_WHERE_TARGETED, RELOADED_WORKERS_ARE_RESTARTED),
     tags=["backend"],
     destructive=True,
     holds_writer_exit=True,

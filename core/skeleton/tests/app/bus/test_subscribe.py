@@ -654,7 +654,9 @@ async def test_presence_state_is_resyncing_before_on_ready_and_ready_after(wire_
 # -- worst-outcome-wins terminal merge (apply path) ---------------------------
 
 
-async def test_failing_callback_reports_failed(wire_bus_client: None) -> None:
+async def test_failing_callback_reports_failed_and_logs_the_failure(
+    wire_bus_client: None, caplog: pytest.LogCaptureFixture
+) -> None:
     publisher = make_bus()
     worker = make_bus()
 
@@ -672,6 +674,9 @@ async def test_failing_callback_reports_failed(wire_bus_client: None) -> None:
         assert not result.ok
     finally:
         await _stop(task)
+    (logged,) = [logging.Formatter().format(r) for r in caplog.records if r.levelno == logging.ERROR]
+    assert f"worker bus: op {_RELOAD_WIRE['op']!r} failed on {worker_id.name}" in logged
+    assert "RuntimeError: nope" in logged
 
 
 async def test_a_failed_reply_carries_the_payload_the_subscriber_states_for_its_failure(

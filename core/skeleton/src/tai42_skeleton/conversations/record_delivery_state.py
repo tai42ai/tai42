@@ -29,9 +29,9 @@ from tai42_skeleton.conversations.record_send_scripts import (
     _INDEX_OUTBOUND_LUA,
 )
 from tai42_skeleton.conversations.record_store_base import Landing, RecordStoreBase, decode_landing
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_settings import named_route_settings
 from tai42_skeleton.conversations.send_models import SentMessage
-from tai42_skeleton.conversations.stored_text import stored_text
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -349,7 +349,7 @@ class RecordDeliveryMixin(RecordStoreBase):
             return None
         key = self.settings.keyspace.newest_inbound_key(channel, our_identity, client_address)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            return await stored_text(r, key)
+            return await redis_key_text(r, key)
 
     async def record_newest_inbound(
         self,
@@ -374,4 +374,4 @@ class RecordDeliveryMixin(RecordStoreBase):
         An unknown id, or one already swept.
         """
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            return await stored_text(r, self.settings.keyspace.outbound_index_key(channel, outbound_id))
+            return await redis_key_text(r, self.settings.keyspace.outbound_index_key(channel, outbound_id))

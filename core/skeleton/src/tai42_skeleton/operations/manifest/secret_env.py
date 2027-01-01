@@ -18,7 +18,7 @@ from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations import BadRequestError, ConflictError, UpstreamError, operation
 from tai42_skeleton.operations._broadcast import apply_response
 from tai42_skeleton.operations.errors import translate_orphan_env_write
-from tai42_skeleton.operations.reload_notes import UNPICKING_A_USED_TOOL_IS_REFUSED
+from tai42_skeleton.operations.reload_notes import unpicking_a_used_tool_is_refused
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, merge_secret_marks
 from tai42_skeleton.settings.owned_settings import register_owned_settings_groups
 
@@ -172,7 +172,7 @@ def _pointer_index(node: list[Any], segment: str, segments: list[str]) -> int:
 
 @operation(
     summary="Write a secret env value and its manifest !ENV marker together, then reload",
-    notes=(UNPICKING_A_USED_TOOL_IS_REFUSED,),
+    notes=(unpicking_a_used_tool_is_refused("written"),),
     tags=["manifest"],
     destructive=True,
     reload_gated=True,

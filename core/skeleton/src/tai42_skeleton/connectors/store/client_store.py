@@ -444,9 +444,8 @@ class ConnectorClientStore:
         and nothing is touched; with it the conflicting rows are replaced by the imported one
         (``replaced``). Any database error aborts the restore, and no row of it stands.
         """
-        self._require_configured()
         results: list[RestoreClientRowResult] = []
-        async with self._pool() as pool, pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
+        async with self._write_cursor() as cur:
             for row in rows:
                 row_uuid = uuid.UUID(row.client_row_id)
                 await cur.execute(

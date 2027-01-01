@@ -12,8 +12,8 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_settings import thread_retention_ttl_seconds
-from tai42_skeleton.conversations.stored_text import stored_text
 from tai42_skeleton.utils.redis_typing import awaited
 
 
@@ -23,7 +23,7 @@ class RecordLocaleMixin(RecordStoreBase):
     async def get_thread_locale(self, thread_id: str) -> str | None:
         """The language last stated on ``thread_id``, ``None`` when none is."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            return await stored_text(r, self.settings.keyspace.thread_locale_key(thread_id))
+            return await redis_key_text(r, self.settings.keyspace.thread_locale_key(thread_id))
 
     async def set_thread_locale(self, thread_id: str, locale: str) -> str:
         """Keep ``locale`` as the language stated on ``thread_id``, in place of the last; its canonical spelling.

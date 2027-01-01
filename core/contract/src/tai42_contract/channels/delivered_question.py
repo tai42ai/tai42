@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, field_validator
 
-from tai42_contract.channels.addresses import address_when_present
+from tai42_contract.channels.addresses import non_blank_address
 from tai42_contract.utc_instant import utc_instant
 
 
@@ -32,4 +32,4 @@ class DeliveredQuestion(BaseModel):
     @field_validator("recipient")
     @classmethod
     def _recipient_non_empty(cls, value: str | None) -> str | None:
-        return address_when_present(value, "recipient")
+        return non_blank_address(value, "recipient")

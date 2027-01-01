@@ -7,7 +7,7 @@ from typing import Annotated, Any, ClassVar, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, field_validator, model_validator
 
-from tai42_contract.channels.addresses import address_when_present, address_within_cap
+from tai42_contract.channels.addresses import address_within_cap, non_blank_address
 from tai42_contract.channels.composition import check_interactive_composition
 from tai42_contract.channels.options import (
     Option,
@@ -207,7 +207,7 @@ with warnings.catch_warnings():
         @field_validator("recipient", "sender_identity")
         @classmethod
         def _address_non_empty(cls, value: str | None) -> str | None:
-            address = address_when_present(value)
+            address = non_blank_address(value)
             return None if address is None else address_within_cap(address)
 
         @model_validator(mode="after")

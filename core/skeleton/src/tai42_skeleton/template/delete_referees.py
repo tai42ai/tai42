@@ -12,10 +12,10 @@ registration of one referee raises.
 from __future__ import annotations
 
 from tai42_contract.tools import ReferenceHolder, TemplateDeleteReferee
+from tai42_kit.registry import ProviderRegistry
 
 from tai42_skeleton.template.errors import StoredFileHoldUnreadableError
 from tai42_skeleton.template.referee_answers import checked_held
-from tai42_skeleton.tools.provider_registry import ProviderRegistry
 
 
 class TemplateDeleteRefereeRegistry(ProviderRegistry[TemplateDeleteReferee]):

@@ -6,17 +6,16 @@ Plus the reads of the op-ledger and default record retention windows from the st
 from __future__ import annotations
 
 from psycopg import sql
-from psycopg.rows import dict_row
 from tai42_contract.states.errors import StatesError
 from tai42_contract.states.models import MAX_RETENTION_DAYS
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.predicates import UNAPPLIED
 
-from .connection import _pool, _settings
+from .base import _StoreBase
 
 
-class _RetentionStore:
+class _RetentionStore(_StoreBase):
     """The op-ledger and expired-record pruning.
 
     A window subtracted from now can fall before the earliest timestamp the database holds, so a
@@ -25,11 +24,7 @@ class _RetentionStore:
 
     async def prune_ops(self, retention_days: int) -> int:
         """Delete op-ledger rows older than ``retention_days`` and return how many were removed."""
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with self._write_cursor(None) as cur:
             await cur.execute(
                 "DELETE FROM state_applied_ops "
                 "WHERE applied_at < now() - least(make_interval(days => %s), now() - to_timestamp(0))",
@@ -44,11 +39,7 @@ class _RetentionStore:
         the global default; ``NULL`` keeps records forever. A record that a save with unapplied
         records writes is kept. Returns ``{state: rows_deleted}``.
         """
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._write_cursor(None) as cur:
             await cur.execute(
                 sql.SQL(
                     "DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "

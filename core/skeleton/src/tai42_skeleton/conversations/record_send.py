@@ -34,9 +34,9 @@ from tai42_skeleton.conversations.record_send_scripts import (
 )
 from tai42_skeleton.conversations.record_store_base import decode_landing
 from tai42_skeleton.conversations.record_write import RecordWriteMixin, decode_receipts
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_settings import named_route_settings, route_settings
 from tai42_skeleton.conversations.send_models import AskReply
-from tai42_skeleton.conversations.stored_text import stored_text
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -311,7 +311,7 @@ class RecordSendMixin(RecordWriteMixin):
         id names may already be gone (its thread was forgotten); the caller reads it to know.
         """
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            return await stored_text(r, self.settings.keyspace.ask_send_key(interaction_id))
+            return await redis_key_text(r, self.settings.keyspace.ask_send_key(interaction_id))
 
     async def ask_send_record(self, interaction_id: str) -> tuple[str | None, ConversationRecord | None]:
         """The send record that carried the ask, with its id.

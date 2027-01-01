@@ -16,8 +16,7 @@ all where another tool holds the name it leaves.
 from __future__ import annotations
 
 from tai42_contract.tools import ToolRenameCascade
-
-from tai42_skeleton.tools.provider_registry import ProviderRegistry
+from tai42_kit.registry import ProviderRegistry
 
 
 class ToolRenameCascadeRegistry(ProviderRegistry[ToolRenameCascade]):

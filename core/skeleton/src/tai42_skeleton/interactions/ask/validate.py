@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import Channel
+from tai42_contract.channels.addresses import non_blank_address
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import (
     AnswerFormat,
@@ -223,10 +224,11 @@ def _validate_channel_args(
         raise ValueError("verifier is forbidden when a channel is set (a channel's reply carries no signature)")
     if fmt is AnswerFormat.FORM:
         schema = _validate_channel_form(channel, channel_obj, schema, question, reaction_tool, time_zone, data)
-    if recipient is not None and (not isinstance(recipient, str) or not recipient.strip()):
+    if recipient is not None:
         # Rejected up-front as a clean ValueError — never a post-persist pydantic
-        # error from the delivery frame's own recipient validator.
-        raise ValueError("recipient must be a non-empty address")
+        # error from the delivery frame's own recipient validator. A tool argument may
+        # be of any type; one that is no text is no address.
+        non_blank_address(recipient if isinstance(recipient, str) else "", "recipient")
     return channel_obj, schema
 
 

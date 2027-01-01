@@ -9,7 +9,6 @@ from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
 
 import pytest
 from fastmcp import FastMCP
@@ -73,6 +72,7 @@ from tai42_skeleton.tools.turn_budget import turn_budget
 from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import hold_keys_without_store
 from .._fakes.recording_monitoring import RecordingMonitoring
+from .._fakes.refused_entry import RefusedEntry
 from .._interactions_store import await_add_event, configure_interactions_store, wire_ask_client
 
 _TRACE = "a" * 32
@@ -416,10 +416,8 @@ async def test_a_payload_with_no_trace_opens_no_span(
 
 
 async def test_a_revoked_key_refuses_the_call_loudly(tools: _Tools, monkeypatch: pytest.MonkeyPatch) -> None:
-    _revoked = MagicMock()
-    _revoked.return_value.__aenter__.side_effect = PermissionDeniedError("the key was rotated")
-
-    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _revoked)
+    revoked = RefusedEntry(lambda: PermissionDeniedError("the key was rotated"))
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", lambda *_args, **_kwargs: revoked)
     kind = deferred_mod.ToolCallKind()
     with pytest.raises(DeferredCallNotStartedError, match="rotated") as refused:
         await kind.apply(_ECHO | {"identity": ["key-1", "fp-1"]}, idempotency_key="1:0")

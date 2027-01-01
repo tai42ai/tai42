@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, JsonValue, RootModel
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel
+from pydantic.config import JsonDict
 from tai42_contract.app.responses import AwaitingWorker, RecycleRoll
 from tai42_contract.settings_profiles import SettingsProfileBody
 from tai42_kit.settings import SettingsFieldInfo
@@ -80,19 +81,24 @@ class ProfileWriteResult(BaseModel):
     version: int
 
 
+def _say_when_the_roll_is_deferred(schema: JsonDict) -> None:
+    """End the description of a reply that carries the roll's fields with what the deferral's two say."""
+    schema["description"] = (
+        f"{schema['description']} ``roll_deferred`` is ``true`` when the roll was handed to the worker "
+        "``roll_deferred_to`` names, which carries it out after the reply (``recycle`` is ``null`` and "
+        "``awaiting_respawn`` empty); ``roll_deferred_to`` is ``null`` otherwise."
+    )
+
+
 class FleetRollReply(BaseModel):
     """What a mutation's reply says of the fleet recycle roll it ran, or handed to another worker."""
 
+    model_config = ConfigDict(json_schema_extra=_say_when_the_roll_is_deferred)
+
     recycle: RecycleRoll | None = None
     awaiting_respawn: list[AwaitingWorker] = Field(default_factory=list[AwaitingWorker])
-    roll_deferred: bool = Field(
-        default=False,
-        description="``true`` when the roll was handed to another worker, which carries it out after the reply: "
-        "``recycle`` is ``null`` and ``awaiting_respawn`` empty.",
-    )
-    roll_deferred_to: str | None = Field(
-        default=None, description="The worker the roll was handed to, ``null`` when it was handed to none."
-    )
+    roll_deferred: bool = False
+    roll_deferred_to: str | None = None
 
 
 class FleetReloadResponse(FleetRollReply, FleetResult):

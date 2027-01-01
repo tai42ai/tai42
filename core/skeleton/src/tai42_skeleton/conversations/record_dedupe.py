@@ -11,7 +11,7 @@ from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.conversations.record_scripts import _CLAIM_INBOUND_LUA
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
-from tai42_skeleton.conversations.stored_text import stored_text
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.utils.redis_typing import eval_script
 
 
@@ -25,7 +25,7 @@ class RecordDedupeMixin(RecordStoreBase):
         :meth:`_claim_dedupe` stays the authority concurrent accepts arbitrate through.
         """
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            return await stored_text(r, key)
+            return await redis_key_text(r, key)
 
     async def _claim_dedupe(self, key: str, message_id: str) -> str:
         """Atomically get-or-set a dedupe marker for ``message_id`` and return the ``message_id`` that OWNS the key.

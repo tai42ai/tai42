@@ -33,7 +33,7 @@ from tai42_e2e.session_files import attach_acknowledged
 from tai42_e2e.session_holds import held_call_script, release_held_call, wait_for_held_call
 from tai42_e2e.session_log import event, events, turn_reply
 from tai42_e2e.session_setup import close, opened, person, template
-from tai42_e2e.session_store import hold_released, pending_commands, stored_events, written_commands
+from tai42_e2e.session_store import pending_commands, start_the_first_turn, stored_events, written_commands
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.host_signals import read_after_hold
 from tai42_e2e_waiting import wait_for
@@ -148,9 +148,7 @@ async def test_a_stop_while_a_turn_runs_ends_the_hold_between_its_acts_and_the_n
     api = person(stack, uniq)
     script = {"hold": True, "attach_state": "mid_turn"}
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
-    await hold_released(stack, session_id)
-    assert (await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"}))["turn"] == 1
-    await event(api, session_id, "turn.started")
+    await start_the_first_turn(stack, api, session_id, "long")
     holder = await holding_process(stack, session_id)
     offset = worker_log_size(stack, holder)
     await begin_the_worker_s_stop(stack, holder)
@@ -180,9 +178,7 @@ async def test_a_fail_an_open_turn_or_an_engine_s_end_the_kind_calls_after_its_h
     api = person(stack, uniq)
     script = {"hold": True, "act_after_hold": True, "signal_dir": str(tmp_path), "attach_state": "gone"}
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
-    await hold_released(stack, session_id)
-    assert (await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"}))["turn"] == 1
-    await event(api, session_id, "turn.started")
+    await start_the_first_turn(stack, api, session_id, "long")
     holder = await holding_process(stack, session_id)
     await begin_the_worker_s_stop(stack, holder)
 

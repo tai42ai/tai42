@@ -43,6 +43,16 @@ def test_load_build_without_a_bundle_names_the_build_step(tmp_path: Path, monkey
         load_build()
 
 
+def test_load_build_names_what_a_failed_read_said(public_build: Path):
+    manifest = public_build / page.PUBLIC_MANIFEST_FILENAME
+    manifest.unlink()
+    manifest.mkdir()
+    with pytest.raises(PublicBuildError, match="cannot be read") as refused:
+        load_build()
+    assert isinstance(refused.value.__cause__, IsADirectoryError)
+    assert str(refused.value.__cause__) in str(refused.value)
+
+
 def test_load_build_rejects_non_json(public_build: Path):
     (public_build / page.PUBLIC_MANIFEST_FILENAME).write_text("{not json", encoding="utf-8")
     with pytest.raises(PublicBuildError, match="not valid JSON"):

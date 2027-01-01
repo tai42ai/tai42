@@ -10,6 +10,7 @@ conditional subschemas fall back to ``Any``); ``validate_against_json_schema`` i
 the faithful path that enforces every keyword directly.
 """
 
+from tai42_kit.utils.data.json_schema_util.constraints import union_of
 from tai42_kit.utils.data.json_schema_util.instance_validator import SCHEMA_REFS, multiple_of, schema_validator
 from tai42_kit.utils.data.json_schema_util.int_bounds import (
     INT64_MAX,
@@ -87,5 +88,6 @@ __all__ = [
     "schema_validator",
     "schema_validator_class",
     "to_portable_schema",
+    "union_of",
     "validate_against_json_schema",
 ]

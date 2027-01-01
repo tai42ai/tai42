@@ -22,8 +22,8 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_settings import route_settings
-from tai42_skeleton.conversations.stored_text import stored_text
 from tai42_skeleton.utils.redis_typing import awaited
 
 
@@ -57,7 +57,7 @@ class RecordGreetingMixin(RecordStoreBase):
         """
         key = self.settings.keyspace.owed_greeting_key(thread_id)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            return await stored_text(r, key)
+            return await redis_key_text(r, key)
 
     async def burn_owed_greeting(self, thread_id: str) -> None:
         """Delete the owed greeting on ``thread_id`` — the turn that delivered it has persisted.

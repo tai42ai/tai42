@@ -27,6 +27,7 @@ from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 from .._fakes.owner_share import record_held_checks
+from .._fakes.refused_entry import RefusedEntry
 from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from ._manager_fixtures import (
@@ -568,16 +569,6 @@ async def _exit_fails() -> AsyncIterator[None]:
     raise ConnectionError("the standing's exit failed")
 
 
-class _EntryRefused:
-    """A standing refused at its entry, before any delete is made under it."""
-
-    async def __aenter__(self) -> None:
-        raise ConnectionError("the standing was refused")
-
-    async def __aexit__(self, *exc_info: object) -> None:
-        return None
-
-
 @pytest.mark.parametrize("delete", _EVICTING_DELETES)
 async def test_a_delete_whose_standing_s_exit_raises_evicts_and_propagates_the_failure(
     monkeypatch: pytest.MonkeyPatch, delete: Any
@@ -598,7 +589,7 @@ async def test_a_standing_refused_at_entry_deletes_and_evicts_nothing(
     manager, store = await _warm_cache(monkeypatch)
 
     with pytest.raises(ConnectionError, match="the standing was refused"):
-        await delete(manager, _EntryRefused())
+        await delete(manager, RefusedEntry(lambda: ConnectionError("the standing was refused")))
 
     assert compiled_cache_size(manager) == 1
     assert store.items == {"dir/a.j2": "{{ x }}"}

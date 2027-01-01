@@ -51,7 +51,7 @@ from tai42_skeleton.operations.reload_notes import (
     CALLING_SESSION_ENDS,
     CALLING_SESSION_ENDS_WHERE_TARGETED,
     RELOADED_WORKERS_ARE_RESTARTED,
-    UNPICKING_A_USED_TOOL_IS_REFUSED,
+    unpicking_a_used_tool_is_refused,
 )
 from tai42_skeleton.operations.response_models.config import (
     ConfigModeView,
@@ -221,7 +221,7 @@ async def read_settings_schema() -> dict:
 
 @operation(
     summary="Merge env changes into the stored env and reload the fleet",
-    notes=(UNPICKING_A_USED_TOOL_IS_REFUSED, CALLING_SESSION_ENDS),
+    notes=(unpicking_a_used_tool_is_refused("written"), CALLING_SESSION_ENDS),
     tags=["config"],
     destructive=True,
     reload_gated=True,
@@ -277,7 +277,7 @@ async def write_env(env: dict[str, SecretText], secret_keys: list[str] | None = 
 
 @operation(
     summary="Soft-restart the fleet from its manifest, restarting the drifted workers whose reload built",
-    notes=(RELOADED_WORKERS_ARE_RESTARTED, CALLING_SESSION_ENDS_WHERE_TARGETED),
+    notes=(CALLING_SESSION_ENDS_WHERE_TARGETED, RELOADED_WORKERS_ARE_RESTARTED),
     tags=["config"],
     destructive=True,
     reload_gated=True,

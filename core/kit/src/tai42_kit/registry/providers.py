@@ -1,11 +1,7 @@
-"""The registry each process-wide list of an act's providers is: its referees or its cascades, in order.
+"""The registry a process-wide list of one act's providers is, in registration order.
 
-Registering the same provider object twice raises loudly — a double registration is a bug, never a silent
-duplicate consult or a second run of one cascade. The platform does not order the providers of one act among
-themselves.
-
-Every ``start()`` resets each registry, so a reload re-imports the tool modules and registers their providers
-again; the platform's own referees register again through their startup and reload handler.
+Registering the same provider object twice raises loudly: a double registration is a bug, never a silent second
+consult or run of one provider.
 """
 
 from __future__ import annotations
@@ -35,3 +31,6 @@ class ProviderRegistry[P]:
     def reset(self) -> None:
         """Drop every registered provider."""
         self._providers.clear()
+
+
+__all__ = ["ProviderRegistry"]

@@ -12,10 +12,10 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
     BaseConversationsManager,
     DoorFlipRefusedError,
 )
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.store_snapshot import StoreSnapshot, load_snapshot, new_write_token
-from tai42_skeleton.conversations.stored_text import stored_text
 from tai42_skeleton.utils.redis_typing import eval_script
 
 logger = logging.getLogger(__name__)
@@ -185,7 +185,7 @@ class RedisConversationsManager(BaseConversationsManager):
 
     async def _stored_row(self, route_name: str) -> str | None:
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            return await stored_text(r, self.settings.keyspace.route_key(route_name))
+            return await redis_key_text(r, self.settings.keyspace.route_key(route_name))
 
     async def delete_route(self, route_name: str) -> bool:
         """Delete the route named ``route_name`` atomically; return whether a row was removed."""

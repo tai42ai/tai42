@@ -27,9 +27,9 @@ from tai42_contract.conversations import CONVERSATION_MODES, ConversationMode
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_settings import thread_retention_ttl_seconds
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.stored_text import stored_text
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.utils.redis_typing import awaited
 
@@ -71,7 +71,7 @@ class ConversationModeStore:
         A stored value that is not a known mode is corruption and raises.
         """
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            value = await stored_text(r, self.settings.keyspace.mode_key(thread_id))
+            value = await redis_key_text(r, self.settings.keyspace.mode_key(thread_id))
         return None if value is None else _validate_mode(value)
 
     async def set_mode(self, thread_id: str, mode: str) -> ConversationMode:

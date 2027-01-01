@@ -58,7 +58,7 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations._broadcast import profile_apply_response
 from tai42_skeleton.operations.config import _stored_env
-from tai42_skeleton.operations.reload_notes import CALLING_SESSION_ENDS, UNPICKING_A_USED_TOOL_IS_REFUSED
+from tai42_skeleton.operations.reload_notes import CALLING_SESSION_ENDS, unpicking_a_used_tool_is_refused
 from tai42_skeleton.operations.response_models.config import (
     OkResult,
     ProfileDiff,
@@ -367,7 +367,7 @@ async def _save_previous_version(stored_env: dict[str, str]) -> None:
 
 @operation(
     summary="Apply a settings profile — replace the stored env and reload the fleet",
-    notes=(UNPICKING_A_USED_TOOL_IS_REFUSED, CALLING_SESSION_ENDS),
+    notes=(unpicking_a_used_tool_is_refused("snapshotted"), CALLING_SESSION_ENDS),
     tags=["config"],
     destructive=True,
     reload_gated=True,

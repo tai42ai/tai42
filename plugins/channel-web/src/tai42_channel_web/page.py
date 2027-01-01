@@ -149,8 +149,10 @@ def load_build() -> PublicBuild:
     path = _public_dir() / PUBLIC_MANIFEST_FILENAME
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except FileNotFoundError as exc:
         raise PublicBuildError(f"the chat page bundle is not built: {path} is missing — run {_BUILD_STEP}") from exc
+    except OSError as exc:
+        raise PublicBuildError(f"the chat page bundle cannot be read: {exc}") from exc
     try:
         data = json.loads(raw)
     except ValueError as exc:

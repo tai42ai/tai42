@@ -11,8 +11,7 @@ answer holds; a referee raising fails the rename loudly (never a silent bypass).
 from __future__ import annotations
 
 from tai42_contract.tools import ToolRenameReferee
-
-from tai42_skeleton.tools.provider_registry import ProviderRegistry
+from tai42_kit.registry import ProviderRegistry
 
 
 class ToolRenameRefereeRegistry(ProviderRegistry[ToolRenameReferee]):

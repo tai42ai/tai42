@@ -58,7 +58,7 @@ def test_the_notes_follow_the_docstring_on_the_route_and_on_the_tool() -> None:
         More of it.
         """
 
-    said = "Do it.\n\nMore of it.\n\nOne note.\n\nAnother."
+    said = "Do it.\n\nMore of it.\nOne note.\nAnother."
     meta = operation_metadata_of(sample)
     register_operation_route(
         SpecApp(), meta, path="/api/sample/notes", method="POST", action="write", door=TEST_ROUTES_DOOR.name

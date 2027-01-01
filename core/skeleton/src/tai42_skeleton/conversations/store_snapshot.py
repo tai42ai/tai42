@@ -18,7 +18,7 @@ from types import MappingProxyType
 from redis.asyncio import Redis
 from tai42_kit.clients.redis_text import redis_text
 
-from tai42_skeleton.conversations.stored_text import stored_text
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.utils.redis_typing import awaited
 
 
@@ -58,7 +58,7 @@ async def load_snapshot[KeyT, ModelT](
     and model, and raises ``ValueError`` on a row it cannot read. A member with no row or an
     unreadable one is warned about on ``logger`` and left out of the rows.
     """
-    token = await stored_text(client, version_key)
+    token = await redis_key_text(client, version_key)
     if held is not None and held.token == token:
         return held
     members = sorted(redis_text(member) for member in await awaited(client.smembers(index_key)))

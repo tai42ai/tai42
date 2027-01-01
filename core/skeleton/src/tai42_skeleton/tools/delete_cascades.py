@@ -10,8 +10,7 @@ fails the delete loudly.
 from __future__ import annotations
 
 from tai42_contract.tools import ToolDeleteCascade
-
-from tai42_skeleton.tools.provider_registry import ProviderRegistry
+from tai42_kit.registry import ProviderRegistry
 
 
 class ToolDeleteCascadeRegistry(ProviderRegistry[ToolDeleteCascade]):

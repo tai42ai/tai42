@@ -20,9 +20,9 @@ from tai42_contract.conversations import TargetConversationConfig
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.store_snapshot import StoreSnapshot, load_snapshot, new_write_token
-from tai42_skeleton.conversations.stored_text import stored_text
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.utils.redis_typing import eval_script
 
@@ -127,7 +127,7 @@ class ConversationTargetConfigStore:
         snapshot = await self._load_configs()
         if _member(target_kind, target_name) in snapshot.unreadable:
             async with client_ctx(RedisClient, self.settings.redis) as r:
-                raw = await stored_text(r, self.settings.keyspace.target_config_key(target_kind, target_name))
+                raw = await redis_key_text(r, self.settings.keyspace.target_config_key(target_kind, target_name))
             if raw is None:
                 return None
             return TargetConversationConfig.model_validate_json(raw)

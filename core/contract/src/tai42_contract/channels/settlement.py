@@ -6,7 +6,7 @@ from typing import Literal, TypeIs, get_args
 
 from pydantic import field_validator
 
-from tai42_contract.channels.addresses import address_when_present
+from tai42_contract.channels.addresses import non_blank_address
 from tai42_contract.channels.delivered_question import DeliveredQuestion, QuestionDeadline
 
 #: How a delivered question ended before its deadline.
@@ -34,4 +34,4 @@ class ChannelSettlement(DeliveredQuestion):
     @field_validator("sender_identity")
     @classmethod
     def _sender_identity_non_empty(cls, value: str | None) -> str | None:
-        return address_when_present(value, "sender_identity")
+        return non_blank_address(value, "sender_identity")

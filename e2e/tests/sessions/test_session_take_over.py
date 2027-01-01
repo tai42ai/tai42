@@ -27,7 +27,7 @@ from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.session_log import engine_turns, event, event_names, events, events_named, input_reply
 from tai42_e2e.session_rows import state, turn_row
 from tai42_e2e.session_setup import close, opened, person, template
-from tai42_e2e.session_store import hold_released
+from tai42_e2e.session_store import start_the_first_turn
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.engine import WORK_TOKENS
 
@@ -165,9 +165,7 @@ async def test_a_holder_that_lost_its_lease_writes_nothing_when_it_goes_on(
     key = seed_editor_principal(stack.infra, stack.resources, owner_id=owner, key_id=f"{owner}-key")
     api = key.api(stack.base_url())
     session_id = await opened(api, await template(api, uniq, kind_settings={"hold": True}))
-    await hold_released(stack, session_id)
-    assert (await api.post(f"/api/sessions/{session_id}/input", json={"text": "held"}))["turn"] == 1
-    await event(api, session_id, "turn.started")
+    await start_the_first_turn(stack, api, session_id, "held")
     # The holding replica stalls past its lease; the other replica's walk takes the session over.
     holder = await holding_process(stack, session_id)
     other = key.api(stack.base_url(port_beside(stack, holder)))
