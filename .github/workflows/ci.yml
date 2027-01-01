@@ -5,21 +5,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      lane:
-        description: 'full = every gate; ui-e2e = the browser job alone; memory = the serve memory job alone'
-        type: choice
-        default: full
-        options: [full, ui-e2e, memory]
-      browsers:
-        description: 'Engines the browser job runs: all = chromium + the firefox/webkit widening'
-        type: choice
-        default: all
-        options: [all, chromium]
-      e2e_target:
-        description: Run the e2e against this running stack (an origin, or the name of a file in e2e/targets) instead of building one
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -60,25 +45,17 @@ jobs:
   # Per-member path filter. A change under a member runs that member's check
   # leg; a change to shared roots (core/*, e2e, the lock, root pyproject, the
   # root fleet tests, or .github) runs the full workspace including e2e. A manual
-  # `workflow_dispatch` on the default `full` lane treats everything as changed:
-  # it forces core=true and every downstream gate on. `lane=ui-e2e` and
-  # `lane=memory` invert that — every gate off and every matrix empty, so the one
-  # job the lane names is the only one that runs. The dynamic `check_matrix` /
+  # `workflow_dispatch` treats everything as changed:
+  # it forces core=true and every downstream gate on. The dynamic `check_matrix` /
   # `process_namespace_matrix` / `e2e_matrix` outputs, plus the
-  # `run_ui` / `run_browsers` / `run_memory` gates, are computed from these booleans so an unchanged member never runs a
+  # `run_browsers` gate, are computed from these booleans so an unchanged member never runs a
   # silent green no-op.
   changes:
     needs: reuse
     if: ${{ needs.reuse.outputs.should_skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      # The running stack the e2e jobs drive instead of building one — an origin or the
-      # name of a file in e2e/targets, from the dispatch input or the repository
-      # variable; empty, they build their own.
-      E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
     outputs:
-      e2e_target: ${{ env.E2E_TARGET }}
       core: ${{ steps.assemble.outputs.core }}
       check_matrix: ${{ steps.assemble.outputs.check_matrix }}
       process_namespace_matrix: ${{ steps.assemble.outputs.process_namespace_matrix }}
@@ -86,13 +63,9 @@ jobs:
       frontend_matrix: ${{ steps.assemble.outputs.frontend_matrix }}
       run_e2e: ${{ steps.assemble.outputs.run_e2e }}
       e2e_matrix: ${{ steps.assemble.outputs.e2e_matrix }}
-      run_ui: ${{ steps.assemble.outputs.run_ui }}
       run_browsers: ${{ steps.assemble.outputs.run_browsers }}
-      browser_engines: ${{ steps.assemble.outputs.browser_engines }}
-      browser_lane: ${{ steps.assemble.outputs.browser_lane }}
       needs_heavy: ${{ steps.assemble.outputs.needs_heavy }}
       train_branch: ${{ steps.assemble.outputs.train_branch }}
-      run_memory: ${{ steps.assemble.outputs.run_memory }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         # Full history so the release-bookkeeping classifier can diff the base...head
@@ -145,15 +118,8 @@ jobs:
           BROWSERS: ${{ steps.filter.outputs.browsers }}
           # A manual dispatch has no diff base, so it cannot lean on the path filter to
           # decide what changed:
-          # treat the whole workspace as changed and force every gate on. The
-          # `ui-e2e` and `memory` lanes are the exception: each asks for one job alone,
-          # so it takes the short circuit below instead of the filter.
-          FORCE_FULL: ${{ github.event_name == 'workflow_dispatch' && inputs.lane == 'full' }}
-          UI_LANE: ${{ github.event_name == 'workflow_dispatch' && inputs.lane == 'ui-e2e' }}
-          MEMORY_LANE: ${{ github.event_name == 'workflow_dispatch' && inputs.lane == 'memory' }}
-          # `browsers=chromium` drops the firefox + webkit widening; every
-          # non-dispatch event keeps it.
-          WIDEN: ${{ github.event_name != 'workflow_dispatch' || inputs.browsers != 'chromium' }}
+          # treat the whole workspace as changed and force every gate on.
+          FORCE_FULL: ${{ github.event_name == 'workflow_dispatch' }}
           HEAD_REF: ${{ github.head_ref }}
           REF_NAME: ${{ github.ref_name }}
           # The head commit's message on a push (empty otherwise): the train-detection
@@ -166,15 +132,6 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          # chromium is the always-present baseline engine of the ui-e2e matrix; the
-          # firefox + webkit widening is appended only when run_browsers is on.
-          engine_list() {
-            if [ "$1" = "true" ]; then
-              printf '["chromium","firefox","webkit"]'
-            else
-              printf '["chromium"]'
-            fi
-          }
           # The release-please train branch: the PR whose squash merge mints the tags (its
           # head_ref), or a manual run on that branch (its ref_name). The gates that must pass
           # before that merge run here and nowhere else; the merge commit's own push on main
@@ -182,32 +139,6 @@ jobs:
           train_branch=false
           case "${HEAD_REF:-}" in release-please--*) train_branch=true ;; esac
           case "${REF_NAME:-}" in release-please--*) train_branch=true ;; esac
-          # A dispatched single lane (the browser lane or the memory lane) runs its one job
-          # and nothing else: every matrix is empty and every other gate is off, whatever
-          # the filter saw.
-          if [ "$UI_LANE" = "true" ] || [ "$MEMORY_LANE" = "true" ]; then
-            lane_browsers=false
-            if [ "$UI_LANE" = "true" ]; then
-              lane_browsers=$WIDEN
-            fi
-            {
-              echo 'core=false'
-              echo 'check_matrix={"include":[]}'
-              echo 'process_namespace_matrix={"include":[]}'
-              echo 'check_skeleton=false'
-              echo 'frontend_matrix={"include":[]}'
-              echo 'run_e2e=false'
-              echo 'e2e_matrix={"include":[]}'
-              echo "run_ui=$UI_LANE"
-              echo "run_browsers=$lane_browsers"
-              echo "browser_engines=$(engine_list "$lane_browsers")"
-              echo "browser_lane=$UI_LANE"
-              echo 'needs_heavy=true'
-              echo "train_branch=$train_branch"
-              echo "run_memory=$MEMORY_LANE"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           # Manual dispatch: force the full workspace + every
           # downstream gate.
           if [ "$FORCE_FULL" = "true" ]; then
@@ -308,27 +239,21 @@ jobs:
           if [ "$FORCE_FULL" = "true" ] || [ "$MONITORING" = "true" ]; then
             run_monitoring=true
           fi
-          # The e2e job's entries. Where the job builds its stacks: each backend leg's suite
+          # The e2e job's entries: each backend leg's suite
           # in its shards, and the sets that run on the default (arq) leg alone, each in an
           # entry of its own so that no suite shard carries them: the variant
           # identity/storage axes, the sets on the sandbox engine, and the monitoring suite
-          # on its Langfuse stack. Against a target the
-          # stack's backend is the target's own, and the target leaves out every test it
-          # cannot serve: the suite runs once, unsharded, so no shard's selection is emptied
-          # by the target alone.
-          e2e_matrix=$(jq -c --argjson shards "$E2E_SHARDS" --arg target "$E2E_TARGET" --arg monitoring "$run_monitoring" '
-            if $target == "" then
-              [.[] as $backend | range(1; $shards + 1)
-                | {backend: $backend, sets: "suite", shard: ., splits: $shards, part: "shard-\(.)"}]
-              + if any(.[]; . == "arq") then
-                  [{backend: "arq", sets: "variant-axes", part: "variant-axes"},
-                   {backend: "arq", sets: "sandbox-engine", part: "sandbox-engine"}]
-                  + if $monitoring == "true" then
-                      [{backend: "arq", sets: "monitoring", part: "monitoring"}]
-                    else [] end
-                else [] end
-            elif length > 0 then [{backend: "arq", sets: "suite", shard: 1, splits: 1, part: "target"}]
-            else [] end
+          # on its Langfuse stack.
+          e2e_matrix=$(jq -c --argjson shards "$E2E_SHARDS" --arg monitoring "$run_monitoring" '
+            [.[] as $backend | range(1; $shards + 1)
+              | {backend: $backend, sets: "suite", shard: ., splits: $shards, part: "shard-\(.)"}]
+            + if any(.[]; . == "arq") then
+                [{backend: "arq", sets: "variant-axes", part: "variant-axes"},
+                 {backend: "arq", sets: "sandbox-engine", part: "sandbox-engine"}]
+                + if $monitoring == "true" then
+                    [{backend: "arq", sets: "monitoring", part: "monitoring"}]
+                  else [] end
+              else [] end
             | {include: .}' <<<"$backends")
           # Members carrying a self-contained pnpm toolchain, gated on the same
           # per-member booleans as the python matrix.
@@ -348,10 +273,9 @@ jobs:
             fi
           done <<<"$FRONTEND"
           # The firefox+webkit browser widening runs when the ui suite (e2e/ui and the
-          # npm package it runs on) changed. A manual dispatch forces it on, except that
-          # `browsers=chromium` drops it.
+          # npm package it runs on) changed. A manual dispatch forces it on.
           run_browsers=false
-          if [ "$WIDEN" = "true" ] && { [ "$FORCE_FULL" = "true" ] || [ "$BROWSERS" = "true" ]; }; then
+          if [ "$FORCE_FULL" = "true" ] || [ "$BROWSERS" = "true" ]; then
             run_browsers=true
           fi
           # The heavy lanes — the e2e backend matrix, the ui-e2e browser matrix and
@@ -363,7 +287,7 @@ jobs:
           # release merge it lands on main) is pure waste. Gate them off a
           # release-please train branch (this PR's head, or the merge push's ref) and
           # off any bookkeeping-only diff; a forced-full dispatch
-          # keeps them on unconditionally (handled above by FORCE_FULL / the ui lane).
+          # keeps them on unconditionally (handled above by FORCE_FULL).
           needs_heavy=true
           # A release-please train carries only version bumps and their derived ranges;
           # it is detected once here. The train enters through two doors: the train
@@ -402,15 +326,9 @@ jobs:
             echo "frontend_matrix=$(jq -c '{include: .}' <<<"$frontends")"
             echo "run_e2e=$run_e2e"
             echo "e2e_matrix=$e2e_matrix"
-            # Outside the browser lane the ui suite follows the python e2e gate.
-            echo "run_ui=$run_e2e"
             echo "run_browsers=$run_browsers"
-            echo "browser_engines=$(engine_list "$run_browsers")"
-            echo "browser_lane=false"
             echo "needs_heavy=$needs_heavy"
             echo "train_branch=$train_branch"
-            # The memory job runs on the train branch alone, never on the merge push.
-            echo "run_memory=$train_branch"
           } >> "$GITHUB_OUTPUT"
 
   check:
@@ -863,8 +781,8 @@ jobs:
         run: pnpm pack --dry-run
 
   fleet:
-    needs: [reuse, changes]
-    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.browser_lane != 'true' }}
+    needs: reuse
+    if: ${{ needs.reuse.outputs.should_skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -928,8 +846,8 @@ jobs:
   # install hit ResolutionImpossible. A fresh, non-mutating resolve; no installs,
   # so it runs unconditionally like `fleet` rather than behind a path filter.
   stable-resolution:
-    needs: [reuse, changes]
-    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.browser_lane != 'true' }}
+    needs: reuse
+    if: ${{ needs.reuse.outputs.should_skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -952,8 +870,8 @@ jobs:
   # filter. Beside it run the check script's own Node tests and the lints of the
   # root's JavaScript, the script among it.
   first-party-npm-majors:
-    needs: [reuse, changes]
-    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.browser_lane != 'true' }}
+    needs: reuse
+    if: ${{ needs.reuse.outputs.should_skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -987,16 +905,14 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.e2e_matrix) }}
     services:
-      # The services back the stacks this job builds; a run against a target builds
-      # none and touches no store, so their images are empty and they do not start.
       redis:
-        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
+        image: mirror.gcr.io/library/redis:7-alpine
         ports: ['6379:6379']
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       postgres:
-        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
+        image: mirror.gcr.io/library/postgres:16-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -1006,7 +922,7 @@ jobs:
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
       redis-checkpoint:
-        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:8' || '' }}
+        image: mirror.gcr.io/library/redis:8
         ports: ['6380:6379']
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
@@ -1021,9 +937,6 @@ jobs:
       TAI_E2E_IDENTITY: redis
       TAI_E2E_STORAGE: local
       TAI_E2E_FLEET: '1'
-      # TAI_E2E_KEY is the e2e target's login key.
-      TAI_E2E_TARGET: ${{ needs.changes.outputs.e2e_target }}
-      TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
       # The owner the marketplace registry is installed from: the repository variable,
       # else this repository's own owner.
       TAI_E2E_MARKETPLACE_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
@@ -1066,7 +979,7 @@ jobs:
         # install reach the private source).
         run: uv sync --locked --package tai42-e2e
       - name: Bring up RabbitMQ (celery leg only)
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'celery'
+        if: matrix.backend == 'celery'
         working-directory: e2e
         run: scripts/compose-up.sh celery rabbitmq
       - name: Bring up the monitoring profile (default leg)
@@ -1093,7 +1006,7 @@ jobs:
         # dummy link. The sandbox_local set is backendless, so it runs on this leg alone.
         # The sandbox engine's step below relies on the relaxed knob too: without it
         # rootlesskit cannot clone() the user namespace its rootless dind daemon needs.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.sets != 'monitoring'
+        if: matrix.backend == 'arq' && matrix.sets != 'monitoring'
         env:
           PASST_RELEASE: 2026_12_04.a39d958
         run: |
@@ -1114,7 +1027,7 @@ jobs:
         # not every runner's own resolver answers over TCP. dnsmasq answers for
         # /etc/hosts and `.invalid` itself, so neither waits on what the runner's
         # upstream serves, and forwards every other name to that upstream.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.sets == 'suite'
+        if: matrix.backend == 'arq' && matrix.sets == 'suite'
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
@@ -1143,7 +1056,7 @@ jobs:
         if: matrix.sets == 'monitoring'
         working-directory: e2e
         env:
-          TAI_E2E_MONITORING: "1"
+          TAI_E2E_MONITORING: '1'
         run: uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-monitoring -o log_cli=true tests/monitoring
       - name: Run the fixture identity/storage axis (default leg)
         # The second value on each of the identity and storage axes, so the plugin
@@ -1270,180 +1183,12 @@ jobs:
 
   ui-e2e:
     needs: [reuse, changes]
-    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_ui == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
-    runs-on: ubuntu-latest
-    # One runner per engine. Each engine boots its own services stack, so the
-    # per-DB login bootstrap and per-stack pending-question state never bleed
-    # between engines. fail-fast off: one engine's failure never cancels the rest.
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: ${{ fromJSON(needs.changes.outputs.browser_engines) }}
-    # The failed-MCP reprobe runs unmasked throughout the suite (the mcp / secret-ref specs seed
-    # many never-recovering stub servers it keeps probing off the reload gate), lengthening the
-    # browser run beyond the old masked 50m budget.
-    timeout-minutes: 75
-    services:
-      # The services back the stack this job boots; with the e2e target set no stack
-      # is built, so their images are empty and they do not start.
-      redis:
-        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
-        ports: ['6379:6379']
-        options: >-
-          --health-cmd "redis-cli ping" --health-interval 2s
-          --health-timeout 3s --health-retries 20
-      postgres:
-        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U postgres" --health-interval 2s
-          --health-timeout 3s --health-retries 20
-    env:
-      TAI_E2E_REDIS_URL: redis://localhost:6379
-      TAI_E2E_PG_HOST: localhost
-      TAI_E2E_PG_PASSWORD: postgres
-      TAI_E2E_KEEP_STACKS: '1'
-      # TAI_E2E_KEY is the e2e target's login key.
-      TAI_E2E_TARGET: ${{ needs.changes.outputs.e2e_target }}
-      TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
-      # The owner the marketplace registry is installed from: the repository variable,
-      # else this repository's own owner.
-      TAI_E2E_MARKETPLACE_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        if: env.TAI_E2E_TARGET == ''
-        with:
-          version: '0.11.26'
-          enable-cache: true
-      - run: uv python install 3.13
-        if: env.TAI_E2E_TARGET == ''
-      - name: Detect marketplace access
-        # The marketplace browser leg installs the PRIVATE tai42-marketplace registry
-        # git source and runs under TAI_E2E_MARKETPLACE=1; both need the
-        # RELEASE_PLEASE_TOKEN secret, absent on fork PRs. Skip loudly then. The
-        # registry's public site stays off here (TAI_E2E_MARKETPLACE_SITE): its specs
-        # run where the site itself is under test.
-        id: mp
-        env:
-          MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: |
-          if [ -n "${MP_TOKEN}" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            echo "TAI_E2E_MARKETPLACE=1" >> "$GITHUB_ENV"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::marketplace e2e skipped — fork PRs have no access to the private marketplace repos"
-          fi
-      - name: Configure git auth for the private tai42-marketplace source
-        if: env.TAI_E2E_TARGET == '' && steps.mp.outputs.enabled == 'true'
-        env:
-          MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/${TAI_E2E_MARKETPLACE_OWNER}/".insteadOf "https://github.com/${TAI_E2E_MARKETPLACE_OWNER}/"
-      - name: Sync the locked venv
-        # The registry is not in the lock; the marketplace browser leg installs it
-        # out-of-band at boot from its pinned ref (the git auth above lets that
-        # install reach the private source).
-        if: env.TAI_E2E_TARGET == ''
-        run: uv sync --locked --package tai42-e2e
-      - name: Resolve the tai-studio ref this pull request declares (default main)
-        # A pull request that pairs a change in this repo with one in tai-studio
-        # names the studio ref to test against with a `tai-studio-ref: <branch-or-sha>`
-        # line in its body; absent (and on a push, which has no pull-request body)
-        # the browser suite runs against studio `main`.
-        if: env.TAI_E2E_TARGET == ''
-        id: studio_ref
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: |
-          set -euo pipefail
-          echo "ref=$(python3 scripts/pr_declared_ref.py --field tai-studio-ref)" >> "$GITHUB_OUTPUT"
-      - name: Clone tai-studio at the declared ref (public, no token)
-        if: env.TAI_E2E_TARGET == ''
-        env:
-          STUDIO_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
-          STUDIO_REF: ${{ steps.studio_ref.outputs.ref }}
-        run: |
-          set -euo pipefail
-          if ! git clone --depth 1 "https://github.com/${STUDIO_OWNER}/tai-studio"; then
-            echo "::error::could not clone ${STUDIO_OWNER}/tai-studio; if that owner has none, set the repository variable TAI_E2E_REPO_OWNER to the owner of a tai-studio repository"
-            exit 1
-          fi
-          if [ "$STUDIO_REF" != "main" ]; then
-            # Fetch the declared ref explicitly — a branch that has since moved on,
-            # or a bare sha, is not reachable from the default clone — and fail
-            # loudly if the source repo cannot serve it, never falling back to main.
-            git -C tai-studio fetch --depth 1 origin "$STUDIO_REF"
-            git -C tai-studio checkout --detach FETCH_HEAD
-          fi
-      - name: Record the resolved tai-studio commit (provenance)
-        # The clone is at the declared ref (default `main`), so which commit the
-        # browser suite actually ran against is only knowable at run time. Resolve it
-        # and record it into (a) the job summary and (b) the environment as
-        # TAI_STUDIO_SHA — the Playwright run below inherits it (job env), so
-        # playwright.config.ts can surface it as report metadata via
-        # `metadata: { 'tai-studio-sha': process.env.TAI_STUDIO_SHA }`.
-        if: env.TAI_E2E_TARGET == ''
-        env:
-          STUDIO_REF: ${{ steps.studio_ref.outputs.ref }}
-        run: |
-          set -euo pipefail
-          studio_sha=$(git -C tai-studio rev-parse HEAD)
-          echo "TAI_STUDIO_SHA=$studio_sha" >> "$GITHUB_ENV"
-          {
-            echo "### tai-studio provenance"
-            echo ""
-            echo "Browser suite ran against tai-studio \`$STUDIO_REF\` @ \`$studio_sha\`."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Build the Studio SPA
-        uses: ./.github/actions/studio-spa
-        with:
-          build: ${{ env.TAI_E2E_TARGET == '' }}
-      - name: Install the ui/ workspace
-        working-directory: e2e/ui
-        run: pnpm install --frozen-lockfile
-      - name: Install the browser engine
-        # Only this leg's engine, with its system libraries (--with-deps; the CI
-        # runner is root). The cross-viewport / a11y sweeps are chromium-only via
-        # `testIgnore` in playwright.config.ts, so firefox + webkit run the rest.
-        working-directory: e2e/ui
-        run: pnpm exec playwright install --with-deps ${{ matrix.engine }}
-      - name: Run the browser suite
-        # Per-engine output and report dirs so this leg's diagnostics artifact
-        # never collides with another engine's.
-        working-directory: e2e/ui
-        env:
-          PLAYWRIGHT_HTML_REPORT: playwright-report/${{ matrix.engine }}
-        run: pnpm exec playwright test --project=${{ matrix.engine }} --output=test-results/${{ matrix.engine }}
-      - name: Upload the JUnit report
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ui-e2e-junit-${{ matrix.engine }}
-          path: e2e/ui/junit.xml
-          if-no-files-found: error
-      - name: Summarize the JUnit report
-        if: ${{ !cancelled() }}
-        uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
-        with:
-          paths: e2e/ui/junit.xml
-      - name: Upload browser diagnostics
-        # Playwright keeps traces + screenshots only on failure; this leg's report,
-        # trace and its kept stack server logs (KEEP_STACKS) travel together, named
-        # per engine so matrix legs never share an artifact name.
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ui-e2e-diagnostics-${{ matrix.engine }}
-          path: |
-            e2e/ui/test-results/${{ matrix.engine }}/**
-            e2e/ui/playwright-report/${{ matrix.engine }}/**
-            e2e/**/tai-e2e-studio-*/
-          if-no-files-found: ignore
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_e2e == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
+    uses: ./.github/workflows/e2e-ui.yml
+    with:
+      browsers: ${{ needs.changes.outputs.run_browsers == 'true' && 'all' || 'chromium' }}
+    secrets:
+      RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
 
   # Memory of one serve under a repeated jq load: boots a two-worker serve with the chain
   # extension on the jemalloc allocator environment, runs the same 64 jq programs eight times
@@ -1453,12 +1198,12 @@ jobs:
   # in its environment, when a compute-pool child reaches 320 MiB, when the idle serve ends
   # above 1.5x its size after the first pass or still holds half or more of what the load grew
   # it above its idle baseline, when the children were never replaced, or when a call was lost.
-  # Runs on the release-please train branch — the PR tree that gets tagged and published on
-  # merge — and on the `memory` dispatch lane; it needs the Redis and Postgres service
+  # It needs the Redis and Postgres service
   # containers below and the `libjemalloc2` package it installs, no secret and no variable.
+  # It runs on the release pull request, before its merge, and on a manual run.
   e2e-memory:
     needs: [reuse, changes]
-    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_memory == 'true' }}
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && (needs.changes.outputs.train_branch == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:

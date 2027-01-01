@@ -1,0 +1,192 @@
+name: e2e-ui
+
+# The browser suite (e2e/ui) against a stack built from the commit. ci.yml calls it as its
+# `ui-e2e` job; a manual run is the browser suite alone, and gives the commit no `ci-ok`.
+on:
+  workflow_call:
+    inputs:
+      browsers:
+        description: 'all = chromium + the firefox/webkit widening; chromium = chromium alone'
+        type: string
+        required: true
+    secrets:
+      RELEASE_PLEASE_TOKEN:
+        description: Reads the private marketplace registry source; without it the marketplace leg is skipped
+        required: false
+  workflow_dispatch:
+    inputs:
+      browsers:
+        description: 'Engines: all = chromium + the firefox/webkit widening'
+        type: choice
+        default: all
+        options: [all, chromium]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    # One runner per engine. Each engine boots its own services stack, so the
+    # per-DB login bootstrap and per-stack pending-question state never bleed
+    # between engines. fail-fast off: one engine's failure never cancels the rest.
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: ${{ fromJSON(inputs.browsers == 'chromium' && '["chromium"]' || '["chromium","firefox","webkit"]') }}
+    # The failed-MCP reprobe runs throughout the suite (the mcp / secret-ref specs seed many
+    # never-recovering stub servers it keeps probing off the reload gate), which lengthens
+    # the browser run.
+    timeout-minutes: 75
+    services:
+      redis:
+        image: mirror.gcr.io/library/redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 3s --health-retries 20
+      postgres:
+        image: mirror.gcr.io/library/postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 3s --health-retries 20
+    env:
+      TAI_E2E_REDIS_URL: redis://localhost:6379
+      TAI_E2E_PG_HOST: localhost
+      TAI_E2E_PG_PASSWORD: postgres
+      TAI_E2E_KEEP_STACKS: '1'
+      # The owner the marketplace registry is installed from: the repository variable,
+      # else this repository's own owner.
+      TAI_E2E_MARKETPLACE_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: '0.11.26'
+          enable-cache: true
+      - run: uv python install 3.13
+      - name: Detect marketplace access
+        # The marketplace browser leg installs the PRIVATE tai42-marketplace registry
+        # git source and runs under TAI_E2E_MARKETPLACE=1; both need the
+        # RELEASE_PLEASE_TOKEN secret, absent on fork PRs. Skip loudly then. The
+        # registry's public site stays off here (TAI_E2E_MARKETPLACE_SITE): its specs
+        # run where the site itself is under test.
+        id: mp
+        env:
+          MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          if [ -n "${MP_TOKEN}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "TAI_E2E_MARKETPLACE=1" >> "$GITHUB_ENV"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::marketplace e2e skipped — fork PRs have no access to the private marketplace repos"
+          fi
+      - name: Configure git auth for the private tai42-marketplace source
+        if: steps.mp.outputs.enabled == 'true'
+        env:
+          MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/${TAI_E2E_MARKETPLACE_OWNER}/".insteadOf "https://github.com/${TAI_E2E_MARKETPLACE_OWNER}/"
+      - name: Sync the locked venv
+        # The registry is not in the lock; the marketplace browser leg installs it
+        # out-of-band at boot from its pinned ref (the git auth above lets that
+        # install reach the private source).
+        run: uv sync --locked --package tai42-e2e
+      - name: Resolve the tai-studio ref this pull request declares (default main)
+        # A pull request that pairs a change in this repo with one in tai-studio
+        # names the studio ref to test against with a `tai-studio-ref: <branch-or-sha>`
+        # line in its body; absent (and on a push, which has no pull-request body)
+        # the browser suite runs against studio `main`.
+        id: studio_ref
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          echo "ref=$(python3 scripts/pr_declared_ref.py --field tai-studio-ref)" >> "$GITHUB_OUTPUT"
+      - name: Clone tai-studio at the declared ref (public, no token)
+        env:
+          STUDIO_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
+          STUDIO_REF: ${{ steps.studio_ref.outputs.ref }}
+        run: |
+          set -euo pipefail
+          if ! git clone --depth 1 "https://github.com/${STUDIO_OWNER}/tai-studio"; then
+            echo "::error::could not clone ${STUDIO_OWNER}/tai-studio; if that owner has none, set the repository variable TAI_E2E_REPO_OWNER to the owner of a tai-studio repository"
+            exit 1
+          fi
+          if [ "$STUDIO_REF" != "main" ]; then
+            # Fetch the declared ref explicitly — a branch that has since moved on,
+            # or a bare sha, is not reachable from the default clone — and fail
+            # loudly if the source repo cannot serve it, never falling back to main.
+            git -C tai-studio fetch --depth 1 origin "$STUDIO_REF"
+            git -C tai-studio checkout --detach FETCH_HEAD
+          fi
+      - name: Record the resolved tai-studio commit (provenance)
+        # The clone is at the declared ref (default `main`), so which commit the
+        # browser suite actually ran against is only knowable at run time. Resolve it
+        # and record it into (a) the job summary and (b) the environment as
+        # TAI_STUDIO_SHA — the Playwright run below inherits it (job env), so
+        # playwright.config.ts can surface it as report metadata via
+        # `metadata: { 'tai-studio-sha': process.env.TAI_STUDIO_SHA }`.
+        env:
+          STUDIO_REF: ${{ steps.studio_ref.outputs.ref }}
+        run: |
+          set -euo pipefail
+          studio_sha=$(git -C tai-studio rev-parse HEAD)
+          echo "TAI_STUDIO_SHA=$studio_sha" >> "$GITHUB_ENV"
+          {
+            echo "### tai-studio provenance"
+            echo ""
+            echo "Browser suite ran against tai-studio \`$STUDIO_REF\` @ \`$studio_sha\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build the Studio SPA
+        uses: ./.github/actions/studio-spa
+      - name: Install the ui/ workspace
+        working-directory: e2e/ui
+        run: pnpm install --frozen-lockfile
+      - name: Install the browser engine
+        # Only this leg's engine, with its system libraries (--with-deps; the CI
+        # runner is root). The cross-viewport / a11y sweeps are chromium-only via
+        # `testIgnore` in playwright.config.ts, so firefox + webkit run the rest.
+        working-directory: e2e/ui
+        run: pnpm exec playwright install --with-deps ${{ matrix.engine }}
+      - name: Run the browser suite
+        # Per-engine output and report dirs so this leg's diagnostics artifact
+        # never collides with another engine's.
+        working-directory: e2e/ui
+        env:
+          PLAYWRIGHT_HTML_REPORT: playwright-report/${{ matrix.engine }}
+        run: pnpm exec playwright test --project=${{ matrix.engine }} --output=test-results/${{ matrix.engine }}
+      - name: Upload the JUnit report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-e2e-junit-${{ matrix.engine }}
+          path: e2e/ui/junit.xml
+          if-no-files-found: error
+      - name: Summarize the JUnit report
+        if: ${{ !cancelled() }}
+        uses: test-summary/action@37b508cfee6d4d080eedd00b5bb240a6a784a6a5 # v2.6
+        with:
+          paths: e2e/ui/junit.xml
+      - name: Upload browser diagnostics
+        # Playwright keeps traces + screenshots only on failure; this leg's report,
+        # trace and its kept stack server logs (KEEP_STACKS) travel together, named
+        # per engine so matrix legs never share an artifact name.
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-e2e-diagnostics-${{ matrix.engine }}
+          path: |
+            e2e/ui/test-results/${{ matrix.engine }}/**
+            e2e/ui/playwright-report/${{ matrix.engine }}/**
+            e2e/**/tai-e2e-studio-*/
+          if-no-files-found: ignore

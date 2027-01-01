@@ -1,5 +1,5 @@
-"""Unit tests for scripts/pr_declared_ref.py — the resolver ci.yml uses to read
-the paired-repo ref a pull request declares in its body. Hermetic: every case is
+"""Unit tests for scripts/pr_declared_ref.py — the resolver e2e-ui.yml uses to
+read the paired-repo ref a pull request declares in its body. Hermetic: every case is
 a synthetic body string, so nothing reads the environment or runs git."""
 
 from __future__ import annotations

@@ -114,11 +114,12 @@ The browser run's selection rides on the reporter list in `ui/playwright.config.
 that passes `--reporter` replaces that list, leaves nothing out, and the tests the target
 cannot serve run and fail.
 
-In CI the e2e jobs read the target from the `e2e_target` input of a manual run, else from
-the `TAI_E2E_TARGET` repository variable, and the key from the `TAI_E2E_KEY` secret; with
-a target set they skip their service containers and every stack-building step, and the
-pytest suite runs once, unsharded and on one backend leg. A run whose whole selection the
-target leaves out fails: pytest exits 5 and Playwright finds no tests.
+In CI a run against a target is `.github/workflows/e2e-live.yml`, started by hand: it reads
+the target from its `e2e_target` input, else from the `TAI_E2E_TARGET` repository variable,
+and the key from the `TAI_E2E_KEY` secret. It runs the pytest suite once, unsharded, then
+the browser suite one engine at a time. A run whose whole selection the
+target leaves out fails: pytest exits 5 and Playwright finds no tests. No other
+workflow reads a target.
 
 The browser side of this — reading the target, `needs` and the left-out reporter — is the npm
 package `@tai42/e2e-playwright-target` in `playwright-target/`, which any Playwright suite
@@ -253,20 +254,20 @@ A test for a fix that has not yet landed in the workspace is marked
 ## CI
 
 The fleet e2e runs from the monorepo root workflow, `.github/workflows/ci.yml`,
-in three jobs, each under a gate the `changes` job sets: `e2e` under `run_e2e`
-(any member carrying an e2e trigger, or a change to a shared root, sets it),
-`ui-e2e` under `run_ui`, and `e2e-memory` under `run_memory`. `e2e` and `ui-e2e`
+in three jobs: `e2e` and `ui-e2e`, both under the `run_e2e` gate the `changes` job sets
+(any member carrying an e2e trigger, or a change to a shared root, sets it), and
+`e2e-memory` on the release pull request and a manual run. `e2e` and `ui-e2e`
 also skip a release-please train (its branch, and its release merge on `main`) and a
-diff that carries only release bookkeeping (`needs_heavy`), but for a forced-full
-dispatch, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane:
+diff that carries only release bookkeeping (`needs_heavy`), but for a manual
+`workflow_dispatch`:
 
 - `e2e` — one matrix leg per triggered backend (`arq`, `rq`, `celery`), each split
-  into suite shards; with no e2e target set, the arq leg adds entries of its
+  into suite shards; the arq leg adds entries of its
   own: `variant-axes` (the fixture identity/storage axis and the s3 and github
   storage axes), `sandbox-engine` (the docker sandbox and the real Claude Code
   legs) and `monitoring` (the langfuse suite, on the compose `monitoring` profile),
   the last only on a change under `plugins/monitoring-langfuse`, `core` or `e2e`, or a
-  manual `workflow_dispatch` of the `full` lane. Every entry runs under
+  manual `workflow_dispatch`. Every entry runs under
   `TAI_E2E_FLEET=1` with `redis` identity and `local` storage, but for the
   `variant-axes` steps, which run under `fixture` identity and storage, then `s3`,
   then `github` storage. Services:
@@ -279,12 +280,13 @@ dispatch, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane:
   `scripts/claude_code_real_legs.py` for the vendor credentials the run holds. When the private-repo token is present it also runs
   the marketplace suite (`TAI_E2E_MARKETPLACE=1`), installing the git-sourced
   `tai42-marketplace` and booting it as harness processes.
-- `ui-e2e` — runs beside `e2e`; boots redis + postgres, clones `tai-studio`, builds the
+- `ui-e2e` — runs beside `e2e`, through `.github/workflows/e2e-ui.yml`, which a manual
+  `workflow_dispatch` also runs alone; boots redis + postgres, clones `tai-studio`, builds the
   Studio SPA and the reference plugin, and runs the Playwright chromium suite in
   `ui/`. When the `run_browsers` gate is on (a change under `e2e/ui` or
-  `e2e/playwright-target`, or a manual `workflow_dispatch` of the `full` or `ui-e2e`
-  lane; a dispatch with `browsers=chromium` keeps it off) it also
-  widens the matrix onto firefox + webkit. With the token it also runs the Studio's
+  `e2e/playwright-target`, or a manual `workflow_dispatch`) it also
+  widens the matrix onto firefox + webkit, as does a manual run of `e2e-ui.yml` unless it
+  sets `browsers=chromium`. With the token it also runs the Studio's
   marketplace spec (`marketplace.spec.ts`) over the registry, under
   `TAI_E2E_MARKETPLACE=1`. The specs of the registry's public site
   (`marketplace-web.spec.ts`, `a11y-audit.spec.ts`, `viewport-sweep.spec.ts`) are left
@@ -299,9 +301,7 @@ dispatch, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane:
   is not in its environment, when a compute-pool child reaches 320 MiB, when the idle
   serve ends above 1.5x its size after the first pass or still holds half or more of
   what the load grew it above its idle baseline, when the compute-pool children were
-  never replaced, or when a call was lost. It runs on the release-please train branch
-  (the PR tree that gets tagged and published on merge) and on the `memory` lane of a manual
-  `workflow_dispatch`, never on other PRs or pushes, and needs the `redis:7-alpine`
+  never replaced, or when a call was lost. It needs the `redis:7-alpine`
   and `postgres:16-alpine` service containers and the `libjemalloc2` package, which
   it installs.
 
