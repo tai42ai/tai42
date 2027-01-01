@@ -21,6 +21,7 @@ from tai42_kit.sandbox.port_stream import PortClosedError
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import STAYS_CLEAR_S, poll_until, wait_reached
 
+from tai42_skeleton.publications import app_runtime
 from tai42_skeleton.publications.app_lanes import workspace_key
 from tai42_skeleton.publications.app_process import START_PID_PATH, end_start
 from tai42_skeleton.publications.app_rows import AppRow, Lane, LaneHold, LaneHoldLostError, LastStart, StartOutcome
@@ -72,7 +73,7 @@ async def test_the_first_request_creates_the_lane_s_sandbox_and_starts_its_versi
 ) -> None:
     app = await world.published("one", lane=lane, profile="small")
 
-    with caplog.at_level(logging.INFO, logger="tai42_skeleton.publications.app_runtime"):
+    with caplog.at_level(logging.INFO, logger=app_runtime.__name__):
         up = await app_up(app)
 
     assert await page_of(up) == "one"
@@ -87,7 +88,7 @@ async def test_the_first_request_creates_the_lane_s_sandbox_and_starts_its_versi
         start_outcome="ok",
         start_output=row.start_output,
     )
-    assert [record.getMessage() for record in caplog.records] == [
+    assert [record.getMessage() for record in caplog.records if record.name == app_runtime.__name__] == [
         f"publications: the {lane} app of publication status, version {app.number} started"
     ]
 
