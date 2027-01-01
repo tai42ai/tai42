@@ -25,6 +25,9 @@ from tai42_toolbox._internal.extensions.proxy_tunnel import (
     RouteConfig,
 )
 
+# For a test whose IPv6 socket is led to a proxy on 127.0.0.1: it connects to that address's IPv4-mapped form.
+reaches_the_proxy_over_ipv6 = pytest.mark.allow_hosts(["127.0.0.1", "::1", "::ffff:127.0.0.1"])
+
 
 def _tool(text: str) -> str:
     return text

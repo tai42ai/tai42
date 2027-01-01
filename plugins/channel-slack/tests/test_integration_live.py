@@ -30,7 +30,8 @@ from tai42_channel_slack.correlation import thread_key
 
 from .conftest import TEST_CONNECTION_ID, make_connection
 
-pytestmark = pytest.mark.integration
+# The live tests reach the real service, so the network block is lifted for them.
+pytestmark = [pytest.mark.integration, pytest.mark.enable_socket]
 
 _ENV_KEYS = ("SLACK_LIVE_TEST_BOT_TOKEN", "CHANNEL_SLACK_DEFAULT_RECIPIENT", "CHANNEL_SLACK_REDIS_URL")
 

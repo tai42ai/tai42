@@ -59,7 +59,8 @@ _ENV_KEYS = (
 )
 
 
-pytestmark = pytest.mark.integration
+# The live tests reach the real service, so the network block is lifted for them.
+pytestmark = [pytest.mark.integration, pytest.mark.enable_socket]
 
 
 def _require_env(*keys: str, why: str) -> None:

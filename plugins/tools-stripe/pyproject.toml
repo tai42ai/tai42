@@ -46,6 +46,7 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/plugins/tools-stripe/CHA
 # Public dev/test tooling.
 dev = [
     "pytest>=8",
+    "pytest-socket>=0.8",
     "pytest-timeout>=2.3",
     "pytest-cov>=5",
     # The plugin-spec test parses the plugin descriptor.
@@ -83,7 +84,14 @@ src = ["src"]
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the
 # scoped rootdir here and the repo-root rootdir of a whole-repo run.
-addopts = ["--import-mode=importlib"]
+# The network block (pytest-socket): a connect of Python's socket to a host not in --allow-hosts
+# raises SocketConnectBlockedError. uvloop, connect_ex and native clients are not covered.
+addopts = [
+    "--import-mode=importlib",
+    "--disable-socket",
+    "--allow-unix-socket",
+    "--allow-hosts=127.0.0.1,localhost,::1",
+]
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120

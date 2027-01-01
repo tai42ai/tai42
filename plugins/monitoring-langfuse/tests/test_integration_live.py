@@ -34,7 +34,8 @@ from tai42_monitoring_langfuse import LangfuseMonitoring
 from tai42_monitoring_langfuse.filters import environment_clause
 from tai42_monitoring_langfuse.project import LangfuseProject
 
-pytestmark = pytest.mark.integration
+# The live tests reach the real service, so the network block is lifted for them.
+pytestmark = [pytest.mark.integration, pytest.mark.enable_socket]
 
 _ENV_KEYS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 _TAG = "live-check"

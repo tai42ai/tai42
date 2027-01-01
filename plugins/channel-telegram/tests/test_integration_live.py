@@ -22,7 +22,8 @@ from tai42_channel_telegram import TelegramChannel, telegram_settings
 
 from .conftest import CONNECTION_ID, StubConnectors
 
-pytestmark = pytest.mark.integration
+# The live tests reach the real service, so the network block is lifted for them.
+pytestmark = [pytest.mark.integration, pytest.mark.enable_socket]
 
 _ENV_KEYS = ("TELEGRAM_LIVE_BOT_TOKEN", "CHANNEL_TELEGRAM_DEFAULT_RECIPIENT")
 
