@@ -937,21 +937,7 @@ async def test_channels_facet_says_how_a_reaction_ended(monkeypatch: pytest.Monk
 
     assert await ChannelsFacet(_app()).react(_CALLBACK_URL, {"kind": "field"}, {"a": 0}, locale=None) == claim
 
-    react.assert_awaited_once_with("i-1", {"kind": "field"}, {"a": 0}, log_invalid_update=True, locale=None)
-
-
-async def test_channels_facet_logs_a_reaction_handler_s_failure(monkeypatch: pytest.MonkeyPatch, caplog):
-    _resolving(monkeypatch, ("i-1", SimpleNamespace(request=SimpleNamespace(channel=None))))
-    failure = FormReactionHandlerError("timed out")
-    monkeypatch.setattr(reaction, "react", AsyncMock(side_effect=failure))
-
-    await ChannelsFacet(_app()).react(_CALLBACK_URL, {"kind": "field"}, {"a": 0}, locale=None)
-
-    [record] = [record for record in caplog.records if record.name == "tai42_skeleton.app.channels_facet"]
-    assert record.levelname == "ERROR"
-    assert "i-1" in record.getMessage()
-    assert record.exc_info is not None
-    assert record.exc_info[1] is failure
+    react.assert_awaited_once_with("i-1", {"kind": "field"}, {"a": 0}, locale=None)
 
 
 def test_channels_facet_gives_the_deployment_s_probe_interval(monkeypatch: pytest.MonkeyPatch):

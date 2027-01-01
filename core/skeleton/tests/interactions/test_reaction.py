@@ -4,6 +4,7 @@ form-update validation, and statelessness — the one seam every reaction door r
 from __future__ import annotations
 
 import asyncio
+import traceback
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -272,7 +273,7 @@ async def test_update_null_value_on_an_undeclared_field_is_a_handler_error(wired
 async def test_update_non_null_wrong_type_beside_a_clear_is_a_handler_error(wired, monkeypatch):
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"values": {"name": None, "n": "many"}})
-    with pytest.raises(FormReactionHandlerError, match="do not fit the schema"):
+    with pytest.raises(FormReactionHandlerError, match="not of the type of fields"):
         await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
 
 
@@ -312,9 +313,7 @@ async def test_a_choice_added_to_a_field_not_named_in_choices_is_refused_at_the_
     request = _reacting(wired.store, reactions={"field_changed": ["name"]}, schema=schema)
     await wired.store.add(wired.fake, request, idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"options": {field: [{"value": "9am"}, {"value": "11am"}]}})
-    with pytest.raises(
-        FormReactionHandlerError, match=rf"not named in reactions\.choices: \{{'{field}': \['11am'\]\}}"
-    ):
+    with pytest.raises(FormReactionHandlerError, match=rf"not named in reactions\.choices: \['{field}'\]$"):
         await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
 
 
@@ -626,7 +625,7 @@ def test_normalize_event_submitted_not_a_trigger():
 def test_validate_update_value_helpers_reject_malformed():
     with pytest.raises(FormReactionHandlerError, match="'values' must be an object"):
         _validate_update_values("x", _SCHEMA, {"name"})
-    with pytest.raises(FormReactionHandlerError, match="do not fit the schema"):
+    with pytest.raises(FormReactionHandlerError, match="not of the type of fields"):
         _validate_update_values({"n": "not-int"}, _SCHEMA, {"n"})
     with pytest.raises(FormReactionHandlerError, match="'options' must be an object"):
         _validate_update_options("x", _SCHEMA["properties"])
@@ -744,8 +743,141 @@ async def test_a_handler_value_breaking_its_shape_is_accepted_but_a_wrong_type_i
         "values": {"qty": 0, "email": "x"}
     }
     _stub_handler(monkeypatch, returns={"values": {"qty": "many"}})
-    with pytest.raises(FormReactionHandlerError, match="do not fit the schema"):
+    with pytest.raises(FormReactionHandlerError, match="not of the type of fields"):
         await react("r1", {"kind": "field_changed", "field": "pick"}, {}, locale=None)
+
+
+# --- what the log says of a refused update -------------------------------------------
+
+_TYPED = "typed-by-a-person"
+_NESTED_SCHEMA = {
+    **_SCHEMA,
+    "$defs": {
+        "group": {
+            "type": "object",
+            "properties": {"at": {"type": "string", "format": "time"}, "inner": {"$ref": "#/$defs/group"}},
+        }
+    },
+    "properties": {**_SCHEMA["properties"], "group": {"$ref": "#/$defs/group"}, "shut": False},
+}
+_NESTED_PAGES = [
+    {
+        "title": "P",
+        "elements": [
+            {"kind": "heading", "slot": "title"},
+            {"kind": "body", "slot": "total"},
+            {"kind": "image", "slot": "photo"},
+            *({"kind": "field", "name": name} for name in [*_SCHEMA["properties"], "group"]),
+        ],
+    }
+]
+
+
+def _nested(depth: int) -> dict:
+    held: dict = {"at": _TYPED}
+    for _ in range(depth):
+        held = {"inner": held}
+    return held
+
+
+@pytest.mark.parametrize(
+    ("update", "misfit"),
+    [
+        pytest.param(_TYPED, "reaction handler must return a form update object", id="no object"),
+        pytest.param({"nope": _TYPED}, "reaction update carries unknown keys ['nope']", id="unknown key"),
+        pytest.param({"values": _TYPED}, "reaction update 'values' must be an object", id="values"),
+        pytest.param(
+            {"values": {"ghost": _TYPED}}, "reaction update values name undeclared fields ['ghost']", id="values: field"
+        ),
+        pytest.param(
+            {"values": {"name": _TYPED, "tags": [_TYPED, 1], "n": _TYPED}},
+            "reaction update values are not of the type of fields ['n', 'tags']",
+            id="values: type",
+        ),
+        pytest.param(
+            {"values": {"shut": _TYPED}},
+            "reaction update values are not of the type of fields ['shut']",
+            id="values: field that takes none",
+        ),
+        pytest.param(
+            {"values": {"name": _TYPED, "group": _nested(5000)}},
+            "reaction update values nest too deeply to read in fields ['group']",
+            id="values: depth",
+        ),
+        pytest.param({"options": _TYPED}, "reaction update 'options' must be an object", id="options"),
+        pytest.param(
+            {"options": {"name": [{"value": _TYPED}]}},
+            "reaction update options for 'name' require a choice field: a string with a declared list or a choice "
+            "control, or an array of strings",
+            id="options: field",
+        ),
+        pytest.param(
+            {"options": {"slot": _TYPED}},
+            "reaction update options for 'slot' must be a non-empty list",
+            id="options: no list",
+        ),
+        pytest.param(
+            {"options": {"slot": [{"value": [_TYPED], "label": " "}]}},
+            "reaction update options for 'slot' are malformed: value: string_type; label: value_error",
+            id="options: malformed",
+        ),
+        pytest.param(
+            {"options": {"slot": [{"value": _TYPED}]}},
+            "reaction update options add choices the form was not sent with "
+            "to fields not named in reactions.choices: ['slot']",
+            id="options: unsent",
+        ),
+        pytest.param({"errors": _TYPED}, "reaction update 'errors' must be an object", id="errors"),
+        pytest.param(
+            {"errors": {"ghost": _TYPED}}, "reaction update errors name undeclared fields ['ghost']", id="errors: field"
+        ),
+        pytest.param(
+            {"errors": {"name": [_TYPED], "n": _TYPED}},
+            "reaction update error messages must be strings: ['name']",
+            id="errors: type",
+        ),
+        pytest.param({"display": _TYPED}, "reaction update 'display' must be an object", id="display"),
+        pytest.param(
+            {"display": {"ghost": _TYPED}},
+            "reaction update display names undeclared slots ['ghost']",
+            id="display: slot",
+        ),
+        pytest.param(
+            {"display": {"total": [_TYPED]}},
+            "reaction update display slot 'total' takes a string, number, boolean or null",
+            id="display: text",
+        ),
+        pytest.param(
+            {"display": {"photo": {"src": _TYPED}}},
+            "reaction update display slot 'photo' takes an image source string or null",
+            id="display: image",
+        ),
+        pytest.param(
+            {"display": {"title": _TYPED, "total": 10**400}},
+            "reaction update display slot 'total' takes a finite number",
+            id="display: number",
+        ),
+    ],
+)
+async def test_a_refused_update_says_in_its_error_and_the_log_what_did_not_fit_and_no_value(
+    wired, monkeypatch, caplog, update, misfit
+):
+    request = _reacting(wired.store, reactions={"field_changed": ["name"]}, schema=_NESTED_SCHEMA, pages=_NESTED_PAGES)
+    await wired.store.add(wired.fake, request, idle_ttl=86400)
+    _stub_handler(monkeypatch, returns=update)
+
+    with pytest.raises(FormReactionHandlerError) as refused:
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": _TYPED}, locale=None)
+
+    assert str(refused.value) == misfit
+    shown = "".join(traceback.format_exception(refused.value))
+    assert shown.endswith(f": {misfit}\n")
+    assert _TYPED not in shown
+    assert shown.count("Traceback") == 1
+    assert [(record.getMessage(), record.exc_info) for record in caplog.records if record.levelname == "ERROR"] == [
+        (f"reaction handler 'react_tool' for interaction r1 failed: invalid_update: {misfit}", None)
+    ]
+    assert _TYPED not in caplog.text
 
 
 def test_types_only_schema_keeps_only_the_types():

@@ -7,22 +7,28 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from tai42_contract.interactions import (
     AnswerFormat,
+    FieldChangedEvent,
     FormReactionHandlerError,
     InteractionRequest,
     InteractionResponse,
 )
 
-from tai42_skeleton.interactions import callback_claim, reaction_failed
+from tai42_skeleton.app.channels_facet import ChannelsFacet
+from tai42_skeleton.app.facets.interactions import InteractionsFacet
+from tai42_skeleton.interactions import callback_claim, continuation_frame, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError, ForbiddenError, UpstreamError
 from tai42_skeleton.routers import interactions as router
 
 from ..._http_responses import response_data, response_error, response_json
+from ...interactions._continuation_support import bind_no_identity
 from ._harness import _identity, _seed_reacting_form, make_request
 
 
@@ -121,17 +127,6 @@ async def test_callback_react_handler_error_is_502(wired, fake_client_ctx):
     assert response_error(resp) == "Sorry, this form could not be updated right now. Please try again."
 
 
-async def test_callback_react_logs_an_invalid_update_once(wired, fake_client_ctx, caplog):
-    _wire_reaction(wired, fake_client_ctx, run={"values": {"ghost": 1}})
-    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=60)
-    body = _body({"kind": "field_changed", "field": "name"}, {"name": "x"})
-    resp = await router.callback_react(make_request("POST", path_params={"ticket": "TKT"}, body=body))
-    assert resp.status_code == 502
-    assert [record.getMessage() for record in caplog.records if record.levelname == "ERROR"] == [
-        "reaction callback: handler failed for interaction r1"
-    ]
-
-
 async def test_callback_react_an_event_outside_the_contract_vocabulary_is_400(wired, fake_client_ctx):
     _wire_reaction(wired, fake_client_ctx)
     await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=60)
@@ -188,14 +183,82 @@ async def test_react_operation_handler_error_is_upstream(wired, fake_client_ctx)
         await ops.react_interaction("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
 
 
-async def test_react_operation_logs_an_invalid_update_once_without_its_text(wired, fake_client_ctx, caplog):
-    _wire_reaction(wired, fake_client_ctx, run={"values": {"name": ["typed-by-a-person"]}})
-    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400)
+# === what every reaction door leaves in the log ==============================
+
+_CHANGED = {"kind": "field_changed", "field": "name"}
+_TYPED = "typed-by-a-person"
+
+
+async def _through_the_callback_door() -> None:
+    body = _body(_CHANGED, {"name": _TYPED})
+    resp = await router.callback_react(make_request("POST", path_params={"ticket": "TKT"}, body=body))
+    assert resp.status_code == 502
+
+
+async def _through_the_in_app_door() -> None:
     with pytest.raises(UpstreamError):
-        await ops.react_interaction("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+        await ops.react_interaction("r1", _CHANGED, {"name": _TYPED})
+
+
+async def _through_the_channels_facet() -> None:
+    url = "https://cb.example/api/interactions/callback/TKT"
+    claim = await ChannelsFacet(MagicMock()).react(url, _CHANGED, {"name": _TYPED}, locale=None)
+    assert claim.failed is not None
+
+
+async def _through_the_interactions_facet() -> None:
+    with pytest.raises(FormReactionHandlerError):
+        await InteractionsFacet(MagicMock()).react("r1", FieldChangedEvent(field="name"), {"name": _TYPED})
+
+
+_every_door = pytest.mark.parametrize(
+    "react_through",
+    [
+        _through_the_callback_door,
+        _through_the_in_app_door,
+        _through_the_channels_facet,
+        _through_the_interactions_facet,
+    ],
+)
+
+
+@_every_door
+async def test_an_invalid_update_is_logged_once_in_the_same_words_at_every_door(
+    wired, fake_client_ctx, caplog, react_through
+):
+    _wire_reaction(wired, fake_client_ctx, run={"values": {"name": [_TYPED]}})
+    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+
+    await react_through()
+
     assert [(record.getMessage(), record.exc_info) for record in caplog.records if record.levelname == "ERROR"] == [
-        ("reaction handler 'react_tool' for interaction r1 failed: invalid_update", None)
+        (
+            "reaction handler 'react_tool' for interaction r1 failed: invalid_update: "
+            "reaction update values are not of the type of fields ['name']",
+            None,
+        )
     ]
+    assert _TYPED not in caplog.text
+
+
+@_every_door
+async def test_a_handler_that_raises_is_logged_once_at_every_door(wired, fake_client_ctx, caplog, react_through):
+    async def raises(*_args, **_kwargs):
+        raise RuntimeError("boom")
+
+    run_reaction = reaction_module._run_reaction
+    _wire_reaction(wired, fake_client_ctx)
+    wired.monkeypatch.setattr(reaction_module, "_run_reaction", run_reaction)
+    wired.monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
+    tools = SimpleNamespace(tools=SimpleNamespace(run_tool=raises))
+    wired.monkeypatch.setattr(reaction_module, "tai42_app", tools)
+    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+
+    await react_through()
+
+    [record] = [record for record in caplog.records if record.levelname == "ERROR"]
+    assert record.getMessage() == "reaction handler 'react_tool' for interaction r1 failed"
+    assert record.exc_info is not None
 
 
 # === the server-side submitted check on the callback answer door ====

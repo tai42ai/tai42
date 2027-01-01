@@ -210,7 +210,10 @@ def _errors_logged(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
-_INVALID_UPDATE_LINE = "reaction handler 'react_tool' for interaction r1 failed: invalid_update"
+_INVALID_UPDATE_LINE = (
+    "reaction handler 'react_tool' for interaction r1 failed: invalid_update: "
+    "reaction update values are not of the type of fields ['n']"
+)
 
 
 async def test_an_invalid_update_at_the_submit_check_is_logged_at_every_failure_without_the_typed_value(
@@ -241,12 +244,3 @@ async def test_a_program_that_raises_or_times_out_at_the_submit_check_is_logged_
         await enforce_submitted_check("r1", AnswerFormat.FORM, _PAYLOAD, {"name": _TYPED})
 
     assert len(_errors_logged(caplog)) == 1
-
-
-async def test_an_invalid_update_is_left_to_a_door_that_logs_it(forms, hooks, caplog):
-    await forms.opened("r1")
-    forms.program(_misfits)
-
-    await _fails()
-
-    assert _errors_logged(caplog) == []

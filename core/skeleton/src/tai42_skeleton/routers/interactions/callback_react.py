@@ -7,7 +7,6 @@ chokepoint and returns the validated form update. STATELESS — nothing durable 
 
 from __future__ import annotations
 
-import logging
 import sys
 from typing import Any
 
@@ -28,8 +27,6 @@ from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
 
 from .callback_envelope import callback_json, callback_post
-
-logger = logging.getLogger(__name__)
 
 # This submodule's OWN package object, captured at import time from ``sys.modules`` — NOT
 # ``from tai42_skeleton.routers import interactions``, whose parent-attribute read is stale
@@ -79,7 +76,6 @@ async def _callback_react(request: Request, raw: bytes) -> Response:
     except FormReactionRequestError as exc:
         return callback_json({"error": exc.reason}, 400)
     except FormReactionHandlerError:
-        logger.exception("reaction callback: handler failed for interaction %s", interaction_id)
         replies = question_replies(interaction_id, state, inbound_locale=locale)
         return callback_json({"error": await replies.text("form_update_failed", reason="")}, 502)
     return callback_json({"data": {"update": update}}, 200)
