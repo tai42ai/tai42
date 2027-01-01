@@ -280,7 +280,7 @@ dispatch, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane:
   or `e2e`, or a manual `workflow_dispatch` of the `full` lane). When the private-repo token is present it also runs
   the marketplace suite (`TAI_E2E_MARKETPLACE=1`), installing the git-sourced
   `tai42-marketplace` and booting it as harness processes.
-- `ui-e2e` — needs `e2e`; boots redis + postgres, clones `tai-studio`, builds the
+- `ui-e2e` — runs beside `e2e`; boots redis + postgres, clones `tai-studio`, builds the
   Studio SPA and the reference plugin, and runs the Playwright chromium suite in
   `ui/`. When the `run_browsers` gate is on (a change under `e2e/ui` or
   `e2e/playwright-target`, or a manual `workflow_dispatch` of the `full` or `ui-e2e`

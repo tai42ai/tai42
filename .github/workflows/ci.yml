@@ -1264,8 +1264,8 @@ jobs:
           if-no-files-found: ignore
 
   ui-e2e:
-    needs: [reuse, changes, e2e]
-    if: ${{ needs.reuse.outputs.should_skip != 'true' && !cancelled() && needs.changes.outputs.run_ui == 'true' && needs.changes.outputs.needs_heavy == 'true' && (needs.e2e.result == 'success' || needs.e2e.result == 'skipped') }}
+    needs: [reuse, changes]
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_ui == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
     runs-on: ubuntu-latest
     # One runner per engine. Each engine boots its own services stack, so the
     # per-DB login bootstrap and per-stack pending-question state never bleed
