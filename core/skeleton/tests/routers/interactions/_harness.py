@@ -11,7 +11,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal, cast
 
 from starlette.requests import Request
-from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, MediaItem, MediaKind
+from tai42_contract.interactions import (
+    AnswerFormat,
+    AnswerMismatchPolicy,
+    InteractionRequest,
+    InteractionResponse,
+    MediaItem,
+    MediaKind,
+)
 
 from tai42_skeleton.routers.interactions.stream import _stream_events
 
@@ -412,8 +419,8 @@ def _typed_request(store, fmt, iid="t1", gid="tg1", options=None, budget=60, cha
     )
 
 
-async def _seed_typed(w, fmt, *, options=None, ticket="TKT") -> str:
-    request = _typed_request(w.store, fmt, options=options)
+async def _seed_typed(w, fmt, *, options=None, ticket="TKT", on_mismatch=AnswerMismatchPolicy.RETRY) -> str:
+    request = _typed_request(w.store, fmt, options=options).model_copy(update={"on_mismatch": on_mismatch})
     await w.store.add(w.fake, request, idle_ttl=86400, ticket=ticket, ticket_ttl=60)
     return "t1"
 

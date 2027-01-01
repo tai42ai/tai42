@@ -170,7 +170,12 @@ def _stub_claim(monkeypatch, claim: AnswerClaim | None = None, *, raises: Except
 
 def _claimed(**beside) -> SimpleNamespace:
     """The call a claim of the answer ``yes`` makes."""
-    bare = {"params": None, "medium_message_id": None, "reply_to_medium_message_id": None}
+    bare = {
+        "params": None,
+        "medium_message_id": None,
+        "reply_to_medium_message_id": None,
+        "refusal_bridged": False,
+    }
     return SimpleNamespace(interaction_id=_INTERACTION_ID, answer="yes", ticket="tkt", **{**bare, **beside})
 
 
@@ -335,6 +340,24 @@ async def test_a_refusal_retryable_keeps_correlation_notifies_and_alerts_once(wi
         # Default ask policy is retry.
         "policy": "retry",
     }
+
+
+@pytest.mark.parametrize(
+    ("policy", "bridged"), [(AnswerMismatchPolicy.BRIDGE, True), (AnswerMismatchPolicy.RETRY, False)]
+)
+async def test_the_ladder_tells_the_claim_it_bridges_a_refusal_under_bridge(wired, monkeypatch, policy, bridged):
+    claims = _stub_claim(monkeypatch, _refused("Please answer with yes or no."))
+
+    await handle_inbound_answer(
+        channel_id="fakechan",
+        correlation_key="k",
+        answer="yes",
+        store=FakeStore(_entry(on_mismatch=policy)),
+        bridge=_bridge(),
+    )
+
+    assert claims == [_claimed(refusal_bridged=bridged)]
+    assert len(wired.accept_calls) == bridged
 
 
 # -- 4b. refused, retryable with owns_retry_notice: KEPT, NO core notice, event tagged --

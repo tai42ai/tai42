@@ -16,6 +16,7 @@ from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.caps import AddressAdmission, get_turn_caps
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.language import conversation_locales
+from tai42_skeleton.conversations.mode import effective_mode
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
@@ -237,13 +238,14 @@ async def _accept_for_turn(
 ) -> str:
     """Commit an admitted channel message to a turn in the one order that keeps the inbound claim sound.
 
-    The release-less order is: reserve the per-thread FIFO slot (the last gate that can refuse,
-    and it refuses with nothing written), persist the intake record with the inbound claim and
-    the thread-mode refresh in one atomic step, schedule the turn. Losing the claim means a
-    concurrent attempt committed first: nothing was written, so this one releases its slot and
-    returns the winner's id.
+    The release-less order is: read the thread's mode, a read that can raise, reserve the
+    per-thread FIFO slot (the last gate that can refuse, and it refuses with nothing written),
+    persist the intake record with the inbound claim and the thread-mode refresh in one atomic
+    step, schedule the turn. Losing the claim means a concurrent attempt committed first: nothing
+    was written, so this one releases its slot and returns the winner's id.
     """
     caps = get_turn_caps()
+    inbound_mode = await effective_mode(route, thread_id)
     caps.reserve_thread_slot(thread_id)
     intake_token = uuid4().hex
     intake = _new_record(
@@ -262,6 +264,7 @@ async def _accept_for_turn(
         inbound_location=location,
         inbound_reply_to=inbound_reply_to,
         inbound_locale=locale,
+        inbound_mode=inbound_mode,
         multichannel=multichannel is not None,
         delivery_status=DeliveryStatus.ACCEPTED,
     )

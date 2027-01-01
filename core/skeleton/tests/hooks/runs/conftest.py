@@ -394,8 +394,7 @@ class FakeApp:
         self.interactions = FakeInteractions()
 
 
-@pytest.fixture
-def world(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
+def bind_fake_app(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
     """Bind a fake ``tai42_app`` for the test, with the tool-run store off."""
     monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
@@ -404,9 +403,14 @@ def world(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
     return app
 
 
-@pytest.fixture(autouse=True)
-def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The deployment-wide failed-run notices the loud path writes, with a configured feed."""
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
+    """The bound fake app."""
+    return bind_fake_app(monkeypatch)
+
+
+def record_notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The deployment-wide failed-run notices the loud path writes from now on, with a configured feed."""
     from tai42_skeleton.channels import notifications_sink
     from tai42_skeleton.interactions import settings as interactions_settings_module
 
@@ -418,6 +422,12 @@ def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(notifications_sink, "record_notification", _record)
     monkeypatch.setattr(interactions_settings_module, "interactions_store_configured", lambda: True)
     return written
+
+
+@pytest.fixture(autouse=True)
+def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The failed-run notices the test's runs write."""
+    return record_notices(monkeypatch)
 
 
 @pytest.fixture

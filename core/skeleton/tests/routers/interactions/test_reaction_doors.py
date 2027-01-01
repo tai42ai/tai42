@@ -21,6 +21,7 @@ from tai42_contract.interactions import (
 
 from tai42_skeleton.app.channels_facet import ChannelsFacet
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
+from tai42_skeleton.conversations import manual_inbound
 from tai42_skeleton.interactions import callback_claim, continuation_frame, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.operations import interactions as ops
@@ -40,7 +41,7 @@ def _reacting_req(
     payload: dict = {"schema": {"type": "object", "properties": {"name": {"type": "string"}}}}
     overrides: dict = {}
     if reaction_tool is not None:
-        payload["reactions"] = {"field_changed": ["name"]}
+        payload["reactions"] = {"field_changed": ["name"], "submitted": True}
         overrides = {
             "mode": "async",
             "continuation_tool": "resume",
@@ -181,6 +182,41 @@ async def test_react_operation_handler_error_is_upstream(wired, fake_client_ctx)
     await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400)
     with pytest.raises(UpstreamError):
         await ops.react_interaction("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+
+
+# === a form refused at Submit ===============================================
+
+
+@pytest.fixture
+def announced(monkeypatch) -> list[tuple[str, dict]]:
+    """Every refused reply announced: its question and the reply."""
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        manual_inbound, "announce_refused_reply", lambda asked, reply, _refusal, **_beside: calls.append((asked, reply))
+    )
+    return calls
+
+
+async def test_callback_react_announces_a_refused_submit(wired, fake_client_ctx, announced):
+    _wire_reaction(wired, fake_client_ctx, run={"errors": {"name": "taken"}})
+    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+
+    resp = await router.callback_react(
+        make_request("POST", path_params={"ticket": "TKT"}, body=_body({"kind": "submitted"}, {"name": "x"}))
+    )
+
+    assert response_data(resp)["update"] == {"errors": {"name": "taken"}}
+    assert announced == [("r1", {"name": "x"})]
+
+
+async def test_react_operation_announces_no_refused_submit(wired, fake_client_ctx, announced):
+    _wire_reaction(wired, fake_client_ctx, run={"errors": {"name": "taken"}})
+    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400)
+
+    result = await ops.react_interaction("r1", {"kind": "submitted"}, {"name": "x"})
+
+    assert result["update"] == {"errors": {"name": "taken"}}
+    assert announced == []
 
 
 # === what every reaction door leaves in the log ==============================

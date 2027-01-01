@@ -23,6 +23,7 @@ from tai42_contract.conversations import (
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.caps import AddressAdmission, TurnCaps, get_turn_caps
+from tai42_skeleton.conversations.mode import effective_mode
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.person_thread import _held_addresses, newest_person_route_record
 from tai42_skeleton.conversations.records import ConversationRecordStore
@@ -291,6 +292,7 @@ async def _submit_on_thread(
     message_id = str(uuid4())
     caps = get_turn_caps()
     admit(caps)
+    inbound_mode = await effective_mode(route, thread.thread_id)
     caps.reserve_thread_slot(thread.thread_id)
     intake_token = uuid4().hex
     intake = _new_record(
@@ -303,6 +305,7 @@ async def _submit_on_thread(
         inbound_text="",
         inbound_kind="event",
         inbound_event=event.model_dump(mode="json"),
+        inbound_mode=inbound_mode,
         submitted_by=submitted_by,
         delivery_status=DeliveryStatus.ACCEPTED,
         multichannel=thread.multichannel is not None,

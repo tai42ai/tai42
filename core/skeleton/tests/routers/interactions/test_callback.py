@@ -11,12 +11,23 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.conversations import channel_door
-from tai42_contract.interactions import EXPIRY_ANSWER, AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse
+from tai42_contract.interactions import (
+    EXPIRY_ANSWER,
+    AnswerFormat,
+    AnswerMismatchPolicy,
+    AskAnswer,
+    InteractionRequest,
+    InteractionResponse,
+)
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
+from tai42_skeleton.conversations import mode_store as mode_store_module
+from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.send_models import AskReply, AskSend
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions import InteractionStore, ask, callback_claim
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
@@ -26,11 +37,12 @@ from tai42_skeleton.routers.interactions.callback import _POST_ONLY_EMPTY_BODY_D
 from tai42_skeleton.routers.interactions.callback_envelope import callback_post_size_guard
 from tai42_skeleton.routers.interactions.pages import _render_awaiting_page, _render_confirm_page
 
+from ..._fakes.hooks_manager import ManualInboundHooks
 from ..._fakes.webhook_verifier import RecordingVerifier
 from ..._http_responses import response_data, response_error, response_json
 from ..._interaction_doors import wire_door_settings
 from ..._interactions_store import await_add_event
-from ...conversations.conftest import serve_routes, serve_stores
+from ...conversations.conftest import _channel_route, announcements_ended, serve_routes, serve_stores
 from ._harness import (
     _BINDING,
     _answer_bound,
@@ -877,8 +889,10 @@ class _ConversationSteps:
         self.steps.append(f"reply {reply.medium_message_id}")
         send_id, record = self.lookup
         if send_id is None:
-            return "unknown", None
-        return ("gone" if record is None else "recorded"), send_id
+            return "unknown", None, None
+        if record is None:
+            return "gone", send_id, None
+        return "recorded", send_id, record.model_copy(update={"ask_reply": reply})
 
 
 def _ask_send(message_id: str = "s-1") -> ConversationRecord:
@@ -958,6 +972,49 @@ async def test_a_reply_without_a_medium_id_writes_no_newest_inbound(wired):
 
     assert resp.status_code == 200
     assert steps == ["claim", "reply None"]
+
+
+def _manual_line(wired, record: ConversationRecord) -> ManualInboundHooks:
+    """Serve ``record``, the question's send record, on a route in manual mode; the hooks manager it emits on."""
+    wired.monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
+    _conversation_steps(wired, ("s-1", record))
+    for store in (mode_store_module, target_config_module):
+        wired.monkeypatch.setattr(store, "client_ctx", client_ctx_yielding(wired.fake))
+    serve_stores(
+        serve_routes(wired.monkeypatch, _channel_route(channel="chat-line", initial_mode="manual")),
+        records=_ConversationSteps([], ("s-1", record)),
+    )
+    hooks = ManualInboundHooks()
+    wired.monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
+    return hooks
+
+
+async def test_a_reply_posted_for_a_manual_threads_question_emits_the_event(wired):
+    hooks = _manual_line(wired, _ask_send())
+    await _seed_typed(wired, AnswerFormat.TEXT)
+
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "yes"}'))
+    await announcements_ended()
+
+    assert response_data(resp)["status"] == "answered"
+    [payload] = hooks.manual()
+    place = (payload["message_id"], payload["door"], payload["channel"])
+    assert place == ("s-1", "channel:chat-line", "chat-line")
+    assert (payload["inbound_kind"], payload["answer"]) == ("answer", "yes")
+
+
+@pytest.mark.parametrize("policy", list(AnswerMismatchPolicy))
+async def test_a_refused_reply_posted_for_a_manual_threads_question_emits_the_refusal(policy, wired):
+    hooks = _manual_line(wired, _ask_send())
+    await _seed_typed(wired, AnswerFormat.CONFIRM, on_mismatch=policy)
+
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "perhaps"}'))
+    await announcements_ended()
+
+    assert resp.status_code == 400
+    [payload] = hooks.manual()
+    assert (payload["inbound_kind"], payload["message_id"]) == ("refused_reply", "s-1")
+    assert (payload["reply"], payload["reason"]) == ("perhaps", response_error(resp))
 
 
 async def test_a_newest_inbound_write_fault_raises_before_anything_is_claimed(wired):

@@ -146,13 +146,15 @@ async def resolve_api_reply_to(store: ConversationRecordStore, *, thread_id: str
     return ReplyTo(message_id=message_id, status=ReplyToStatus.FOUND, text=record.answer)
 
 
-async def resolve_ask_reply_to(interaction_id: str, medium_message_id: str) -> ReplyTo:
-    """The message the reply that answered ask ``interaction_id`` quotes, from the ask's thread.
+async def resolve_ask_reply_to(interaction_id: str, medium_message_id: str | None) -> ReplyTo | None:
+    """The message a reply to ask ``interaction_id`` quotes, from the ask's thread; ``None`` where it quotes none.
 
     The ask's send record names the channel, identity, address and thread the quote is looked up
     in. With no conversations store, or no send record for the ask (sent outside any conversation,
     its thread forgotten, or its record expired), the quote is ``not_found``.
     """
+    if medium_message_id is None:
+        return None
     if conversations_settings().in_memory:
         logger.debug("ask %s: no conversations store holds the message its answer quotes", interaction_id)
         return _not_found(medium_message_id)

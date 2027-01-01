@@ -15,8 +15,10 @@ import base64
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from types import SimpleNamespace
 from typing import Any
 
@@ -38,22 +40,30 @@ from tai42_contract.interactions import (
     InteractionRequest,
     InteractionResponse,
     ResumeItem,
+    SubmittedEvent,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_kit.time_testing import park_until, wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tai42_kit.utils.state_context import state_context
 from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.channels import notify as notify_module
-from tai42_skeleton.conversations import completion_target, route_connection, working_signal
+from tai42_skeleton.conversations import completion_target, manual_inbound, route_connection, working_signal
 from tai42_skeleton.conversations import sends as sends_module
 from tai42_skeleton.conversations.drawn_replies import DrawnReplies
+from tai42_skeleton.conversations.manual_inbound import MANUAL_INBOUND_EVENT_TOPIC
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.send_models import AskReply, AskSend
-from tai42_skeleton.conversations.thread_ids import route_thread_id
+from tai42_skeleton.conversations.thread_ids import person_id_of, route_thread_id
+from tai42_skeleton.conversations.turn import route_identity as route_identity_module
+from tai42_skeleton.conversations.turn.intake import accept
+from tai42_skeleton.conversations.turn.routing import _masks_reply, resolve_thread_id
+from tai42_skeleton.hooks import manager_reach
+from tai42_skeleton.hooks.runs.models import OwnedRecordName
 from tai42_skeleton.interactions import InteractionStore, callback_claim, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.ask import delivery as ask_delivery
@@ -61,7 +71,7 @@ from tai42_skeleton.interactions.ask import wait as wait_module
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.shape import AskShape
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
-from tai42_skeleton.interactions.callback_claim import _masks_reply
+from tai42_skeleton.interactions.reaction import SubmittedCheckRejectedError, react
 from tai42_skeleton.interactions.session_ask import (
     AnsweredAddress,
     SessionAskPlace,
@@ -75,13 +85,28 @@ from tai42_skeleton.operations import interactions as interaction_ops
 from .._ask_delivery import delivery_window
 from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.hooks_manager import FailingHooksManager, HoldingHooksManager
 from .._fakes.mcp_surface import remove_every_surface_tool
+from .._fakes.ownership_check import admit_every_use
 from .._fakes.principal_rows import principal_rows
 from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings
 from .._refused_characters import refused_characters
 from ._working_signal_support import CountingChannel, actives, install_app, settle, stop_all
-from .conftest import LuaEnv, _channel_route, create_record, keys_naming, past_deadline
+from .conftest import (
+    FakeChannel,
+    LuaEnv,
+    _channel_route,
+    _fake_bind,
+    _settle,
+    _wire,
+    announcements_ended,
+    create_record,
+    keys_naming,
+    past_deadline,
+)
+from .delivery_harness import no_grace_timers
 from .fetched_media import PICTURE, image
+from .pairing_harness import LINK_CODE_RE
 
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
@@ -161,8 +186,16 @@ def interactions(monkeypatch, fake_redis, fake_client_ctx):
     return SimpleNamespace(settings=settings, store=InteractionStore(settings.key_prefix), fake=fake_redis)
 
 
-async def _park(interactions, window: DeadlineWindow, *, expires: bool = False) -> None:
-    resumed_on_expiry = {
+async def _park(
+    interactions,
+    window: DeadlineWindow,
+    *,
+    expires: bool = False,
+    answer_format: AnswerFormat = AnswerFormat.TEXT,
+    format_payload: dict[str, Any] | None = None,
+) -> None:
+    reacting = "reactions" in (format_payload or {})
+    resumed = {
         "mode": "async",
         "on_expiry": "resume",
         "expiry_at": window.timeout_at,
@@ -174,11 +207,13 @@ async def _park(interactions, window: DeadlineWindow, *, expires: bool = False) 
         interaction_id=_INTERACTION,
         group_id=_GROUP,
         question="proceed?",
-        answer_format=AnswerFormat.TEXT,
+        answer_format=answer_format,
+        format_payload=format_payload,
         reply_to=interactions.store.reply_key(_INTERACTION),
         created_at=window.created_at,
         timeout_at=window.timeout_at,
-        **(resumed_on_expiry if expires else {}),
+        reaction_tool="check_tool" if reacting else None,
+        **(resumed if expires or reacting else {}),
     )
     await interactions.store.add(interactions.fake, request, idle_ttl=86400)
 
@@ -194,18 +229,21 @@ async def _ask(
     parked: bool = True,
     timed_out: bool = False,
     before=None,
+    answer_format: AnswerFormat = AnswerFormat.TEXT,
+    format_payload: dict[str, Any] | None = None,
 ):
     if lua_env is not None:
         await lua_env.manager.put_route(_channel_route())
     window = delivery_window(seconds)
     if parked:
-        await _park(interactions, window, expires=expires)
+        await _park(interactions, window, expires=expires, answer_format=answer_format, format_payload=format_payload)
     if before is not None:
         await before()
     frame = ChannelDelivery(
         interaction_id=_INTERACTION,
         question="proceed?",
-        answer_format="text",
+        answer_format=answer_format.value,
+        schema=(format_payload or {}).get("schema") if answer_format is AnswerFormat.FORM else None,
         sensitive=sensitive,
         callback_url="https://cb.example/api/interactions/callback/tk",
         timeout_at=datetime.now(UTC) - timedelta(seconds=1) if timed_out else window.timeout_at,
@@ -232,14 +270,16 @@ async def _the_record(lua_env: LuaEnv) -> ConversationRecord:
     return record
 
 
-async def _claim(interactions, answer, *, external: bool = False, **medium_ids: str | None) -> AnswerClaim:
+async def _claim(
+    interactions, answer, *, external: bool = False, params: dict[str, str] | None = None, **beside: Any
+) -> AnswerClaim:
     state = await interactions.store.get_state(interactions.fake, _INTERACTION)
     assert state is not None
     if external:
         asked = {"answer_format": AnswerFormat.EXTERNAL, "format_payload": {"url": "https://cb.example/x"}}
         state = state.model_copy(update={"request": state.request.model_copy(update=asked)})
-    beside = {"medium_message_id": None, "reply_to_medium_message_id": None, "replies": DrawnReplies(), **medium_ids}
-    return await callback_claim.claim_typed_answer(_INTERACTION, state, answer, ticket="tkt", params=None, **beside)
+    given = {"medium_message_id": None, "reply_to_medium_message_id": None, "replies": DrawnReplies(), **beside}
+    return await callback_claim.claim_typed_answer(_INTERACTION, state, answer, ticket="tkt", params=params, **given)
 
 
 async def _claim_over_the_channel(
@@ -541,9 +581,11 @@ async def test_a_reply_after_the_ask_ended_without_an_outcome_moves_it_to_delive
     assert ended.error is not None
 
     reply = AskReply(answer="yes", medium_message_id="reply-mid-1", answered_at=datetime.now(UTC))
-    assert await lua_env.store.record_ask_reply(_INTERACTION, reply, _masks_reply) == ("recorded", ended.message_id)
+    outcome, message_id, written = await lua_env.store.record_ask_reply(_INTERACTION, reply, _masks_reply)
 
     record = await _the_record(lua_env)
+    assert (outcome, message_id) == ("recorded", ended.message_id)
+    assert written == record
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert record.error is None
     assert record.ask_reply == reply
@@ -567,9 +609,11 @@ async def test_a_reply_on_a_sending_ask_is_kept_and_its_end_writes_delivered(scr
     async def during(call):
         if call == len(script):
             reply = AskReply(answer="yes", medium_message_id=None, answered_at=datetime.now(UTC))
-            outcome, _ = await lua_env.store.record_ask_reply(_INTERACTION, reply, _masks_reply)
+            outcome, _, written = await lua_env.store.record_ask_reply(_INTERACTION, reply, _masks_reply)
             assert outcome == "recorded"
-            assert (await _the_record(lua_env)).delivery_status is DeliveryStatus.SENDING
+            sending = await _the_record(lua_env)
+            assert sending.delivery_status is DeliveryStatus.SENDING
+            assert written == sending
 
     channel = _AskChannel(*script, during=during)
     if script[-1] == "raise":
@@ -792,7 +836,7 @@ async def test_a_thread_forgotten_between_the_waiters_wake_and_its_read_quotes_n
     await _quoting_answer_recorded(interactions)
     resolve = wait_module.resolve_ask_reply_to
 
-    async def _forget_then_read(interaction_id: str, medium_message_id: str) -> ReplyTo:
+    async def _forget_then_read(interaction_id: str, medium_message_id: str) -> ReplyTo | None:
         await lua_env.store.drop_thread("line", route_thread_id("line", _ADDRESS))
         return await resolve(interaction_id, medium_message_id)
 
@@ -1234,3 +1278,660 @@ async def test_a_reply_whose_route_is_gone_is_masked_by_what_its_record_states(m
     record = await _the_record(lua_env)
     assert record.ask_reply is not None
     assert record.ask_reply.answer == (PAIR_CODE_MASK if multichannel else "LINK-ABCD1234")
+
+
+# -- the manual-mode platform event of a reply ----------------------------------------------------
+
+
+async def _set_mode(lua_env: LuaEnv, mode: str) -> None:
+    await lua_env.manager.modes.set_mode(route_thread_id("line", _ADDRESS), mode)
+
+
+async def _woken(interactions) -> bool:
+    return bool(await interactions.fake.lrange(interactions.store.reply_key(_INTERACTION), 0, -1))
+
+
+async def test_a_reply_on_a_manual_thread_emits_the_answer_with_its_question(lua_env, interactions, hooks):
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    await _set_mode(lua_env, "manual")
+
+    claim = await _claim(
+        interactions,
+        "yes",
+        params={"origin": "tap"},
+        medium_message_id="reply-mid-1",
+        reply_to_medium_message_id="ask-1",
+    )
+
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
+    await announcements_ended()
+    record = await _the_record(lua_env)
+    assert record.ask_reply is not None
+    assert record.delivery_status is DeliveryStatus.DELIVERED
+    assert [e.about for e in hooks.events if e.topic == MANUAL_INBOUND_EVENT_TOPIC] == [
+        OwnedRecordName("routes", "line")
+    ]
+    assert hooks.manual() == [
+        {
+            "message_id": record.message_id,
+            "thread_id": route_thread_id("line", _ADDRESS),
+            "person_id": None,
+            "route_name": "line",
+            "door": "channel:twilio",
+            "channel": "twilio",
+            "our_identity": _IDENTITY,
+            "client_address": _ADDRESS,
+            "target_kind": "agent",
+            "target_name": "echo",
+            "interaction_id": _INTERACTION,
+            "inbound_kind": "answer",
+            "question": "proceed?",
+            "answer_format": "text",
+            "sensitive": False,
+            "answer": "yes",
+            "answered_at": record.ask_reply.model_dump(mode="json")["answered_at"],
+            "params": {"origin": "tap"},
+            "reply_to": {"message_id": "ask-1", "status": "found", "text": "proceed?"},
+        }
+    ]
+    assert await _woken(interactions)
+
+
+async def test_a_sensitive_reply_on_a_manual_thread_emits_no_body(lua_env, interactions, hooks):
+    await _ask(lua_env, interactions, _AskChannel("ok"), sensitive=True)
+    await _set_mode(lua_env, "manual")
+
+    tapped = {"reply_id": "opt-1", "reply_description": "s3cret-reply"}
+    await _claim(interactions, "s3cret-reply", params=tapped, medium_message_id="reply-mid-1")
+    await announcements_ended()
+
+    [payload] = hooks.manual()
+    assert (payload["sensitive"], payload["answer"]) == (True, None)
+    assert "params" not in payload
+    assert "s3cret-reply" not in json.dumps(payload)
+
+
+async def test_a_pairing_code_in_a_reply_on_a_manual_thread_is_emitted_masked(lua_env, interactions, hooks):
+    await _multichannel(lua_env, on=True)
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    await _set_mode(lua_env, "manual")
+
+    await _claim_over_the_channel(interactions, "it is LINK-ABCD1234")
+    await announcements_ended()
+
+    [payload] = hooks.manual()
+    assert payload["answer"] == f"it is {PAIR_CODE_MASK}"
+
+
+@pytest.mark.parametrize("modes", [[], ["manual", "agent"]])
+async def test_a_reply_on_a_thread_in_agent_mode_emits_no_event(modes, lua_env, interactions, hooks):
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    for mode in modes:
+        await _set_mode(lua_env, mode)
+
+    claim = await _claim_over_the_channel(interactions, "yes")
+
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
+    await announcements_ended()
+    assert hooks.manual() == []
+
+
+async def test_an_operator_answer_on_a_manual_thread_emits_no_event(lua_env, interactions, hooks):
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    await _set_mode(lua_env, "manual")
+    sent = await _the_record(lua_env)
+
+    with bound_caller_identity("operator", is_admin=True):
+        await interaction_ops.answer_interaction(_INTERACTION, "yes")
+    await announcements_ended()
+
+    assert await _the_record(lua_env) == sent
+    assert hooks.manual() == []
+
+
+async def test_a_failed_emit_of_a_reply_is_logged_and_the_run_goes_on(lua_env, interactions, monkeypatch, caplog):
+    failing = FailingHooksManager()
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: failing)
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    await _set_mode(lua_env, "manual")
+
+    claim = await _claim_over_the_channel(interactions, "yes")
+
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
+    await announcements_ended()
+    record = await _the_record(lua_env)
+    assert record.ask_reply is not None
+    assert [m.getMessage() for m in caplog.records if MANUAL_INBOUND_EVENT_TOPIC in m.getMessage()] == [
+        f"failed to emit 'conversations_inbound_manual' for the answer on send record {record.message_id} "
+        "on route 'line'"
+    ]
+    assert await _woken(interactions)
+
+
+async def test_a_failed_mode_read_of_a_reply_is_logged_and_the_run_goes_on(
+    lua_env, interactions, hooks, monkeypatch, caplog
+):
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+
+    async def _unreachable(thread_id: str):
+        raise ConnectionError("conversations store unreachable")
+
+    monkeypatch.setattr(lua_env.manager.modes, "get_mode", _unreachable)
+
+    claim = await _claim_over_the_channel(interactions, "yes")
+
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
+    await announcements_ended()
+    record = await _the_record(lua_env)
+    assert record.ask_reply is not None
+    assert [m.getMessage() for m in caplog.records if m.levelno == logging.ERROR] == [
+        f"ask reply for interaction {_INTERACTION} not recorded or not announced"
+    ]
+    assert hooks.manual() == []
+    assert await _woken(interactions)
+
+
+async def test_a_reply_whose_route_is_gone_is_stored_and_logged_as_not_announced(lua_env, interactions, hooks, caplog):
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    assert await lua_env.manager.delete_route("line")
+
+    claim = await _claim_over_the_channel(interactions, "yes")
+
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
+    assert (await _the_record(lua_env)).ask_reply is not None
+    [logged] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert logged.getMessage() == f"ask reply for interaction {_INTERACTION} not recorded or not announced"
+    assert logged.exc_info is not None
+    assert "route 'line'" in str(logged.exc_info[1])
+    assert hooks.manual() == []
+    assert await _woken(interactions)
+
+
+async def test_a_held_emit_of_a_reply_holds_neither_the_claim_nor_the_run(lua_env, interactions, monkeypatch):
+    held = HoldingHooksManager()
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: held)
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    await _set_mode(lua_env, "manual")
+
+    claim = await asyncio.wait_for(_claim_over_the_channel(interactions, "yes"), WAIT_TIMEOUT_S)
+
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
+    assert await _woken(interactions)
+    await poll_until(lambda: len(held.manual()) == 1)
+    assert not held.release.is_set()
+    held.release.set()
+    await announcements_ended()
+
+
+async def test_a_reply_s_fire_that_raises_is_logged_and_the_run_goes_on(
+    lua_env, interactions, hooks, monkeypatch, caplog
+):
+    def broken(*_args, **_kwargs):
+        raise ValueError("unreadable record")
+
+    monkeypatch.setattr(manual_inbound, "manual_answer_payload", broken)
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    await _set_mode(lua_env, "manual")
+
+    claim = await _claim_over_the_channel(interactions, "yes")
+    await announcements_ended()
+
+    assert claim.outcome is AnswerClaimOutcome.ANSWERED
+    record = await _the_record(lua_env)
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == [
+        f"conversations: the manual-mode event of {record.message_id} was not fired"
+    ]
+    assert await _woken(interactions)
+
+
+_OTHER_ADDRESS = "+15550003333"
+
+
+@pytest.fixture
+def linking(lua_env, monkeypatch) -> Callable[[str, str], Awaitable[str]]:
+    """Say a text from an address on the ``line`` route and read the platform's answer to it."""
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
+    _wire(monkeypatch, lua_env.manager, FakeChannel())
+    numbers = count()
+
+    async def say(address: str, text: str) -> str:
+        message_id = await accept(
+            "twilio",
+            _IDENTITY,
+            address,
+            address,
+            text,
+            f"P{next(numbers)}",
+            medium_message_id=None,
+            reply_to_medium_message_id=None,
+        )
+        await _settle()
+        record = await lua_env.store.get_record(message_id)
+        assert record is not None
+        answer, _ = record.delivered_answer()
+        assert answer is not None
+        return answer
+
+    return say
+
+
+async def _link(say: Callable[[str, str], Awaitable[str]]) -> None:
+    code = LINK_CODE_RE.search(await say(_ADDRESS, "/link"))
+    assert code is not None
+    assert "now linked" in await say(_OTHER_ADDRESS, code.group(0))
+
+
+@pytest.mark.usefixtures(no_grace_timers.__name__)
+async def test_an_answer_after_a_link_is_told_on_the_persons_thread(lua_env, interactions, hooks, linking):
+    await _multichannel(lua_env, on=True)
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    await _set_mode(lua_env, "manual")
+    await _link(linking)
+
+    await _claim_over_the_channel(interactions, "yes")
+    await announcements_ended()
+
+    record = await _the_record(lua_env)
+    thread_id = await resolve_thread_id(_channel_route(), _ADDRESS)
+    assert record.thread_id == route_thread_id("line", _ADDRESS) != thread_id
+    [payload] = hooks.manual()
+    assert (payload["inbound_kind"], payload["message_id"]) == ("answer", record.message_id)
+    assert (payload["thread_id"], payload["person_id"]) == (thread_id, person_id_of(thread_id))
+    assert payload["person_id"] is not None
+
+
+@pytest.mark.usefixtures(no_grace_timers.__name__)
+async def test_an_answer_after_an_unlink_is_told_on_the_route_thread(lua_env, interactions, hooks, linking):
+    await _multichannel(lua_env, on=True)
+    await lua_env.manager.put_route(_channel_route())
+    await _link(linking)
+    joined = await resolve_thread_id(_channel_route(), _ADDRESS)
+    await _ask(lua_env, interactions, _AskChannel("ok"))
+    await lua_env.manager.modes.set_mode(joined, "manual")
+    assert "no longer linked" in await linking(_OTHER_ADDRESS, "/unlink")
+
+    await _claim_over_the_channel(interactions, "yes")
+    await announcements_ended()
+
+    record = await _the_record(lua_env)
+    [payload] = hooks.manual()
+    assert payload["message_id"] == record.message_id
+    assert (payload["thread_id"], payload["person_id"]) == (route_thread_id("line", _ADDRESS), None)
+
+
+# -- a reply the question refuses -----------------------------------------------------------------
+
+
+_NOT_YES_OR_NO = "answer must be a boolean"
+_SIZED_FORM = {"schema": {"type": "object", "properties": {"code": {"type": "string", "title": "Code"}}}}
+
+
+def _check_refuses(monkeypatch: pytest.MonkeyPatch, errors: dict[str, str]) -> None:
+    """Have the form's submit check refuse every submission with ``errors``."""
+
+    async def refuse(*_args: Any) -> None:
+        raise SubmittedCheckRejectedError(errors)
+
+    monkeypatch.setattr(callback_claim, "enforce_submitted_check", refuse)
+
+
+async def test_a_refused_reply_on_a_manual_thread_emits_the_refusal_with_its_question(lua_env, interactions, hooks):
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    await _set_mode(lua_env, "manual")
+    before = datetime.now(UTC)
+
+    claim = await _claim(interactions, "perhaps", params={"origin": "tap"}, medium_message_id="reply-mid-1")
+    await announcements_ended()
+
+    assert claim.outcome is AnswerClaimOutcome.REFUSED
+    record = await _the_record(lua_env)
+    assert record.ask_reply is None
+    assert [e.about for e in hooks.events if e.topic == MANUAL_INBOUND_EVENT_TOPIC] == [
+        OwnedRecordName("routes", "line")
+    ]
+    [payload] = hooks.manual()
+    assert before <= datetime.fromisoformat(payload.pop("refused_at")) <= datetime.now(UTC)
+    assert payload == {
+        "message_id": record.message_id,
+        "thread_id": route_thread_id("line", _ADDRESS),
+        "person_id": None,
+        "route_name": "line",
+        "door": "channel:twilio",
+        "channel": "twilio",
+        "our_identity": _IDENTITY,
+        "client_address": _ADDRESS,
+        "target_kind": "agent",
+        "target_name": "echo",
+        "interaction_id": _INTERACTION,
+        "inbound_kind": "refused_reply",
+        "question": "proceed?",
+        "answer_format": "confirm",
+        "sensitive": False,
+        "reply": "perhaps",
+        "reason": _NOT_YES_OR_NO,
+        "field": None,
+        "errors": None,
+        "medium_message_id": "reply-mid-1",
+        "params": {"origin": "tap"},
+    }
+
+
+async def test_a_refused_reply_with_nothing_beside_it_says_so_by_null(lua_env, interactions, hooks):
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    await _set_mode(lua_env, "manual")
+
+    await _claim(interactions, "perhaps")
+    await announcements_ended()
+
+    [payload] = hooks.manual()
+    assert {key: payload[key] for key in ("field", "errors", "medium_message_id")} == {
+        "field": None,
+        "errors": None,
+        "medium_message_id": None,
+    }
+    assert not {"params", "reply_to"} & set(payload)
+
+
+async def test_a_refused_form_on_a_manual_thread_emits_the_fields_it_refused(lua_env, interactions, hooks, monkeypatch):
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.FORM, format_payload=_SIZED_FORM)
+    await _set_mode(lua_env, "manual")
+    _check_refuses(monkeypatch, {"code": "no such code"})
+
+    claim = await _claim(interactions, {"code": "A-1"})
+    await announcements_ended()
+
+    assert claim.outcome is AnswerClaimOutcome.REFUSED
+    [payload] = hooks.manual()
+    assert (payload["reply"], payload["errors"]) == ({"code": "A-1"}, {"code": "no such code"})
+    assert payload["reason"] == claim.reason
+
+
+async def test_a_reply_refused_as_unstorable_on_a_manual_thread_emits_the_refusal(lua_env, interactions, hooks):
+    await _ask(
+        lua_env,
+        interactions,
+        _AskChannel("ok"),
+        answer_format=AnswerFormat.EXTERNAL,
+        format_payload={"url": "https://cb.example/x"},
+    )
+    await _set_mode(lua_env, "manual")
+    nested = json.loads("[" * 230 + "]" * 230)
+
+    claim = await _claim(interactions, nested)
+    await announcements_ended()
+
+    assert claim.outcome is AnswerClaimOutcome.REFUSED
+    [payload] = hooks.manual()
+    assert (payload["reply"], payload["reason"]) == (nested, claim.reason)
+
+
+async def test_a_refused_reply_to_a_sensitive_question_emits_no_words(lua_env, interactions, hooks, monkeypatch):
+    await _ask(
+        lua_env,
+        interactions,
+        _AskChannel("ok"),
+        sensitive=True,
+        answer_format=AnswerFormat.FORM,
+        format_payload=_SIZED_FORM,
+    )
+    await _set_mode(lua_env, "manual")
+    _check_refuses(monkeypatch, {"code": "s3cret-reply is taken"})
+
+    await _claim(
+        interactions, {"code": "s3cret-reply"}, params={"shown": "s3cret-reply"}, medium_message_id="reply-mid-1"
+    )
+    await _claim(interactions, {"code": ["s3cret-reply"]})
+    await announcements_ended()
+
+    payloads = hooks.manual()
+    assert len(payloads) == 2
+    for payload in payloads:
+        assert payload["sensitive"] is True
+        assert [payload[key] for key in ("reply", "reason", "field", "errors")] == [None] * 4
+        assert "params" not in payload
+        assert "s3cret-reply" not in json.dumps(payload)
+    assert {payload["medium_message_id"] for payload in payloads} == {"reply-mid-1", None}
+
+
+async def test_a_refused_reply_holding_a_pairing_code_is_emitted_masked(lua_env, interactions, hooks):
+    await _multichannel(lua_env, on=True)
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    await _set_mode(lua_env, "manual")
+
+    await _claim(interactions, "it is LINK-ABCD1234")
+    await announcements_ended()
+
+    [payload] = hooks.manual()
+    assert payload["reply"] == f"it is {PAIR_CODE_MASK}"
+
+
+async def test_a_refused_reply_s_reason_and_errors_holding_a_pairing_code_are_emitted_masked(
+    lua_env, interactions, hooks, monkeypatch
+):
+    await _multichannel(lua_env, on=True)
+    await _ask(
+        lua_env,
+        interactions,
+        _AskChannel("ok"),
+        answer_format=AnswerFormat.EXTERNAL,
+        format_payload={"url": "https://cb.example/x", "schema": {"type": "integer"}},
+    )
+    await _set_mode(lua_env, "manual")
+
+    claim = await _claim(interactions, "LINK-ABCD1234")
+    await announcements_ended()
+
+    [payload] = hooks.manual()
+    assert "LINK-ABCD1234" in (claim.reason or "")
+    assert PAIR_CODE_MASK in payload["reason"]
+    assert "LINK-ABCD1234" not in json.dumps(payload)
+
+    state = await interactions.store.get_state(interactions.fake, _INTERACTION)
+    form = state.request.model_copy(update={"answer_format": AnswerFormat.FORM, "format_payload": _SIZED_FORM})
+    _check_refuses(monkeypatch, {"code": "LINK-ABCD1234 is taken"})
+    await callback_claim.claim_typed_answer(
+        _INTERACTION,
+        state.model_copy(update={"request": form}),
+        {"code": "LINK-ABCD1234"},
+        ticket="tkt",
+        params=None,
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+        replies=DrawnReplies(),
+    )
+    await announcements_ended()
+
+    _, payload = hooks.manual()
+    assert payload["errors"] == {"code": f"{PAIR_CODE_MASK} is taken"}
+    assert payload["reply"] == {"code": PAIR_CODE_MASK}
+    assert "LINK-ABCD1234" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize("modes", [[], ["manual", "agent"]])
+async def test_a_refused_reply_on_a_thread_not_in_manual_mode_emits_nothing(modes, lua_env, interactions, hooks):
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    for mode in modes:
+        await _set_mode(lua_env, mode)
+
+    claim = await _claim(interactions, "perhaps")
+    await announcements_ended()
+
+    assert claim.outcome is AnswerClaimOutcome.REFUSED
+    assert hooks.manual() == []
+
+
+async def test_a_refused_reply_the_caller_bridges_emits_no_refusal(lua_env, interactions, hooks):
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    await _set_mode(lua_env, "manual")
+
+    claim = await _claim(interactions, "perhaps", refusal_bridged=True)
+    await announcements_ended()
+
+    assert claim.outcome is AnswerClaimOutcome.REFUSED
+    assert hooks.manual() == []
+
+
+async def test_a_refused_reply_quoting_a_message_carries_the_quote(lua_env, interactions, hooks):
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    await _set_mode(lua_env, "manual")
+
+    await _claim(interactions, "perhaps", reply_to_medium_message_id="ask-1")
+    await announcements_ended()
+
+    [payload] = hooks.manual()
+    assert payload["reply_to"] == {"message_id": "ask-1", "status": "found", "text": "proceed?"}
+
+
+@pytest.mark.usefixtures(no_grace_timers.__name__)
+async def test_a_refused_reply_on_a_linked_person_s_thread_names_the_person_thread(
+    lua_env, interactions, hooks, linking
+):
+    await _multichannel(lua_env, on=True)
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    await _link(linking)
+    thread_id = await resolve_thread_id(_channel_route(), _ADDRESS)
+    await lua_env.manager.modes.set_mode(thread_id, "manual")
+
+    await _claim(interactions, "perhaps")
+    await announcements_ended()
+
+    [payload] = hooks.manual()
+    assert (payload["thread_id"], payload["person_id"]) == (thread_id, person_id_of(thread_id))
+    assert payload["person_id"] is not None
+
+
+async def test_a_refused_reply_s_emit_that_fails_is_logged_and_the_refusal_stands(
+    lua_env, interactions, monkeypatch, caplog
+):
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", FailingHooksManager)
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    await _set_mode(lua_env, "manual")
+
+    claim = await _claim(interactions, "perhaps")
+    await announcements_ended()
+
+    assert claim.outcome is AnswerClaimOutcome.REFUSED
+    assert [r.getMessage() for r in caplog.records if MANUAL_INBOUND_EVENT_TOPIC in r.getMessage()] == [
+        f"failed to emit {MANUAL_INBOUND_EVENT_TOPIC!r} for the refused reply to {_INTERACTION} on route 'line'"
+    ]
+
+
+async def test_a_refused_reply_whose_route_is_gone_is_logged_and_the_refusal_stands(
+    lua_env, interactions, hooks, caplog
+):
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    assert await lua_env.manager.delete_route("line")
+
+    claim = await _claim(interactions, "perhaps")
+    await announcements_ended()
+
+    assert claim.outcome is AnswerClaimOutcome.REFUSED
+    [logged] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert logged.getMessage() == f"conversations: the manual-mode event of {_INTERACTION} was not fired"
+    assert hooks.manual() == []
+
+
+async def test_a_held_emit_of_a_refused_reply_holds_no_refusal(lua_env, interactions, monkeypatch):
+    held = HoldingHooksManager()
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: held)
+    await _ask(lua_env, interactions, _AskChannel("ok"), answer_format=AnswerFormat.CONFIRM)
+    await _set_mode(lua_env, "manual")
+
+    claim = await asyncio.wait_for(_claim(interactions, "perhaps"), WAIT_TIMEOUT_S)
+
+    assert claim.outcome is AnswerClaimOutcome.REFUSED
+    await poll_until(lambda: len(held.manual()) == 1)
+    held.release.set()
+    await announcements_ended()
+
+
+# -- a form its own check refuses at Submit -------------------------------------------------------
+
+
+_CHECKED_FORM = {**_SIZED_FORM, "reactions": {"submitted": True}}
+
+
+@pytest.fixture
+def check(interactions, fake_client_ctx, monkeypatch) -> SimpleNamespace:
+    """The form's submit check, which answers its ``update``."""
+    monkeypatch.setattr(reaction_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(reaction_module, "interactions_settings", lambda: interactions.settings)
+    answers = SimpleNamespace(update={"errors": {"code": "no such code"}})
+
+    async def run(**_kwargs: Any) -> dict[str, Any]:
+        return answers.update
+
+    monkeypatch.setattr(reaction_module, "_run_reaction", run)
+    return answers
+
+
+async def _ask_checked_form(lua_env: LuaEnv, interactions, *, sensitive: bool = False) -> None:
+    await _ask(
+        lua_env,
+        interactions,
+        _AskChannel("ok"),
+        sensitive=sensitive,
+        answer_format=AnswerFormat.FORM,
+        format_payload=_CHECKED_FORM,
+    )
+    await _set_mode(lua_env, "manual")
+
+
+async def _submit(code: str) -> None:
+    await react(_INTERACTION, SubmittedEvent(), {"code": code}, locale=None)
+    await announcements_ended()
+
+
+async def test_a_form_its_check_refuses_at_submit_on_a_manual_thread_emits_the_refusal(
+    lua_env, interactions, hooks, check
+):
+    await _ask_checked_form(lua_env, interactions)
+
+    await _submit("A-1")
+
+    [payload] = hooks.manual()
+    assert (payload["inbound_kind"], payload["interaction_id"]) == ("refused_reply", _INTERACTION)
+    assert (payload["reply"], payload["errors"]) == ({"code": "A-1"}, {"code": "no such code"})
+    assert (payload["reason"], payload["field"], payload["medium_message_id"]) == ("Code: no such code", None, None)
+    assert not {"params", "reply_to"} & set(payload)
+
+
+async def test_a_sensitive_form_its_check_refuses_at_submit_emits_no_words(lua_env, interactions, hooks, check):
+    await _ask_checked_form(lua_env, interactions, sensitive=True)
+    check.update = {"errors": {"code": "s3cret-reply is taken"}}
+
+    await _submit("s3cret-reply")
+
+    [payload] = hooks.manual()
+    assert [payload[key] for key in ("reply", "reason", "field", "errors")] == [None] * 4
+    assert "s3cret-reply" not in json.dumps(payload)
+
+
+async def test_a_form_refused_at_submit_holding_a_pairing_code_is_emitted_masked(lua_env, interactions, hooks, check):
+    await _multichannel(lua_env, on=True)
+    await _ask_checked_form(lua_env, interactions)
+    check.update = {"errors": {"code": "LINK-ABCD1234 is taken"}}
+
+    await _submit("LINK-ABCD1234")
+
+    [payload] = hooks.manual()
+    assert payload["reply"] == {"code": PAIR_CODE_MASK}
+    assert payload["errors"] == {"code": f"{PAIR_CODE_MASK} is taken"}
+    assert "LINK-ABCD1234" not in json.dumps(payload)
+
+
+async def test_a_form_checked_clean_at_submit_then_refused_at_the_claim_is_told_once(
+    lua_env, interactions, hooks, check, monkeypatch
+):
+    await _ask_checked_form(lua_env, interactions)
+    check.update = {}
+
+    await _submit("A-1")
+    assert hooks.manual() == []
+    _check_refuses(monkeypatch, {"code": "no such code"})
+    await _claim(interactions, {"code": "A-1"})
+    await announcements_ended()
+
+    [payload] = hooks.manual()
+    assert payload["errors"] == {"code": "no such code"}

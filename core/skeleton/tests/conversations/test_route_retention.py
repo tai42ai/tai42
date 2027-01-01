@@ -23,8 +23,8 @@ from tai42_skeleton.conversations.record_scripts import _F_DATA
 from tai42_skeleton.conversations.records import PRUNE_START
 from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentMessage
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
+from tai42_skeleton.conversations.turn.routing import _masks_reply
 from tai42_skeleton.interactions import callback_claim
-from tai42_skeleton.interactions.callback_claim import _masks_reply
 
 from .._fakes.conversation_delivery import serve_delivery_app
 from .conftest import RETENTION, LuaEnv, _api_route, _channel_route, _FakeApp, create_record, past_deadline, sent
@@ -173,7 +173,7 @@ async def _answered_ask(lua_env: LuaEnv, route: ConversationRoute) -> DeliverySt
     await lua_env.store.end_send_record(record, status=DeliveryStatus.FAILED, error="refused")
     await lua_env.redis.persist(lua_env.store.settings.keyspace.record_key("m-1"))
     reply = AskReply(answer="yes", medium_message_id="in-2", reply_to=None, answered_at=datetime.now(UTC))
-    assert await lua_env.store.record_ask_reply("i-1", reply, _masks_reply) == ("recorded", "m-1")
+    assert (await lua_env.store.record_ask_reply("i-1", reply, _masks_reply))[:2] == ("recorded", "m-1")
     return DeliveryStatus.DELIVERED
 
 

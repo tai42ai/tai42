@@ -25,7 +25,7 @@ from tai42_contract.sandbox import (
 from tai42_contract.sandbox.models import PreparedEnvironment
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.app.root_task import spawn_root_task
+from tai42_skeleton.app.root_task import spawn_held_root_task
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.publications.app_lanes import read_start_output, workspace_key
 from tai42_skeleton.publications.app_process import end_start, fill_folder, port_answers, run_start, start_is_running
@@ -192,17 +192,17 @@ async def _hold_ended(app: LaneVersion) -> StartOutcome | None:
 
 async def _start_apart(app: LaneVersion, hold: LaneHold, seen: datetime | None) -> StartOutcome | None:
     """Start ``app`` in a task of its own, which goes on where this request is cancelled."""
-    task = spawn_root_task(_start_under(hold, app, seen), name=f"app-start-{app.record.document_id}-{app.lane}")
-    _starts.add(task)
-    task.add_done_callback(_start_done)
+    name = f"app-start-{app.record.document_id}-{app.lane}"
+    # Logged as well as raised here: the request may have left by the start's end.
+    task = spawn_held_root_task(
+        _start_under(hold, app, seen),
+        held=_starts,
+        logger=logger,
+        failure="publications: %s ended with no outcome",
+        failure_args=(name,),
+        name=name,
+    )
     return await asyncio.shield(task)
-
-
-def _start_done(task: asyncio.Task[StartOutcome | None]) -> None:
-    """Let the start go; one that ended with no outcome is logged, since its request may have left."""
-    _starts.discard(task)
-    if not task.cancelled() and (failed := task.exception()) is not None:
-        logger.error("publications: %s ended with no outcome", task.get_name(), exc_info=failed)
 
 
 async def _start_under(hold: LaneHold, app: LaneVersion, seen: datetime | None) -> StartOutcome | None:

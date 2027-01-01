@@ -30,9 +30,11 @@ from tai42_skeleton.conversations.turn import reply_window as reply_window_modul
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import session_turn as session_turn_module
 from tai42_skeleton.conversations.turn import target as target_module
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .._fakes.conversation_delivery import serve_delivery_app, serve_manager_to_turns_and_deliveries
+from .._fakes.hooks_manager import RecordingHooksManager
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
     DeclaresNoRunKind,
@@ -82,6 +84,8 @@ def env(monkeypatch):
     serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
+    hooks = RecordingHooksManager()
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     return fake
 
 

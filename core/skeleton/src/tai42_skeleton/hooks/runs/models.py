@@ -70,6 +70,24 @@ class DispatchKey:
 
 
 @dataclass(frozen=True, slots=True)
+class OwnedRecordName:
+    """The owned record an event is about, by its kind's key and its name; the hook's owner must read it at the fire."""
+
+    kind: str
+    name: str
+
+    def to_json(self) -> str:
+        """The name's JSON form."""
+        return json.dumps({"kind": self.kind, "name": self.name})
+
+    @classmethod
+    def from_json(cls, raw: str) -> OwnedRecordName:
+        """Read a name back from its JSON form."""
+        data = json.loads(raw)
+        return cls(kind=data["kind"], name=data["name"])
+
+
+@dataclass(frozen=True, slots=True)
 class AcceptResult:
     """What an accept did: ``accepted`` with the kept run ids, or ``already_seen`` with none."""
 
@@ -171,6 +189,7 @@ class HookRun:
     last_error_kind: str | None = None
     failed_at: float | None = None
     reclaimed: bool = field(default=False, compare=False)
+    about: OwnedRecordName | None = None
 
     def to_fields(self) -> dict[str, str]:
         """The job's hash fields; an absent value is left out.
@@ -194,6 +213,7 @@ class HookRun:
                 None if self.tool_kwargs_override is None else json.dumps(self.tool_kwargs_override)
             ),
             "dispatch_key": None if self.dispatch_key is None else self.dispatch_key.to_json(),
+            "about": None if self.about is None else self.about.to_json(),
             "monitoring_disabled": "1" if self.monitoring_disabled else None,
             "claimed_by": self.claimed_by,
             "lease_until": None if self.lease_until is None else repr(self.lease_until),
@@ -231,6 +251,7 @@ class HookRun:
                 json.loads(fields["tool_kwargs_override"]) if "tool_kwargs_override" in fields else None
             ),
             dispatch_key=dispatch_key,
+            about=OwnedRecordName.from_json(fields["about"]) if "about" in fields else None,
             monitoring_disabled=fields.get("monitoring_disabled") == "1",
             claimed_by=fields.get("claimed_by"),
             lease_until=float(fields["lease_until"]) if "lease_until" in fields else None,
@@ -328,6 +349,7 @@ __all__ = [
     "HookRunsCursor",
     "HookRunsPage",
     "HookRunsSection",
+    "OwnedRecordName",
     "ReplayClaim",
     "RetryOutcome",
     "RetryResult",

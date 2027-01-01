@@ -43,7 +43,7 @@ from tai42_contract.sessions import AgentTemplateOwnership
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolRunKind
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, park_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, park_until, poll_until
 from tai42_kit.utils import render as door_contract_module
 from tai42_kit.utils.data import jq_util
 from tests._fakes.addressing_channels import AddressingChannel
@@ -55,6 +55,7 @@ from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery_tasks as delivery_tasks_module
 from tai42_skeleton.conversations import ledger as ledger_module
+from tai42_skeleton.conversations import manual_inbound as manual_inbound_module
 from tai42_skeleton.conversations import mode_store as mode_store_module
 from tai42_skeleton.conversations import pair_codes as pair_codes_module
 from tai42_skeleton.conversations import persons as persons_module
@@ -83,6 +84,7 @@ from tai42_skeleton.conversations.turn import route_identity as route_identity_m
 from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.operations import reference_check as reference_check_module
 from tai42_skeleton.operations.conversations import thread_sessions as thread_sessions_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
@@ -100,6 +102,7 @@ from .._fakes.conversation_delivery import (
     spawn_deliveries_by,
 )
 from .._fakes.conversation_operations import check_route_keys_by, resolve_operations_caller, serve_operations_manager
+from .._fakes.hooks_manager import ManualInboundHooks
 from .._fakes.in_process_compute_pool import InProcessComputePool
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import admit_every_use
@@ -132,6 +135,14 @@ async def _connected() -> bool:
     ``False``, a raising probe with one that raises.
     """
     return True
+
+
+@pytest.fixture
+def hooks(monkeypatch: pytest.MonkeyPatch) -> ManualInboundHooks:
+    """The hooks manager every platform event is emitted on, recording them."""
+    manager = ManualInboundHooks()
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: manager)
+    return manager
 
 
 @pytest.fixture(autouse=True)
@@ -1490,31 +1501,42 @@ def _mode_store() -> ConversationModeStore:
     return ConversationModeStore(ConversationsSettings(), served_manager())
 
 
-def _unfinished_turn_and_delivery_tasks() -> list[asyncio.Task[Any]]:
-    return [t for t in (*schedule_module._TURN_TASKS, *delivery_tasks_module._DELIVERY_TASKS) if not t.done()]
+def _unfinished_conversation_tasks() -> list[asyncio.Task[Any]]:
+    """The turn, delivery and manual-mode announcement tasks still running."""
+    tasks = (
+        *schedule_module._TURN_TASKS,
+        *delivery_tasks_module._DELIVERY_TASKS,
+        *manual_inbound_module._ANNOUNCEMENTS,
+    )
+    return [t for t in tasks if not t.done()]
+
+
+async def announcements_ended() -> None:
+    """Let the manual-mode announcements in flight end."""
+    await poll_until(lambda: not manual_inbound_module._ANNOUNCEMENTS)
 
 
 async def _quiet() -> bool:
-    """Whether no turn or delivery task runs, read again after one yield.
+    """Whether no turn, delivery or announcement task runs, read again after one yield.
 
     A task that finished spawns its successor from a done callback, which runs on the next turn of the loop.
     """
-    if _unfinished_turn_and_delivery_tasks():
+    if _unfinished_conversation_tasks():
         return False
     await asyncio.sleep(0)
-    return not _unfinished_turn_and_delivery_tasks()
+    return not _unfinished_conversation_tasks()
 
 
 async def _settle() -> None:
-    """Let the spawned turn, delivery and grace tasks run to completion.
+    """Let the spawned turn, delivery, grace and announcement tasks run to completion.
 
     Raises when a task is still running at ``WAIT_TIMEOUT_S``: the assertions that follow would
     otherwise read a turn that has not run yet.
     """
     if not await condition_holds_within_bound(_quiet):
-        pending = _unfinished_turn_and_delivery_tasks()
+        pending = _unfinished_conversation_tasks()
         raise AssertionError(
-            f"{len(pending)} turn/delivery task(s) still running after {WAIT_TIMEOUT_S}s: "
+            f"{len(pending)} turn/delivery/announcement task(s) still running after {WAIT_TIMEOUT_S}s: "
             f"{[t.get_name() for t in pending]}"
         )
 
@@ -1641,6 +1663,11 @@ async def _create_stranded_intake(store: ConversationRecordStore, fake: FakeReco
     """Persist an intake record whose intake lease has LAPSED — what a worker that died
     mid-turn leaves behind, and the only shape the re-drive may adopt."""
     await create_record(store, _intake_record(message_id, "PID1"), intake_token="dead-worker")
+    await lapse_intake_lease(fake, message_id)
+
+
+async def lapse_intake_lease(fake: FakeRecordRedis, message_id: str) -> None:
+    """Leave the record at intake under a dead worker's lease that has already lapsed."""
     key = ConversationsSettings().keyspace.record_key(message_id)
     fields = await fake.hgetall(key)
     fake.seed_hash(key, fields | {"intake_claim": f"dead-worker:{time.time() - 1}"})

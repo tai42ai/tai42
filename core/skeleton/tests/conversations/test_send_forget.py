@@ -26,7 +26,7 @@ from tai42_skeleton.conversations import sends as sends_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentMessage
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
-from tai42_skeleton.interactions.callback_claim import _masks_reply
+from tai42_skeleton.conversations.turn.routing import _masks_reply
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import NotFoundError
 
@@ -144,7 +144,7 @@ async def _seed_thread(lua_env: LuaEnv, *, thread: str = _THREAD, route: str = "
     await _bridge_reply(lua_env, f"reply{tag}", [f"r{tag}-1"], thread=thread, route=route)
     await _sent_record(lua_env, f"notify{tag}", [f"n{tag}-1"], thread=thread, route=route)
     await _sent_record(lua_env, f"ask{tag}", [f"q{tag}-1"], thread=thread, route=route, ask=_ask(f"i{tag}"))
-    assert await lua_env.store.record_ask_reply(f"i{tag}", _reply(f"a{tag}-1"), _masks_reply) == (
+    assert (await lua_env.store.record_ask_reply(f"i{tag}", _reply(f"a{tag}-1"), _masks_reply))[:2] == (
         "recorded",
         f"ask{tag}",
     )
@@ -185,7 +185,7 @@ async def test_owned_keys_name_exactly_the_keys_naming_the_record_after_each_wri
     assert (await lua_env.store.complete_send_record(done, route=_channel_route())).code == 1
     await _assert_matches(lua_env, "ask-1")
 
-    assert await lua_env.store.record_ask_reply("i-1", _reply("a-1"), _masks_reply) == ("recorded", "ask-1")
+    assert (await lua_env.store.record_ask_reply("i-1", _reply("a-1"), _masks_reply))[:2] == ("recorded", "ask-1")
     await _assert_matches(lua_env, "ask-1")
 
     await _bridge_reply(lua_env, "reply-1", ["r-1", "r-2"])
@@ -283,7 +283,7 @@ async def test_an_ask_reply_on_a_row_removed_after_its_lookup_writes_nothing(lua
 
     monkeypatch.setattr(store, "_write_ask_reply", _forgotten_first)
 
-    assert await store.record_ask_reply("i-1", _reply("a-1"), _masks_reply) == ("gone", "ask-1")
+    assert await store.record_ask_reply("i-1", _reply("a-1"), _masks_reply) == ("gone", "ask-1", None)
     assert await lua_env.redis.exists(store.settings.keyspace.record_key("ask-1")) == 0
     assert await store.resolve_message_ref("twilio", _IDENTITY, _ADDRESS, "a-1") == []
     assert (
@@ -296,7 +296,7 @@ async def test_an_ask_reply_after_the_forget_misses_the_ask_key_and_writes_nothi
     await _sent_record(lua_env, "ask-1", ["q-1"], ask=_ask("i-1"))
     assert await lua_env.store.drop_thread("line", _THREAD) == 1
 
-    assert await lua_env.store.record_ask_reply("i-1", _reply("a-1"), _masks_reply) == ("unknown", None)
+    assert await lua_env.store.record_ask_reply("i-1", _reply("a-1"), _masks_reply) == ("unknown", None, None)
     assert await keys_naming(lua_env, "ask-1") == set()
     assert await lua_env.redis.exists(lua_env.store.settings.keyspace.record_key("ask-1")) == 0
 

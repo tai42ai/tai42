@@ -14,6 +14,7 @@ from tai42_contract.conversations import ConversationDoor, ConversationRoute, Pe
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import answers_for
+from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.pair_codes import MintingConversation
 from tai42_skeleton.conversations.person_thread import listed_person, written_threads
 from tai42_skeleton.conversations.persons import PairingTarget
@@ -120,6 +121,18 @@ class _Thread:
 
     thread_id: str
     person: Person | None
+
+
+async def _masks_reply(record: ConversationRecord) -> bool:
+    """Whether a pairing code in a reply to ``record``'s ask is masked: its route's target has multichannel on.
+
+    A route deleted since names no target, and the record's own statement of it holds.
+    """
+    route = await cache.get_conversations_manager().get_route(record.route_name)
+    if route is None:
+        return record.multichannel
+    address = record.client_address
+    return await _multichannel_context(route, address=address, accountable=address) is not None
 
 
 async def _resolve_thread(route: ConversationRoute, multichannel: _Multichannel | None, address: str) -> _Thread:

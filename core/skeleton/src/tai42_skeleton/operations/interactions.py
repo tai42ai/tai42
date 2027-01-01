@@ -425,7 +425,7 @@ async def react_interaction(interaction_id: str, event: dict, values: dict) -> d
         state = await _load_answerable_state(store, r, interaction_id)
         _authorize_actor(AskAddress.of_request(state.request))
     try:
-        update = await react(interaction_id, event, values, locale=None)
+        update = await react(interaction_id, event, values, locale=None, announce_refusal=False)
     except FormReactionClosedError as exc:
         raise ConflictError(exc.reason) from exc
     except FormReactionRequestError as exc:

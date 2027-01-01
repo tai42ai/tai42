@@ -255,7 +255,9 @@ async def test_media_reaper_per_member_fault_left_for_next_pass(store, lua_redis
     provider.fault_on = {media_blob("bad")}
     _install_provider(monkeypatch, provider)
     events: list[tuple[str, dict]] = []
-    hooks = SimpleNamespace(on_event=AsyncMock(side_effect=lambda *, topic, payload: events.append((topic, payload))))
+    hooks = SimpleNamespace(
+        on_event=AsyncMock(side_effect=lambda *, topic, payload, about: events.append((topic, payload)))
+    )
     monkeypatch.setattr("tai42_skeleton.hooks.manager_reach._hooks_manager_reader", lambda: hooks)
     await put_media_meta(store, "bad", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
     await put_media_meta(store, "good", pending=False, bound_record_id="msg-2", expiry_at=1000.0)
@@ -299,7 +301,9 @@ async def test_a_blob_a_stored_object_names_is_kept_until_the_holder_is_removed(
     provider = _FakeProvider({media_blob("held")})
     _install_provider(monkeypatch, provider)
     events: list[tuple[str, dict]] = []
-    hooks = SimpleNamespace(on_event=AsyncMock(side_effect=lambda *, topic, payload: events.append((topic, payload))))
+    hooks = SimpleNamespace(
+        on_event=AsyncMock(side_effect=lambda *, topic, payload, about: events.append((topic, payload)))
+    )
     monkeypatch.setattr("tai42_skeleton.hooks.manager_reach._hooks_manager_reader", lambda: hooks)
     await put_media_meta(store, "held", pending=False, bound_record_id="msg-1", expiry_at=1000.0)
     held = {media_blob("held")}

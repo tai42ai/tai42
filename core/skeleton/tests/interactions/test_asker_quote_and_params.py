@@ -53,10 +53,12 @@ def wired(monkeypatch, fake_redis, fake_client_ctx):
 
 @pytest.fixture
 def resolved(monkeypatch) -> list[tuple[str, str]]:
-    """Every ``resolve_ask_reply_to`` call the asker seams make; each resolves to ``_QUOTE``."""
+    """Every quoted message the asker seams resolve; each resolves to ``_QUOTE``."""
     calls: list[tuple[str, str]] = []
 
-    async def _resolve(interaction_id: str, medium_message_id: str) -> ReplyTo:
+    async def _resolve(interaction_id: str, medium_message_id: str | None) -> ReplyTo | None:
+        if medium_message_id is None:
+            return None
         calls.append((interaction_id, medium_message_id))
         return _QUOTE
 
