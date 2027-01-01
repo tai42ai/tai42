@@ -1742,7 +1742,6 @@
     "tests/harness/test_marketplace_owner.py::test_blank_owner_raises_naming_the_env[]": 0.001,
     "tests/harness/test_marketplace_owner.py::test_owner_builds_the_install_address": 0.002,
     "tests/harness/test_marketplace_owner.py::test_service_without_an_owner_raises_before_it_creates_a_database": 0.001,
-    "tests/harness/test_marketplace_owner.py::test_the_registry_installs_from_the_owners_repo": 0.001,
     "tests/harness/test_marketplace_owner.py::test_unset_owner_raises_naming_the_env": 0.001,
     "tests/harness/test_marketplace_ref.py::test_ref_invalid_value_raises_naming_env_and_shape[0123456789ABCDEF0123456789ABCDEF01234567]": 0.001,
     "tests/harness/test_marketplace_ref.py::test_ref_invalid_value_raises_naming_env_and_shape[0123456789abcdef0123456789abcdef012345670]": 0.001,

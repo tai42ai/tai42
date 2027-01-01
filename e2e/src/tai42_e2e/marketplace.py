@@ -18,6 +18,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,8 +39,8 @@ if TYPE_CHECKING:
 
 # The registry lives in its own private repo, kept out of the monorepo lock;
 # the ``tai42-marketplace`` package sits in that repo's ``api/`` subdirectory, so
-# the install spec targets it with ``#subdirectory=api``. The opt-in marketplace
-# suite installs it out-of-band at boot from this pinned ref.
+# the install takes that directory of a checkout. The opt-in marketplace suite
+# installs it out-of-band at boot from this pinned ref.
 #
 # The pinned registry commit MUST carry the framework migration runner
 # (``db migrate``/``db status``) — :meth:`MarketplaceService._apply_ddl` drives
@@ -54,8 +55,8 @@ _MARKETPLACE_PIN = "4136c2ebff820359f24d2b14b3f36685ebf3ba68"
 _MARKETPLACE_REF_ENV = "TAI_E2E_MARKETPLACE_REF"
 # A dispatched ref is a full 40-hex git commit sha; the workflow already applies
 # this same shape guard before exporting it, and this resolver re-checks so a
-# malformed value fails loudly here rather than surfacing as an opaque
-# ``git+…@<garbage>`` install error deep in ``_install_marketplace``.
+# malformed value fails loudly here rather than surfacing as an opaque git fetch
+# error deep in ``_install_marketplace``.
 _MARKETPLACE_SHA_RE = r"[0-9a-f]{40}"
 
 # The GitHub owner the registry's repo is installed from. It has no default: the job
@@ -95,6 +96,28 @@ def _marketplace_ref() -> str:
             f"(expected /{_MARKETPLACE_SHA_RE}/); the fleet workflow exports the dispatched source sha"
         )
     return override
+
+
+def _run_or_raise(argv: list[str], action: str, env: dict[str, str] | None = None) -> None:
+    """Run ``argv`` to completion; a non-zero exit raises naming ``action``, with the
+    captured output."""
+    proc = subprocess.run(argv, env=env, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(f"{action} failed (exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}")
+
+
+def _checkout_commit(git_url: str, sha: str, into: Path) -> None:
+    """Check out commit ``sha`` of the repo at ``git_url`` in the directory ``into``.
+
+    The commit is fetched by its sha: once its branch has moved on, merged or been
+    deleted, no branch or tag reaches it while the repo still serves it, and ``uv``
+    fetches only branches and tags for a ``git+…@<sha>`` requirement. Git never
+    prompts for a credential: its output is captured, so a prompt would hang unseen."""
+    action = f"checking out {git_url} at {sha}"
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    _run_or_raise(["git", "init", "--quiet", str(into)], action, env)
+    _run_or_raise(["git", "-C", str(into), "fetch", "--depth", "1", git_url, sha], action, env)
+    _run_or_raise(["git", "-C", str(into), "checkout", "--detach", sha], action, env)
 
 
 def _registry_venv_dir() -> Path:
@@ -271,33 +294,23 @@ class MarketplaceService:
 
     def _install_marketplace(self) -> None:
         """Create the dedicated registry venv and ``uv pip install`` tai42-marketplace
-        from its owner's repo (:func:`_marketplace_git_url`) at the resolved ref
-        (:func:`_marketplace_ref` — the dispatched ``TAI_E2E_MARKETPLACE_REF`` or the
-        checked-in pin) into it — apart from the SUT's workspace venv, so the registry's
-        own dependency caps never mutate the workspace's first-party packages. Raises
-        loudly on a non-zero exit with the captured output."""
+        into it from a throw-away checkout of its owner's repo (:func:`_marketplace_git_url`)
+        at the resolved ref (:func:`_marketplace_ref` — the dispatched
+        ``TAI_E2E_MARKETPLACE_REF`` or the checked-in pin) — apart from the SUT's workspace
+        venv, so the registry's own dependency caps never mutate the workspace's first-party
+        packages. Raises loudly on a non-zero exit with the captured output."""
         venv = _registry_venv_dir()
-        mk = subprocess.run(
+        ref = _marketplace_ref()
+        _run_or_raise(
             ["uv", "venv", "--clear", "--python", sys.executable, str(venv)],
-            capture_output=True,
-            text=True,
-            check=False,
+            f"creating the registry venv at {venv}",
         )
-        if mk.returncode != 0:
-            raise RuntimeError(
-                f"creating the registry venv at {venv} failed (exit {mk.returncode}):\n{mk.stdout}\n{mk.stderr}"
-            )
-        spec = f"tai42-marketplace @ git+{self._git_url}@{_marketplace_ref()}#subdirectory=api"
-        proc = subprocess.run(
-            ["uv", "pip", "install", "--python", str(_registry_python()), spec],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(
-                f"installing {spec} into the registry venv {venv} failed "
-                f"(exit {proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
+        with tempfile.TemporaryDirectory(prefix="tai42-marketplace-") as checkout:
+            _checkout_commit(self._git_url, ref, Path(checkout))
+            spec = f"tai42-marketplace @ {(Path(checkout) / 'api').as_uri()}"
+            _run_or_raise(
+                ["uv", "pip", "install", "--python", str(_registry_python()), spec],
+                f"installing tai42-marketplace from {self._git_url} at {ref} into the registry venv {venv}",
             )
 
     def boot(self) -> None:
