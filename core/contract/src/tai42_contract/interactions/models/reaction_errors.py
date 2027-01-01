@@ -51,8 +51,10 @@ class FormReactionRequestError(FormReactionError):
 class FormReactionHandlerError(FormReactionError):
     """The reaction handler raised, missed its deadline, or returned an invalid form update.
 
-    How it failed is the exception's message, for the log and the caller. It tells the person nothing, so
-    ``reason`` is empty: a surface says that the form could not update, or was not submitted.
+    How it failed is the exception's message, which repeats no value; the handler's own error, its cause, can.
+    The reaction logs every such failure itself, so the surface that catches one does not log it again. It
+    tells the person nothing, so ``reason`` is empty: a surface says that the form could not update, or was
+    not submitted.
     """
 
     def __init__(self, failure: str) -> None:

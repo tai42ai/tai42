@@ -10,7 +10,13 @@ from typing import Any
 
 import pytest
 from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
-from tai42_contract.interactions import FormReactionError, FormShapeError, FormShapeKind, SubmittedEvent
+from tai42_contract.interactions import (
+    FormReactionError,
+    FormReactionHandlerError,
+    FormShapeError,
+    FormShapeKind,
+    SubmittedEvent,
+)
 
 from tai42_channel_slack.correlation import get_view, release_question
 from tai42_channel_slack.inbound.form_acts import field_changed
@@ -464,6 +470,17 @@ async def test_a_check_that_fails_keeps_the_entries_and_says_so(slack, forwarded
     assert any(_FAILED in text for text in modal.texts)
     assert modal.entry("name") == "Alice"
     assert "the submit check of form int-77 failed" in caplog.text
+
+
+async def test_a_check_s_handler_failure_is_told_and_left_to_the_platform_s_log(slack, interactions, caplog):
+    modal = await _opened(slack, reactions=_CHECK)
+    modal.enter("name", "Alice")
+    interactions.react_error = FormReactionHandlerError("'typed-by-a-person' is not of type 'integer'")
+
+    await _submitted(modal)
+
+    assert any(_FAILED in text for text in modal.texts)
+    assert [record for record in caplog.records if record.levelno >= logging.ERROR] == []
 
 
 async def test_a_refusing_check_slack_cannot_draw_leaves_the_record_as_it_was(slack, interactions):
