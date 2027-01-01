@@ -83,10 +83,10 @@ async def _scheduled_session(
 # A fire on a backend whose job loop is not the serving loop takes no hold, so the walk starts the turn: fast here.
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process")
 async def test_a_schedule_s_file_is_converted_at_the_first_fire_and_found_at_the_second(
-    sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
+    session_routes_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    key = person_key(sessions_takeover_stack, uniq)
-    api = key.api(sessions_takeover_stack.base_url())
+    key = person_key(session_routes_stack, uniq)
+    api = key.api(session_routes_stack.base_url())
     agent = await converting_template(api, uniq)
 
     async with _scheduled_session(api, key, uniq, agent, await uploaded_notes(api)) as session_id:
@@ -102,10 +102,10 @@ async def test_a_schedule_s_file_is_converted_at_the_first_fire_and_found_at_the
 # A fire on a backend whose job loop is not the serving loop takes no hold, so the walk starts the turn: fast here.
 @pytest.mark.needs("kind:backend", "setting:backend-scheduler-process", "store:postgres")
 async def test_a_conversion_that_fails_does_not_fail_the_schedule_s_fire(
-    sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
+    session_routes_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    key = person_key(sessions_takeover_stack, uniq)
-    api = key.api(sessions_takeover_stack.base_url())
+    key = person_key(session_routes_stack, uniq)
+    api = key.api(session_routes_stack.base_url())
     agent = await converting_template(api, uniq)
     locked = await uploaded_media(api, "locked.pdf", PDF, locked_pdf())
 
@@ -113,7 +113,7 @@ async def test_a_conversion_that_fails_does_not_fail_the_schedule_s_fire(
         for turn in (1, 2):
             reply = await turn_reply(api, session_id, count=turn)
             assert reply.startswith(f"echo: tick [.inbox/{turn}/locked.pdf application/pdf not converted: "), reply
-        assert stored_events_named(sessions_takeover_stack, session_id, "error") == []
+        assert stored_events_named(session_routes_stack, session_id, "error") == []
         # A failure is no result, so each fire runs the tool again.
         runs = await ended_conversions(api, 2)
 

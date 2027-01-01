@@ -1,4 +1,4 @@
-"""The ``state_outbox`` predicates its statements share: which rows order against a save, and when one is due.
+"""The parts the ``state_outbox`` statements share: which rows order against a save, when one is due, a claim's lease.
 
 A row held for a turn's reply blocks every other turn until the reply lands, but nothing that runs
 inside the turn it is held for: that turn's own reply is what releases it. The ``*_for`` predicates
@@ -41,6 +41,11 @@ DUE = sql.SQL("(next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())
 CALLS_CLAIMABLE = sql.SQL(
     "(status = 'calls' AND {due}) OR (status = 'running' AND lease_until < clock_timestamp())"
 ).format(due=DUE)
+
+
+def lease_ahead(secs_sql: LiteralString) -> sql.Composed:
+    """The moment a claim's lease of ``secs_sql`` seconds ends when it is taken or renewed now."""
+    return sql.SQL("clock_timestamp() + make_interval(secs => {secs})").format(secs=sql.SQL(secs_sql))
 
 
 def own_turn() -> str | None:

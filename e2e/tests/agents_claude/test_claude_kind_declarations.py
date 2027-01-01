@@ -18,7 +18,12 @@ from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_
 
 from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG, claude_session, signed_in
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code"),
+    SCRIPTED_LEG,
+]
 
 
 async def test_the_kind_is_listed_with_what_it_declares_over_http_and_the_cli(

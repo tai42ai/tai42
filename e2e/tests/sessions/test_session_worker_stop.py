@@ -38,7 +38,11 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.host_signals import read_after_hold
 from tai42_e2e_waiting import wait_for
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind", "store:postgres")
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind", "store:postgres"),
+]
 
 _FAILURE = {"code": "engine_lost", "message": "the engine was lost"}
 

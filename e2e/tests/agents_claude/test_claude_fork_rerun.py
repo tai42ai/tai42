@@ -21,7 +21,9 @@ from ._claude_conversation import SHORT_LEASES, conversing, long_reply
 from ._claude_home import conversation, copied
 from ._claude_support import SCRIPTED_LEG, engine_home
 
+# The stack runs no backend, so the module is ``backendless``.
 pytestmark = [
+    pytest.mark.backendless,
     pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"),
     SCRIPTED_LEG,
 ]

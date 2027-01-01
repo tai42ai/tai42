@@ -877,12 +877,10 @@ class FakeAccessControlPg:
 
 
 def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
-    """Make ``fake`` the access-control store's Postgres: its reads, its transactions, its skeleton pool and its
-    principal guard's pool, each replaced in the store's own module. Every other store that opens a transaction
-    through ``db.transactions`` gets ``fake`` too, until a test serves that module a Postgres of its own; the
-    access-control store keeps ``fake`` then. ``db.reads`` is left as it is for every other store."""
+    """Make ``fake`` the Postgres of the access-control store and of the ownership rows it models, each opening
+    replaced in its own module."""
     import tai42_skeleton.access_control.store as store_module
-    import tai42_skeleton.db.transactions as transactions_module
+    from tai42_skeleton.ownership import end_rows, team_thing_transfer, transfer_rows, transfer_settle
 
     @asynccontextmanager
     async def _reading(conn: None) -> AsyncIterator[Any]:
@@ -899,9 +897,9 @@ def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessC
         return fake
 
     monkeypatch.setattr(store_module, "skeleton_reading", _reading)
-    monkeypatch.setattr(store_module, "skeleton_transaction", _transaction)
-    for module in (store_module, transactions_module):
-        monkeypatch.setattr(module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
+    for module in (store_module, end_rows, transfer_rows, transfer_settle, team_thing_transfer):
+        monkeypatch.setattr(module, "skeleton_transaction", _transaction)
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
     monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
     return fake
 

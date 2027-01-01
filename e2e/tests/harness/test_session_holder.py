@@ -1,13 +1,14 @@
 """Harness self-test: the session sets' worker helpers act on the worker that holds the session, whichever it is.
 
-The take-over stack is rendered with its two replicas and no server started: a process that sleeps stands for each, so
-a kill is a real one, and the session-holder route is served on each replica's port with the token a case gives it.
+Each stack is rendered with no server started: a process that sleeps stands for each one that boots the app, so a kill
+is a real one, and the session-holder route is served on each replica's port with the token a case gives it.
 The token the session's record names is the case's own.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,7 +31,7 @@ from tai42_e2e.holding_worker import (
     worker_log_since,
     worker_log_size,
 )
-from tai42_e2e.manifests import build_sessions_takeover_stack
+from tai42_e2e.manifests import build_session_routes_stack, build_sessions_takeover_stack
 from tai42_e2e.procs import ProcessHandle
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
@@ -43,12 +44,16 @@ from ._resources_support import UNSERVED_BROKER_URL, never_booted_resources
 
 if TYPE_CHECKING:
     from tai42_e2e import Infra
-    from tai42_e2e.topology import _ProcSpec
+    from tai42_e2e.topology import StackConfig, _ProcSpec
+    from tai42_e2e.variants import Variants
 
 pytestmark = pytest.mark.needs("no-stack")
 
 #: The take-over stack's two replicas, as a boot names them; the sets' default client sends through the first.
 REPLICAS = ("serve-a", "serve-b")
+
+#: The session-routes stack's processes that boot the app and bind no port, on the backend with a beat.
+BACKEND_PROCESSES = ("backend", "backend-beat")
 
 SESSION = "a-session"
 
@@ -65,24 +70,42 @@ def _spawned_unstarted(stack: TaiStack, spec: _ProcSpec) -> None:
     )
 
 
-@pytest.fixture
-def takeover_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TaiStack]:
-    """The take-over stack as its boot spawns it, a sleep running for each replica."""
-    settings = HarnessSettings()
+@contextmanager
+def _spawned(
+    builder: Callable[[StackResources, Variants], StackConfig],
+    settings: HarnessSettings,
+    root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[TaiStack]:
+    """The stack ``builder`` gives as its boot spawns it, a sleep running for each process that boots the app."""
     infra = cast("Infra", SimpleNamespace(settings=settings, variants=resolve_variants(settings)))
-    stack = TaiStack(build_sessions_takeover_stack(_resources(), infra.variants), infra, _resources(), tmp_path)
+    stack = TaiStack(builder(_resources(), infra.variants), infra, _resources(), root)
     monkeypatch.setattr(spawning, "spawn", _spawned_unstarted)
     monkeypatch.setattr(port_ownership, "ensure_own_ports", lambda _stack: None)
     monkeypatch.setattr(readiness, "wait_ready", lambda _stack: None)
     monkeypatch.setattr(stack.supervisor, "start", lambda: None)
     stack.boot()
-    for replica in REPLICAS:
-        stack.procs[replica].start()
+    started = [stack.procs[name] for name in stack.procs if name != "metrics"]
+    for process in started:
+        process.start()
     yield stack
-    for replica in REPLICAS:
-        stack.procs[replica].terminate()
+    for process in started:
+        process.terminate()
     for port in stack.allocated_ports:
         ports.release_port(port)
+
+
+@pytest.fixture
+def takeover_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TaiStack]:
+    with _spawned(build_sessions_takeover_stack, HarnessSettings(), tmp_path, monkeypatch) as stack:
+        yield stack
+
+
+@pytest.fixture
+def routes_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TaiStack]:
+    """The session-routes stack on the backend that runs a beat beside its worker."""
+    with _spawned(build_session_routes_stack, HarnessSettings(backend="celery"), tmp_path, monkeypatch) as stack:
+        yield stack
 
 
 @dataclass
@@ -197,6 +220,26 @@ def test_the_worker_the_engine_ended_is_the_one_respawned(
     respawn_after_the_engine_ended_it(takeover_stack)
 
     assert restarted == [replica]
+
+
+@pytest.mark.parametrize("process", BACKEND_PROCESSES)
+def test_a_backend_process_the_engine_ended_is_the_one_respawned(
+    routes_stack: TaiStack, monkeypatch: pytest.MonkeyPatch, process: str
+) -> None:
+    restarted: list[str] = []
+    monkeypatch.setattr(routes_stack, "restart", restarted.append)
+    routes_stack.kill(process)
+
+    respawn_after_the_engine_ended_it(routes_stack)
+
+    assert restarted == [process]
+
+
+async def test_a_holder_is_not_looked_up_where_a_backend_process_may_be_it(routes_stack: TaiStack) -> None:
+    with pytest.raises(
+        RuntimeError, match=r"'session-routes' stack runs \['backend', 'backend-beat'\], which may hold"
+    ):
+        await holding_process(routes_stack, SESSION)
 
 
 def test_the_worker_log_helpers_read_the_named_process_s_log(takeover_stack: TaiStack) -> None:

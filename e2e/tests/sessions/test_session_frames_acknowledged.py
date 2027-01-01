@@ -21,7 +21,8 @@ from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [pytest.mark.backendless, pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")]
 
 
 def _named(logged: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:

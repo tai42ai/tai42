@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+from tai42_e2e.restarts import deployment_processes
 from tai42_e2e.session_store import stored_holder
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.session_holder_names import SESSION_HOLDER_PATH
@@ -25,23 +26,26 @@ STOP_GRACE = 60.0
 APP_STOP_LINE = "Waiting for application shutdown."
 
 
-def _app_processes(stack: TaiStack) -> list[str]:
-    """Every process that serves the app, in spawn order: a worker of any of them may hold a session."""
-    return [name for name in stack.specs if stack.serves_the_app(name)]
-
-
 async def _hold(stack: TaiStack, session_id: str) -> tuple[str, str]:
     """The process whose worker holds the session, and its hold's token.
 
     Any worker may hold a session: its sender and every worker's walk try the hold alike. The record names the holder
-    by its token, so the holding worker is the one that answers with that token.
+    by its token, so the holding worker is the one that answers with that token. A backend process may hold one too and
+    answers on no port, so a stack that runs one is refused.
     """
+    processes = deployment_processes(stack)
+    unasked = [name for name in processes if not stack.ports_for(name)]
+    if unasked:
+        raise RuntimeError(
+            f"the {stack.config.name!r} stack runs {unasked}, which may hold session {session_id} and answer on no "
+            "port; a session's holder is looked up on a stack with no backend process"
+        )
 
     async def holding() -> tuple[str, str] | None:
         recorded = stored_holder(stack, session_id)
         if recorded is None:
             return None
-        for name in _app_processes(stack):
+        for name in processes:
             if not stack.process(name).is_running():
                 continue
             [port] = stack.ports_for(name)
@@ -114,7 +118,7 @@ def respawn_after_the_engine_ended_it(stack: TaiStack) -> None:
     ends that one, so the process that ended is the holder's."""
 
     def ended() -> str | None:
-        return next((name for name in _app_processes(stack) if not stack.process(name).is_running()), None)
+        return next((name for name in deployment_processes(stack) if not stack.process(name).is_running()), None)
 
     stack.restart(wait_for(ended, deadline=60.0, message="the fake kind never ended its worker"))
 

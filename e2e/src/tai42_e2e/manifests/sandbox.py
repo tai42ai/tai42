@@ -193,7 +193,8 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
     proxy (``res.refusing_proxy_url``), the loopback hosts exempted, so no process reaches a host but the set's own,
     and the platform's lookups answer the kind's engine and way hosts.
     A case's credential is its owner's connection, of any value, its input's files come through the media door, and a
-    conversation route's turns bring their thread's lines, both on the redis conversations backend. REAL leg: the model
+    conversation route's turns bring their thread's lines, both on the redis conversations backend. It runs no backend
+    process, so a serve replica holds each session and a case can lose the holder. REAL leg: the model
     calls reach Anthropic on the Anthropic key, with no model server, no proxy and the host's own lookups. Access
     control is on (``seed_auth=True``)."""
     base = _build_claude_code_sessions_stack(res, variants)
@@ -207,7 +208,13 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
         "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
     }
     if _switch().is_real("claude_agent"):
-        return replace(base, name="claude-agent", manifest=manifest, env={**env, **_anthropic_credential_env()})
+        return replace(
+            base,
+            name="claude-agent",
+            manifest=manifest,
+            env={**env, **_anthropic_credential_env()},
+            run_backend=False,
+        )
     if res.anthropic_base_url is None:
         raise RuntimeError("build_claude_agent_stack requires resources.anthropic_base_url, the scripted model server")
     if res.refusing_proxy_url is None:
@@ -221,7 +228,7 @@ def build_claude_agent_stack(res: StackResources, variants: Variants) -> StackCo
         }
     )
     manifest["lifecycle_modules"] = [*base.manifest["lifecycle_modules"], _CLAUDE_CODE_HOSTS_RESOLVING_MODULE]
-    return replace(base, name="claude-agent", manifest=manifest, env=env)
+    return replace(base, name="claude-agent", manifest=manifest, env=env, run_backend=False)
 
 
 def build_claude_gateway_stack(res: StackResources, variants: Variants) -> StackConfig:

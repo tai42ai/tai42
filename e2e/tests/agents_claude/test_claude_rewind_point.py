@@ -55,7 +55,12 @@ from ._claude_conversation import (
 from ._claude_home import conversation, ledger, lines_below, recorded_rewind
 from ._claude_support import BASH_ALLOWED, SCRIPTED_LEG, engine_home, session_workspace
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 #: The workspace file that holds a line for each Claude Code the engine connected, and the hook that writes it.
 _CONNECTS: Final = "connects.txt"

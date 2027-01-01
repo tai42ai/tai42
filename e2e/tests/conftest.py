@@ -457,7 +457,8 @@ def ownership_no_accounts_stack(
 
 @pytest.fixture(scope="module")
 def sessions_takeover_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """The sessions stack whose holders' leases lapse and are taken over by the walk within seconds."""
+    """The sessions stack whose holders' leases lapse and are taken over by the walk within seconds, with no backend
+    process: a serve replica holds each session."""
     yield from _boot(infra, tmp_path_factory.mktemp("sessions-takeover"), build_sessions_takeover_stack, seed_auth=True)
 
 
@@ -465,9 +466,9 @@ def sessions_takeover_stack(infra: Infra, tmp_path_factory: pytest.TempPathFacto
 def session_routes_stack(
     infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp
 ) -> Iterator[TaiStack]:
-    """The take-over stack with the conversation routes and the recording channels: a route-opened session's home,
-    its holder lost within a case. Its connections are made over random connector keys. Seeded with a root key
-    (``seed_auth=True``)."""
+    """The short-lease sessions stack with the conversation routes, the recording channels and a backend process: a
+    route-opened session's home, its holder lost within a case. Its connections are made over random connector keys.
+    Seeded with a root key (``seed_auth=True``)."""
     resource_kwargs = {
         "idp_base_url": oauth_idp.base_url,
         **connector_keys(),

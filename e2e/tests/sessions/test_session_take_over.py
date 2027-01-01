@@ -31,7 +31,8 @@ from tai42_e2e.session_store import start_the_first_turn
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_kinds.engine import WORK_TOKENS
 
-pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [pytest.mark.backendless, pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")]
 
 
 async def test_an_idle_engine_is_reattached_and_the_next_input_runs_on_it(

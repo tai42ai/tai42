@@ -2,9 +2,10 @@
 
 The clock stack runs every session on a short lifetime and a fast walk, its default sandbox profile set to a short
 idle time once it is up, so a sleep, an expiry and a retried close are reached within a case; the take-over stack lets
-a holder's lease lapse within one, and bounds a worker's stop of its holders within seconds; the session-routes stack
-adds the conversation routes and the recording channels, with their split caps, to it, a lost worker's thread lease
-lapsing within a case; the retention stack removes an ended session within seconds of its end.
+a holder's lease lapse within one, bounds a worker's stop of its holders within seconds, and runs no backend process, so
+a serve replica holds each of its sessions; the session-routes stack adds the conversation routes and the recording
+channels, with their split caps, to the same short lease, a lost worker's thread lease lapsing within a case; the
+retention stack removes an ended session within seconds of its end.
 """
 
 from __future__ import annotations
@@ -81,11 +82,11 @@ SESSIONS_SHORT_RETENTION_SECONDS = 5
 #: How often the retention stack's media reaper reclaims the media made due.
 SESSIONS_MEDIA_REAPER_INTERVAL_SECONDS = 1
 
-#: The lease a holder keeps and the walk's interval on the clock and take-over stacks.
+#: The lease a holder keeps and the walk's interval on the short-lease stacks.
 SESSIONS_SHORT_LEASE_SECONDS = 3
 SESSIONS_FAST_WALK_SECONDS = 1
 
-#: How long a worker's stop on the take-over stack waits for its holders before it ends their tasks.
+#: How long a worker's stop on the short-lease stacks waits for its holders before it ends their tasks.
 SESSIONS_SHORT_STOP_SECONDS = 3.0
 
 #: The session-routes stack's thread lease and its refresh: a thread whose delivering worker is lost is taken by its
@@ -187,7 +188,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     )
 
 
-def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> StackConfig:
+def _build_short_lease_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The sessions stack whose holders' leases lapse and whose walk takes them over within seconds, a worker's stop
     waiting ``SESSIONS_SHORT_STOP_SECONDS`` for its holders."""
     base = build_sessions_stack(res, variants)
@@ -197,15 +198,21 @@ def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> St
         "TAI_SESSIONS_REAP_INTERVAL_SECONDS": str(SESSIONS_FAST_WALK_SECONDS),
         "TAI_SESSIONS_STOP_SECONDS": str(SESSIONS_SHORT_STOP_SECONDS),
     }
-    return replace(base, name="sessions-takeover", env=env)
+    return replace(base, env=env)
+
+
+def build_sessions_takeover_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The short-lease stack with no backend process: a serve replica holds each session, so a case finds the holder,
+    loses, stalls or stops it, and the replica beside it takes the session over."""
+    return replace(_build_short_lease_stack(res, variants), name="sessions-takeover", run_backend=False)
 
 
 def build_session_routes_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The take-over stack with the conversation routes mounted over its conversations store, the recording channels
+    """The short-lease stack with the conversation routes mounted over its conversations store, the recording channels
     loaded with their split caps, the fake channel item's ``many`` connector installed, and the line channel loaded with
     its own: a route-opened session's home, its holder lost within a case, and the thread lease of a delivering worker
     lost with it lapsing within one."""
-    base = build_sessions_takeover_stack(res, variants)
+    base = _build_short_lease_stack(res, variants)
     manifest = {
         **base.manifest,
         "channel_modules": [
@@ -234,8 +241,8 @@ def build_session_routes_stack(res: StackResources, variants: Variants) -> Stack
 
 
 def build_sessions_clock_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The take-over stack whose sessions expire within seconds."""
-    base = build_sessions_takeover_stack(res, variants)
+    """The short-lease stack whose sessions expire within seconds."""
+    base = _build_short_lease_stack(res, variants)
     env = {**base.env, "TAI_SESSIONS_MAX_LIFETIME_SECONDS": str(SESSIONS_CLOCK_LIFETIME_SECONDS)}
     return replace(base, name="sessions-clock", env=env)
 

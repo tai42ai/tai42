@@ -40,7 +40,12 @@ from ._claude_support import (
     turn_ended,
 )
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 _RELAY_KILLED = (
     "the relay's output passed the sandbox exec bound; set TAI_AGENTS_CLAUDE_EXEC_OUTPUT_BYTES under "

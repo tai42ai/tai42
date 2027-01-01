@@ -133,16 +133,15 @@ class _RestoreStore(_StoreBase):
             refused: list[str] = []
             for row in rows:
                 data = row["data"]
-                tk, tn = row["target_kind"], row["target_name"]
-                kind, key = row["subject_kind"], row["subject_key"]
-                survivor = survivors.get((state, row_subject(row)))
+                subject = row_subject(row)
+                name = (subject.target_kind, subject.target_name, subject.kind, subject.key)
+                survivor = survivors.get((state, subject))
                 if survivor is not None:
                     refused.append(
-                        f"record of subject {_shown((tk, tn, kind, key))}: the subject is merged into "
-                        f"{survivor.kind}/{survivor.key}"
+                        f"record of subject {_shown(name)}: the subject is merged into {survivor.kind}/{survivor.key}"
                     )
                     continue
-                await cur.execute(statement, (state, tk, tn, kind, key, Json(data)))
+                await cur.execute(statement, (state, *name, Json(data)))
                 seq_row = await cur.fetchone()
                 if seq_row is None:
                     skipped += 1
@@ -150,7 +149,7 @@ class _RestoreStore(_StoreBase):
                 # The insert's conflict check decides which rows are written; a refusal here
                 # rolls the whole transaction back.
                 validate_document(entry.validator, data)
-                await self._insert_write(cur, state, tk, tn, kind, key, seq_row["seq"], origin, [[]], None)
+                await self._insert_write(cur, state, *name, seq_row["seq"], origin, [[]], None)
         return RestoreOutcome(skipped, refused)
 
     async def restore_aliases(

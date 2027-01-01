@@ -60,7 +60,7 @@ def restart_with_env(stack: TaiStack, changes: Mapping[str, str | None]) -> None
             stack.config.env.pop(key, None)
         else:
             stack.config.env[key] = value
-    for name in _deployment_processes(stack):
+    for name in deployment_processes(stack):
         env = stack.specs[name].env
         for key, value in changes.items():
             if value is None:
@@ -70,8 +70,8 @@ def restart_with_env(stack: TaiStack, changes: Mapping[str, str | None]) -> None
         restart(stack, name)
 
 
-def _deployment_processes(stack: TaiStack) -> list[str]:
-    """Every serve replica and backend process of the stack, in spawn order."""
+def deployment_processes(stack: TaiStack) -> list[str]:
+    """Every serve replica and backend process of the stack, in spawn order: each boots the app and runs its walks."""
     backend_processes = readiness.expected_backend_processes(stack)
     return [name for name in stack.specs if name.startswith("serve") or name in backend_processes]
 
@@ -127,7 +127,7 @@ def rotate_connectors_kek(stack: TaiStack, *, new_kek: str, previous: list[str])
         stack.config.env["CONNECTORS_KEK_PREVIOUS"] = ",".join(previous)
     else:
         stack.config.env.pop("CONNECTORS_KEK_PREVIOUS", None)
-    for name in _deployment_processes(stack):
+    for name in deployment_processes(stack):
         env = stack.specs[name].env
         env["CONNECTORS_KEK"] = new_kek
         if previous:

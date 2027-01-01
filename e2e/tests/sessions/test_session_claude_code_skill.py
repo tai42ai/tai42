@@ -17,7 +17,9 @@ from tai42_e2e.session_log import events, input_reply
 from tai42_e2e.session_setup import close, person
 from tai42_e2e.stack import TaiStack
 
+# The stack runs no backend, so the module is ``backendless``.
 pytestmark = [
+    pytest.mark.backendless,
     *ANTHROPIC_LEG,
     pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "setting:real-credentials"),
 ]

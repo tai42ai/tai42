@@ -26,6 +26,7 @@ from .models import OutboxCall, OutboxItem, OutboxRow, OutboxSubject, PendingSav
 from .predicates import CALLS_CLAIMABLE as _CALLS_CLAIMABLE
 from .predicates import DUE as _DUE
 from .predicates import HELD as _HELD
+from .predicates import lease_ahead as _lease_ahead
 from .predicates import outstanding_for as _outstanding_for
 from .predicates import outstanding_or_parked_for as _outstanding_or_parked_for
 from .predicates import own_turn as _own_turn
@@ -495,13 +496,14 @@ class _OutboxStore(_StoreBase):
             await cur.execute(
                 sql.SQL(
                     "UPDATE state_outbox SET status = 'running', claimed_by = %(claim)s, "
-                    "lease_until = clock_timestamp() + make_interval(secs => %(lease)s), attempts = attempts + 1 "
+                    "lease_until = {lease_end}, attempts = attempts + 1 "
                     "WHERE id = %(id)s AND ({claimable}) "
                     "AND NOT EXISTS (SELECT 1 FROM state_outbox o WHERE o.id < %(id)s "
                     "AND o.subject_keys && state_outbox.subject_keys "
                     "AND {outstanding}) "
                     "RETURNING {columns}"
                 ).format(
+                    lease_end=_lease_ahead("%(lease)s"),
                     claimable=_CALLS_CLAIMABLE,
                     outstanding=_outstanding_for("state_outbox.turn_id", alias="o."),
                     columns=_COLUMNS,
@@ -515,8 +517,10 @@ class _OutboxStore(_StoreBase):
         """Extend the claim's lease; ``False`` when the claim was taken over."""
         async with self._write_cursor(None) as cur:
             await cur.execute(
-                "UPDATE state_outbox SET lease_until = clock_timestamp() + make_interval(secs => %s) "
-                "WHERE id = %s AND status = 'running' AND claimed_by = %s",
+                sql.SQL(
+                    "UPDATE state_outbox SET lease_until = {lease_end} "
+                    "WHERE id = %s AND status = 'running' AND claimed_by = %s"
+                ).format(lease_end=_lease_ahead("%s")),
                 (lease_seconds, row_id, claim),
             )
             return bool(cur.rowcount)

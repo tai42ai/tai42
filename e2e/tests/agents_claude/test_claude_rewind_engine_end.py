@@ -45,7 +45,12 @@ from ._claude_support import (
     signal_engine_daemon,
 )
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 #: The ``fatal`` of an engine whose Claude Code, connected for the restore of the files, never answered.
 RESTORE_LOST: Final = "Exception: Control request timeout: initialize"

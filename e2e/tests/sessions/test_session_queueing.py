@@ -52,15 +52,17 @@ async def test_an_input_sent_while_a_turn_runs_waits_and_a_stop_reaches_the_runn
 
 @pytest.mark.needs("topology:replicas")
 async def test_a_command_sent_through_another_worker_waits_for_the_holder_and_runs_there(
-    sessions_stack: TaiStack, uniq: Callable[[str], str]
+    sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     owner = uniq("session-owner").replace("_", "-")
-    key = seed_editor_principal(sessions_stack.infra, sessions_stack.resources, owner_id=owner, key_id=f"{owner}-key")
-    api = key.api(sessions_stack.base_url())
+    key = seed_editor_principal(
+        sessions_takeover_stack.infra, sessions_takeover_stack.resources, owner_id=owner, key_id=f"{owner}-key"
+    )
+    api = key.api(sessions_takeover_stack.base_url())
     session_id = await opened(api, await template(api, uniq, kind_settings={"hold": True}))
-    first = await start_the_first_turn(sessions_stack, api, session_id, "one")
-    holder = await holding_process(sessions_stack, session_id)
-    other = key.api(sessions_stack.base_url(port_beside(sessions_stack, holder)))
+    first = await start_the_first_turn(sessions_takeover_stack, api, session_id, "one")
+    holder = await holding_process(sessions_takeover_stack, session_id)
+    other = key.api(sessions_takeover_stack.base_url(port_beside(sessions_takeover_stack, holder)))
 
     waiting = await other.post(f"/api/sessions/{session_id}/input", json={"text": "two"})
     assert waiting["turn"] is None

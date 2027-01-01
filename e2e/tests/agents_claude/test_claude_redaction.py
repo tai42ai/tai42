@@ -30,7 +30,9 @@ from ._claude_support import (
     turn_ended,
 )
 
+# The stack runs no backend, so the module is ``backendless``.
 pytestmark = [
+    pytest.mark.backendless,
     pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files", "process:restart", "mutable"),
     SCRIPTED_LEG,
 ]

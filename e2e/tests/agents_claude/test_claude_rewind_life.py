@@ -22,7 +22,12 @@ from tai42_e2e_waiting import wait_for
 from ._claude_conversation import CHECKPOINTS, NOTES, WRITES, conversing, rewound, wrote
 from ._claude_support import CLAUDE_CODE, SCRIPTED_LEG, claude_code_running, engine_home, session_workspace
 
-pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+# The stack runs no backend, so the module is ``backendless``.
+pytestmark = [
+    pytest.mark.backendless,
+    pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"),
+    SCRIPTED_LEG,
+]
 
 
 def _runs(pid: int) -> bool:
