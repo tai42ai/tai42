@@ -6,9 +6,8 @@ import time
 
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
-from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import create_record
+from .conftest import create_record, lapse_intake_lease
 from .fake_record_redis import FakeRecordRedis
 
 
@@ -38,6 +37,4 @@ async def strand_event_record(
 ) -> None:
     """Create ``record`` under a dead worker's intake lease that has already lapsed."""
     await create_record(store, record, intake_token="dead-worker")
-    key = ConversationsSettings().keyspace.record_key(record.message_id)
-    fields = await fake.hgetall(key)
-    fake.seed_hash(key, fields | {"intake_claim": f"dead-worker:{time.time() - 1}"})
+    await lapse_intake_lease(fake, record.message_id)

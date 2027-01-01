@@ -385,6 +385,7 @@ async def handle_inbound_answer(
             medium_message_id=bridge.medium_message_id,
             reply_to_medium_message_id=bridge.reply_to_medium_message_id,
             replies=replies,
+            refusal_bridged=digression,
         )
 
     match claim.outcome:

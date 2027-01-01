@@ -31,7 +31,7 @@ from tai42_contract.conversations import (
 from tai42_contract.interactions import LocationElement, MediaItem
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.conversations import cache, working_signal
+from tai42_skeleton.conversations import cache, manual_inbound, working_signal
 from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.mode import effective_mode
 from tai42_skeleton.conversations.models import ConversationRecord
@@ -117,7 +117,9 @@ async def _target_outcome(
     produces no reply: the outcome is silent (terminal on the channel door, a delivered marker on the api door). This
     is where the suppression lives, so a pairing turn — dispatched on its own path, never through here — stays live
     and a first-contact greeting still prepends onto the silent outcome. The suppressed turn records
-    ``target_action="none"``, so the next turn a tool target runs reads it in its ``turn.unseen``.
+    ``target_action="none"``, so the next turn a tool target runs reads it in its ``turn.unseen``, and announces on
+    ``conversations_inbound_manual`` each record it carries that was not accepted in manual mode: one that was is
+    announced at its accept.
 
     The run's generic attribution is deposited HERE — the single seam every target turn routes
     through — so the run chokepoint the target reaches stamps its trace with this
@@ -147,6 +149,9 @@ async def _target_outcome(
     )
     try:
         if await effective_mode(route, intake.thread_id) == "manual":
+            for record in (*batch.superseded, *batch.members):
+                if record.inbound_mode != "manual":
+                    manual_inbound.announce_manual_inbound(route, record)
             return _TargetTurn(_SilentOutcome(), "none", None, _route_target(route))
         if route.target_kind != "tool":
             with _target_running(route, intake, person, locales):

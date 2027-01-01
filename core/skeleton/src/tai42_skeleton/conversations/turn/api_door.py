@@ -13,6 +13,7 @@ from tai42_contract.locale import normalize_optional_locale
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.caps import get_turn_caps
+from tai42_skeleton.conversations.mode import effective_mode
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.reply_to import resolve_api_reply_to
 from tai42_skeleton.conversations.turn.admission import admit_caller, refuse_turn_while_reloading
@@ -127,6 +128,7 @@ async def submit_api_message(
     caps = get_turn_caps()
     async with claimed_message_media(media_ids, message_id=message_id, principal=caller_principal):
         admit_caller(caps, route, caller_principal, thread_id)
+        inbound_mode = await effective_mode(route, thread_id)
         caps.reserve_thread_slot(thread_id)
         intake_token = uuid4().hex
         intake = _new_record(
@@ -144,6 +146,7 @@ async def submit_api_message(
             inbound_location=checked_location,
             inbound_reply_to=inbound_reply_to,
             inbound_locale=checked_locale,
+            inbound_mode=inbound_mode,
             multichannel=multichannel is not None,
             delivery_status=DeliveryStatus.ACCEPTED,
         )

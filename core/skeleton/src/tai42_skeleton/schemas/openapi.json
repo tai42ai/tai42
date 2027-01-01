@@ -8126,6 +8126,22 @@
             "default": null,
             "title": "Inbound Message Id"
           },
+          "inbound_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "agent",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Inbound Mode"
+          },
           "inbound_params": {
             "anyOf": [
               {

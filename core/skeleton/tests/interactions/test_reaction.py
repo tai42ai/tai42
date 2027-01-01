@@ -8,8 +8,10 @@ import traceback
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome
 from tai42_contract.interactions import (
     AnswerFormat,
     FormReactionClosedError,
@@ -18,10 +20,12 @@ from tai42_contract.interactions import (
     FormReactionRequestError,
     InteractionRequest,
     QuestionFormat,
+    SubmittedEvent,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.utils.run_bound import bounded_run, run_bound
 
+from tai42_skeleton.conversations import manual_inbound
 from tai42_skeleton.interactions import InteractionStore, continuation_frame, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions.answer_check import check_answer
@@ -895,3 +899,98 @@ async def test_the_types_of_a_form_are_judged_by_the_version_it_names(wired, mon
     _stub_handler(monkeypatch, returns={"values": {"extra": 1}})
     answer = {"slot": "9am", "extra": [1]}
     assert await enforce_submitted_check("r1", AnswerFormat.FORM, request.format_payload, answer) is None
+
+
+# --- a form refused at Submit is announced ----------------------------------------------
+
+
+_CODE_FORM = {"type": "object", "properties": {"code": {"type": "string", "title": "Code"}}}
+_EVERY_TRIGGER = {"field_changed": ["code"], "page_advanced": ["one"], "submitted": True}
+_CODE_REFUSED = {"errors": {"code": "no such code"}}
+
+
+@pytest.fixture
+def announced(monkeypatch) -> list[tuple[Any, ...]]:
+    """Every refused reply announced: the question, the reply, its refusal and what rode beside it."""
+    calls: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(
+        manual_inbound,
+        "announce_refused_reply",
+        lambda interaction_id, reply, refusal, **beside: calls.append((interaction_id, reply, refusal, beside)),
+    )
+    return calls
+
+
+async def _open_code_form(wired) -> None:
+    form = _reacting(
+        wired.store,
+        schema=_CODE_FORM,
+        reactions=_EVERY_TRIGGER,
+        pages=[{"title": "one", "elements": [{"kind": "field", "name": "code"}]}],
+    )
+    await wired.store.add(wired.fake, form, idle_ttl=86400)
+
+
+async def test_a_submitted_check_that_refuses_announces_the_refused_form(wired, monkeypatch, announced):
+    await _open_code_form(wired)
+    _stub_handler(monkeypatch, returns=_CODE_REFUSED)
+
+    update = await react("r1", SubmittedEvent(), {"code": "A-1"}, locale=None)
+
+    assert update == _CODE_REFUSED
+    refusal = AnswerClaim(AnswerClaimOutcome.REFUSED, reason="Code: no such code", errors={"code": "no such code"})
+    beside = {"params": None, "medium_message_id": None, "reply_to_medium_message_id": None}
+    assert announced == [("r1", {"code": "A-1"}, refusal, beside)]
+
+
+@pytest.mark.parametrize(
+    "event", [{"kind": "field_changed", "field": "code"}, {"kind": "page_advanced", "page": "one"}]
+)
+async def test_a_field_change_and_a_page_advance_announce_nothing(event, wired, monkeypatch, announced):
+    await _open_code_form(wired)
+    _stub_handler(monkeypatch, returns=_CODE_REFUSED)
+
+    assert await react("r1", event, {"code": "A-1"}, locale=None) == _CODE_REFUSED
+
+    assert announced == []
+
+
+async def test_a_submit_checked_clean_announces_nothing(wired, monkeypatch, announced):
+    await _open_code_form(wired)
+    _stub_handler(monkeypatch)
+
+    assert await react("r1", SubmittedEvent(), {"code": "A-1"}, locale=None) == {}
+
+    assert announced == []
+
+
+async def test_an_answer_door_s_submit_check_announces_nothing(wired, monkeypatch, announced):
+    await _open_code_form(wired)
+    _stub_handler(monkeypatch, returns=_CODE_REFUSED)
+    payload = {"schema": _CODE_FORM, "reactions": _EVERY_TRIGGER}
+
+    with pytest.raises(SubmittedCheckRejectedError):
+        await enforce_submitted_check("r1", AnswerFormat.FORM, payload, {"code": "A-1"})
+
+    assert announced == []
+
+
+async def test_a_submit_by_no_participant_announces_nothing(wired, monkeypatch, announced):
+    await _open_code_form(wired)
+    _stub_handler(monkeypatch, returns=_CODE_REFUSED)
+
+    assert await react("r1", SubmittedEvent(), {"code": "A-1"}, locale=None, announce_refusal=False) == _CODE_REFUSED
+
+    assert announced == []
+
+
+async def test_a_submitted_check_that_fails_or_finds_the_form_closed_announces_nothing(wired, monkeypatch, announced):
+    await _open_code_form(wired)
+    _stub_handler(monkeypatch, returns={"errors": {"undeclared": "no"}})
+
+    with pytest.raises(FormReactionHandlerError):
+        await react("r1", SubmittedEvent(), {"code": "A-1"}, locale=None)
+    with pytest.raises(FormReactionClosedError):
+        await react("gone", SubmittedEvent(), {"code": "A-1"}, locale=None)
+
+    assert announced == []

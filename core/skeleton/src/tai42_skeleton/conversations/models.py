@@ -20,6 +20,7 @@ from tai42_contract.conversations import (
     AnswerStatus,
     ConversationAnswer,
     ConversationDoor,
+    ConversationMode,
     ReplyTo,
     conversation_door_kind,
     joined_answer_text,
@@ -317,6 +318,9 @@ class ConversationRecord(BaseModel):
     # ``message`` record and every ``operator`` record (a completion record answering an event
     # turn carries ``inbound_kind="event"`` and no payload).
     inbound_event: dict[str, Any] | None = None
+    # The thread's control mode when the inbound was accepted; ``None`` on a record that is no
+    # accepted inbound: an operator's message, a send, a shed message, a completion record.
+    inbound_mode: ConversationMode | None = None
     # The principal that AUTHORIZED this record's turn — provenance only, never a key
     # segment and never used to key a thread. An event turn records its authorizing caller
     # here; ``None`` when no distinct authorizer applies.

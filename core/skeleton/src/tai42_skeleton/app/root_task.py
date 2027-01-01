@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
+import logging
 from collections.abc import Coroutine
 from typing import Any
 
 from tai42_skeleton.monitoring.registry import hold_backend_for_run
 
-__all__ = ["spawn_root_task"]
+__all__ = ["spawn_held_root_task", "spawn_root_task"]
 
 
 def spawn_root_task(coro: Coroutine[Any, Any, Any], *, name: str | None = None) -> asyncio.Task:
@@ -38,3 +40,41 @@ def spawn_root_task(coro: Coroutine[Any, Any, Any], *, name: str | None = None) 
     hold = context.run(hold_backend_for_run)
     task.add_done_callback(lambda _: hold.release(), context=context)
     return task
+
+
+def spawn_held_root_task[T](
+    coro: Coroutine[Any, Any, T],
+    *,
+    held: set[asyncio.Task[T]],
+    logger: logging.Logger,
+    failure: str,
+    failure_args: tuple[object, ...] = (),
+    name: str | None = None,
+) -> asyncio.Task[T]:
+    """Spawn ``coro`` as a root task held in ``held`` until it ends; what it raises is logged at ERROR.
+
+    The loop's own reference to a task is weak, so ``held`` keeps it from being collected before it ends. The log
+    line is ``failure`` with ``failure_args``, on ``logger``; a cancelled task is not logged.
+    """
+    task = spawn_root_task(coro, name=name)
+    held.add(task)
+    task.add_done_callback(
+        functools.partial(_held_task_ended, held=held, logger=logger, failure=failure, failure_args=failure_args)
+    )
+    return task
+
+
+def _held_task_ended[T](
+    task: asyncio.Task[T],
+    *,
+    held: set[asyncio.Task[T]],
+    logger: logging.Logger,
+    failure: str,
+    failure_args: tuple[object, ...],
+) -> None:
+    held.discard(task)
+    if task.cancelled():
+        return
+    raised = task.exception()
+    if raised is not None:
+        logger.error(failure, *failure_args, exc_info=raised)

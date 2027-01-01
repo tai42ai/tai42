@@ -230,11 +230,7 @@ async def _ask_answer_json(
     interaction_id: str, answer: Any, reply_to_medium_message_id: str | None, params: dict[str, str] | None
 ) -> dict[str, Any]:
     """The ``AskAnswer`` JSON a synchronous ask returns for ``answer``, its quoted message resolved."""
-    reply_to = (
-        None
-        if reply_to_medium_message_id is None
-        else await resolve_ask_reply_to(interaction_id, reply_to_medium_message_id)
-    )
+    reply_to = await resolve_ask_reply_to(interaction_id, reply_to_medium_message_id)
     return AskAnswer(answer=answer, reply_to=reply_to, params=params).model_dump(mode="json")
 
 

@@ -219,7 +219,7 @@ async def test_a_deterministic_failure_fails_the_row_loudly_on_every_channel(
         notified.append(message)
 
     class _Hooks:
-        async def on_event(self, *, topic: str, payload: dict[str, Any]) -> None:
+        async def on_event(self, *, topic: str, payload: dict[str, Any], about: object = None) -> None:
             emitted.append((topic, payload))
 
     monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
@@ -266,7 +266,7 @@ async def test_a_reader_meeting_a_failing_save_on_the_serving_loop_is_refused_be
     emitted: list[str] = []
 
     class _GatedHooks:
-        async def on_event(self, *, topic: str, payload: dict[str, Any]) -> None:
+        async def on_event(self, *, topic: str, payload: dict[str, Any], about: object = None) -> None:
             await park_until(gate)
             emitted.append(topic)
 
@@ -291,7 +291,7 @@ async def test_off_the_serving_loop_the_failure_event_is_emitted_inline(
     emitted: list[str] = []
 
     class _Hooks:
-        async def on_event(self, *, topic: str, payload: dict[str, Any]) -> None:
+        async def on_event(self, *, topic: str, payload: dict[str, Any], about: object = None) -> None:
             emitted.append(topic)
 
     async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:

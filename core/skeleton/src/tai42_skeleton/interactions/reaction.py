@@ -46,6 +46,7 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 from tai42_contract.app import tai42_app
+from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome
 from tai42_contract.interactions import (
     AnswerFormat,
     FieldChangedEvent,
@@ -74,7 +75,9 @@ from tai42_kit.interactions import (
 from tai42_kit.model_refusals import refusals_text, refused_fields_text
 from tai42_kit.utils.run_bound import RunBound, bounded_run
 
+from tai42_skeleton.conversations import manual_inbound
 from tai42_skeleton.conversations.drawn_replies import built_in_text, question_replies
+from tai42_skeleton.interactions.answer_check import refused_fields_text as refused_form_text
 from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.continuation_frame import continuation_frame
 from tai42_skeleton.interactions.form_shapes import unsent_choices
@@ -354,6 +357,8 @@ async def enforce_submitted_check(
         answer if isinstance(answer, dict) else {},
         extra_fields=True,
         locale=None,
+        # A participant's answer refused here is announced by the claim.
+        announce_refusal=False,
     )
     errors = update.get("errors")
     if errors:
@@ -366,6 +371,7 @@ async def react(
     partial_values: Any,
     *,
     locale: str | None,
+    announce_refusal: bool = True,
 ) -> dict[str, Any]:
     """Run the open form's reaction for ``event`` with the values filled so far; return its FORM UPDATE.
 
@@ -375,6 +381,8 @@ async def react(
     returns an invalid update. STATELESS — the durable record is never touched.
 
     ``locale`` is the language hint of the person's request, by which a refused one is told.
+    ``announce_refusal`` announces a submitted form the handler refuses, on a manual thread, as a refused
+    reply; a door whose caller is not the participant passes ``False``.
     """
     return await _react(
         interaction_id,
@@ -382,6 +390,7 @@ async def react(
         partial_values,
         extra_fields=False,
         locale=locale,
+        announce_refusal=announce_refusal,
     )
 
 
@@ -399,6 +408,7 @@ async def _react(
     *,
     extra_fields: bool,
     locale: str | None,
+    announce_refusal: bool,
 ) -> dict[str, Any]:
     # ``extra_fields`` admits values under names the form does not declare: a submitted answer already
     # passed the form's own schema, which decides them; mid-form values are declared fields alone.
@@ -438,7 +448,7 @@ async def _react(
     values = with_times_written(schema, partial_values, time_zone)
     try:
         # The handler runs OUTSIDE the store connection: a reaction touches no durable state.
-        update = await _run_reaction(
+        returned = await _run_reaction(
             reaction_tool=reaction_tool,
             identity=identity,
             fingerprint=fingerprint,
@@ -450,7 +460,7 @@ async def _react(
             values=values,
             deadline=reaction_deadline_seconds(reactions),
         )
-        return _validate_update(update, schema, payload, time_zone)
+        update = _validate_update(returned, schema, payload, time_zone)
     except FormReactionHandlerError as exc:
         failure_kind: ReactionFailureKind = "timed_out" if isinstance(exc, _ReactionDeadlineError) else "failed"
         if isinstance(exc, _InvalidUpdateError):
@@ -469,3 +479,15 @@ async def _react(
             failure_kind=failure_kind,
         )
         raise
+    errors = update.get("errors")
+    if announce_refusal and normalized_event["kind"] == "submitted" and errors:
+        reason = refused_form_text(errors, schema, partial_values)
+        manual_inbound.announce_refused_reply(
+            interaction_id,
+            partial_values,
+            AnswerClaim(AnswerClaimOutcome.REFUSED, reason=reason, errors=errors),
+            params=None,
+            medium_message_id=None,
+            reply_to_medium_message_id=None,
+        )
+    return update

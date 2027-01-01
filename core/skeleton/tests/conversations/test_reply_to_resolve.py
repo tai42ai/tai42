@@ -23,7 +23,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.reply_to import resolve_api_reply_to, resolve_ask_reply_to, resolve_reply_to
 from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentMessage
 from tai42_skeleton.conversations.thread_ids import route_thread_id
-from tai42_skeleton.interactions.callback_claim import _masks_reply
+from tai42_skeleton.conversations.turn.routing import _masks_reply
 
 from .conftest import LuaEnv, _api_route, _channel_route, create_record
 
@@ -382,3 +382,7 @@ async def test_an_askers_quote_without_a_conversations_store_is_not_found(monkey
     monkeypatch.setattr(cache_module, "get_conversations_manager", _never)
 
     assert await resolve_ask_reply_to("i-1", "m1") == _status("m1", ReplyToStatus.NOT_FOUND)
+
+
+async def test_an_ask_reply_that_quotes_nothing_has_no_quote() -> None:
+    assert await resolve_ask_reply_to("i-1", None) is None

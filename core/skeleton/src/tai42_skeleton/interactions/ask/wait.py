@@ -101,11 +101,7 @@ async def await_answer(
     await _complete_settle(store, interaction_id)
     if is_cancel(response):
         raise InteractionCancelledError(ask_withdrawn_text(interaction_id, CANCELLED_CAUSE))
-    reply_to = (
-        None
-        if response.reply_to_medium_message_id is None
-        else await resolve_ask_reply_to(interaction_id, response.reply_to_medium_message_id)
-    )
+    reply_to = await resolve_ask_reply_to(interaction_id, response.reply_to_medium_message_id)
     # A sensitive answer is handed back wrapped so it cannot leak through a repr, a log
     # line, or a JSON dump — the caller reveals it deliberately.
     answer = SecretValue(response.answer) if sensitive else response.answer

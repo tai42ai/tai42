@@ -33,7 +33,7 @@ from tai42_contract.monitoring import SpanKind
 from tai42_kit.utils.error_text import failure_text, named_error_text
 
 from tai42_skeleton.authz.execution import bind_execution_identity
-from tai42_skeleton.hooks.firing import hook_fire_scope, recorded_start
+from tai42_skeleton.hooks.firing import hook_fire_scope, owner_reads_record, recorded_start
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.operations.errors import NotFoundError
@@ -275,6 +275,11 @@ class _Attempt:
         hook = (await runtime.manager().list_hooks_by_topic(job.topic)).get(job.hook)
         if hook is None:
             raise NotFoundError(f"hook {job.hook!r} on topic {job.topic!r} is no longer registered")
+        # Before the link's key binds and anything of the hook that could fail is read: a hook whose owner does not
+        # read the record ends its run quietly.
+        if job.about is not None and not await owner_reads_record(hook, job.about):
+            await self._finish()
+            return
         link_scope: AbstractAsyncContextManager[Any] = (
             bind_execution_identity(
                 job.dispatch_key.runs_as,

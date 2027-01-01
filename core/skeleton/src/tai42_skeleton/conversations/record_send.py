@@ -327,54 +327,61 @@ class RecordSendMixin(RecordWriteMixin):
 
     async def record_ask_reply(
         self, interaction_id: str, reply: AskReply, masks_reply: Callable[[ConversationRecord], Awaitable[bool]]
-    ) -> tuple[AskReplyOutcome, str | None]:
+    ) -> tuple[AskReplyOutcome, str | None, ConversationRecord | None]:
         """Record the participant's channel reply on the ask's send record.
 
-        Answers ``("recorded", message_id)``, ``("gone", message_id)`` when the ask key names a row
-        that no longer exists (its thread was forgotten), or ``("unknown", None)`` when no send
-        record names the ask. A sensitive ask's reply is recorded without its body, and a pairing code
-        in any other is recorded masked where ``masks_reply`` holds of the record. A reply moves a
-        ``provisional``, ``failed`` or ``outcome_unknown`` record to ``delivered`` (it proves the
-        question arrived), clearing a failed end's error.
+        Answers ``("recorded", message_id, record)``, the record as the write left it,
+        ``("gone", message_id, None)`` when the ask key names a row that no longer exists (its thread
+        was forgotten), or ``("unknown", None, None)`` when no send record names the ask. A sensitive
+        ask's reply is recorded without its body, and a pairing code in any other is recorded masked
+        where ``masks_reply`` holds of the record. A reply moves a ``provisional``, ``failed`` or
+        ``outcome_unknown`` record to ``delivered`` (it proves the question arrived), clearing a
+        failed end's error.
         """
         message_id, record = await self.ask_send_record(interaction_id)
         if message_id is None:
-            return "unknown", None
+            return "unknown", None, None
         if reply.answer is not None and record is not None and await masks_reply(record):
             reply = reply.model_copy(update={"answer": masked_value(reply.answer)})
         for _attempt in range(_ASK_REPLY_ATTEMPTS):
             if record is None:
-                return "gone", message_id
-            outcome = await self._write_ask_reply(record, reply)
+                return "gone", message_id, None
+            outcome, written = await self._write_ask_reply(record, reply)
             if outcome == 1:
-                return "recorded", message_id
+                return "recorded", message_id, written
             if outcome == -1:
-                return "gone", message_id
+                return "gone", message_id, None
             record = await self.get_record(message_id)
         raise RuntimeError(
             f"ask reply for interaction {interaction_id}: send record {message_id} kept changing state; "
             f"nothing recorded after {_ASK_REPLY_ATTEMPTS} reads"
         )
 
-    async def _write_ask_reply(self, record: ConversationRecord, reply: AskReply) -> int:
-        """One compare-and-set write of ``reply`` on ``record`` as read: 1 written, -1 gone, -3 it moved."""
+    async def _write_ask_reply(self, record: ConversationRecord, reply: AskReply) -> tuple[int, ConversationRecord]:
+        """One compare-and-set write of ``reply`` on ``record`` as read: 1 written, -1 gone, -3 it moved.
+
+        Answered with the record as the write leaves it, which holds only on 1.
+        """
         if record.ask is None:
             raise RuntimeError(f"ask key names record {record.message_id}, which carries no ask")
         if record.ask.sensitive:
             reply = reply.model_copy(update={"answer": None})
+        now = time.time()
+        written = record.model_copy(update={"ask_reply": reply, "updated_at": now})
         status = record.delivery_status
         if status in (DeliveryStatus.FAILED, DeliveryStatus.OUTCOME_UNKNOWN):
-            content = self._content_blob(
-                record.model_copy(update={"delivery_status": DeliveryStatus.DELIVERED, "error": None})
-            )
-        elif status in (DeliveryStatus.SENDING, DeliveryStatus.PROVISIONAL, DeliveryStatus.DELIVERED):
+            written = written.model_copy(update={"delivery_status": DeliveryStatus.DELIVERED, "error": None})
+            content = self._content_blob(written)
+        elif status is DeliveryStatus.PROVISIONAL:
+            written = written.model_copy(update={"delivery_status": DeliveryStatus.DELIVERED})
+            content = ""
+        elif status in (DeliveryStatus.SENDING, DeliveryStatus.DELIVERED):
             content = ""
         else:
             raise RuntimeError(f"send record {record.message_id} is in {status.value!r}, a state a send never takes")
         retention = (
             await named_route_settings(self.manager, record.route_name, self.settings)
         ).answer_retention_ttl_seconds
-        now = time.time()
         keys = self._record_keys(record.message_id, DeliveryStatus.DELIVERED)
         ref = ""
         if reply.medium_message_id is not None:
@@ -404,4 +411,4 @@ class RecordSendMixin(RecordWriteMixin):
                 )
             )
         await self._announce_landed(record.message_id, landing)
-        return landing.code
+        return landing.code, written

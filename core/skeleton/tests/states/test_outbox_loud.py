@@ -64,7 +64,7 @@ class _Hooks:
         self.fail = fail
         self.events: list[tuple[str, dict[str, Any]]] = []
 
-    async def on_event(self, *, topic: str, payload: dict[str, Any]) -> None:
+    async def on_event(self, *, topic: str, payload: dict[str, Any], about: object = None) -> None:
         if self.fail:
             raise RuntimeError("hooks store unreachable")
         self.events.append((topic, payload))

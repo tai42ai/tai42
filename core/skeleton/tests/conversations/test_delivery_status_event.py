@@ -35,8 +35,8 @@ from tai42_skeleton.conversations.record_scripts import _F_DATA
 from tai42_skeleton.conversations.send_models import AskReply, AskSend
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.conversations.turn.completion_delivery import deliver_tool_completion
+from tai42_skeleton.conversations.turn.routing import _masks_reply
 from tai42_skeleton.hooks import manager_reach
-from tai42_skeleton.interactions.callback_claim import _masks_reply
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
 from .._fakes.conversation_delivery import serve_delivery_app, spawn_deliveries_by
@@ -86,7 +86,7 @@ class _RecordingHooksManager:
     def __init__(self) -> None:
         self.events: list[SimpleNamespace] = []
 
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
+    async def on_event(self, topic, payload, *, tool_kwargs_override=None, about=None):
         self.events.append(SimpleNamespace(topic=topic, payload=payload))
 
     def landed(self, message_id: str | None = None) -> list[dict]:
@@ -106,7 +106,7 @@ class _FailingHooksManager:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
+    async def on_event(self, topic, payload, *, tool_kwargs_override=None, about=None):
         self.calls += 1
         raise RuntimeError("hooks backend unreachable")
 
@@ -497,7 +497,7 @@ async def test_an_ask_reply_that_rescues_a_failed_ask_fires_delivered(lua_env, h
     assert (await lua_env.store.end_send_record(record, status=DeliveryStatus.FAILED, error="refused")).code == 1
     reply = AskReply(answer="yes", medium_message_id="reply-mid-1", answered_at=datetime.now(UTC))
 
-    assert await lua_env.store.record_ask_reply("i-1", reply, _masks_reply) == ("recorded", "s-ask")
+    assert (await lua_env.store.record_ask_reply("i-1", reply, _masks_reply))[:2] == ("recorded", "s-ask")
     assert hooks.statuses("s-ask") == ["failed", "delivered"]
 
     await lua_env.store.record_ask_reply("i-1", reply, _masks_reply)
@@ -512,7 +512,7 @@ async def test_an_ask_reply_landing_right_after_a_failed_end_fires_each_status_o
     reply = AskReply(answer="yes", medium_message_id="reply-mid-1", answered_at=datetime.now(UTC))
 
     async def _ask_reply() -> None:
-        assert await lua_env.store.record_ask_reply("i-1", reply, _masks_reply) == ("recorded", "s-ask")
+        assert (await lua_env.store.record_ask_reply("i-1", reply, _masks_reply))[:2] == ("recorded", "s-ask")
 
     _after_script(lua_env, monkeypatch, "conversations:record:end_send", _ask_reply)
 

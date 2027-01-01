@@ -25,14 +25,14 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.access_control.deployment import PLATFORM_PROVENANCE_PREFIX
+from tai42_skeleton.conversations import manual_inbound
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.drawn_replies import DrawnReplies
-from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
 from tai42_skeleton.conversations.route_settings import named_route_settings
 from tai42_skeleton.conversations.send_models import AskReply
 from tai42_skeleton.conversations.settings import conversations_settings
-from tai42_skeleton.conversations.turn.routing import _multichannel_context
+from tai42_skeleton.conversations.turn.routing import _masks_reply
 from tai42_skeleton.interactions.answer_check import (
     FormFieldRefusedError,
     check_answer,
@@ -91,14 +91,51 @@ async def claim_typed_answer(
     medium_message_id: str | None,
     reply_to_medium_message_id: str | None,
     replies: DrawnReplies,
+    refusal_bridged: bool = False,
 ) -> AnswerClaim:
     """Check ``answer`` against the question ``state`` holds, then claim it atomically and record it.
 
     ``ticket`` and ``state`` are :func:`resolve_claim`'s. A ``free`` ask's reply text is read by the reply
     reader; the answer recorded is the one the stored format's check returns. ``params``, the channel's opaque
     enrichment, and the two medium ids (the reply's own and that of the message it quoted) ride the stored
-    :class:`InteractionResponse`. A refusal's reason is one of the ``replies``.
+    :class:`InteractionResponse`. A refusal's reason is one of the ``replies``. A refused answer is announced on a
+    manual thread, unless ``refusal_bridged``: the caller then hands it to the conversation as a message, which is
+    announced as one.
     """
+    claim = await _claim_or_refuse(
+        interaction_id,
+        state,
+        answer,
+        ticket=ticket,
+        params=params,
+        medium_message_id=medium_message_id,
+        reply_to_medium_message_id=reply_to_medium_message_id,
+        replies=replies,
+    )
+    if claim.outcome is AnswerClaimOutcome.REFUSED and not refusal_bridged:
+        manual_inbound.announce_refused_reply(
+            interaction_id,
+            answer,
+            claim,
+            params=params,
+            medium_message_id=medium_message_id,
+            reply_to_medium_message_id=reply_to_medium_message_id,
+        )
+    return claim
+
+
+async def _claim_or_refuse(
+    interaction_id: str,
+    state: InteractionState | None,
+    answer: Any,
+    *,
+    ticket: str,
+    params: dict[str, str] | None,
+    medium_message_id: str | None,
+    reply_to_medium_message_id: str | None,
+    replies: DrawnReplies,
+) -> AnswerClaim:
+    """How the claim of ``answer`` ends; what each argument is :func:`claim_typed_answer` says."""
     settings = interactions_settings()
     store = InteractionStore(settings.key_prefix)
     async with client_ctx(RedisClient, settings.redis) as r:
@@ -241,48 +278,34 @@ async def _record_newest_inbound(interaction_id: str, medium_message_id: str) ->
     )
 
 
-async def _masks_reply(record: ConversationRecord) -> bool:
-    """Whether a pairing code in a reply to ``record``'s ask is masked: its route's target has multichannel on.
-
-    A route deleted since names no target, and the record's own statement of it holds.
-    """
-    route = await get_conversations_manager().get_route(record.route_name)
-    if route is None:
-        return record.multichannel
-    address = record.client_address
-    return await _multichannel_context(route, address=address, accountable=address) is not None
-
-
 async def _record_ask_reply(response: InteractionResponse) -> None:
-    """Write a claimed channel reply onto the send record that carried its ask.
+    """Write a claimed channel reply onto the send record that carried its ask, and announce it on a manual thread.
 
     The message the reply quoted, when it quoted one, is resolved from the ask's thread and written
     beside the answer as ``reply_to``. Nothing is looked up without a conversations store. An ask
     sent outside any conversation has no send record (DEBUG); a record removed with its forgotten
-    thread is a WARNING. A store fault, reading the quote included, is logged at ERROR and not
-    raised: the claim is already won and the answer goes on to its waiter and continuation, which a
-    raise here would not undo.
+    thread is a WARNING. A store fault, the quote's read and the announce's reads included, and a route
+    that is gone are logged at ERROR and not raised: the claim is already won and the answer goes on to
+    its waiter and continuation, which a raise here would not undo.
     """
     if conversations_settings().in_memory:
         return
     interaction_id = response.interaction_id
     try:
-        reply_to = (
-            None
-            if response.reply_to_medium_message_id is None
-            else await resolve_ask_reply_to(interaction_id, response.reply_to_medium_message_id)
-        )
+        reply_to = await resolve_ask_reply_to(interaction_id, response.reply_to_medium_message_id)
         reply = AskReply(
             answer=response.answer,
             medium_message_id=response.medium_message_id,
             reply_to=reply_to,
             answered_at=datetime.now(UTC),
         )
-        outcome, message_id = await get_conversations_manager().records.record_ask_reply(
+        outcome, message_id, written = await get_conversations_manager().records.record_ask_reply(
             interaction_id, reply, _masks_reply
         )
+        if written is not None:
+            await manual_inbound.announce_manual_answer(written, params=response.params)
     except Exception:
-        logger.exception("ask reply for interaction %s not recorded: the conversations store failed", interaction_id)
+        logger.exception("ask reply for interaction %s not recorded or not announced", interaction_id)
         return
     if outcome == "unknown":
         logger.debug("ask reply for interaction %s: no send record carries its ask", interaction_id)

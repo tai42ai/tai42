@@ -1,4 +1,4 @@
-"""How a hook fires: the identity and the use check one fire runs under, and the start of its tool."""
+"""How a hook fires: whether its owner reads the event's record, the identity and use check, and its tool's start."""
 
 from __future__ import annotations
 
@@ -7,11 +7,21 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from tai42_contract.hooks.models import HookParams
+from tai42_contract.monitoring import SpanKind
 from tai42_contract.ownership import OwnershipAct
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
 
 from tai42_skeleton.authz.execution import bind_execution_identity
+from tai42_skeleton.hooks.runs.models import OwnedRecordName
+from tai42_skeleton.monitoring import get_monitoring
+from tai42_skeleton.operations.record_reach import principal_names_in_reach
 from tai42_skeleton.ownership import check_act
+
+
+async def owner_reads_record(hook: HookParams, about: OwnedRecordName) -> bool:
+    """Whether the hook's owner reads the record the event is about."""
+    with get_monitoring().writer.start_span(name="hook_check_reader", kind=SpanKind.CHAIN):
+        return bool(await principal_names_in_reach(hook.owner, about.kind, (about.name,)))
 
 
 @asynccontextmanager
@@ -55,4 +65,4 @@ def recorded_start(
     return _start
 
 
-__all__ = ["hook_fire_scope", "recorded_start"]
+__all__ = ["hook_fire_scope", "owner_reads_record", "recorded_start"]

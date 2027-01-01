@@ -44,6 +44,7 @@ from tai42_skeleton.hooks.runs.models import (
     HookRunsCursor,
     HookRunsPage,
     HookRunsSection,
+    OwnedRecordName,
     ReplayClaim,
     RetryResult,
     StartSpec,
@@ -505,6 +506,7 @@ class BaseHooksManager(ABC):
         *,
         tool_kwargs_override: dict[str, Any] | None = None,
         dispatch_key: DispatchKey | None = None,
+        about: OwnedRecordName | None = None,
         replay_claim: ReplayClaim | None = None,
         monitoring_disabled: bool = False,
         door: str = HOOK_DOOR.name,
@@ -514,7 +516,8 @@ class BaseHooksManager(ABC):
         ``tool_kwargs_override`` is merged into every fired hook's tool input ABOVE the rendered
         ``expr`` input but BELOW the hook's static ``tool_kwargs``, so it supplies only the keys
         the hook's author left unpinned. ``dispatch_key`` is the trigger link's key, bound around
-        every attempt. ``replay_claim`` is a webhook delivery id, claimed in the same atomic step
+        every attempt. ``about`` is the owned record the event is about, which the owner of each
+        run's hook must read at its fire. ``replay_claim`` is a webhook delivery id, claimed in the same atomic step
         as the runs are kept: a delivery already claimed keeps nothing and returns
         ``already_seen``. ``monitoring_disabled`` makes the accept and every attempt of its runs
         record nothing in monitoring. ``door`` is the door the event entered through, deposited by
@@ -553,6 +556,7 @@ class BaseHooksManager(ABC):
                         door=door,
                         tool_kwargs_override=tool_kwargs_override,
                         dispatch_key=dispatch_key,
+                        about=about,
                         monitoring_disabled=monitoring_disabled,
                         claimed_by=claimed_by,
                         lease_until=lease_until,
