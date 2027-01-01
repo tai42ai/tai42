@@ -233,10 +233,9 @@ async def test_select_reservation_carries_options_and_interaction_id(fake_redis:
     assert stored["interaction_id"] == "int-1"
 
 
-async def test_select_reservation_carries_on_mismatch_and_wording(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # The reservation copies the ask's digression policy and the whole per-send wording catalogue
-    # from the delivery, so the shared answer ladder reads them off the stored record and draws the
-    # caller's refusal sentence when it notifies.
+async def test_select_reservation_carries_on_mismatch(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    # The reservation copies the ask's digression policy from the delivery, so the shared answer
+    # ladder reads it off the stored record.
     fake_httpx.responses.append(_accepted())
 
     await WhatsAppChannel().deliver(
@@ -245,24 +244,21 @@ async def test_select_reservation_carries_on_mismatch_and_wording(fake_redis: Fa
             options=["staging", "production"],
             question="Which env?",
             on_mismatch=AnswerMismatchPolicy.BRIDGE,
-            wording=Wording(answer=AnswerWording(rejected="Pick staging or production. {reason}")),
         )
     )
 
     stored = json.loads(fake_redis.store[f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"])
     assert stored["on_mismatch"] == "bridge"
-    assert stored["wording"]["answer"]["rejected"] == "Pick staging or production. {reason}"
 
 
-async def test_text_reservation_defaults_on_mismatch_retry_and_no_wording(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # A plain ask that set neither keeps the safe default policy and carries no wording.
+async def test_text_reservation_defaults_on_mismatch_retry(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    # A plain ask that sets no policy keeps the safe default one.
     fake_httpx.responses.append(_accepted())
 
     await WhatsAppChannel().deliver(make_delivery(answer_format="text", question="Deploy?"))
 
     stored = json.loads(fake_redis.store[f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"])
     assert stored["on_mismatch"] == "retry"
-    assert "wording" not in stored
 
 
 async def test_plain_text_ask_sends_body_only(fake_redis: FakeRedis, fake_httpx: FakeHttpx):

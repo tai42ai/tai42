@@ -25,7 +25,7 @@ from tai42_kit.db import (
     out_of_date_text,
 )
 from tai42_kit.logging import redact_url_userinfo
-from tai42_kit.model_refusals import validation_error_fields
+from tai42_kit.model_refusals import refused_fields_text
 from tai42_kit.settings import NotConfiguredError, present_env_value, settings_value_refusals
 
 from tai42_skeleton.app.applied_env import apply_stored_env
@@ -100,11 +100,28 @@ def _probe_config_mode() -> Check:
         apply_stored_env(ConfigManagerFactory.create())
     except ValidationError as exc:
         # The error's own text quotes the values it refuses.
-        fields = (f"{'.'.join(map(str, field['loc']))}: {field['type']}" for field in validation_error_fields(exc))
-        return Check("config-mode", FAIL, f"{mode}: cannot read the stored settings: {'; '.join(fields)}")
+        return Check("config-mode", FAIL, f"{mode}: cannot read the stored settings: {refused_fields_text(exc)}")
     except Exception as exc:
         return Check("config-mode", FAIL, f"{mode}: cannot read the stored settings: {exc}")
     return Check("config-mode", INFO, mode)
+
+
+def _feature_checks() -> list[Check]:
+    """One check per gated feature: ``ok`` when on, ``info`` when off, a legal state.
+
+    A setting the server could not read either fails the check of the feature that needs it.
+    """
+    from tai42_skeleton.app.kind_status import gated_feature_row, gated_features, summary_line, unread_settings_text
+
+    checks: list[Check] = []
+    for kind, feature in gated_features().items():
+        try:
+            row = gated_feature_row(feature)
+        except (ValidationError, SettingsError) as exc:
+            checks.append(Check(kind, FAIL, unread_settings_text(exc)))
+        else:
+            checks.append(Check(kind, OK if row.state == "active" else INFO, summary_line(row)))
+    return checks
 
 
 async def _probe_postgres(settings: PostgresConnectionSettings) -> Check:
@@ -256,6 +273,7 @@ async def run_checks() -> list[Check]:
     # Without the stored settings, no later check would read the services the server uses.
     if checks[-1].status == FAIL:
         return checks
+    checks += _feature_checks()
     try:
         settings = component_migrator_settings(SKELETON_COMPONENT)
     except DatabaseNotConfiguredError as exc:

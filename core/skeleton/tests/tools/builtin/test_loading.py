@@ -13,7 +13,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
 BUILTIN_TOOLS: dict[str, list[str]] = {
-    "tai42_skeleton.tools.builtin.file_loader": ["file_loader"],
+    "tai42_skeleton.tools.builtin.document_link_to_text": ["document_link_to_text"],
     "tai42_skeleton.tools.builtin.interactions": ["ask"],
     "tai42_skeleton.tools.builtin.get_pairing_code": ["get_pairing_code"],
     "tai42_skeleton.tools.builtin.conversation_language": ["state_conversation_language"],

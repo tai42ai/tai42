@@ -208,12 +208,12 @@ async def rebuild_late_reply_turn(
 ) -> dict[str, object]:
     """Rebuild the ``$turn`` block a late reply maps against, from the record of the message its turn answered.
 
-    The SAME generic ``turn`` block a live tool turn surfaces, so an out-of-band reply reads ``$turn`` symmetric to a
-    live one. ``route`` is the route the reply maps through; ``delivery_route`` and ``client_address`` are the target
-    the reply is sent to. The block's ``reply_window`` is read FRESH for that target, so a long run sees the window as
-    it stands when it replies; ``locales`` are the conversation's languages. ``thread_id`` is the thread the reply
-    is delivered on and ``unseen`` is that thread as the reply's target reads it as of the reply. A failed read raises
-    to the caller.
+    The generic ``turn`` block a live tool turn surfaces, its files without what they were converted to: a late reply
+    hands no file on, so it converts none. ``route`` is the route the reply maps through; ``delivery_route`` and
+    ``client_address`` are the target the reply is sent to. The block's ``reply_window`` is read FRESH for that target,
+    so a long run sees the window as it stands when it replies; ``locales`` are the conversation's languages.
+    ``thread_id`` is the thread the reply is delivered on and ``unseen`` is that thread as the reply's target reads it
+    as of the reply. A failed read raises to the caller.
     """
     window = await read_turn_reply_window(
         door_channel(delivery_route.door), delivery_route.our_identity, client_address

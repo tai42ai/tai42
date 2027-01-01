@@ -13,8 +13,8 @@ non-navigation answers ``not_a_navigation`` regardless of any code it presents (
 oracle); an existing session is an already-granted capability and is admitted without a code;
 throttling is per client bucket, not a global lockout; and the management doors are authed —
 a list never returns a raw code, a mint returns it exactly once, and an unauthed caller is
-refused. A route's own words, set through their doors, word its refusal pages and ride its chat
-page as ``data-words``.
+refused. A route's own ``reply_texts`` word its refusal pages and ride its chat page as
+``data-words``.
 """
 
 from __future__ import annotations
@@ -185,29 +185,29 @@ async def test_a_wrong_code_is_refused_identically_to_a_bare_navigation(
     assert _refusal_code(wrong.text) == "entry_refused"
 
 
-async def test_a_routes_own_words_are_stored_drawn_on_its_refusal_pages_and_cleared(
+async def test_a_routes_own_reply_texts_word_its_refusal_page_and_ride_its_chat_page(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    """The words doors read, replace and clear one web route's words. With words stored, a bare
-    navigation and a wrong code both read the route's own ``entry_refused`` page (still one
-    byte-constant answer), and the chat page carries its ``transport`` sentences as
-    ``data-words``. Cleared, every page draws the built-in English again."""
+    """A bare navigation and a wrong code both read the route's own ``page_entry_refused`` texts, still one
+    byte-constant answer, and the chat page carries the route's texts in ``data-words``."""
+    busy = "One moment, please send that again."
     _, identity = await create_web_tool_route(
-        bridge, uniq, "l23w", start_expr='{key: "x", value: .message}', tool="e2e_record", reply_expr="null"
+        bridge,
+        uniq,
+        "l23w",
+        start_expr='{key: "x", value: .message}',
+        tool="e2e_record",
+        reply_expr="null",
+        reply_texts={
+            "page_entry_refused_heading": {"en": "Members only"},
+            "page_entry_refused_text": {"en": "Ask for a fresh link to join."},
+            "busy": {"en": busy},
+        },
+        locale="en",
     )
     await _open_gate(bridge, identity)
     code, _code_id = await _mint_code(bridge, identity)
     base = _base_url(bridge)
-    built_in = await get_chat_page(base, identity)
-    assert built_in.status_code == 403
-
-    words = {
-        "page": {"entry_refused": {"heading": "Members only", "text": "Ask for a fresh link to join."}},
-        "transport": {"busy": "One moment, please send that again."},
-    }
-    await bridge.api().get(f"/api/channels/web/words/{identity}", expect=404)
-    assert await bridge.api().put(f"/api/channels/web/words/{identity}", json=words) == words
-    assert await bridge.api().get(f"/api/channels/web/words/{identity}") == words
 
     missing = await get_chat_page(base, identity)
     wrong = await get_chat_page(base, identity, query={"tai_entry": uniq("nope")})
@@ -222,12 +222,7 @@ async def test_a_routes_own_words_are_stored_drawn_on_its_refusal_pages_and_clea
     assert admitted.status_code == 200, admitted.text
     match = re.search(r'data-words="([^"]*)"', admitted.text)
     assert match is not None, admitted.text[:1000]
-    assert json.loads(html.unescape(match.group(1))) == words["transport"]
-
-    assert await bridge.api().delete(f"/api/channels/web/words/{identity}") == {"status": "cleared"}
-    await bridge.api().get(f"/api/channels/web/words/{identity}", expect=404)
-    assert (await get_chat_page(base, identity)).text == built_in.text
-    assert "data-words" not in (await get_chat_page(base, identity, query={"tai_entry": code})).text
+    assert busy in json.dumps(json.loads(html.unescape(match.group(1)))["busy"])
 
 
 async def test_the_navigation_guard_runs_before_the_gate(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:

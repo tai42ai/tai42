@@ -31,12 +31,10 @@ from tai42_channel_slack.correlation import (
     thread_key,
 )
 from tai42_channel_slack.form_blocks import FIELD_ACTION_ID
-from tai42_channel_slack.form_views import unavailable_view
 from tai42_channel_slack.forms import (
     BACK_ACTION_ID,
     FORM_OPEN_ACTION_ID,
     FORM_SUBMIT_CALLBACK_ID,
-    encode_open_value,
     fields_view,
 )
 from tai42_channel_slack.inbound import interactive
@@ -97,8 +95,8 @@ def _tap(action_id: str, value: str = "", **payload: Any) -> dict[str, Any]:
     }
 
 
-def _open_tap(unavailable: str | None = None, **payload: Any) -> dict[str, Any]:
-    return _tap(FORM_OPEN_ACTION_ID, encode_open_value(INTERACTION_ID, unavailable), **payload)
+def _open_tap(**payload: Any) -> dict[str, Any]:
+    return _tap(FORM_OPEN_ACTION_ID, INTERACTION_ID, **payload)
 
 
 def _opened(view_id: str = "V1") -> httpx.Response:
@@ -213,8 +211,7 @@ async def test_an_action_of_a_refused_connection_is_dropped_and_logged(acts, con
 # -- a form's Submit ----------------------------------------------------------
 
 
-def _submission(callback_id: str = FORM_SUBMIT_CALLBACK_ID, unavailable: str | None = None) -> dict[str, Any]:
-    metadata = {"id": INTERACTION_ID} | ({"unavailable": unavailable} if unavailable is not None else {})
+def _submission(callback_id: str = FORM_SUBMIT_CALLBACK_ID) -> dict[str, Any]:
     return {
         "type": "view_submission",
         # The person's own workspace, another company's in a shared channel.
@@ -225,7 +222,7 @@ def _submission(callback_id: str = FORM_SUBMIT_CALLBACK_ID, unavailable: str | N
             "callback_id": callback_id,
             "title": {"type": "plain_text", "text": "Tell us"},
             "close": {"type": "plain_text", "text": "Not now"},
-            "private_metadata": json.dumps(metadata),
+            "private_metadata": json.dumps({"id": INTERACTION_ID, "conversation": _CHANNEL}),
             "state": {"values": {}},
         },
     }
@@ -251,15 +248,17 @@ async def test_a_submit_is_served_by_the_workspace_its_form_was_opened_under(
     assert served == [make_bot()]
 
 
-@pytest.mark.parametrize("unavailable", [None, "Too late, thank you."])
-async def test_a_submit_of_a_question_that_is_over_draws_so_in_its_place(fake_redis, acts, unavailable: str | None):
-    submission = _submission(unavailable=unavailable)
+async def test_a_submit_of_a_question_that_is_over_draws_so_in_its_place(fake_redis, acts):
+    submission = _submission()
 
     response = await _send(submission)
 
     drawn = body_json(response)
-    assert drawn == {"response_action": "update", "view": unavailable_view(submission["view"])}
-    assert (unavailable or _PLATFORM_LINE) in json.dumps(drawn)
+    assert drawn["response_action"] == "update"
+    assert [drawn["view"][part] for part in ("title", "close")] == [
+        submission["view"][part] for part in ("title", "close")
+    ]
+    assert [block["text"]["text"] for block in drawn["view"]["blocks"]] == [_PLATFORM_LINE]
     assert acts == []
 
 
@@ -338,6 +337,7 @@ async def test_the_open_draws_the_question_and_holds_the_view_under_slacks_id(fa
     assert view == ViewRecord(
         view_id="V9",
         workspace_id=TEST_WORKSPACE_ID,
+        conversation=_CHANNEL,
         interaction_id=INTERACTION_ID,
         stage="fields",
         values={"full_name": "Ada"},
@@ -383,21 +383,12 @@ async def test_two_people_who_open_one_form_hold_a_view_each(fake_redis, http_sc
     assert (await _view("V2")).values == {"full_name": "Ada"}
 
 
-@pytest.mark.parametrize(
-    ("caller", "drawn"),
-    [
-        (None, _PLATFORM_LINE),
-        ("Closed on <Friday> & over", "Closed on &lt;Friday&gt; &amp; over"),
-    ],
-)
-async def test_a_tap_on_a_form_that_is_over_is_told_so_in_the_conversation(
-    fake_redis, http_script, caller: str | None, drawn: str
-):
+async def test_a_tap_on_a_form_that_is_over_is_told_so_in_the_conversation(fake_redis, http_script):
     await _ask_form()
     await release_question(INTERACTION_ID)
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
-    response = await _send(_open_tap(caller))
+    response = await _send(_open_tap())
 
     assert response.status_code == 200
     (request,) = http_script.requests
@@ -405,8 +396,8 @@ async def test_a_tap_on_a_form_that_is_over_is_told_so_in_the_conversation(
     assert json.loads(request.content) == {
         "channel": _CHANNEL,
         "user": "U1",
-        "text": drawn,
-        "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": drawn, "verbatim": True}}],
+        "text": _PLATFORM_LINE,
+        "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": _PLATFORM_LINE, "verbatim": True}}],
         "parse": "none",
     }
 

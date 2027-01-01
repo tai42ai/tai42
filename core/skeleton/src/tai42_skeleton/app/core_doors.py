@@ -17,10 +17,12 @@ from tai42_skeleton.app.sub_mcp_app import SUB_MCP_DOOR
 from tai42_skeleton.connectors.command_server.platform_calls import CODE_DOOR
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
+from tai42_skeleton.media_formats.convert import MEDIA_CONVERSION_DOOR
 from tai42_skeleton.operations.model_call.operation import API_MODEL_CALL_DOOR
 from tai42_skeleton.operations.sessions.doors import API_AGENTS_DOOR, API_SESSIONS_DOOR
 from tai42_skeleton.operations.storage import API_STORAGE_DOOR
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
+from tai42_skeleton.publications.doors import PUBLISHED_DOOR, PUBLISHED_TOOLS_DOOR
 from tai42_skeleton.sessions.engine_door import ENGINE_DOOR
 
 CORE_DOORS = (
@@ -36,6 +38,9 @@ CORE_DOORS = (
     API_SESSIONS_DOOR,
     ENGINE_DOOR,
     CODE_DOOR,
+    MEDIA_CONVERSION_DOOR,
+    PUBLISHED_DOOR,
+    PUBLISHED_TOOLS_DOOR,
     SYSTEM_DOOR,
 )
 

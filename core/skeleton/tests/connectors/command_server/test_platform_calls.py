@@ -30,7 +30,7 @@ from tai42_contract.interactions import (
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import SecretText, SecretValue
 from tai42_contract.states import StateContext
-from tai42_contract.tools import get_run_delivery_id, report_dispatch_usage
+from tai42_contract.tools import RetryLevel, get_run_delivery_id, report_dispatch_usage
 from tai42_kit.interactions import park_drivers
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_first_done
 
@@ -38,9 +38,11 @@ from tai42_skeleton.access_control import role_grants
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.instance import app as platform_app
-from tai42_skeleton.authz.execution import bind_execution_identity
+from tai42_skeleton.authz.execution import bind_execution_identity, execution_identity_scope
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
 from tai42_skeleton.connectors.command_server.doors import call_command_server
 from tai42_skeleton.connectors.command_server.platform_calls import CODE_DOOR
+from tai42_skeleton.interactions.ask import waited_under
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.runs.connections_used import note_connection_used
@@ -51,6 +53,7 @@ from ..._fakes.access_control_gate import set_access_control
 from ..._fakes.ownership_check import set_ownership_gate
 from ..._fakes.resolved_connection import resolved_connection
 from ..._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+from ..._fakes.worker_task_door import serve_task_branches
 from ..._interactions_store import await_add_event, configure_interactions_store
 from ...access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 from ...interactions._continuation_support import make_wired
@@ -257,6 +260,7 @@ def questions(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx:
     configure_interactions_store(monkeypatch)
     interactions_settings.cache_clear()
     monkeypatch.setattr(park_drivers, "_park_drivers", [])
+    monkeypatch.setattr(waited_under, "client_ctx", fake_client_ctx)
     return make_wired(monkeypatch, fake_redis, fake_client_ctx)
 
 
@@ -488,6 +492,66 @@ async def test_a_call_that_asks_waits_for_its_answer(platform: _Platform, questi
     )
     await questions.store.record_answer(questions.fake, response, group_id, reply_ttl=60)
     assert await carrying == [{"value": "yes"}]
+
+
+async def _answer_each(questions: SimpleNamespace, asked: list[str]) -> None:
+    """Answer each question as it is put, noting it in ``asked``, until cancelled."""
+    while True:
+        for _entry, fields in await questions.fake.xrange(questions.store.events_key):
+            interaction_id = fields["interaction_id"]
+            if fields["type"] == "interaction.add" and interaction_id not in asked:
+                asked.append(interaction_id)
+                response = InteractionResponse(
+                    interaction_id=interaction_id, answer="yes", answered_at=datetime.now(UTC), answered_by="carol"
+                )
+                await questions.store.record_answer(questions.fake, response, fields["group_id"], reply_ttl=60)
+        await asyncio.sleep(0.001)
+
+
+@pytest.mark.parametrize(("calls", "put", "attempts"), [("ask_and_wait", 1, 1), ("echo", 0, 2)])
+async def test_a_server_s_tool_that_fails_after_its_call_waited_for_a_person_is_made_once(
+    platform: _Platform, questions: SimpleNamespace, calls: str, put: int, attempts: int
+) -> None:
+    asked: list[str] = []
+    answering = asyncio.create_task(_answer_each(questions, asked))
+    async with bind_execution_identity("k-alice", bound_fingerprint="fp-k-alice", door="api:tools", owner=None):
+        with (
+            state_context(StateContext(door="api:tools", candidates=None, thread=None)),
+            pytest.raises(McpError, match="the tool failed"),
+        ):
+            await platform.app.tools.run_tool(
+                "carry", {"requests": [_asked(calls)], "fields": {"fail": True}}, retry=RetryLevel.RETURNED_FAILURE
+            )
+    answering.cancel()
+    assert len(asked) == put
+    assert [one["attempt"] for one in platform.ended_row("carry")["attempts"]] == list(range(1, attempts + 1))
+
+
+@pytest.mark.parametrize(("calls", "put", "queued"), [("ask_and_wait", 1, 1), ("echo", 0, 2)])
+async def test_a_server_s_tool_whose_job_s_call_waited_for_a_person_is_queued_once(
+    platform: _Platform,
+    questions: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    calls: str,
+    put: int,
+    queued: int,
+) -> None:
+    asked: list[str] = []
+    answering = asyncio.create_task(_answer_each(questions, asked))
+    door = serve_task_branches(monkeypatch, INTERNAL_PRINCIPAL)
+    await platform.app.preset_manager.register("queued", "carry", {}, [["sync_task"]], "The queued tool.")
+    with (
+        execution_identity_scope(INTERNAL_PRINCIPAL),
+        state_context(StateContext(door="api:tools", candidates=None, thread=None)),
+        pytest.raises(McpError, match="the tool failed"),
+    ):
+        await platform.app.tools.run_tool(
+            "queued_sync_task",
+            {"requests": [_asked(calls)], "fields": {"fail": True}},
+            retry=RetryLevel.RETURNED_FAILURE,
+        )
+    answering.cancel()
+    assert (len(asked), len(door.jobs)) == (put, queued)
 
 
 async def test_a_call_that_pauses_is_refused_and_its_run_taken_down_with_its_question(

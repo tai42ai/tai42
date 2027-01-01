@@ -7,6 +7,17 @@ reads it back through :func:`current_state_context`.
 
 from __future__ import annotations
 
+from tai42_contract.states import StateSubject, SubjectCandidates
 from tai42_contract.states.context import current_state_context, state_context
 
-__all__ = ["current_state_context", "state_context"]
+
+def subject_candidates(subject: StateSubject | None) -> SubjectCandidates | None:
+    """The candidates a door that resolved ``subject`` alone deposits; ``None`` where it resolved none."""
+    if subject is None:
+        return None
+    return SubjectCandidates(
+        target_kind=subject.target_kind, target_name=subject.target_name, by_kind={subject.kind: subject.key}
+    )
+
+
+__all__ = ["current_state_context", "state_context", "subject_candidates"]

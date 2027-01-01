@@ -20,12 +20,9 @@ Success bodies are ``{"data": ...}``; failures are ``{"error": "<message>"}``.
 
 from __future__ import annotations
 
-from typing import Any
-
-from starlette.requests import Request
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
+from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.operations.tools import list_tools as _list_tools_op
 from tai42_skeleton.operations.tools import reload_tool as _reload_tool_op
@@ -34,23 +31,8 @@ from tai42_skeleton.operations.tools import run_tool as _run_tool_op
 from tai42_skeleton.operations.tools import tool_schema as _tool_schema_op
 from tai42_skeleton.operations.tools import tool_tags as _tool_tags_op
 from tai42_skeleton.operations.tools import tools_schema as _tools_schema_op
-from tai42_skeleton.routers._tool_call import ToolCallRequestError, read_tool_call
+from tai42_skeleton.routers._tool_call import read_tool_call
 from tai42_skeleton.routers.paths import RUN_TOOL_PATH
-
-
-async def _extract_run_tool(request: Request) -> dict[str, Any]:
-    """Parse the run-tool body ``{tool_name, arguments, subject}`` at the HTTP edge via the shared parser.
-
-    Maps its loud 4xx to a typed error. Yields the operation's flat ``tool_name`` /
-    ``arguments`` / ``subject`` kwargs; ``subject`` is the validated
-    :class:`~tai42_contract.states.StateSubject` (or ``None``) the run indexes an async park under.
-    """
-    try:
-        tool_name, arguments, subject = await read_tool_call(request)
-    except ToolCallRequestError as exc:
-        raise BadRequestError(exc.message) from exc
-    return {"tool_name": tool_name, "arguments": arguments, "subject": subject}
-
 
 list_tools = register_operation_route(
     tai42_app,
@@ -94,7 +76,7 @@ run_tool = register_operation_route(
     door=API_TOOLS_DOOR.name,
     path=RUN_TOOL_PATH,
     method="POST",
-    context_extractor=_extract_run_tool,
+    context_extractor=read_tool_call,
     action="fenced",
 )
 

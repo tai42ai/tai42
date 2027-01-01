@@ -24,7 +24,7 @@ from tai42_e2e.session_log import event, events_named, turn_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import account, close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.tool_runs import await_result, await_terminal, run_refused, run_result, submit
+from tai42_e2e.tool_runs import await_terminal, run_detached, run_refused, run_result, submit
 from tai42_e2e_kinds.engine import WORK_WORDS
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR, SIGNIN_KIND
 
@@ -40,11 +40,6 @@ async def _session(api: Any, uniq: Callable[[str], str], **fields: Any) -> str:
 
 async def _sent(api: Any, session_id: str, text: str) -> dict[str, Any]:
     return await run_result(api, "session_input", {"session_id": session_id, "text": text})
-
-
-async def _run_detached(api: Any, tool_name: str, **arguments: Any) -> Any:
-    """A member's run of ``tool_name`` through a detached run, to its result: the one-shot run is administrators'."""
-    return await await_result(api, await submit(api, tool_name, arguments))
 
 
 def _bound_refusal(input_id: str) -> tuple[int, str]:
@@ -119,11 +114,11 @@ async def test_a_restricted_key_reads_its_own_input_s_turn_in_its_principal_s_se
     _, raw = await mint_owned(owner, uniq)
     keyed = sessions_stack.api().with_token(raw)
     session_id = await _session(owner, uniq)
-    owners = await _run_detached(owner, "session_input", session_id=session_id, text="from the account")
-    await _run_detached(owner, "session_wait", session_id=session_id, input_id=owners["input_id"])
+    owners = await run_detached(owner, "session_input", {"session_id": session_id, "text": "from the account"})
+    await run_detached(owner, "session_wait", {"session_id": session_id, "input_id": owners["input_id"]})
 
-    keys = await _run_detached(keyed, "session_input", session_id=session_id, text="from the key")
-    ended = await _run_detached(keyed, "session_wait", session_id=session_id, input_id=keys["input_id"])
+    keys = await run_detached(keyed, "session_input", {"session_id": session_id, "text": "from the key"})
+    ended = await run_detached(keyed, "session_wait", {"session_id": session_id, "input_id": keys["input_id"]})
     assert (ended["turn"], ended["message"]) == (2, "echo: from the key")
     assert set(ended["usage"]) == {"input_tokens", "output_tokens", "cost_usd"}
     refused = await await_terminal(

@@ -16,6 +16,7 @@ from tai42_kit.utils.schedule_subject import (
     FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_CONTRACT_ARG,
     SCHEDULE_DOOR_ARG,
+    SCHEDULE_RETRY_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_STAMPED_DOOR_OPTS,
@@ -158,6 +159,7 @@ async def test_unscheduled_prepare_refuses_a_reserved_state_binding_key() -> Non
         SCHEDULE_RUNS_AS_ARG,
         SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
         SCHEDULE_CONTRACT_ARG,
+        SCHEDULE_RETRY_ARG,
         SCHEDULE_STATE_BINDING_REQUEST_KEY,
     ],
 )
@@ -188,13 +190,14 @@ def test_assert_no_reserved_schedule_keys_names_the_offending_key() -> None:
 
 def test_stamped_door_opts_are_the_create_stamped_reserved_keys() -> None:
     # The opts a schedule branch widens its signature with are exactly the reserved keys the create
-    # door stamps: the subject, the firing identity pair, the door contract, and the state binding under
-    # its plain request key.
+    # door stamps: the subject, the firing identity pair, the door contract, the retry choice, and the state
+    # binding under its plain request key.
     assert set(SCHEDULE_STAMPED_DOOR_OPTS) == {
         SCHEDULE_SUBJECT_ARG,
         SCHEDULE_RUNS_AS_ARG,
         SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
         SCHEDULE_CONTRACT_ARG,
+        SCHEDULE_RETRY_ARG,
         SCHEDULE_STATE_BINDING_REQUEST_KEY,
     }
 
@@ -214,6 +217,7 @@ async def test_scheduled_prepare_preserves_the_create_stamped_keys() -> None:
                 SCHEDULE_RUNS_AS_ARG: "svc-key",
                 SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
                 SCHEDULE_CONTRACT_ARG: contract,
+                SCHEDULE_RETRY_ARG: "not_known",
                 "message": "hi",
             },
             scheduled=True,
@@ -222,6 +226,7 @@ async def test_scheduled_prepare_preserves_the_create_stamped_keys() -> None:
     assert kwargs[SCHEDULE_RUNS_AS_ARG] == "svc-key"
     assert kwargs[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] == "fp-1"
     assert kwargs[SCHEDULE_CONTRACT_ARG] == contract
+    assert kwargs[SCHEDULE_RETRY_ARG] == "not_known"
 
 
 def test_pop_schedule_state_binding_strips_and_parses() -> None:

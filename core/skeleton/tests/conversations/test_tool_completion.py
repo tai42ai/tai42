@@ -11,9 +11,9 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, PARK_COMPLETION_
 from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import completion_delivery as completion_module
-from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.states.context import current_state_context
@@ -365,7 +365,7 @@ async def test_deliver_tool_completion_omitted_status_delivers_notice_and_warns(
     rec = await _store().get_record("d1")
     assert rec is not None
     # Delivered the notice, NOT the reply_expr-mapped success text.
-    assert rec.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert rec.answer == built_in_text("error")
     warnings = _completion_warnings(caplog, "d1")
     assert len(warnings) == 1
     assert "'failed'" in warnings[0]
@@ -390,7 +390,7 @@ async def test_deliver_tool_completion_explicit_none_status_warns_as_unstamped(c
     assert out == {"message_id": "n1"}
     rec = await _store().get_record("n1")
     assert rec is not None
-    assert rec.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert rec.answer == built_in_text("error")
     warnings = _completion_warnings(caplog, "n1")
     assert len(warnings) == 1
     assert "NO status" in warnings[0]
@@ -417,7 +417,7 @@ async def test_deliver_tool_completion_unrecognized_status_delivers_notice_and_w
     assert out == {"message_id": "w1"}
     rec = await _store().get_record("w1")
     assert rec is not None
-    assert rec.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert rec.answer == built_in_text("error")
     warnings = _completion_warnings(caplog, "w1")
     assert len(warnings) == 1
     assert "'weird'" in warnings[0]

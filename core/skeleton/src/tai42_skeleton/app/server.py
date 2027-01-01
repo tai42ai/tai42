@@ -32,6 +32,7 @@ from tai42_skeleton.app.facets import (
     InteractionsFacet,
     LifecycleFacet,
     MonitoringFacet,
+    PageKindsFacet,
     PresetsFacet,
     SandboxesFacet,
     StatesFacet,
@@ -53,6 +54,7 @@ from tai42_skeleton.app.transport_stream import (
     bind_sse_session_ender,
     lift_sse_body_cap,
     lift_streamable_http_body_cap,
+    take_off_library_gate,
 )
 from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.jq_library import StoredJqLibrary, library_sources
@@ -71,7 +73,7 @@ if TYPE_CHECKING:
     from fastmcp.tools import Tool
     from pydantic import BaseModel
     from tai42_contract.app import PendingMessage, TaiApp
-    from tai42_contract.channels import SendOutcome
+    from tai42_contract.channels import MessageReactionIn, SendOutcome
     from tai42_contract.conversations import AnswerPart, DeliveryReceipt, InboundMediaKind, InboundRejectionReason
     from tai42_contract.interactions.models import (
         IngestedMedia,
@@ -81,6 +83,7 @@ if TYPE_CHECKING:
         PrincipalMediaOrigin,
         StoredMedia,
     )
+    from tai42_contract.media_formats import ConversionLine
     from tai42_contract.presets import PresetStore
     from tai42_contract.tool_meta import ToolMetaStore
 
@@ -130,6 +133,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         # The contract facet namespaces, partitioning the feature surface.
         self._tools_facet = ToolsFacet(self)
         self._agent_kinds_facet = AgentKindsFacet(self)
+        self._page_kinds_facet = PageKindsFacet(self)
         self._backends_facet = BackendsFacet(self)
         self._sandboxes_facet = SandboxesFacet(self)
         self._storage_facet = StorageFacet(self)
@@ -193,6 +197,11 @@ class TaiMCP(TaiMCPLifecycleMixin):
     def agent_kinds(self) -> AgentKindsFacet:
         """The agent-kind registration and lookup facet (``app.agent_kinds``)."""
         return self._agent_kinds_facet
+
+    @property
+    def page_kinds(self) -> PageKindsFacet:
+        """The registration facet of the page kinds a publication may front (``app.page_kinds``)."""
+        return self._page_kinds_facet
 
     @property
     def backends(self) -> BackendsFacet:
@@ -413,6 +422,11 @@ class TaiMCP(TaiMCPLifecycleMixin):
             *(middleware or []),
         ]
 
+    def _leave_one_gate(self, base_app: StarletteWithLifespan) -> None:
+        """Take fastmcp's own gate off ``base_app``; a pinned verifier, with no access-control stack, needs it."""
+        if isinstance(self._fast_mcp.auth, AuthAdapter):
+            take_off_library_gate(base_app)
+
     def sse_app(
         self,
         path: str | None = None,
@@ -439,6 +453,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
             allowed_hosts=fastmcp.settings.http_allowed_hosts,
             allowed_origins=fastmcp.settings.http_allowed_origins,
         )
+        self._leave_one_gate(base_app)
         # Its sessions end with the lifespan that owns it (its generation's close).
         bind_sse_session_ender(base_app, actual_message_path)
         lift_sse_body_cap(base_app, actual_message_path)
@@ -475,6 +490,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
             stateless_http=stateless_http,
             transport=transport,
         )
+        self._leave_one_gate(base_app)
         # Record what THIS build actually mounted, resolving ``stateless_http`` the same way.
         if transport == "sse":
             # Its sessions end with the lifespan that owns it (its generation's close).
@@ -523,6 +539,8 @@ class TaiMCP(TaiMCPLifecycleMixin):
     @property
     def _resource_manager(self) -> ResourceManager:
         if not self._resource_manager_cache:
+            from tai42_skeleton.interactions.served_media import load_served_media
+            from tai42_skeleton.interactions.served_reference import deployment_media_id
             from tai42_skeleton.storage.ownership import stored_ids_starting_with
             from tai42_skeleton.storage.stored_files import StoredFileUses
 
@@ -532,6 +550,8 @@ class TaiMCP(TaiMCPLifecycleMixin):
                 held_templates=lambda: self._template_delete_referee_registry.held_templates(),
                 held_alone=agent_holders_of,
                 stored_uses=StoredFileUses,
+                deployment_media_id=deployment_media_id,
+                load_served_media=load_served_media,
                 stored_ids_starting_with=stored_ids_starting_with,
             )
         return self._resource_manager_cache
@@ -580,6 +600,13 @@ class TaiMCP(TaiMCPLifecycleMixin):
             form_tag=form_tag,
         )
 
+    async def _conversation_accept_reaction(
+        self, channel: str, our_identity: str, client_address: str, cap_key: str, reaction: "MessageReactionIn"
+    ) -> None:
+        from tai42_skeleton.conversations import accept_reaction
+
+        await accept_reaction(channel, our_identity, client_address, cap_key, reaction)
+
     async def _conversation_record_delivery_status(
         self, channel: str, provider_message_id: str, status: "DeliveryReceipt", *, errors: Any = None
     ) -> None:
@@ -610,6 +637,21 @@ class TaiMCP(TaiMCPLifecycleMixin):
         from tai42_skeleton.conversations import pending_messages
 
         return await pending_messages(after=after)
+
+    async def _conversation_reads_route(self, channel: str, our_identity: str, *, principal: str) -> bool:
+        from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
+
+        from tai42_skeleton.conversations.send_media import send_route
+        from tai42_skeleton.ownership import check_principal_act
+
+        route = await send_route(channel, our_identity)
+        if route is None:
+            return False
+        try:
+            await check_principal_act(principal, route, OwnershipAct.READ, name=route.route_name)
+        except (RecordOutOfReachError, RecordDisabledError):
+            return False
+        return True
 
     async def _conversation_notify_inbound_rejected(
         self,
@@ -725,6 +767,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         input_schema: TemplatedText | dict[str, Any] | None = None,
         input_map: TemplatedText | str | None = None,
         output_map: TemplatedText | str | None = None,
+        conversions: "list[ConversionLine] | None" = None,
     ) -> "Tool":
         from tai42_skeleton.presets import preset_bind
 
@@ -740,6 +783,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
             input_schema=input_schema,
             input_map=input_map,
             output_map=output_map,
+            conversions=conversions,
         )
 
     # -- Lifecycle seam --------------------------------------------------------

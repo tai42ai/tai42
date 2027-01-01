@@ -117,6 +117,17 @@ def test_notification_accepts_media():
     assert ChannelNotification(message="hi").media is None
 
 
+def test_notification_takes_a_handed_on_file_without_its_conversion():
+    from tai42_contract.channels import ChannelNotification, ReplyOption
+    from tai42_contract.interactions.models import ConvertedMedia
+
+    item = _image_item()
+    handed = item.model_copy(update={"converted": ConvertedMedia(error="the file is gone")}).model_dump(mode="json")
+    assert ChannelNotification.model_validate({"message": "here it is", "media": [handed]}).media == [item]
+    choice = {"message": "pick", "header": handed, "options": [ReplyOption(text="Yes")]}
+    assert ChannelNotification.model_validate(choice).header == item
+
+
 def test_notification_media_rejects_present_but_empty_list():
     from pydantic import ValidationError
 

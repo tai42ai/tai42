@@ -3,19 +3,23 @@
 Drives the REAL ``InboundMediaMetaStore`` Lua over ``fakeredis[lua]`` and a fake blob provider, so
 the delete ORDER (blob → meta hash → expiry member), the ``FileNotFoundError``-maps-to-proceed
 branch, the per-member store-fault branch (member kept + evented), the re-scored-survives case, the
-sole-deleter invariant (no hash TTL), the unconfigured no-op, and the dead-task readiness wiring are
-all exercised against the shipped code, not a stand-in.
+sole-deleter invariant (no hash TTL), the results a converted file owns ending with it, the
+unconfigured no-op, and the dead-task readiness wiring are all exercised against the shipped code,
+not a stand-in.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from fakeredis import aioredis
+from tai42_contract.interactions import MediaKind, MediaNotFoundError
 from tai42_contract.states import StateContext
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.doors import lookup_door
@@ -24,9 +28,24 @@ from tai42_kit.doors import registry as door_registry
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
+from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
 from tai42_skeleton.conversations import media_reaper
-from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
+from tai42_skeleton.conversations.media_meta import (
+    CONVERSION_MEDIA_KIND,
+    ConversionOutcome,
+    InboundMediaMetaStore,
+    OutcomeWrite,
+)
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.interactions import media_claims
+from tai42_skeleton.interactions.media_claims import (
+    MediaClaimed,
+    claim_media,
+    drop_media_claim,
+    settle_media_claim,
+)
+from tai42_skeleton.interactions.served_media import load_served_media
+from tai42_skeleton.settings.media_ingest import media_retention_settings
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.storage import ownership as ownership_module
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
@@ -467,3 +486,241 @@ async def test_media_reaper_dead_task_marks_readiness(monkeypatch: pytest.Monkey
 
     assert m._dead_perpetual_task == ("tai-media-retention-reaper", "returned")
     assert bus.exit_requests == ["perpetual task tai-media-retention-reaper returned"]
+
+
+# -- a conversion's result lives as long as its file -----------------------------------------------
+
+_FILE = "f" * 43
+_RESULT = "r" * 43
+_FILE_HORIZON = 10_000.0
+_PENDING_TTL = 600
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Clock]:
+    """The time every module reads, with the platform's claiming kinds registered and a pending upload's life set."""
+    monkeypatch.setenv("MEDIA_INGEST_PENDING_TTL_SECONDS", str(_PENDING_TTL))
+    media_retention_settings.cache_clear()
+    monkeypatch.setattr(media_claims, "_KINDS", {})
+    register_platform_claiming_kinds()
+    now = _Clock()
+    monkeypatch.setattr(time, "time", now)
+    yield now
+    media_retention_settings.cache_clear()
+
+
+async def _reap(clock: _Clock, *, at: float) -> int:
+    clock.now = at
+    return await media_reaper.reap_expired_media_once()
+
+
+async def _stored_file(store: InboundMediaMetaStore) -> None:
+    await put_media_meta(store, _FILE, pending=False, bound_record_id="msg-1", expiry_at=_FILE_HORIZON)
+
+
+async def _claimed_result(store: InboundMediaMetaStore, media_id: str = _RESULT) -> None:
+    """A result stored as the pending upload of the identity its tool ran under, claimed for the file."""
+    await store.put(
+        media_id,
+        mime="text/plain",
+        size=4,
+        sha256="abc",
+        filename="document.txt",
+        kind=MediaKind.DOCUMENT,
+        storage_path=media_blob(media_id),
+        pending=True,
+        owner_channel_id="",
+        owner_participant_identity="",
+        bound_record_id=None,
+        expiry_at=time.time() + _PENDING_TTL,
+        owner_principal="alice",
+    )
+    claimed = await claim_media(media_id, kind=CONVERSION_MEDIA_KIND, record_id=_FILE, principal="alice")
+    assert claimed is MediaClaimed.MADE
+
+
+async def _write_result(store: InboundMediaMetaStore, media_id: str = _RESULT) -> OutcomeWrite:
+    outcome = ConversionOutcome(tool="reader", at=datetime(2026, 5, 1, tzinfo=UTC), media_id=media_id)
+    return await store.write_outcome(_FILE, to_format="text/plain", outcome=outcome)
+
+
+async def _settle_result() -> None:
+    await settle_media_claim(_RESULT, kind=CONVERSION_MEDIA_KIND, record_id=_FILE)
+
+
+async def _converted_file(store: InboundMediaMetaStore) -> None:
+    await _stored_file(store)
+    await _claimed_result(store)
+    assert await _write_result(store) is OutcomeWrite.WRITTEN
+    await _settle_result()
+
+
+async def _is_served(media_id: str) -> bool:
+    try:
+        await load_served_media(media_id, max_bytes=None)
+    except MediaNotFoundError:
+        return False
+    return True
+
+
+async def test_a_result_has_no_horizon_and_stays_while_its_file_is_kept(store, monkeypatch, clock):
+    _install_provider(monkeypatch, _FakeProvider({media_blob(_FILE), media_blob(_RESULT)}))
+    await _converted_file(store)
+    assert await store.score(_RESULT) is None
+
+    # The file is kept past its first horizon: its message is bound again, to a later one.
+    clock.now = _FILE_HORIZON - 1
+    bound = await store.bind(
+        _FILE,
+        record_id="msg-1",
+        channel_id="web",
+        participant_identity="sess-1",
+        now=clock.now,
+        expiry_at=_FILE_HORIZON * 3,
+        resolved=False,
+    )
+    assert bound == 0
+
+    assert await _reap(clock, at=_FILE_HORIZON * 2) == 0
+    assert await _is_served(_RESULT)
+
+
+async def test_a_result_is_let_go_before_its_file_goes_made_due_after_it_and_deleted(store, monkeypatch, clock):
+    let_go_at_the_delete: list[tuple[str, bool]] = []
+
+    class _Observed(_FakeProvider):
+        async def delete(self, path: str) -> None:
+            result = await store.get(_RESULT)
+            assert result is not None
+            let_go_at_the_delete.append((path, result.let_go))
+            await super().delete(path)
+
+    provider = _Observed({media_blob(_FILE), media_blob(_RESULT)})
+    _install_provider(monkeypatch, provider)
+    await _converted_file(store)
+
+    due = _FILE_HORIZON + 1
+    assert await _reap(clock, at=due) == 1
+    assert let_go_at_the_delete == [(media_blob(_FILE), True)]
+    assert await store.get(_FILE) is None
+    assert await store.score(_RESULT) == due
+
+    assert await _reap(clock, at=due) == 1
+    assert provider.deleted == [media_blob(_FILE), media_blob(_RESULT)]
+    assert await store.get(_RESULT) is None
+    assert await store.score(_RESULT) is None
+
+
+async def test_a_result_written_while_its_file_is_being_deleted_goes_with_it(store, monkeypatch, clock):
+    class _ConvertedMeanwhile(_FakeProvider):
+        meanwhile: Callable[[], Awaitable[None]] | None = None
+
+        async def delete(self, path: str) -> None:
+            if self.meanwhile is not None:
+                run, self.meanwhile = self.meanwhile, None
+                await run()
+            await super().delete(path)
+
+    provider = _ConvertedMeanwhile({media_blob(_FILE), media_blob(_RESULT)})
+    _install_provider(monkeypatch, provider)
+    await _stored_file(store)
+
+    async def convert() -> None:
+        await _claimed_result(store)
+        assert await _write_result(store) is OutcomeWrite.WRITTEN
+        await _settle_result()
+
+    provider.meanwhile = convert
+
+    due = _FILE_HORIZON + 1
+    assert await _reap(clock, at=due) == 1
+    assert await _reap(clock, at=due) == 1
+    assert provider.items == {}
+    assert await store.get(_RESULT) is None
+
+
+async def test_a_file_whose_delete_fails_keeps_its_results_still_served(store, monkeypatch, clock):
+    provider = _FakeProvider({media_blob(_FILE), media_blob(_RESULT)})
+    provider.fault_on = {media_blob(_FILE)}
+    _install_provider(monkeypatch, provider)
+    hooks = SimpleNamespace(on_event=AsyncMock())
+    monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: hooks)
+    await _converted_file(store)
+
+    due = _FILE_HORIZON + 1
+    assert await _reap(clock, at=due) == 0
+    assert await _is_served(_RESULT)
+
+    # The file is kept by a later bind; at the mark's horizon it is asked, still names the result, and keeps it.
+    await store.bind(
+        _FILE,
+        record_id="msg-1",
+        channel_id="web",
+        participant_identity="sess-1",
+        now=_FILE_HORIZON - 1,
+        expiry_at=_FILE_HORIZON * 3,
+        resolved=False,
+    )
+    assert await _reap(clock, at=due + _PENDING_TTL + 1) == 0
+    result = await store.get(_RESULT)
+    assert result is not None
+    assert result.let_go is False
+    assert await store.score(_RESULT) is None
+    assert await _is_served(_RESULT)
+
+
+@pytest.mark.parametrize("lost_to", ["another place's result", "the file gone"])
+async def test_a_result_that_no_outcome_names_is_never_served_and_goes_when_a_pending_upload_s_time_is_over(
+    store, monkeypatch, clock, lost_to
+):
+    provider = _FakeProvider({media_blob(_RESULT)})
+    _install_provider(monkeypatch, provider)
+    if lost_to == "another place's result":
+        await _stored_file(store)
+        assert await _write_result(store, "w" * 43) is OutcomeWrite.WRITTEN
+        found = OutcomeWrite.RESULT_STANDS
+    else:
+        found = OutcomeWrite.FILE_GONE
+    await _claimed_result(store)
+    assert await _write_result(store) is found
+    await drop_media_claim(_RESULT, kind=CONVERSION_MEDIA_KIND, record_id=_FILE)
+
+    assert not await _is_served(_RESULT)
+    assert await _reap(clock, at=1000.0 + _PENDING_TTL - 1) == 0
+    assert await _reap(clock, at=1000.0 + _PENDING_TTL + 1) == 1
+    assert provider.deleted == [media_blob(_RESULT)]
+
+
+async def test_a_worker_lost_before_the_outcome_leaves_a_result_that_is_deleted(store, monkeypatch, clock):
+    provider = _FakeProvider({media_blob(_FILE), media_blob(_RESULT)})
+    _install_provider(monkeypatch, provider)
+    await _stored_file(store)
+    await _claimed_result(store)
+
+    assert not await _is_served(_RESULT)
+    assert await _reap(clock, at=1000.0 + _PENDING_TTL + 1) == 1
+    assert provider.deleted == [media_blob(_RESULT)]
+    assert await store.get(_FILE) is not None
+
+
+async def test_a_worker_lost_after_the_outcome_leaves_a_result_settled_to_the_file_and_kept(store, monkeypatch, clock):
+    provider = _FakeProvider({media_blob(_FILE), media_blob(_RESULT)})
+    _install_provider(monkeypatch, provider)
+    await _stored_file(store)
+    await _claimed_result(store)
+    await _write_result(store)
+
+    assert await _reap(clock, at=1000.0 + _PENDING_TTL + 1) == 0
+    result = await store.get(_RESULT)
+    assert result is not None
+    assert (result.pending, result.bound_record_kind, result.bound_record_id) == (False, CONVERSION_MEDIA_KIND, _FILE)
+    assert await store.score(_RESULT) is None
+    assert await _is_served(_RESULT)

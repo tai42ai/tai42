@@ -1,15 +1,21 @@
-"""The kit's transport error kinds: httpx/anyio registrations and the MCP error-code stamp at the lease."""
+"""The error kinds of the HTTP, stream, curl and model-client errors, and the MCP code's stamp."""
 
 from __future__ import annotations
 
+import aiohttp
 import anyio
 import httpx
+import httpx2
 import pytest
+from curl_cffi.requests import exceptions as curl_errors
+from langchain_core.exceptions import ModelConnectionError, ModelRateLimitError, ModelTimeoutError
 from mcp.shared.exceptions import McpError
 from mcp.types import INVALID_PARAMS, METHOD_NOT_FOUND, URL_ELICITATION_REQUIRED, ErrorData
 from tai42_contract.errors import ErrorKind, error_kind, is_transport_error
 
-import tai42_kit.clients.impl.mcp  # noqa: F401  (importing the MCP client module registers the kinds)
+import tai42_kit.clients.impl.curl
+import tai42_kit.clients.impl.mcp
+import tai42_kit.llm.models  # noqa: F401  (importing a client's module registers its kinds)
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
 _REQUEST = httpx.Request("GET", "http://upstream.invalid/")
@@ -29,6 +35,37 @@ _REQUEST = httpx.Request("GET", "http://upstream.invalid/")
 def test_transport_classes_resolve_their_kind_and_are_transport_errors(exc: BaseException, kind: ErrorKind):
     assert error_kind(exc) is kind
     assert is_transport_error(exc) is True
+
+
+@pytest.mark.parametrize(
+    ("exc", "kind"),
+    [
+        (curl_errors.Timeout("slow"), ErrorKind.TIMED_OUT),
+        (curl_errors.ReadTimeout("slow"), ErrorKind.TIMED_OUT),
+        (curl_errors.ConnectionError("refused"), ErrorKind.UNAVAILABLE),
+        (curl_errors.DNSError("no such host"), ErrorKind.UNAVAILABLE),
+        (curl_errors.ProxyError("no proxy"), ErrorKind.UNAVAILABLE),
+        (curl_errors.HTTPError("503"), ErrorKind.UNKNOWN),
+        (httpx2.ReadTimeout("slow"), ErrorKind.TIMED_OUT),
+        (httpx2.ConnectError("refused"), ErrorKind.UNAVAILABLE),
+        (httpx2.RemoteProtocolError("torn"), ErrorKind.UNAVAILABLE),
+        (httpx2.InvalidURL("no address"), ErrorKind.UNKNOWN),
+        (aiohttp.ServerTimeoutError("slow"), ErrorKind.TIMED_OUT),
+        (aiohttp.ClientOSError("refused"), ErrorKind.UNAVAILABLE),
+        (aiohttp.ServerDisconnectedError(), ErrorKind.UNAVAILABLE),
+        (aiohttp.ClientPayloadError("torn"), ErrorKind.UNAVAILABLE),
+        (aiohttp.ClientError("other"), ErrorKind.UNKNOWN),
+        (ModelConnectionError("refused"), ErrorKind.UNAVAILABLE),
+        (ModelTimeoutError("slow"), ErrorKind.TIMED_OUT),
+        (ModelRateLimitError("429"), ErrorKind.UNKNOWN),
+    ],
+    ids=lambda value: type(value).__name__ if isinstance(value, Exception) else str(value),
+)
+def test_a_service_s_client_error_has_its_kind_and_is_no_platform_transport_failure(
+    exc: BaseException, kind: ErrorKind
+):
+    assert error_kind(exc) is kind
+    assert is_transport_error(exc) is False
 
 
 class _StubSession:

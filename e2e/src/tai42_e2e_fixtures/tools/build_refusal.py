@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 
 from tai42_contract.app import tai42_app
+from tai42_contract.errors import CallerFacingError
 
 from tai42_e2e_fixtures.build_refusal_names import BUILD_REFUSED_ENV
 
@@ -16,4 +17,4 @@ from tai42_e2e_fixtures.build_refusal_names import BUILD_REFUSED_ENV
 def e2e_refuse_the_build() -> None:
     """Fail the build of a generation whose env sets ``E2E_BUILD_REFUSED``."""
     if os.environ.get(BUILD_REFUSED_ENV):
-        raise RuntimeError(f"the build is refused: {BUILD_REFUSED_ENV} is set")
+        raise CallerFacingError(f"the build is refused: {BUILD_REFUSED_ENV} is set")

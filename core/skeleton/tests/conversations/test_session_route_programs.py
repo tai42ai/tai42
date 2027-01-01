@@ -5,12 +5,14 @@ a neutral states facet, on an agent- and on a session-targeted route alike. The 
 target's turn is dispatched from, its ``params`` read from the route's record of the message, and builds the whole
 input ``{text, attachments, unseen}``: the lines it leaves out are handed neither then nor later, the media it adds are
 admitted to the input, and the binding then reads and writes what it built. Its null builds no input; its failure, and
-every input of another shape, is the program's failure. A program is one jq evaluation, and the reply window and the
-parked questions are read only where one is set.
+every input of another shape, is the program's failure. Its payload tells no file's conversion: none is made at the
+opening, and a result that stands is not shown. A program is one jq evaluation, and the reply window and the parked
+questions are read only where one is set.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -20,13 +22,14 @@ import pytest
 from tai42_contract.channels import ReplyWindow
 from tai42_contract.conversations import ConversationRoute, OverlapPolicy
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.states import StateInjection
 from tai42_contract.template import TemplatedText
 from tai42_kit.interactions import door_contract
 from tai42_kit.interactions.start_program import StartProgramError
 
 from tai42_skeleton.conversations import route_turn as route_turn_module
-from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
+from tai42_skeleton.conversations.media_meta import ConversionOutcome, InboundMediaMetaStore, OutcomeWrite
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -417,6 +420,43 @@ async def test_a_missed_line_s_files_reach_the_program_in_turn_lines_and_the_def
 
     assert default.input.unseen[0] == line
     assert built.input == ShapedInput(text="hi", unseen=[line])
+
+
+async def test_the_opening_converts_no_file_and_its_payload_shows_no_result_that_stands(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    own, missed = (MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{media_id}") for media_id in (X1, X2))
+    await seed(
+        started_message("m0", THREAD_BASE_EPOCH),
+        client_message("m1", THREAD_BASE_EPOCH + 1, status="error", target=None, inbound_attachments=[missed]),
+        delivered_message("m2", THREAD_BASE_EPOCH + 2, inbound_attachments=[own]),
+    )
+    lines = [ConversionLine(from_format="image/png", to_format="text/plain")]
+    route = _program_route(target_kind, "{text: tojson}").model_copy(update={"conversions": lines})
+    wire_session_route(monkeypatch, route)
+    result = ConversionOutcome(tool="reader", at=datetime(2026, 1, 1, tzinfo=UTC), media_id=X3)
+
+    async with media_meta_on_fakeredis(monkeypatch):
+        store = InboundMediaMetaStore(ConversationsSettings())
+        for media_id, record_id in ((X1, "m2"), (X2, "m1")):
+            await put_media_meta(
+                store, media_id, pending=False, bound_record_id=record_id, expiry_at=time.time() + 1000
+            )
+        assert await store.write_outcome(X1, to_format="text/plain", outcome=result) is OutcomeWrite.WRITTEN
+
+        opened = await opened_route_turn(turn_opening("m2", "hi"))
+
+        metas = [await store.get(media_id) for media_id in (X1, X2)]
+
+    assert opened.input.text is not None
+    payload = json.loads(opened.input.text)
+    (own_file,) = payload["attachments"]
+    (missed_file,) = payload["turn"]["unseen"]["entries"][0]["inbound"]["attachments"]
+    assert (own_file["url"], missed_file["url"]) == (own.url, missed.url)
+    assert "converted" not in own_file
+    assert "converted" not in missed_file
+    assert [meta.converted for meta in metas if meta is not None] == [{"text/plain": result}, {}]
 
 
 async def test_a_reply_its_program_made_silence_is_no_reply_the_settle_reads(

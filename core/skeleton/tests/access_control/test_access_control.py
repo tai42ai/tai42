@@ -133,8 +133,8 @@ def test_spa_settings_defaults_are_canonical_and_valid():
     assert s.reserved_operational_supplement == ("/openapi.json",)
     # The operational probes plus the public-by-declaration routes — the webhook ingress
     # door, the trigger-link door, the OAuth client-identity document, the MCP
-    # protected-resource metadata documents and the SPA shell catch-all — acknowledged
-    # by their REGISTERED (template) strings.
+    # protected-resource metadata documents, the authorization-server metadata document
+    # and the SPA shell catch-all — acknowledged by their REGISTERED (template) strings.
     assert s.acknowledged_public_routes == (
         "/health",
         "/ready",
@@ -142,6 +142,7 @@ def test_spa_settings_defaults_are_canonical_and_valid():
         "/trigger/{token}",
         "/oauth/client-metadata.json",
         "/.well-known/oauth-protected-resource/{endpoint_path:path}",
+        "/.well-known/oauth-authorization-server",
         "/{spa_path:path}",
     )
 

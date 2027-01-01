@@ -508,7 +508,8 @@ async def test_write_env_manager_value_error_maps_to_400(install):
     resp = await router.write_env(_body_req(b'{"env": {"GREETING": "val"}}'))
     assert resp.status_code == 400
     assert "cannot be round-tripped" in response_error(resp)
-    assert ctx.admin.reloads == 0
+    # The store refuses it at the persist, which follows the build.
+    assert ctx.admin.reloads == 1
 
 
 async def test_write_env_malformed_key_400_names_it(install):

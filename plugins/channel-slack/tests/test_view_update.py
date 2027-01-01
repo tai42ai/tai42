@@ -12,7 +12,6 @@ from tai42_channel_slack.form_blocks import FIELD_ACTION_ID
 from tai42_channel_slack.forms import start_view
 from tai42_channel_slack.view_update import (
     answer_of,
-    failed_line,
     field_line,
     laid,
     refusal_line,
@@ -40,7 +39,7 @@ def _question(**parts: Any) -> QuestionRecord:
 
 
 def _view(question: QuestionRecord, **parts: Any) -> ViewRecord:
-    start = start_view(question, view_id="V1", workspace_id=TEST_WORKSPACE_ID, time_zone=None)
+    start = start_view(question, view_id="V1", workspace_id=TEST_WORKSPACE_ID, conversation="C1", time_zone=None)
     return replace(start, **parts)
 
 
@@ -236,7 +235,10 @@ def test_a_line_not_painted_yet_stays():
 
 def test_a_line_leaves_when_its_value_becomes_another():
     question = _question()
-    lines = (_painted(field_line("note", "wrong"), 3), _painted(failed_line(question, about="plan"), 3))
+    lines = (
+        _painted(field_line("note", "wrong"), 3),
+        ViewLine(field=None, text="not updated", about="plan", painted=3),
+    )
     view = _view(question, values={"note": "n"}, lines=lines)
 
     assert with_entries(question, view, {"note/0": _text("m")}, paints=2).view.lines == lines[1:]
@@ -259,9 +261,3 @@ def test_a_refusal_that_names_no_field_shown_stands_under_the_first():
     assert refusal_line(question, view, "plan", "no").field == "plan"
     assert refusal_line(question, view, None, "no").field == "note"
     assert refusal_line(question, view, "gone", "no").field == "note"
-
-
-def test_the_failed_line_is_the_callers_with_the_reason_in_it():
-    assert failed_line(_question()).text.startswith("Sorry, this form could not be updated")
-    question = _question(wording={"form": {"update_failed": "Not now: {reason}"}})
-    assert failed_line(question, reason="closed").text == "Not now: closed"

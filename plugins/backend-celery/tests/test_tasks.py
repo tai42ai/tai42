@@ -258,7 +258,7 @@ def test_a_tool_body_raising_timeout_error_runs_once(
     monkeypatch: pytest.MonkeyPatch, stub_app, result_backend: CacheBackend
 ) -> None:
     # Builtin ``TimeoutError`` (and ``ConnectionError``) from a tool body is the tool's failure: the
-    # task never re-fires the body; retries are declared per tool and applied by the platform.
+    # task never re-fires the body; a failed call is made once more by the platform alone.
     calls: list[dict[str, Any]] = []
 
     async def _boom(job_id: str, /, **kwargs: Any) -> Any:

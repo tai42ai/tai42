@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.settings import WebSettings
@@ -31,6 +31,7 @@ SETTLED_EVENT = "chat.settled"
 MEDIA_EVENT = "chat.media"
 FORM_EVENT = "chat.form"
 UNAVAILABLE_EVENT = "chat.unavailable"
+MESSAGE_REACTION_EVENT = "chat.message_reaction"
 
 
 def transcript_key(identity: str, address: str) -> str:
@@ -83,10 +84,11 @@ _transcript_lock_users: Counter[tuple[str, str]] = Counter()
 async def transcript_order(identity: str, address: str) -> AsyncIterator[None]:
     """Hold one conversation's transcript write order.
 
-    The message door holds it across ``accept`` until the visitor's own frame is
-    written; every agent-side append takes it first. Without the gate a reply
-    ``accept`` spawns can XADD before the message that caused it, and the page then
-    replays the answer above the question.
+    The message door holds it across ``accept``, and the reaction door across
+    ``accept_reaction``, until the visitor's own frame is written; every agent-side
+    append takes it first. Without the gate a reply the accepted turn spawns can XADD
+    before the message or the reaction that caused it, and the page then replays the
+    answer above the question.
     """
     key = (identity, address)
     lock = _transcript_locks.get(key)
@@ -145,6 +147,7 @@ async def append_message(
     client_message_id: str | None = None,
     media: list[dict[str, Any]] | None = None,
     settings: WebSettings | None = None,
+    medium_message_id: str | None = None,
 ) -> str:
     """Append one ``chat.message`` entry and return its id.
 
@@ -163,16 +166,49 @@ async def append_message(
     them with the same component), carried in the frame ONLY when non-empty; a
     text-only message carries no ``media`` key, so a reader tells absent from empty.
 
+    ``medium_message_id`` is the id ``accept`` was given for the visitor's message, which a
+    reaction to that message names. It is absent from an agent's frame, whose ``id`` is
+    already that id.
+
     ``settings`` are the chat's, where the caller already read them.
     """
     message_id = entry_id if entry_id is not None else _mint_id()
     data: dict[str, Any] = {"id": message_id, "direction": direction, "text": text, "ts": _now_iso()}
     if client_message_id is not None:
         data["client_message_id"] = client_message_id
+    if medium_message_id is not None:
+        data["medium_message_id"] = medium_message_id
     if media:
         data["media"] = media
     await _append(identity, address, MESSAGE_EVENT, data, settings)
     return message_id
+
+
+async def append_message_reaction(
+    identity: str,
+    address: str,
+    message_id: str,
+    direction: Literal["in", "out"],
+    emoji: str,
+    *,
+    removed: bool,
+    settings: WebSettings | None = None,
+) -> None:
+    """Append one ``chat.message_reaction`` entry: an emoji put on a message, or taken off it when ``removed``.
+
+    ``message_id`` is the medium message id of the message. ``direction`` is ``in`` for the
+    visitor's own reaction and ``out`` for the other side's. ``settings`` are the chat's, where
+    the caller already read them.
+    """
+    data: dict[str, Any] = {
+        "id": _mint_id(),
+        "ts": _now_iso(),
+        "message_id": message_id,
+        "direction": direction,
+        "emoji": emoji,
+        "removed": removed,
+    }
+    await _append(identity, address, MESSAGE_REACTION_EVENT, data, settings)
 
 
 async def append_media(

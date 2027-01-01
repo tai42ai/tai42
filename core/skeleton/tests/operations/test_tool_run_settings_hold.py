@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states import StateContext
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
@@ -67,6 +68,7 @@ class _Tools:
         offload_sync: bool = False,
         extras: Any = None,
         raise_failed_result: bool = False,
+        retry: Any = None,
     ) -> object:
         return self.result
 
@@ -151,7 +153,7 @@ async def _submit_and_wait() -> None:
 
 async def _fire() -> None:
     with _entered_through(HOOK_DOOR.name):
-        await ops.run_recorded("alpha", {"x": 1}, crash_resume_eligible=False)
+        await ops.run_recorded("alpha", {"x": 1}, retry=RetryLevel.NEVER_REACHED)
 
 
 @pytest.mark.parametrize("door", [_submit_and_wait, _fire], ids=["background_submit", "hook_fire"])
@@ -179,21 +181,6 @@ async def test_a_run_suspended_on_its_terminal_write_holds_no_retired_settings(
     parked_at(ToolRunStore, "mark_terminal_if_running", True)
     _assert_nothing_held(
         await held_while_parked(door, gate, caplog, held_types=_HELD_TYPES, settle=_drain_supervisors), caplog
-    )
-
-
-async def _re_drive() -> None:
-    await ops.run_recorded("alpha", {"x": 1}, crash_resume_eligible=True)
-
-
-async def test_a_crash_resume_re_drive_suspended_reading_the_tool_registration_holds_no_retired_settings(
-    tools: _Tools, caplog: pytest.LogCaptureFixture, gate: Pause, parked_at: Callable[..., None]
-) -> None:
-    # Only a crash-resume eligible record reads the tool's registration for its flag; a hook
-    # fire's record is never eligible.
-    parked_at(tools, "get_tool", SimpleNamespace(name="alpha", meta=None))
-    _assert_nothing_held(
-        await held_while_parked(_re_drive, gate, caplog, held_types=_HELD_TYPES, settle=_drain_supervisors), caplog
     )
 
 

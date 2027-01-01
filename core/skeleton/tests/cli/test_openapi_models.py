@@ -505,22 +505,24 @@ def test_body_routes_declare_a_request_body(spec: dict, api_routes: list[RouteMe
     # A requestBody is documented ONLY for a body-reading (write) method. A read method
     # (GET/HEAD) parses its typed parameters from the query string, so even when its
     # operation carries a ``request_model`` it documents no body — a GET request body
-    # would misdocument the endpoint. A write body references its model's VALIDATION-mode
-    # component, under each media type the route reads its body as: its bare name, or the
-    # ``-Input`` component when the model's validation and serialization schemas differ.
+    # would misdocument the endpoint. Each media type a write reads references its own model's
+    # VALIDATION-mode component: its bare name, or the ``-Input`` component when the model's
+    # validation and serialization schemas differ.
     schemas = spec["components"]["schemas"]
     for meta in api_routes:
-        if meta.request_model is None:
+        models = {"application/json": meta.request_model} if meta.request_model else {}
+        models |= meta.request_models_by_media_type
+        if not models:
             continue
-        name = meta.request_model.__name__
         for method in meta.methods:
             op = _operation(spec, meta, method)
             if method_to_action(method) == "write":
                 content = op["requestBody"]["content"]
-                assert list(content) == list(meta.request_media_types or ("application/json",)), meta.path
-                for media_type in content.values():
-                    ref = media_type["schema"]["$ref"]
+                assert list(content) == list(models), meta.path
+                for media_type, model in models.items():
+                    ref = content[media_type]["schema"]["$ref"]
                     component = ref.rsplit("/", 1)[-1]
+                    name = model.__name__
                     assert component in (name, f"{name}-Input"), f"{meta.path} body $ref {ref}"
                     assert component in schemas
             else:

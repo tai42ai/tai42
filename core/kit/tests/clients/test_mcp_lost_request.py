@@ -82,6 +82,10 @@ async def _dropped(request: httpx.Request, _message: dict[str, Any]) -> httpx.Re
     raise httpx.ReadError("dropped", request=request)
 
 
+async def _unauthorized(_request: httpx.Request, _message: dict[str, Any]) -> httpx.Response:
+    return httpx.Response(401)
+
+
 async def _run(_request: httpx.Request, message: dict[str, Any]) -> httpx.Response:
     return _answered(message)
 
@@ -96,23 +100,31 @@ async def test_a_call_whose_connection_is_refused_was_not_run(serve):
     assert await _loss(_call()) is ClientRequestNotRunError
 
 
+async def test_a_call_the_server_refuses_for_its_credential_was_not_run(serve):
+    serve(tools_call=_unauthorized)
+    assert await _loss(_call()) is ClientRequestNotRunError
+
+
 async def test_a_call_that_went_out_and_lost_its_answer_may_have_been_run(serve):
     serve(tools_call=_dropped)
     assert await _loss(_call()) is ClientDisconnectedError
 
 
-@pytest.mark.parametrize("lost", [_gone, _refused, _dropped], ids=["gone", "refused", "dropped"])
+@pytest.mark.parametrize(
+    "lost", [_gone, _refused, _dropped, _unauthorized], ids=["gone", "refused", "dropped", "unauthorized"]
+)
 async def test_an_answered_call_whose_tools_listing_is_lost_was_run(serve, lost):
     serve(tools_call=_run, tools_list=lost)
     assert await _loss(_call()) is ClientDisconnectedError
 
 
-async def test_a_call_that_went_out_is_not_told_as_not_run_by_another_call_s_refused_connection(serve):
+@pytest.mark.parametrize("refusal", [_refused, _unauthorized], ids=["refused", "unauthorized"])
+async def test_a_call_that_went_out_is_not_told_as_not_run_by_another_call_s_refusal(serve, refusal):
     out = asyncio.Event()
 
     async def answer(request: httpx.Request, message: dict[str, Any]) -> httpx.Response:
         if message["params"]["name"] == "late":
-            return await _refused(request, message)
+            return await refusal(request, message)
         out.set()
         await asyncio.Event().wait()
         raise AssertionError("unreachable")

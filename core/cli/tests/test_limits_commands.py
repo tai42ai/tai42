@@ -16,17 +16,25 @@ _PERSON = {
         "max_open_sessions": 5,
         "max_agents": 20,
         "max_lifetime_seconds": 604800,
+        "max_publications": 20,
+        "max_apps": 5,
+        "max_publication_version_bytes": 268435456,
         "network_reach": "open",
         "environment_reach": "custom",
         "share_with_everyone": True,
+        "publish_not_live": False,
     },
     "effective": {
         "max_open_sessions": 3,
         "max_agents": 20,
         "max_lifetime_seconds": 604800,
+        "max_publications": 20,
+        "max_apps": 5,
+        "max_publication_version_bytes": 268435456,
         "network_reach": "open",
         "environment_reach": "custom",
         "share_with_everyone": True,
+        "publish_not_live": False,
     },
 }
 
@@ -35,9 +43,13 @@ _MINE = {
     "max_open_sessions": {"limit": 5, "used": 3},
     "max_agents": {"limit": 20, "used": 0},
     "max_lifetime_seconds": 604800,
+    "max_publications": {"limit": 20, "used": 2},
+    "max_apps": {"limit": 5, "used": 1},
+    "max_publication_version_bytes": 268435456,
     "network_reach": "tools-only",
     "environment_reach": "base",
     "share_with_everyone": True,
+    "publish_not_live": False,
 }
 
 
@@ -55,9 +67,13 @@ def test_limits_me_prints_each_counted_limit_as_used_of_limit(monkeypatch: pytes
         ["max_open_sessions", "3 of 5"],
         ["max_agents", "0 of 20"],
         ["max_lifetime_seconds", "604800"],
+        ["max_publications", "2 of 20"],
+        ["max_apps", "1 of 5"],
+        ["max_publication_version_bytes", "268435456"],
         ["network_reach", "tools-only"],
         ["environment_reach", "base"],
         ["share_with_everyone", "true"],
+        ["publish_not_live", "false"],
     ]
 
 
@@ -110,6 +126,8 @@ def test_limits_set_network_reach_default_clears_it(monkeypatch: pytest.MonkeyPa
         (["--environment-reach", "default"], {"environment_reach": None}),
         (["--share-with-everyone", "on"], {"share_with_everyone": True}),
         (["--share-with-everyone", "off"], {"share_with_everyone": False}),
+        (["--publish-not-live", "on"], {"publish_not_live": True}),
+        (["--publish-not-live", "off"], {"publish_not_live": False}),
     ],
 )
 def test_limits_set_sends_each_setting_as_named_and_null_for_default(
@@ -133,6 +151,9 @@ def test_limits_set_sends_each_setting_as_named_and_null_for_default(
         ("--max-open-sessions", "max_open_sessions"),
         ("--max-agents", "max_agents"),
         ("--max-lifetime-seconds", "max_lifetime_seconds"),
+        ("--max-publications", "max_publications"),
+        ("--max-apps", "max_apps"),
+        ("--max-publication-version-bytes", "max_publication_version_bytes"),
     ],
 )
 def test_limits_set_sends_a_limit_s_number_or_null_for_default(
@@ -172,6 +193,10 @@ def test_limits_set_refuses_a_value_the_settings_do_not_admit(monkeypatch: pytes
         ["--network-reach", "closed"],
         ["--environment-reach", "any"],
         ["--share-with-everyone", "maybe"],
+        ["--max-publications", "0"],
+        ["--max-apps", "none"],
+        ["--max-publication-version-bytes", "1MB"],
+        ["--publish-not-live", "default"],
         [],
     ):
         result = run_cli(monkeypatch, handler, ["limits", "set", "usr-1", *argv])

@@ -60,7 +60,7 @@ def _upgrade_row(
 
     ``span_release_error`` names the failed releases of the config writes the ref landed, each
     by what failed to release, joined in write order — an upgraded ref's manifest write, or a
-    failed ref's forward write and its unwind's restore writes (``None`` when each released, or
+    failed ref's forward write and its unwind's restoring write (``None`` when each released, or
     the ref wrote nothing).
     """
     return {"ref": ref, "outcome": outcome, "detail": detail, "span_release_error": span_release_error}
@@ -99,16 +99,17 @@ class _UpdateFlow(_InstallerBase):
         fresh server environment) beside the one in use and swap it in — nothing is
         uninstalled; plugin migrations; write each ``skill`` item's new version folder, keeping
         every folder already there; upsert the row; one pipeline apply removing the old entries
-        and applying the new, its reload mounting each route where the row says; delete the unused
+        and applying the new, its build mounting each route where the row says; delete the unused
         builds; then, with the fleet key downgraded to shared, roll the fleet recycle the change
         owes (:func:`guarded_operation`), so a worker it restarts verifies the finished update.
         A cancellation while the migrations run swaps the environment back; one that
         lands while the change is written waits for that write to end whole — complete, or
         unwound when it fails — and then propagates.
 
-        A failure after the swap unwinds in order — swap the environment back to the build
-        that served the OLD pin and put the old row back (BEFORE the reversal's reload), then
-        reverse the provides swap, then delete the skill folders the update created — and a
+        A failure after the swap unwinds in order — make the build that served the OLD pin current
+        again, put the old row back, reverse the provides swap and the env write in one write, delete
+        the new build once every worker serves from the previous one again, then the skill folders the
+        update created. A config that cannot go back points the environment and the row forward again. A
         failed sub-step escalates to :class:`InstallUnwindError`. A dropped skill item's
         deleted folders are not restored: its entry stands naming no folder, and re-running the
         update forward is the recovery.
@@ -233,22 +234,26 @@ class _UpdateFlow(_InstallerBase):
         """Write the new version's skill folders, commit the swap transactionally, then finish ``change``.
 
         Write each ``skill`` item's version folder, upsert ``row``'s row, then one combined
-        remove-old+apply-new manifest/env apply, whose reload reads each route-carrying item's
+        remove-old+apply-new manifest/env apply, whose build reads each route-carrying item's
         mount base from the upserted row; unwind on failure, ``row`` put back and the skill folders
         the update created deleted among it. Once the apply lands the unused builds are deleted
         (:meth:`OperationChange.finish`); returns the change's result and the environment notes
         of that finish. A failure appends to ``landed_release_errors`` the span release error of
         the forward write (from the :class:`FleetBroadcastError` it raised after landing), then
-        those of the unwind's restore writes (returned, or carried on the escalated
+        those of the unwind's restoring write (returned, or carried on the escalated
         :class:`InstallUnwindError`), and re-raises.
         """
         row_written = False
         env_written = env_apply.EnvWrite()
         written_folders = WrittenSkillFolders()
         provides_undo: list[ProvidesUndo] = []
+
+        async def record_row() -> None:
+            await self._record_row(row.ref, pinned_version, new_spec, source, resolved, resolved_mounts)
+
         try:
             await write_skill_folders(new_spec, written_folders)
-            await self._record_row(row.ref, pinned_version, new_spec, source, resolved, resolved_mounts)
+            await record_row()
             row_written = True
             holders = await self._name_holders(brought_names(new_spec, old_spec))
 
@@ -271,8 +276,10 @@ class _UpdateFlow(_InstallerBase):
             try:
                 restore_release_error = await self._unwind(
                     step_error,
+                    landed=landed,
                     change=change,
                     restore_row=(lambda: self._store.restore(row)) if row_written else None,
+                    rerecord_row=record_row,
                     provides_undo=provides_undo[0] if landed else None,
                     env_written=env_written,
                     written_folders=written_folders,
@@ -294,7 +301,7 @@ class _UpdateFlow(_InstallerBase):
         ``up-to-date`` / ``no-compatible-version`` / ``failed``). ``span_release_error`` names the
         failed releases of the config writes the ref landed, each by what failed to release,
         joined in write order — an ``upgraded`` ref's manifest write, or a ``failed`` ref's
-        forward write and its unwind's restore writes — else ``None``. A per-ref failure
+        forward write and its unwind's restoring write — else ``None``. A per-ref failure
         NEVER aborts the batch — it is logged and reported so one broken ref never hides the rest.
 
         The fleet recycle decision over every reload the batch made — an upgrade's, or a failed

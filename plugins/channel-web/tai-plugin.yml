@@ -46,6 +46,10 @@ provides:
           methods:
             - POST
           public: true
+        - path: /messages/{message_id}/reaction
+          methods:
+            - POST
+          public: true
         - path: /uploads/{identity}
           methods:
             - POST
@@ -86,18 +90,6 @@ provides:
           methods:
             - DELETE
           public: false
-        - path: /words/{identity}
-          methods:
-            - GET
-          public: false
-        - path: /words/{identity}
-          methods:
-            - PUT
-          public: false
-        - path: /words/{identity}
-          methods:
-            - DELETE
-          public: false
         - path: /settings/{identity}
           methods:
             - GET
@@ -113,4 +105,4 @@ provides:
   - kind: studio-plugin
     name: web
     module: tai42_channel_web
-    description: The entry-gate, words and settings panels on a web route's drill-in.
+    description: The entry-gate and settings panels on a web route's drill-in.

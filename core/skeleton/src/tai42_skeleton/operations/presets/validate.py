@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets import PresetInputMap, PresetOutputMap
 from tai42_contract.states.binding import StateBinding
@@ -53,11 +54,13 @@ async def validate_preset(
     input_map: PresetInputMap = None,
     output_map: PresetOutputMap = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
 ) -> dict[str, Any]:
     """Report whether a create would accept the draft, a taken name refused as the create refuses it.
 
     Both verdicts return 200; only a malformed request is a 400. A draft may leave ``description`` out,
-    which the create needs: every other rule is then judged. Nothing is written.
+    which the create needs: every other rule is then judged. A mask sent as a value is an invalid
+    draft, as the create refuses it. Nothing is written.
     """
     require_versioned_store()
     try:
@@ -73,6 +76,7 @@ async def validate_preset(
                 "input_map": input_map,
                 "output_map": output_map,
                 "state_binding": state_binding,
+                "conversions": [] if conversions is None else conversions,
             },
         )
     except _REFUSALS as exc:
@@ -97,11 +101,12 @@ async def validate_version(
     input_map: PresetInputMap = LEFT_OUT,
     output_map: PresetOutputMap = LEFT_OUT,
     state_binding: StateBinding | None = LEFT_OUT,
+    conversions: list[ConversionLine] | None = None,
 ) -> dict[str, Any]:
     """Report whether a save would accept the draft as a new version of the preset ``name``.
 
     The draft is read as the save reads it: a field left out keeps the active version's value, ``null``
-    clears a schema, a map or the state binding, ``[]`` the extensions. Both verdicts return 200. The
+    clears a schema, a map or the state binding, ``[]`` the extensions or the conversions. Both verdicts return 200. The
     owner's act: a name no preset holds, or one out of the caller's reach, is a 404. Nothing is written.
     """
     require_versioned_store()
@@ -113,6 +118,7 @@ async def validate_version(
             fixed_kwargs=fixed_kwargs,
             extensions=extensions,
             description=description,
+            conversions=conversions,
             output_schema=output_schema,
             input_schema=input_schema,
             input_map=input_map,

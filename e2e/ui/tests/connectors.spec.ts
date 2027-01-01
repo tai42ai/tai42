@@ -12,7 +12,7 @@
  * administrator's shared connection gives way to another's, whose owner is told why, and one who
  * may not share with everyone reads the reason. A member who only reads is offered no act.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   accountCell,
@@ -45,7 +45,6 @@ import {
   uniq,
 } from './helpers';
 import { searchAndPick } from './pickers';
-import { test } from './test';
 
 const declared = needs(
   'kind:connectors',

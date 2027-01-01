@@ -4,9 +4,10 @@ The read answers the turn's end, the turn's oldest pending ask whose answer the 
 a delivering route's wait reads the turn's end or the drop alone, with no bound. Each read of a turn takes the log of
 the input and its turn after the last ``seq`` read, and the interactions record of each ask of the turn the log has not
 ended: an ask the record no longer holds pending is passed over, and an ``external`` one by the ``answer_format`` its
-event carries, its record never read. Where the read finds nothing to answer it waits on the session's log and reads
-again when the log may hold more; past ``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS`` it refuses, the input left as it is, and
-a session removed meanwhile is refused as one the caller does not reach.
+event carries, its record never read: a person completes it at a link, so a caller that waits while one stands, or
+meets one that came during its wait, waited for a person. Where the read finds nothing to answer it waits on the
+session's log and reads again when the log may hold more; past ``TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS`` it refuses, the
+input left as it is, and a session removed meanwhile is refused as one the caller does not reach.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from typing import Any, ClassVar
 
 from tai42_contract.errors import ErrorKind, OperationError
 from tai42_contract.interactions import AnswerFormat
+from tai42_contract.tools import note_person_waited
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -47,7 +49,11 @@ def input_not_yours(input_id: str) -> NotFoundError:
 
 @dataclass
 class _TurnRead:
-    """What the read has learnt of the input and its turn from the log, up to ``after``."""
+    """What the read has learnt of the input and its turn from the log, up to ``after``.
+
+    ``asks`` are the asks the caller may be handed and ``link_asks`` those a person completes at a link, each while the
+    log has not ended it; ``waiting`` is set once a read left the caller waiting.
+    """
 
     session_id: str
     input_id: str
@@ -58,6 +64,8 @@ class _TurnRead:
     final: str | None = None
     usage: dict[str, Any] | None = None
     asks: dict[str, LoggedEvent] = field(default_factory=dict[str, LoggedEvent])
+    link_asks: set[str] = field(default_factory=set[str])
+    waiting: bool = False
 
     def take(self, event: LoggedEvent) -> bool:
         """Learn ``event``; ``True`` where it starts the input's turn, so the turn's own events are read next.
@@ -81,17 +89,31 @@ class _TurnRead:
             self.final = text if isinstance(text, str) and text else None
         elif event.event == "usage":
             self.usage = {name: data[name] for name in ("input_tokens", "output_tokens", "cost_usd")}
-        elif event.event == "ask" and data.get("answer_format") != AnswerFormat.EXTERNAL:
-            self.asks[str(data["ask_id"])] = event
+        elif event.event == "ask":
+            self._take_ask(str(data["ask_id"]), event)
         elif event.event in ASK_END_EVENTS:
             self.asks.pop(str(data["ask_id"]), None)
+            self.link_asks.discard(str(data["ask_id"]))
         return False
+
+    def _take_ask(self, ask_id: str, event: LoggedEvent) -> None:
+        if event.data.get("answer_format") != AnswerFormat.EXTERNAL:
+            self.asks[ask_id] = event
+            return
+        self.link_asks.add(ask_id)
+
+    async def wait_on(self) -> None:
+        """Leave the caller waiting for more of the log, through every question a person completes at a link."""
+        self.waiting = True
+        if self.link_asks:
+            await note_person_waited()
 
     async def read_log(self) -> None:
         """Read the log of the input and its turn after the last ``seq`` read, to its end.
 
         One read where it holds fewer events than a read's bound; again from the turn's start once that is read, the
-        turn's own events then read with it.
+        turn's own events then read with it. A question a person completes at a link that came while the caller waits
+        is one it waited through, its end in the same read or not.
         """
         while True:
             events = await read_input_events_after(
@@ -99,8 +121,11 @@ class _TurnRead:
             )
             started = False
             for event in events:
-                if self.take(event):
-                    started = True
+                link_asks = len(self.link_asks)
+                started = self.take(event)
+                if self.waiting and len(self.link_asks) > link_asks:
+                    await note_person_waited()
+                if started:
                     break
             if not started and len(events) < READ_LIMIT:
                 return
@@ -160,7 +185,10 @@ async def wait_for_input_turn(session_id: str, input_id: str) -> dict[str, Any]:
         if read.ended is not None:
             return read.end()
         ask = await _oldest_pending_ask(read.asks)
-        return None if ask is None else {"turn": read.turn, "ask": ask}
+        if ask is not None:
+            return {"turn": read.turn, "ask": ask}
+        await read.wait_on()
+        return None
 
     try:
         return await wait_on_session_log(session_id, answered, bound_seconds=bound)

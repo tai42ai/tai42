@@ -119,9 +119,8 @@ async def test_an_answer_quoting_nothing_hands_the_ladder_bridge_no_quoted_id(ha
         _template_button(),
         {"id": _WAMID, "from": WA_ID, "type": "location", "location": {"latitude": 1.5, "longitude": 2.5}},
         {"id": _WAMID, "from": WA_ID, "type": "contacts", "contacts": [{"name": {"formatted_name": "Jane Doe"}}]},
-        {"id": _WAMID, "from": WA_ID, "type": "reaction", "reaction": {"message_id": "wamid.T", "emoji": "👍"}},
     ],
-    ids=["text", "button_reply", "list_reply", "template_button", "location", "contacts", "reaction"],
+    ids=["text", "button_reply", "list_reply", "template_button", "location", "contacts"],
 )
 async def test_a_quoting_message_with_no_pending_ask_hands_accept_the_quoted_id(
     handler, stub_app, fake_redis: FakeRedis, message

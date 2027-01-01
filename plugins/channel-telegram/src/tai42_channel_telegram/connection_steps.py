@@ -62,7 +62,10 @@ async def after_connect(connection: ConnectionRecord) -> None:
     bot_id = connection.account_identity
     with _refusing_as_telegram():
         await set_webhook(
-            _token(connection), f"/inbound/{bot_id}", ["message", "callback_query"], context=f"bot {bot_id}"
+            _token(connection),
+            f"/inbound/{bot_id}",
+            ["message", "callback_query", "message_reaction"],
+            context=f"bot {bot_id}",
         )
 
 

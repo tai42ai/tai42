@@ -93,9 +93,12 @@ the bot's permission to manage bots and sets its webhook to
 ### The webhook is set per bot
 
 Connecting a bot calls `setWebhook` with the bot's own address,
-`{TAI_PUBLIC_BASE_URL}/api/channels/telegram/inbound/<bot id>`, and the webhook secret.
+`{TAI_PUBLIC_BASE_URL}/api/channels/telegram/inbound/<bot id>`, the webhook secret and the
+updates it asks for: `message`, `callback_query` and `message_reaction`.
 You do not configure it by hand, and startup registers nothing. After a change of the
-public address or the secret, reconnect each bot: a reconnect sets its webhook again.
+public address or the secret, reconnect each bot: a reconnect sets its webhook again. A bot
+whose webhook does not ask for `message_reaction` receives no [reactions](#reactions) until
+it is reconnected.
 
 ### When Telegram refuses a token
 
@@ -130,8 +133,8 @@ then the bot under **Connection**. The connection is the route owner's own or a 
 one, and a bot answers through one route: a second route for it is refused. Everything
 the route sends goes out with its connection as it stands at the send; once the
 connection is gone, or no longer the owner's to use, the send fails and is listed among
-the failed messages. A message to a bot that has no route, or whose connection is not
-served, is acknowledged to Telegram, logged and dropped.
+the failed messages. A message or a reaction to a bot that has no route, or whose connection
+is not served, is acknowledged to Telegram, logged and dropped.
 
 ## Questions
 
@@ -177,8 +180,17 @@ option tap time has passed) answers nothing and leaves any pending question as i
 tapped button's label bridges as the user's message, a reply to the message holding the
 keyboard, with no `params`. When Telegram's update carries no label for the tapped button
 (an old message Telegram reports as inaccessible carries no keyboard), the user gets one
-"That choice is no longer available. Please type your reply as a message." notice and a
-platform event records it as `choice_unavailable`.
+notice, the platform's reply `rejected_choice_unavailable`, and a platform event records it
+as `choice_unavailable`.
+
+## Refusals and notices
+
+The channel words no refusal or notice of its own. Each is a
+[reply of the platform](/reference/conversation-bridge) with a code: an answer that does not
+fit its question reads `answer_rejected` (`answer_rejected_final` when the refusal also closes
+the question), and content that cannot be taken reads the `rejected_*` code of its reason. The
+conversation route's `reply_texts` sets the text of each code per language; the built-in text
+stands where it sets none.
 
 Entry params are bounded at the door (at most 16 keys, each value at most 512 characters,
 the whole set at most 2048 bytes). Because Telegram redelivers a failed webhook, this door
@@ -242,7 +254,8 @@ list gets the unsupported-type notice.
 The conversation bridge records every message this channel sends to a participant. These are
 the ids and addresses it records:
 
-- An inbound message passes its `message_id` as the medium message id.
+- An inbound message passes its `message_id` as the medium message id, and a reaction the
+  `message_id` of the message it is on.
 - `resolve_address` returns the numeric id of the connection's bot and the target as the caller
   names it, which may be an `@username`. Telegram resolves the target only when it sends: a completed send
   reports the numeric `chat.id` from the Bot API response, the id an inbound message from that
@@ -266,6 +279,45 @@ message of another chat (`external_reply`) names no message of this chat, so it 
 When the reply answers a pending question, the asker receives the same `reply_to` beside the
 unchanged answer, and the reply's entry parameters (a tap's `reply_id` / `reply_description`,
 a media reply's `media_*`) as its `params`.
+
+## Reactions
+
+An emoji a person puts on a message, or takes off, reaches the route's target as a
+conversation event of kind `reaction`, never as a message, and answers no pending question.
+Telegram's update `message_reaction` carries the person's whole lists of emoji on the message
+before and after the change; the channel hands over one event per emoji that changed:
+
+| Field | Value |
+| --- | --- |
+| `event_id` | `<update_id>:<emoji>:added` or `<update_id>:<emoji>:removed` |
+| `emoji` | The character. A custom emoji is its id. A paid reaction has none: `null`, with `paid` in its `event_id` |
+| `removed` | `true` where the emoji was taken off |
+| `participant` | The person's user id, or the id of the chat an anonymous person reacts as |
+| `message` | The message the emoji is on, resolved as a [reply's](#replies) quoted message is |
+
+A person's reactions are counted apart from their messages, each at the route's hourly limit.
+A reaction over the limit is lost: a warning is logged, Telegram is told it was handled, and
+neither the person nor the target learns of it; the other emoji of the same update still go
+in. A reaction in a chat with no route, or with no conversation yet, is logged and dropped.
+After any other failure Telegram delivers the update again, and an emoji already taken in
+starts no second turn.
+
+To put an emoji on a person's message, an operator or a tool calls
+`POST /api/conversations/{route_name}/messages/{message_id}/reaction` with `{"emoji": "👍"}`, or
+the tool `send_conversation_reaction`. The bot sets it with `setMessageReaction`. A bot has one
+reaction on a message, so a second one takes the place of the first. An emoji Telegram does not
+take as a reaction is refused with Telegram's own words.
+
+What Telegram needs to deliver reactions:
+
+- **The bot's webhook asks for them.** Connecting a bot does this. A bot whose webhook does not
+  ask for `message_reaction` takes it when its owner reconnects the connection; saving the
+  connection's own settings does not do it.
+- **In a private chat**, nothing more: Telegram delivers a person's reactions there to a bot
+  that is no administrator.
+- **In a group**, make the bot an administrator: Telegram delivers reactions to no other bot.
+
+Telegram sends no update for a reaction a bot sets.
 
 ## Working-on-it signal
 

@@ -14,6 +14,7 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.agent_kinds import RuntimeRefused
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplate
+from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
@@ -111,3 +112,16 @@ async def test_a_bind_rebuilt_once_the_agent_is_deleted_refuses_the_act_in_a_hel
 
     with pytest.raises(ActRefusedError, match=r"^agent helper does not exist \(deleted\)$"):
         await turn_binds.turn_bind(holder, 1)
+
+
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_turn_s_bind_carries_its_agent_s_retry_choice(
+    holder: Holder, monkeypatch: pytest.MonkeyPatch, level: RetryLevel
+) -> None:
+    async def reaches(template: AgentTemplate, identity: Any) -> list[str]:
+        return ["notes"]
+
+    monkeypatch.setattr(turn_binds, "compute_tool_reach", reaches)
+    holder.held.template = AgentTemplate(name="helper", version=1, kind="neutral", instructions="i", retry=level)
+    bind = await turn_binds.bind_turn(holder, 1, door="engine", identity=DEPLOYMENT_IDENTITY)
+    assert bind.retry is level

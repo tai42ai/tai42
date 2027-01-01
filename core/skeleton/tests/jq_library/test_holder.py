@@ -38,6 +38,7 @@ from tai42_skeleton.template.reads import template_reads
 
 from .._fakes.lock_seeing_its_waiters import LockSeeingItsWaiters
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from ..template._manager_fixtures import _InMemoryStorage, _no_holders, _none_held_alone
 
@@ -87,6 +88,8 @@ class _Stored:
             held_templates=_no_holders,
             held_alone=_none_held_alone,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
         )
 
     async def _sources(self) -> LibrarySources:
@@ -284,6 +287,8 @@ async def test_with_no_storage_provider_the_library_holds_the_attachments_alone(
         held_templates=_no_holders,
         held_alone=_none_held_alone,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     attached: list[StoredAttachedPrograms] = []
 

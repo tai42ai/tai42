@@ -20,7 +20,6 @@ from tai42_kit.utils.run_bound import run_bound
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.monitoring import get_monitoring, init_monitoring, reset_monitoring
 from tai42_skeleton.tools.binding import ToolBinding
-from tai42_skeleton.tools.retry import ToolRetryRegistry
 
 from ..._fakes.async_returning import async_returning
 from ..._fakes.function_tool import function_tool_running
@@ -47,9 +46,6 @@ def _binding_of(tool: FunctionTool) -> ToolBinding:
     app_mock = MagicMock(spec=server_module.TaiMCP)
     # A tool of an item that names no connector: no connection is resolved for it.
     app_mock._manifest.connector_of_module.return_value = None
-    # A mock app answers every property with a Mock; the dispatch seam must
-    # see a REAL empty retry registry (no declarations), never a Mock "policy".
-    app_mock._tool_retry_registry = ToolRetryRegistry()
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
     app_mock._tool_binding = binding
@@ -103,7 +99,7 @@ def test_run_tool_resolves_fastmcp_context_injection():
         with set_context(Context(fastmcp=server)):
             return await binding.run_tool("ctx_tool", {"x": 5})
 
-    assert asyncio.run(run()) == "x=5|ctx=Context"
+    assert asyncio.run(run()) == "x=5|ctx=LiveClientContext"
 
 
 async def test_a_dispatch_runs_under_the_turn_timeout_its_own_bindings_tool_declares():

@@ -5,10 +5,9 @@
  * preset is quarantined. Every effect is driven through the live Studio and the
  * real skeleton doors it calls.
  */
-import { expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { apiHeaders, fillFixedKwargs, seedCredential, uniq } from './helpers';
-import { test } from './test';
 import { pickTool } from './pickers';
 
 const declared = needs(

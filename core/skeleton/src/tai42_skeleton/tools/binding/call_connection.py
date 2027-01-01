@@ -106,7 +106,7 @@ def declare_connection_argument(manifest: Manifest, tool: FunctionTool) -> None:
 def takes_connection_argument(connector_id: str) -> bool:
     """Whether the tools that use ``connector_id`` declare ``connection``: the connector is ``many``.
 
-    Read at bind time, from the connectors the build is registering.
+    Read from the connectors in force where the caller runs: at bind time, those the build is registering.
     """
     try:
         return get_connector_staged(connector_id).cardinality == "many"
@@ -171,6 +171,23 @@ def chosen_by_a_preset(tool: Tool) -> bool:
     """Whether ``tool`` is a preset that chooses the connection of its calls in its own run, or is made over one."""
     base = base_tool_of(tool)
     return isinstance(base, FunctionTool) and _is_called_with_a_connection(base) and not _chosen_by_its_caller(tool)
+
+
+def platform_arguments_of(
+    manifest: Manifest, mounted_servers: Mapping[str, MountedServer], tool: Tool
+) -> frozenset[str]:
+    """The arguments a caller of ``tool`` gives that the platform added to it: ``connection``, or none.
+
+    A tool that uses a ``many`` connector is refused at bind where it has a ``connection`` of its own, so the one it
+    declares is the platform's.
+    """
+    base = _presented_base(tool)
+    if base is None or CONNECTION_ARGUMENT not in base.parameters.get("properties", {}):
+        return frozenset()
+    connector_id = _called_connector_of(manifest, mounted_servers, base.fn)
+    if connector_id is None or not takes_connection_argument(connector_id):
+        return frozenset()
+    return frozenset({CONNECTION_ARGUMENT})
 
 
 def _chooses_the_connection(preset: PresetTool) -> bool:
@@ -263,6 +280,7 @@ __all__ = [
     "connection_argument_description",
     "connector_of",
     "declare_connection_argument",
+    "platform_arguments_of",
     "presents_the_seams_connection",
     "preset_connection_of",
     "refuse_an_own_connection_argument",

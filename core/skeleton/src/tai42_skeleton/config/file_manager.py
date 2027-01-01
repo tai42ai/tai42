@@ -23,8 +23,8 @@ from ruamel.yaml.comments import CommentedMap
 from tai42_contract.config.manager import FILE_STORED_ENV_NAME, ConfigManager, file_config_dir
 from tai42_kit.utils.data import (
     ManifestParseCache,
+    dump_manifest,
     load_manifest,
-    merge_and_dump_manifest,
     parse_manifest_expanded,
 )
 
@@ -428,18 +428,14 @@ class FileConfigManager(ConfigManager):
         """
         return self._preserved_parse.load(self._read_manifest_text())
 
-    def read_defaults_manifest(self) -> dict:
-        """Read template defaults with ``!ENV`` tags EXPANDED (runtime view).
+    def read_defaults_manifest_preserved(self) -> dict:
+        """Read the template defaults with ``!ENV`` tags PRESERVED, as :meth:`read_manifest_preserved` keeps them.
 
         A missing defaults file is optional and yields ``{}``; an unreadable or malformed
-        one raises so the broken template surfaces instead of silently dropping the
-        defaults from the write-merge backfill. Like :meth:`read_manifest` this is a
-        boot/runtime read, so it TOLERATES a not-yet-resolved marker (the deferred-env
-        pattern); a dangling marker is refused only at the write/replace validation and
-        the offline CLI ``validate``, never here.
+        one raises, so the broken template surfaces instead of silently dropping its
+        sections from a write.
         """
-        text = _read_text_if_present(self._defaults_manifest_path)
-        return {} if text is None else parse_manifest_expanded(text)
+        return self._load_yaml_preserved(self._defaults_manifest_path)
 
     def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Atomically read-modify-write the manifest under the transaction lock.
@@ -447,8 +443,7 @@ class FileConfigManager(ConfigManager):
         Inside the shared manifest transaction: the current manifest is read in the
         PRESERVED view (every ``!ENV <expr>`` kept as its literal marker string, so
         no secret is resolved), ``mutator`` edits that round-trip document IN PLACE,
-        and the edited document is dumped (defaults backfilling only keys it is
-        missing) and written atomically. Untouched keys keep their values, comments,
+        and the edited document is dumped and written atomically. Untouched keys keep their values, comments,
         and ordering; no other writer's change can interleave between the read and
         the write. Returns the persisted preserved-view document.
 
@@ -462,7 +457,7 @@ class FileConfigManager(ConfigManager):
             document = self._load_yaml_preserved(self.manifest_path)
             # A mutator exception propagates here, before any write — nothing lands.
             mutator(document)
-            content = merge_and_dump_manifest(self._load_yaml_preserved(self._defaults_manifest_path), document, {})
+            content = dump_manifest(document)
             path = self.manifest_path
             try:
                 self._atomic_write(path, content)
@@ -476,16 +471,14 @@ class FileConfigManager(ConfigManager):
 
         Inside the shared manifest transaction: *document* becomes the entire stored
         manifest — a key absent from *document* is DELETED, nothing from the old
-        manifest survives uninvited (defaults still backfill keys *document* is
-        missing). The document is dumped verbatim and written atomically; it is not
+        manifest survives uninvited. The document is dumped verbatim and written atomically; it is not
         read or re-preserved, so building it from the preserved view (``!ENV`` marker
         strings, never resolved secrets) is the caller's obligation. Returns the
-        persisted document (a copy of *document* with defaults backfilled); the
-        caller's dict is left untouched.
+        persisted document, a copy: the caller's dict is left untouched.
         """
         with self._manifest_transaction():
             persisted = cast("CommentedMap", copy.deepcopy(document))
-            content = merge_and_dump_manifest(self._load_yaml_preserved(self._defaults_manifest_path), persisted, {})
+            content = dump_manifest(persisted)
             path = self.manifest_path
             try:
                 self._atomic_write(path, content)

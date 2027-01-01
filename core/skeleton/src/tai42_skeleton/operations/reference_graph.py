@@ -8,7 +8,7 @@ stored walk builds from it, and the stored conversation routes and those bound t
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -410,16 +410,16 @@ class StoredPresets:
         """Whether stored preset ``name``'s active body is one the walk cannot read; ``False`` when none is stored."""
         return name in self.bodies and isinstance(await self._walk(name), StoredPresetUnreadableError)
 
-    async def compositions_of(self, tool: str, *, readable_only: bool = False) -> dict[str, list[str]]:
+    async def compositions_of(
+        self, tool: str, branches: Collection[str] = (), *, readable_only: bool = False
+    ) -> dict[str, list[str]]:
         """Every OTHER stored preset whose active body composes ``tool``, with the names it composes it by, sorted.
 
-        A reference to one of ``tool``'s extension branch tools counts, named as the branch (a rename
-        renames it with ``tool``; its origin is the tool registry's, as :func:`_composed_origins`
-        reads it). The preset named ``tool`` is never walked for it. A body the walk cannot read
-        raises its error, the first in name order; with ``readable_only`` such bodies are left out
-        and the readable ones answer.
+        A reference to one of ``branches``, extension branches of ``tool``, counts, named as the branch. The
+        preset named ``tool`` is never walked for it. A body the walk cannot read raises its error, the first
+        in name order; with ``readable_only`` such bodies are left out and the readable ones answer.
         """
-        base_of = instance.app.tools.base_of
+        asked = {tool, *branches}
         compositions: dict[str, list[str]] = {}
         for name in sorted(self.bodies):
             if name == tool:
@@ -429,7 +429,7 @@ class StoredPresets:
                 if readable_only:
                     continue
                 raise walk
-            names = sorted(composed for composed in walk if base_of(composed) == tool)
+            names = sorted(walk & asked)
             if names:
                 compositions[name] = names
         return compositions

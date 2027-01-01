@@ -14,9 +14,9 @@ from tai42_kit.utils import render as door_contract_module
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
-from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import route_reply as route_reply_module
@@ -269,7 +269,7 @@ async def test_tool_route_empty_array_reply_is_a_loud_error(conversations_env, m
     assert record.answer_status == "error"
     assert record.error is not None
     assert "at least one message" in record.error
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\t"])
@@ -297,7 +297,7 @@ async def test_tool_route_blank_array_element_is_a_loud_error(conversations_env,
     assert record.answer_status == "error"
     assert record.error is not None
     assert "blank string" in record.error
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_tool_route_malformed_part_object_is_a_loud_error(conversations_env, monkeypatch):
@@ -325,7 +325,7 @@ async def test_tool_route_malformed_part_object_is_a_loud_error(conversations_en
     assert record.answer_status == "error"
     assert record.error is not None
     assert "not a valid part" in record.error
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_tool_payload_carries_params_when_passed(conversations_env, monkeypatch):

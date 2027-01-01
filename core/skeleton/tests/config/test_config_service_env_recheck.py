@@ -17,8 +17,6 @@ from tai42_contract.presets import PresetBody
 
 from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.epoch import Epoch
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
@@ -57,7 +55,7 @@ class _World:
         self.store = FakeConfigStore(manifest=_manifest(), env={"M_PICK": "m__a", "M_GONE": "1"})
         self.service = ConfigService(
             config_manager=self.store,
-            admin=FakeReloadAdmin(),
+            admin=FakeReloadAdmin(build=self._record_build),
             bus=cast("Any", FakeBus()),
             live_surface_checks=live_surface_checks or FakeLiveSurfaceChecks(),
         )
@@ -72,6 +70,9 @@ class _World:
             return {}
 
         monkeypatch.setattr(type(instance.app.presets), "list_active_bodies", list_active_bodies)
+
+    async def _record_build(self, env: dict[str, str], **_: Any) -> None:
+        self.builds.append(env)
 
     async def write(self, door: str, env: dict[str, str]) -> None:
         if door == "env_change":
@@ -89,18 +90,9 @@ class _World:
             if self.on_save_previous is not None:
                 self.on_save_previous()
 
-        async def build(build_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
-            self.builds.append(dict(build_env))
-            return Epoch(number=0)
-
-        async def discard(build_env: dict[str, str]) -> None:
-            self.builds.append(dict(build_env))
-
         await self.service.apply_replace_env(
             {"M_PICK": env["M_PICK"]},
             save_previous=save_previous,
-            build_and_swap=build,
-            build_and_discard=discard,
         )
 
 
@@ -110,11 +102,8 @@ def _keep_manifest(_document: dict[str, Any]) -> None:
 
 _DOORS = ["env_change", "replace_env", "env_and_change"]
 # The doors whose validation reads the stored manifest; the combined write validates the
-# document it mutates, and again inside the manifest transaction.
+# document it mutates.
 _STORED_MANIFEST_DOORS = ["env_change", "replace_env"]
-# The combined write validates once more inside the manifest transaction, over the bases its
-# last validation before the env write was taken against.
-_TRANSACTION_CHECKS = {"env_change": 0, "replace_env": 0, "env_and_change": 1}
 
 
 def _assert_nothing_written(world: _World) -> None:
@@ -204,7 +193,7 @@ async def test_an_env_write_nothing_changed_under_checks_each_combo_once(
 
     await world.write(door, {"M_PICK": "m__b", "M_GONE": ""})
 
-    assert checks.calls == [("echo", [_LABELLED], None)] * (1 + _TRANSACTION_CHECKS[door])
+    assert checks.calls == [("echo", [_LABELLED], None)]
 
 
 @pytest.mark.parametrize("door", _DOORS)
@@ -223,6 +212,4 @@ async def test_a_tool_surface_change_during_the_check_retakes_the_bases_and_rech
 
     await world.write(door, {"M_PICK": "m__b", "M_GONE": ""})
 
-    assert checks.calls == [("echo", [_LABELLED], before)] + [("echo", [_LABELLED], after)] * (
-        1 + _TRANSACTION_CHECKS[door]
-    )
+    assert checks.calls == [("echo", [_LABELLED], before), ("echo", [_LABELLED], after)]

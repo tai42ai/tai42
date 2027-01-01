@@ -79,6 +79,7 @@ async def _create(name: str, base_tool: str = "weather", **over: Any) -> None:
         fixed_kwargs=over.get("fixed_kwargs", {}),
         extensions=over.get("extensions", []),
         output_schema=over.get("output_schema"),
+        conversions=over.get("conversions"),
     )
 
 

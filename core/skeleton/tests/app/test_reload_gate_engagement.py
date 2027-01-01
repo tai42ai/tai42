@@ -19,7 +19,7 @@ from typing import Any
 
 import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
-from tests._fakes.rebuild import no_rebuild
+from tests._fakes.rebuild import empty_manifest, no_rebuild
 
 from tai42_skeleton.app.admission import (
     admit_session_call,
@@ -57,6 +57,7 @@ async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_it
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.5,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
         await asyncio.sleep(0)  # the reload's fleet wait runs after the swap
         outcome.append("tool call completed")
@@ -162,6 +163,7 @@ async def test_a_request_reaching_the_gate_during_a_synchronous_drain_is_not_cou
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=WAIT_TIMEOUT_S,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
             assert log == [], "the retire closed under a request waiting on the gate"
         await request
@@ -232,6 +234,7 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=WAIT_TIMEOUT_S,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
         await asyncio.wait_for(asyncio.gather(ordinary, waiter, return_exceptions=True), WAIT_TIMEOUT_S)
         await deferred_tails_finished()
@@ -288,6 +291,7 @@ async def test_a_request_waiting_on_the_gate_after_the_tail_turned_over_is_never
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.05,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
         await park_until(driver_answers)
         log.append("driver answered")
@@ -381,6 +385,7 @@ async def test_a_session_call_driving_a_reload_answers_before_the_close(
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=WAIT_TIMEOUT_S,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
             swapped.set()
         await park_until(answer)

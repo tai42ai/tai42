@@ -170,7 +170,9 @@ class NetworkProbe:
     Each probe is an argv run in the session through ``exec`` that ends within ``timeout_seconds``,
     exit 0 where it reached: ``connect`` a TCP connect to an endpoint; ``query`` a port-53 query to
     a resolver's address over ``udp`` or ``tcp``; ``resolve`` a lookup of a name through the
-    session's own resolver, printing each address it answers, one a line.
+    session's own resolver, printing each address it answers, one a line. ``listen`` is run the same
+    way: it starts a listener that takes every TCP connection to a port at the session's own address
+    and stays once the argv has ended, exit 0 with that address printed once it listens.
 
     ``loopback`` listens on the session's loopback and ``resolver`` is the session's own resolver.
     ``private_listener`` listens at an address of the deployment's private network, inside
@@ -186,6 +188,7 @@ class NetworkProbe:
     connect: Callable[[Endpoint], Sequence[str]]
     query: Callable[[str, Literal["udp", "tcp"]], Sequence[str]]
     resolve: Callable[[str], Sequence[str]]
+    listen: Callable[[int], Sequence[str]]
     timeout_seconds: float
     loopback: Endpoint
     resolver: str

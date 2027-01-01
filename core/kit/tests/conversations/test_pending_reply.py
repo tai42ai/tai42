@@ -64,7 +64,7 @@ def test_reply_lifetime_refuses_a_spent_deadline(offset: float) -> None:
 
 
 def test_record_holds_the_correlation_fields_beside_the_extras() -> None:
-    wording = Wording.model_validate({"answer": {"rejected": "No: {reason}"}})
+    wording = Wording.model_validate({"answer": {"reply_hint": "Yes or no"}})
     entry = _correlation().model_copy(update={"on_mismatch": AnswerMismatchPolicy.BRIDGE, "wording": wording})
 
     raw = encode_correlation_record(entry, {"schema": {"type": "object"}, "rejections": 0})
@@ -74,7 +74,7 @@ def test_record_holds_the_correlation_fields_beside_the_extras() -> None:
     assert data["interaction_id"] == "int-1"
     assert data["ttl_deadline"] == entry.ttl_deadline.isoformat().replace("+00:00", "Z")
     assert data["on_mismatch"] == "bridge"
-    assert data["wording"] == {"answer": {"rejected": "No: {reason}"}}
+    assert data["wording"] == {"answer": {"reply_hint": "Yes or no"}}
     decoded, extras = decode_correlation_record(raw)
     assert decoded == entry
     assert extras == {"schema": {"type": "object"}, "rejections": 0}

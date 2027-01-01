@@ -49,7 +49,7 @@ from tai42_e2e.manifests import (
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.recording_proxy import TargetServer
-from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT, answer_rejected_text, form_refused_text
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import events_named
 
@@ -57,10 +57,12 @@ from ._bridge_support import (
     WHATSAPP_FLOW_DATA_PATH,
     BridgeHarness,
     flow_components_of_type,
+    flow_token_id,
     tool_text,
     wait_channel_send_count,
     whatsapp_flow_action_request,
     whatsapp_get_verify,
+    worded_route,
 )
 
 # FakeWhatsApp is the 'whatsapp' mock leg (verify handshake, correlated reply, ask/select); the real leg runs under
@@ -277,38 +279,43 @@ async def test_two_phone_number_ids_two_agents(bridge: BridgeHarness, uniq: Call
     exec_b = uniq("l7-exec-b")
     agent_a = await bridge.session_target(exec_a)
     agent_b = await bridge.session_target(exec_b)
+    route_a, route_b = (uniq(name).replace("_", "-") for name in ("l7-route-a", "l7-route-b"))
     await bridge.create_channel_route(
-        route_name=uniq("l7-route-a").replace("_", "-"),
+        route_name=route_a,
         agent=agent_a,
         runs_as=exec_a,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
     )
     await bridge.create_channel_route(
-        route_name=uniq("l7-route-b").replace("_", "-"),
+        route_name=route_b,
         agent=agent_b,
         runs_as=exec_b,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID_B,
     )
-    port = bridge.stack.port_b
+    try:
+        port = bridge.stack.port_b
 
-    answer_a = uniq("l7-two-a")
-    answer_b = uniq("l7-two-b")
+        answer_a = uniq("l7-two-a")
+        answer_b = uniq("l7-two-b")
 
-    inbound_a = bridge.whatsapp_inbound(
-        phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text=f"pid-a {answer_a}"
-    )
-    assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound_a, port=port)).status_code == 200
-    send_a = await wait_one_send(bridge.fake_whatsapp, answer_a, deadline=SESSION_DEADLINE)
-    assert send_a["phone_number_id"] == BRIDGE_WHATSAPP_PHONE_ID
+        inbound_a = bridge.whatsapp_inbound(
+            phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text=f"pid-a {answer_a}"
+        )
+        assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound_a, port=port)).status_code == 200
+        send_a = await wait_one_send(bridge.fake_whatsapp, answer_a, deadline=SESSION_DEADLINE)
+        assert send_a["phone_number_id"] == BRIDGE_WHATSAPP_PHONE_ID
 
-    inbound_b = bridge.whatsapp_inbound(
-        phone_number_id=BRIDGE_WHATSAPP_PHONE_ID_B, wa_id=BRIDGE_WHATSAPP_CLIENT, text=f"pid-b {answer_b}"
-    )
-    assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound_b, port=port)).status_code == 200
-    send_b = await wait_one_send(bridge.fake_whatsapp, answer_b, deadline=SESSION_DEADLINE)
-    assert send_b["phone_number_id"] == BRIDGE_WHATSAPP_PHONE_ID_B
+        inbound_b = bridge.whatsapp_inbound(
+            phone_number_id=BRIDGE_WHATSAPP_PHONE_ID_B, wa_id=BRIDGE_WHATSAPP_CLIENT, text=f"pid-b {answer_b}"
+        )
+        assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound_b, port=port)).status_code == 200
+        send_b = await wait_one_send(bridge.fake_whatsapp, answer_b, deadline=SESSION_DEADLINE)
+        assert send_b["phone_number_id"] == BRIDGE_WHATSAPP_PHONE_ID_B
+    finally:
+        for route in (route_a, route_b):
+            await bridge.api().delete(f"/api/conversations/{route}")
 
 
 @pytest.mark.needs(
@@ -848,7 +855,7 @@ async def test_form_asks_differing_only_in_a_date_bound_share_one_flow_and_each_
         resend = sends[-1]
         assert resend["payload"]["interactive"]["action"]["parameters"]["flow_id"] == created
         assert sent_data(resend)["when__min"] == "2026-10-01"
-        assert "Your last answer could not be accepted" in resend["payload"]["interactive"]["body"]["text"]
+        assert "Sorry, that didn't match what the question expects." in resend["payload"]["interactive"]["body"]["text"]
 
         await answer(resend, second_wa_id, "2026-10-02")
         assert await asyncio.wait_for(second_task, timeout=15.0) == {"when": "2026-10-02"}
@@ -1125,7 +1132,7 @@ async def test_timed_range_draws_each_time_after_the_picker_and_refuses_an_earli
         assert refused["screen"] == "SCREEN_A", refused
         assert refused["data"]["end_time__err"] == _TIME_ORDER_WORD
         assert refused["data"]["start_time__err"] == ""
-        assert refused["data"]["error_message"] == f"To time: {_TIME_ORDER_SENTENCE}"
+        assert refused["data"]["error_message"] == form_refused_text(f"To time: {_TIME_ORDER_SENTENCE}")
         assert not ask_task.done()
 
         # A later end time completes the Flow; the labels come in drawing order.
@@ -1184,7 +1191,7 @@ async def test_timed_range_refusal_reads_the_caller_words_on_the_end_time(
             )
         )
         assert refused["data"]["end_time__err"] == words
-        assert refused["data"]["error_message"] == f"To time: {words}"
+        assert refused["data"]["error_message"] == form_refused_text(f"To time: {words}")
     finally:
         await cancel_and_wait(ask_task)
 
@@ -1551,7 +1558,7 @@ async def test_shape_checked_form_refuses_a_bad_email_inside_the_form_then_compl
                 "email__init": "dhdhdh",
                 "label__err": "",
                 "email__err": "Enter your full address",
-                "error_message": "Email address: Enter your full address",
+                "error_message": form_refused_text("Email address: Enter your full address"),
             },
         }
         assert not ask_task.done()
@@ -1629,7 +1636,7 @@ async def test_shape_checked_step_refuses_its_own_bad_email_and_advances_on_a_go
                 "email__init": "dhdhdh",
                 "label__err": "",
                 "email__err": _EMAIL_FIELD_WORD,
-                "error_message": f"Email address: {_EMAIL_SENTENCE}",
+                "error_message": form_refused_text(f"Email address: {_EMAIL_SENTENCE}"),
             },
         }
 
@@ -1824,7 +1831,7 @@ async def test_multi_value_visible_when_fields_answer_from_the_shown_case_and_an
         assert refused["screen"] == "SCREEN_A", refused
         assert refused["data"]["target__err"] == required_sentence
         assert refused["data"]["day__err"] == ""
-        assert refused["data"]["error_message"] == f"Target: {required_sentence}"
+        assert refused["data"]["error_message"] == form_refused_text(f"Target: {required_sentence}")
         assert not ask_task.done()
 
         # Picking a target completes the form with the shown case's answer under the field's own key.
@@ -1877,7 +1884,7 @@ async def test_reacting_form_runs_its_field_reaction_over_a_bad_email_and_its_su
     interaction_id = parked.data["interaction_id"]
     send = await wait_one_send(bridge.fake_whatsapp, question)
     flow_json, flow_token, screen_data = _sent_flow(bridge, send)
-    assert flow_token == interaction_id
+    assert flow_token == f"tai42-f:{BRIDGE_WHATSAPP_PHONE_ID}:{wa_id}:{interaction_id}"
 
     # Picking a tier fires the published ``tier`` control's own action: the reaction runs with the
     # values filled so far — the bad email among them, since a field change is not a submit — and
@@ -1917,7 +1924,7 @@ async def test_reacting_form_runs_its_field_reaction_over_a_bad_email_and_its_su
             "label__err": "",
             "tier__err": "",
             "email__err": _EMAIL_FIELD_WORD,
-            "error_message": f"Email address: {_EMAIL_SENTENCE}",
+            "error_message": form_refused_text(f"Email address: {_EMAIL_SENTENCE}"),
         },
     }
 
@@ -2014,85 +2021,91 @@ _LINED_REACTING_SCHEMA = {
     "required": ["label", "tier", "email"],
 }
 
-# The reason the platform's reaction door gives when the probe raises on a silver pick.
-_REACTION_RAISED_REASON = "reaction handler 'e2e_form_reaction' failed"
-
 
 @pytest.mark.needs(
     "kind:channels:whatsapp",
     "helper:whatsapp",
     "probe-tools",
+    "setting:conversations",
     "setting:seeded-access-control",
     "store:redis",
     "topology:replicas",
 )
-async def test_data_endpoint_answers_in_the_callers_error_line_and_could_not_update_line(
+async def test_data_endpoint_answers_in_the_route_s_refused_and_could_not_update_texts(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     question = uniq("l7-lines-q")
     wa_id = _fresh_wa_id()
     caller_key = await bridge.mint_key(user_id=uniq("l7-lines-key"), scopes=["e2e-all"])
-    error_line = "Some answers need a second look"
+    texts = {
+        "form_refused": {"en": "Some answers need a second look: {fields}"},
+        "form_update_failed": {"en": "No update. {reason}"},
+    }
 
-    async with bridge.stack.mcp(port=bridge.stack.port_a, auth=caller_key) as mcp:
-        await mcp.call_tool(
-            "e2e_reacting_form_ask",
-            {
-                "question": question,
-                "channel": "whatsapp",
-                "recipient": wa_id,
-                "schema": _LINED_REACTING_SCHEMA,
-                "reactions": {"field_changed": ["tier"]},
-                "expiry_seconds": 120.0,
-                "wording": {"form": {"error_line": error_line, "update_failed": "No update ({reason})"}},
-            },
-        )
-    send = await wait_one_send(bridge.fake_whatsapp, question)
-    flow_json, flow_token, screen_data = _sent_flow(bridge, send)
+    async with worded_route(bridge, uniq, channel="whatsapp", our_identity=BRIDGE_WHATSAPP_PHONE_ID, reply_texts=texts):
+        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=caller_key) as mcp:
+            await mcp.call_tool(
+                "e2e_reacting_form_ask",
+                {
+                    "question": question,
+                    "channel": "whatsapp",
+                    "recipient": wa_id,
+                    "schema": _LINED_REACTING_SCHEMA,
+                    "reactions": {"field_changed": ["tier"]},
+                    "expiry_seconds": 120.0,
+                },
+            )
+        send = await wait_one_send(bridge.fake_whatsapp, question)
+        flow_json, flow_token, screen_data = _sent_flow(bridge, send)
 
-    # A reaction that raises keeps the screen and shows the caller's could-not-update line, its
-    # {reason} filled with the reaction door's own reason.
-    raised = await bridge.whatsapp_flow_exchange(
-        whatsapp_flow_action_request(
-            flow_json,
-            screen="SCREEN_A",
-            flow_token=flow_token,
-            form={"label": "", "tier": "silver", "email": ""},
-            data=screen_data,
-            control="tier",
+        # A reaction that raises keeps the screen and shows the route's could-not-update text; how the
+        # handler failed is no reason a person is given.
+        raised = await bridge.whatsapp_flow_exchange(
+            whatsapp_flow_action_request(
+                flow_json,
+                screen="SCREEN_A",
+                flow_token=flow_token,
+                form={"label": "", "tier": "silver", "email": ""},
+                data=screen_data,
+                control="tier",
+            )
         )
-    )
-    assert raised["screen"] == "SCREEN_A", raised
-    assert raised["data"]["error_message"] == f"No update ({_REACTION_RAISED_REASON})"
+        assert raised["screen"] == "SCREEN_A", raised
+        assert raised["data"]["error_message"] == "No update."
 
-    # A reaction's field errors ride the pop-up summary, which is the caller's error line in place
-    # of the built-in "Label: sentence".
-    refused_by_reaction = await bridge.whatsapp_flow_exchange(
-        whatsapp_flow_action_request(
-            flow_json,
-            screen="SCREEN_A",
-            flow_token=flow_token,
-            form={"label": "", "tier": "bronze", "email": ""},
-            data=raised["data"],
-            control="tier",
+        # A reaction's field errors ride the pop-up summary, the route's text with each named by its label.
+        refused_by_reaction = await bridge.whatsapp_flow_exchange(
+            whatsapp_flow_action_request(
+                flow_json,
+                screen="SCREEN_A",
+                flow_token=flow_token,
+                form={"label": "", "tier": "bronze", "email": ""},
+                data=raised["data"],
+                control="tier",
+            )
         )
-    )
-    assert refused_by_reaction["screen"] == "SCREEN_A", refused_by_reaction
-    assert refused_by_reaction["data"]["error_message"] == error_line
+        assert refused_by_reaction["screen"] == "SCREEN_A", refused_by_reaction
+        assert (
+            refused_by_reaction["data"]["error_message"]
+            == "Some answers need a second look: Tier: The e2e reaction refuses this tier"
+        )
 
-    # The platform's shape check on submit refuses the bad address in the caller's error line too.
-    refused_by_shape = await bridge.whatsapp_flow_exchange(
-        whatsapp_flow_action_request(
-            flow_json,
-            screen="SCREEN_A",
-            flow_token=flow_token,
-            form={"label": "x", "tier": "gold", "email": "dhdhdh"},
-            data=refused_by_reaction["data"],
+        # The platform's shape check on submit refuses the bad address in the route's text too.
+        refused_by_shape = await bridge.whatsapp_flow_exchange(
+            whatsapp_flow_action_request(
+                flow_json,
+                screen="SCREEN_A",
+                flow_token=flow_token,
+                form={"label": "x", "tier": "gold", "email": "dhdhdh"},
+                data=refused_by_reaction["data"],
+            )
         )
-    )
-    assert refused_by_shape["screen"] == "SCREEN_A", refused_by_shape
-    assert refused_by_shape["data"]["email__err"] == _EMAIL_FIELD_WORD
-    assert refused_by_shape["data"]["error_message"] == error_line
+        assert refused_by_shape["screen"] == "SCREEN_A", refused_by_shape
+        assert refused_by_shape["data"]["email__err"] == _EMAIL_FIELD_WORD
+        assert (
+            refused_by_shape["data"]["error_message"]
+            == f"Some answers need a second look: Email address: {_EMAIL_SENTENCE}"
+        )
 
 
 @pytest.mark.needs(
@@ -2179,7 +2192,7 @@ async def test_form_open_label_is_reused_on_the_door_rejection_resend(
         assert resend["payload"]["interactive"]["type"] == "flow"
         assert resend["payload"]["interactive"]["action"]["parameters"]["flow_cta"] == "Start now"
         assert resend["payload"]["interactive"]["body"]["text"].endswith(
-            "Your last answer could not be accepted: amount: Enter a whole number"
+            answer_rejected_text("amount: Enter a whole number")
         )
     finally:
         await cancel_and_wait(ask_task)
@@ -2339,110 +2352,58 @@ async def test_confirm_tier1_link_line_reads_the_caller_template(
 @pytest.mark.needs(
     "kind:channels:whatsapp",
     "helper:whatsapp",
+    "probe-tools",
+    "setting:conversations",
     "setting:seeded-access-control",
     "setting:tool:ask",
     "topology:replicas",
 )
-async def test_door_rejection_resend_carries_the_caller_rejected_sentence(
+async def test_door_rejection_resend_carries_the_route_s_rejected_text_and_reason(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     question = uniq("l7-reject-q")
     wa_id = _fresh_wa_id()
+    texts = {
+        "answer_rejected": {"en": "Not accepted — {reason} — try again."},
+        "field_type_integer": {"en": "Digits only"},
+    }
 
-    ask_task = asyncio.create_task(
-        ask_over(
-            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
-            {
-                "question": question,
-                "channel": "whatsapp",
-                "recipient": wa_id,
-                "answer_format": "form",
-                "schema": {
-                    "type": "object",
-                    "properties": {"amount": {"type": "integer"}},
-                    "required": ["amount"],
+    async with worded_route(bridge, uniq, channel="whatsapp", our_identity=BRIDGE_WHATSAPP_PHONE_ID, reply_texts=texts):
+        ask_task = asyncio.create_task(
+            ask_over(
+                bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+                {
+                    "question": question,
+                    "channel": "whatsapp",
+                    "recipient": wa_id,
+                    "answer_format": "form",
+                    "schema": {
+                        "type": "object",
+                        "properties": {"amount": {"type": "integer"}},
+                        "required": ["amount"],
+                    },
                 },
-                "wording": {"answer": {"rejected": "Not accepted — {reason} — try again."}},
-            },
+            )
         )
-    )
-    try:
-        first = await wait_one_send(bridge.fake_whatsapp, question)
-        flow_token = first["payload"]["interactive"]["action"]["parameters"]["flow_token"]
+        try:
+            first = await wait_one_send(bridge.fake_whatsapp, question)
+            flow_token = first["payload"]["interactive"]["action"]["parameters"]["flow_token"]
 
-        # A mismatched answer (a non-integer) is door-rejected; the channel recovers by re-sending a
-        # fresh Flow whose body carries the caller's refusal sentence off the pending record — proof
-        # the record round-tripped on_mismatch (the RETRY re-send) and wording. The {reason} token is
-        # filled with the door's own reason, and the generic lead is replaced.
-        reply = bridge.whatsapp_nfm_reply(
-            phone_number_id=BRIDGE_WHATSAPP_PHONE_ID,
-            wa_id=wa_id,
-            response={"flow_token": flow_token, "amount": "not-a-number"},
-        )
-        resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, reply, port=bridge.stack.port_b)
-        assert resp.status_code == 200, resp.text
-        sends = await wait_channel_send_count(bridge.fake_whatsapp, question, 2)
-        body = sends[-1]["payload"]["interactive"]["body"]["text"]
-        # The door's plain sentence rides led by the refused field's label.
-        assert "Not accepted — amount: Enter a whole number — try again." in body
-        assert "{reason}" not in body
-        assert "Your last answer could not be accepted:" not in body
-    finally:
-        await cancel_and_wait(ask_task)
-
-
-@pytest.mark.needs(
-    "kind:channels:whatsapp",
-    "helper:whatsapp",
-    "setting:seeded-access-control",
-    "setting:tool:ask",
-    "topology:replicas",
-)
-async def test_door_rejection_resend_carries_the_callers_error_line_in_place_of_the_doors_reason(
-    bridge: BridgeHarness, uniq: Callable[[str], str]
-) -> None:
-    question = uniq("l7-reject-line-q")
-    wa_id = _fresh_wa_id()
-
-    ask_task = asyncio.create_task(
-        ask_over(
-            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
-            {
-                "question": question,
-                "channel": "whatsapp",
-                "recipient": wa_id,
-                "answer_format": "form",
-                "schema": {
-                    "type": "object",
-                    "properties": {"amount": {"type": "integer"}},
-                    "required": ["amount"],
-                },
-                "wording": {
-                    "form": {"error_line": "Check the amount"},
-                    "answer": {"rejected": "Not accepted — {reason}."},
-                },
-            },
-        )
-    )
-    try:
-        first = await wait_one_send(bridge.fake_whatsapp, question)
-        flow_token = first["payload"]["interactive"]["action"]["parameters"]["flow_token"]
-
-        # The door refuses the non-integer; the re-sent Flow's body fills the caller's refusal
-        # sentence with the caller's error line, never the door's own English reason.
-        reply = bridge.whatsapp_nfm_reply(
-            phone_number_id=BRIDGE_WHATSAPP_PHONE_ID,
-            wa_id=wa_id,
-            response={"flow_token": flow_token, "amount": "not-a-number"},
-        )
-        resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, reply, port=bridge.stack.port_b)
-        assert resp.status_code == 200, resp.text
-        sends = await wait_channel_send_count(bridge.fake_whatsapp, question, 2)
-        body = sends[-1]["payload"]["interactive"]["body"]["text"]
-        assert "Not accepted — Check the amount." in body
-        assert "Enter a whole number" not in body
-    finally:
-        await cancel_and_wait(ask_task)
+            # A mismatched answer (a non-integer) is door-rejected; the channel recovers by re-sending a
+            # fresh Flow whose body carries the route's refusal text, its {reason} the route's text for
+            # the broken shape, led by the refused field's label.
+            reply = bridge.whatsapp_nfm_reply(
+                phone_number_id=BRIDGE_WHATSAPP_PHONE_ID,
+                wa_id=wa_id,
+                response={"flow_token": flow_token, "amount": "not-a-number"},
+            )
+            resp = await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, reply, port=bridge.stack.port_b)
+            assert resp.status_code == 200, resp.text
+            sends = await wait_channel_send_count(bridge.fake_whatsapp, question, 2)
+            body = sends[-1]["payload"]["interactive"]["body"]["text"]
+            assert body.endswith("Not accepted — amount: Digits only — try again.")
+        finally:
+            await cancel_and_wait(ask_task)
 
 
 @pytest.mark.needs(
@@ -2773,7 +2734,7 @@ async def test_cancel_frees_the_pair_and_the_next_form_is_sent(
     task_b: asyncio.Task[object] | None = None
     try:
         send_a = await wait_one_send(bridge.fake_whatsapp, question_a)
-        interaction_a = send_a["payload"]["interactive"]["action"]["parameters"]["flow_token"]
+        interaction_a = flow_token_id(send_a["payload"]["interactive"]["action"]["parameters"]["flow_token"])
         assert _pending_holder(bridge, wa_id) == interaction_a
 
         # The operator withdraws form A through the REST cancel door.
@@ -2788,7 +2749,7 @@ async def test_cancel_frees_the_pair_and_the_next_form_is_sent(
         send_b = await wait_one_send(bridge.fake_whatsapp, question_b, deadline=20.0)
         assert send_b["to"] == wa_id
         assert send_b["payload"]["interactive"]["type"] == "flow"
-        interaction_b = send_b["payload"]["interactive"]["action"]["parameters"]["flow_token"]
+        interaction_b = flow_token_id(send_b["payload"]["interactive"]["action"]["parameters"]["flow_token"])
         assert interaction_b != interaction_a
         assert _pending_holder(bridge, wa_id) == interaction_b
         await _assert_no_notice_to(bridge, wa_id)
@@ -2848,7 +2809,7 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     interaction_a = parked_a[0]["interaction_id"]
     send_a = await wait_one_send(bridge.fake_whatsapp, first)
     assert send_a["phone_number_id"] == route_identity
-    assert send_a["payload"]["interactive"]["action"]["parameters"]["flow_token"] == interaction_a
+    assert flow_token_id(send_a["payload"]["interactive"]["action"]["parameters"]["flow_token"]) == interaction_a
     assert _pending_holder(bridge, wa_id, route_identity) == interaction_a
 
     # Turn 2: the person writes again instead of submitting. The route closes form A and starts form B.
@@ -2859,7 +2820,7 @@ async def test_route_cancel_expr_closes_the_form_quietly_and_starts_the_next(
     send_b = await wait_one_send(bridge.fake_whatsapp, second, deadline=20.0)
     assert send_b["to"] == wa_id
     assert send_b["phone_number_id"] == route_identity
-    assert send_b["payload"]["interactive"]["action"]["parameters"]["flow_token"] == interaction_b
+    assert flow_token_id(send_b["payload"]["interactive"]["action"]["parameters"]["flow_token"]) == interaction_b
     # Form A's reservation is gone; the pair now holds form B.
     assert _pending_holder(bridge, wa_id, route_identity) == interaction_b
     # Nothing was said to the person about the closed form: the closing kill ran before form B

@@ -28,6 +28,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._route_generations import ProbeRoute, commit_generation, record_route, stage_generation
 
 import tai42_skeleton.access_control.startup as startup
+from tai42_skeleton.access_control.errors import AccessControlStartError
 from tai42_skeleton.access_control.startup import (
     check_accounts_providers_configured,
     check_accounts_providers_need_access_control,
@@ -115,10 +116,27 @@ async def test_provider_probe_raises_when_no_identity_provider_registered(monkey
     monkeypatch.delenv("ACCESS_CONTROL_AUTH_PROVIDERS", raising=False)
     reset_all_settings()
     try:
-        with pytest.raises(RuntimeError, match="no identity provider is registered"):
+        with pytest.raises(AccessControlStartError, match="no identity provider is registered"):
             await probe_identity_provider()
     finally:
         reset_all_settings()
+
+
+async def test_a_configured_provider_no_plugin_registers_is_named_with_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    built = _SpyProvider(None)
+    _bind_providers(monkeypatch, {"spy1": built}, ["spy1", "absent"])
+    try:
+        with pytest.raises(AccessControlStartError) as refused:
+            await probe_identity_provider()
+    finally:
+        reset_all_settings()
+    assert str(refused.value) == (
+        "access_control: identity provider 'absent' in ACCESS_CONTROL_AUTH_PROVIDERS is not loaded — add the "
+        "plugin that registers it to the manifest, or take it out of the chain"
+    )
+    assert built.ran is False
 
 
 # -- registered-vs-configured accounts check ---------------------------------
@@ -161,7 +179,7 @@ async def test_registered_but_unconfigured_accounts_provider_fails_boot(monkeypa
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["redis"]')
     reset_all_settings()
     try:
-        with pytest.raises(RuntimeError, match="acct"):
+        with pytest.raises(AccessControlStartError, match="acct"):
             await check_accounts_providers_configured()
     finally:
         reset_all_settings()
@@ -191,7 +209,7 @@ async def test_accounts_provider_needs_access_control(
     reset_all_settings()
     try:
         if refuses:
-            with pytest.raises(RuntimeError, match=r"\['acct'\].*ACCESS_CONTROL_ENABLE=true"):
+            with pytest.raises(AccessControlStartError, match=r"\['acct'\].*ACCESS_CONTROL_ENABLE=true"):
                 await check_accounts_providers_need_access_control()
         else:
             await check_accounts_providers_need_access_control()  # no raise
@@ -209,7 +227,9 @@ async def test_provider_probe_refuses_a_blank_display_name_naming_the_registry_n
     blank = _FakeAccountsProvider(None, display_name="")
     _bind_providers(monkeypatch, {"neutral-accounts": blank}, ["neutral-accounts"])
     try:
-        with pytest.raises(RuntimeError, match="'neutral-accounts' declares the display name '', which is invalid"):
+        with pytest.raises(
+            AccessControlStartError, match="'neutral-accounts' declares an invalid display name: it is blank"
+        ):
             await probe_identity_provider()
     finally:
         reset_all_settings()
@@ -228,8 +248,11 @@ def test_display_name_validation_refuses_each_invalid_declaration(value: object,
     providers: list[tuple[str, IdentityProvider]] = [
         ("neutral-accounts", _FakeAccountsProvider(None, display_name=value))
     ]
-    with pytest.raises(RuntimeError, match=f"'neutral-accounts' declares the display name .*: {reason}"):
+    with pytest.raises(
+        AccessControlStartError, match=f"'neutral-accounts' declares an invalid display name: {reason}$"
+    ) as raised:
         validate_declared_display_names(providers)
+    assert "Alpha" not in str(raised.value)
 
 
 def test_display_name_validation_passes_single_line_names_and_skips_plain_identity_providers() -> None:
@@ -357,7 +380,7 @@ async def test_route_row_audit_refuses_non_canonical_rows_naming_the_rows_to_cor
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _stored_rows(monkeypatch, {"/api/ok": "s", "/api/x/": "s", "/api//y": "s", "/api/%00z": "s"})
-    with pytest.raises(RuntimeError) as exc:
+    with pytest.raises(AccessControlStartError) as exc:
         await startup.check_route_rows_canonical()
     assert str(exc.value) == (
         "access_control: the route table holds non-canonical rows: ['/api/%00z', '/api//y', '/api/x/'] — "
@@ -407,7 +430,7 @@ async def test_check_always_public_routes_raises_on_authed_offender(monkeypatch:
     # A route under an operator's always-public prefix that declares authed=True is a
     # credential-front-door contradiction: the boot must REFUSE, naming the path.
     _bind_public_check(monkeypatch, [_meta("/portal/form", ("POST",), True)])
-    with pytest.raises(RuntimeError, match="/portal/form"):
+    with pytest.raises(AccessControlStartError, match="/portal/form"):
         await check_always_public_routes()
 
 
@@ -417,7 +440,7 @@ async def test_check_always_public_routes_refuses_pre_auth_on_an_authenticated_r
     # Registration refuses ``pre_auth=True`` on an authenticated route; the audit asserts
     # nothing inconsistent reached the registry by any path.
     _bind_public_check(monkeypatch, [_meta("/api/entry/exchange", ("POST",), True, pre_auth=True)])
-    with pytest.raises(RuntimeError) as exc:
+    with pytest.raises(AccessControlStartError) as exc:
         await check_always_public_routes()
     assert str(exc.value) == (
         "access_control: routes declare pre_auth=True but are authenticated — a pre-auth surface "
@@ -450,7 +473,7 @@ async def test_a_corrected_reload_passes_the_pre_auth_check_after_a_refused_one(
     commit_generation(route_registry, ProbeRoute("/api/kept"))
     stage_generation(route_registry, ProbeRoute("/api/kept"), ProbeRoute("/portal/form"))
     try:
-        with pytest.raises(RuntimeError, match="/portal/form"):
+        with pytest.raises(AccessControlStartError, match="/portal/form"):
             await check_always_public_routes()
     finally:
         route_registry.abort_staging()
@@ -497,7 +520,7 @@ async def test_spa_check_fails_on_unacknowledged_public_declaration(monkeypatch:
     # An authed=False non-/api GET route not on the allowlist HALTS boot: a boot-log
     # flag is not a control — the reviewer must consciously acknowledge it.
     _bind_spa_check(monkeypatch, [_meta("/dashboard", ("GET",), False)], derived={"/dashboard"})
-    with pytest.raises(RuntimeError, match="/dashboard"):
+    with pytest.raises(AccessControlStartError, match="/dashboard"):
         await check_spa_shell_public()
 
 
@@ -511,7 +534,7 @@ async def test_spa_check_fails_when_the_shell_tier_would_serve_a_control_plane_p
 
     _bind_spa_check(monkeypatch, [_meta("/health", ("GET",), False)], derived={"/health"}, acknowledged=("/health",))
     monkeypatch.setattr(verifier_module, "spa_shell_fallback_admits", lambda path, method, settings: True)
-    with pytest.raises(RuntimeError, match=r"control-plane probe '/api/__boot_probe__' is not excluded"):
+    with pytest.raises(AccessControlStartError, match=r"control-plane probe '/api/__boot_probe__' is not excluded"):
         await check_spa_shell_public()
 
 
@@ -543,7 +566,7 @@ async def test_spa_check_fails_on_acknowledged_authed_route(monkeypatch: pytest.
         derived={"/health"},
         acknowledged=("/health",),
     )
-    with pytest.raises(RuntimeError, match="acknowledged_public_routes names authed=True"):
+    with pytest.raises(AccessControlStartError, match="acknowledged_public_routes names authed=True"):
         await check_spa_shell_public()
 
 
@@ -551,7 +574,7 @@ async def test_spa_check_fails_on_authed_route_invisible_to_derivation(monkeypat
     # An authed=True non-/api GET route the fallback derivation cannot see would resolve
     # public via the shell — a contradiction the boot refuses.
     _bind_spa_check(monkeypatch, [_meta("/secretpage", ("GET",), True)], derived=set())
-    with pytest.raises(RuntimeError, match="/secretpage"):
+    with pytest.raises(AccessControlStartError, match="/secretpage"):
         await check_spa_shell_public()
 
 
@@ -593,7 +616,7 @@ async def test_spa_check_refuses_an_acknowledged_entry_under_the_control_plane(
     # An acknowledged PUBLIC control-plane route is a contradiction: the audit reads the
     # served control-plane prefixes and refuses the entry, naming it and its prefix.
     _bind_spa_check(monkeypatch, [], derived=set(), acknowledged=("/health", entry))
-    with pytest.raises(RuntimeError) as exc:
+    with pytest.raises(AccessControlStartError) as exc:
         await check_spa_shell_public()
     assert str(exc.value) == (
         f"access_control: acknowledged_public_routes entry {entry!r} is under the control-plane prefix "
@@ -614,7 +637,7 @@ async def test_spa_check_reads_the_recorded_streamable_path(monkeypatch: pytest.
         monkeypatch.setattr(module, "route_registry", registry)
     serving_core.record_streamable_http_surface("/rpc", stateless=False)
     _bind_spa_check(monkeypatch, [], derived=set(), acknowledged=("/rpc/x",))
-    with pytest.raises(RuntimeError, match="'/rpc/x' is under the control-plane prefix '/rpc'"):
+    with pytest.raises(AccessControlStartError, match="'/rpc/x' is under the control-plane prefix '/rpc'"):
         await check_spa_shell_public()
     _bind_spa_check(monkeypatch, [_meta("/mcp/x", ("GET",), False)], derived={"/mcp/x"}, acknowledged=("/mcp/x",))
     await check_spa_shell_public()  # no raise
@@ -626,7 +649,7 @@ async def test_spa_check_fails_on_templated_authed_route(monkeypatch: pytest.Mon
     # would be served the public shell. The exhaustive audit refuses to skip it and FAILS
     # the boot, forcing the author to /api-prefix it or acknowledge it.
     _bind_spa_check(monkeypatch, [_meta("/reports/{id}", ("GET",), True)], derived=set())
-    with pytest.raises(RuntimeError, match=r"/reports/\{id\}"):
+    with pytest.raises(AccessControlStartError, match=r"/reports/\{id\}"):
         await check_spa_shell_public()
 
 
@@ -635,7 +658,7 @@ async def test_spa_check_fails_on_unacknowledged_templated_public_route(monkeypa
     # skipped: unacknowledged, it halts boot exactly like a concrete public-by-declaration
     # route, and it is audited on every method, not its GET alone.
     _bind_spa_check(monkeypatch, [_meta("/universal_webhook/{topic}", ("POST", "GET"), False)], derived=set())
-    with pytest.raises(RuntimeError, match=r"/universal_webhook/\{topic\}"):
+    with pytest.raises(AccessControlStartError, match=r"/universal_webhook/\{topic\}"):
         await check_spa_shell_public()
 
 
@@ -660,7 +683,7 @@ async def test_spa_check_fails_on_unacknowledged_post_only_public_route(monkeypa
     # require, which is what keeps the boot gate from weakening when the declared-public tier
     # opens public POST routes.
     _bind_spa_check(monkeypatch, [_meta("/inbound", ("POST",), False)], derived=set())
-    with pytest.raises(RuntimeError, match="/inbound"):
+    with pytest.raises(AccessControlStartError, match="/inbound"):
         await check_spa_shell_public()
 
 
@@ -703,6 +726,29 @@ async def test_spa_check_passes_on_offline_whole_package_surface(whole_package_b
     await check_spa_shell_public()  # no raise: every whole-package GET route buckets cleanly
 
 
+async def test_spa_check_refuses_the_authorization_server_document_unacknowledged(
+    monkeypatch: pytest.MonkeyPatch, whole_package_building: None
+) -> None:
+    path = "/.well-known/oauth-authorization-server"
+    reset_all_settings()
+    settings = startup.access_control_settings()
+    others = tuple(entry for entry in settings.acknowledged_public_routes if entry != path)
+    replaced = settings.model_copy(update={"acknowledged_public_routes": others})
+    monkeypatch.setattr(startup, "access_control_settings", lambda: replaced)
+    with pytest.raises(AccessControlStartError, match=path):
+        await check_spa_shell_public()
+
+
+async def test_spa_check_passes_with_the_published_surface_no_route_of_it(whole_package_building: None) -> None:
+    # The published surface answers its hosts outside the route table, so the audit has nothing of it to judge.
+    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.publications import surface
+
+    reset_all_settings()
+    await check_spa_shell_public()
+    assert not [route.path for route in rr.route_registry.pending_routes() if surface._RESERVED_PREFIX in route.path]
+
+
 # -- fenced-route resolvability boot guarantee -------------------------------
 
 
@@ -729,7 +775,7 @@ async def test_check_fenced_routes_resolvable_raises_when_a_fence_does_not_resol
         return original(index, path, method)
 
     monkeypatch.setattr(role_gate.RouteIndex, "resolve_handler", _fake_resolve)
-    with pytest.raises(RuntimeError, match="fail open"):
+    with pytest.raises(AccessControlStartError, match="fail open"):
         await check_fenced_routes_resolvable()
 
 
@@ -764,7 +810,7 @@ async def test_the_audits_judge_the_routes_a_reload_adds_before_their_generation
     stage_generation(route_registry)
     _record_unresolvable_routes()
     try:
-        with pytest.raises(RuntimeError, match=refusal):
+        with pytest.raises(AccessControlStartError, match=refusal):
             await audit()
     finally:
         route_registry.abort_staging()
@@ -815,5 +861,5 @@ async def test_check_raw_path_routes_resolvable_raises_when_a_mark_is_missing(
         return original(index, path, method)
 
     monkeypatch.setattr(role_gate.RouteIndex, "resolve_handler", _fake_resolve)
-    with pytest.raises(RuntimeError, match="do not resolve back to themselves"):
+    with pytest.raises(AccessControlStartError, match="do not resolve back to themselves"):
         await check_raw_path_routes_resolvable()

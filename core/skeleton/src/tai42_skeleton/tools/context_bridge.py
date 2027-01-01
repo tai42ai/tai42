@@ -9,8 +9,9 @@ while inheriting every other Context capability unchanged.
 
 :func:`bridge_context` pushes this context for each in-process invocation unless a
 live request context is active: that one (a real client, possibly
-elicitation/sampling capable) wins and is left untouched, so a capable client still
-resolves in-client.
+elicitation/sampling capable) wins, so a capable client still resolves in-client. Its
+:class:`LiveClientContext` does what the request's own does, and marks the attempt whose
+elicitation the client's person is asked.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from fastmcp.server.context import Context, set_context
 from fastmcp.server.dependencies import get_context
 from fastmcp.server.sampling import SamplingResult
 from fastmcp.server.sampling.run import prepare_messages
-from mcp.types import SamplingMessage, TextContent
+from mcp.types import ClientCapabilities, ElicitationCapability, SamplingMessage, TextContent
+from tai42_contract.tools import note_person_waited
 
 from tai42_skeleton.interactions.elicit_bridge import resolve_elicit
 from tai42_skeleton.tools.sampling_bridge import platform_sample
@@ -152,20 +154,39 @@ class PlatformBridgeContext(Context):
         return SamplingResult(text=text, result=text, history=[*sent, answer])
 
 
+class LiveClientContext(Context):
+    """The live request's Context, whose elicitation marks the attempt as one that waited for a person.
+
+    It stands in the request's own session and shares its state.
+    """
+
+    def __init__(self, live: Context) -> None:
+        """Stand for ``live``, the Context of the request in flight."""
+        super().__init__(live.fastmcp, live._session, task_id=live.task_id, origin_request_id=live.origin_request_id)
+        self._request_state = live._request_state
+
+    async def elicit(self, message: str, response_type: Any = None, **wording: Any) -> Any:
+        """Elicit from the client; one that takes no elicitation refuses it, and nobody was waited for."""
+        if self.session.check_client_capability(ClientCapabilities(elicitation=ElicitationCapability())):
+            await note_person_waited()
+        return await super().elicit(message, response_type, **wording)
+
+
 @contextmanager
 def bridge_context(fastmcp: FastMCP) -> Iterator[None]:
     """Push a :class:`PlatformBridgeContext` for an in-process tool invocation, a nested one included.
 
     So what the tool asks of its Context reaches the platform's machinery. A live
-    request context (a real, possibly capable client) wins and is left untouched.
+    request context (a real, possibly capable client) wins, as its :class:`LiveClientContext`.
     """
     try:
         active = get_context()
     except RuntimeError:
         active = None
 
-    if active is not None and not isinstance(active, PlatformBridgeContext):
-        yield
-        return
-    with set_context(PlatformBridgeContext(fastmcp, caller=active)):
+    if active is None or isinstance(active, PlatformBridgeContext):
+        pushed: Context = PlatformBridgeContext(fastmcp, caller=active)
+    else:
+        pushed = LiveClientContext(active)
+    with set_context(pushed):
         yield

@@ -53,9 +53,8 @@ Tier-2 (``text``/``select``) with no inline keyboard carries
 ``reply_to_message``; the ``message_id -> callback_url`` mapping is stored before
 ``deliver`` returns so the inbound door can route the answer, and ``settle`` releases it
 when the question ends at another door. That stored
-:class:`~tai42_contract.channels.Correlation` carries the ask's ``on_mismatch`` policy
-and its per-send ``wording``, so the shared answer ladder draws the caller's refusal
-sentence (and honours the digression policy) when a reply lands off-format. Tier-1
+:class:`~tai42_contract.channels.Correlation` carries the ask's ``on_mismatch`` policy,
+so the shared answer ladder honours it when a reply lands off-format. Tier-1
 (``confirm``/``external``) carries a tappable URL button to the callback door
 instead — no correlation, no inbound involvement. ``form`` carries a **web_app**
 button to the same callback door: it opens the schema-rendered callback page as an
@@ -63,6 +62,8 @@ in-chat webview and the page POSTs the answer straight to the door, so like Tier
 there is no correlation and nothing arrives on the inbound route.
 
 A question longer than one message goes in pieces, the last one carrying its controls.
+
+``react_to_message`` puts one emoji on a participant's message (``setMessageReaction``).
 
 Error text never includes the request URL — the bot token is embedded in it.
 """
@@ -80,6 +81,7 @@ from tai42_contract.channels import (
     ChannelNotification,
     ChannelSettlement,
     Correlation,
+    MessageReaction,
     SendOutcome,
 )
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
@@ -87,7 +89,7 @@ from tai42_contract.interactions.models import MediaItem
 from tai42_kit.conversations.message_split import split_message
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError, reply_lifetime_seconds
 
-from tai42_channel_telegram.client import call_method, send_chat_action, send_file
+from tai42_channel_telegram.client import call_method, send_chat_action, send_file, set_message_reaction
 from tai42_channel_telegram.compose import (
     _CAPTION_MAX_UTF16_UNITS,
     _ask_reply_markup,
@@ -260,6 +262,7 @@ class TelegramChannel:
     # same page, which routes the reaction. Absent it, a reacting form to Telegram is
     # refused loudly at the ask door.
     supports_form_reaction: ClassVar[bool] = True
+    supports_message_reactions: ClassVar[bool] = True
     # A Bot API chat action lasts about 5 s before Telegram clears it
     # (https://core.telegram.org/bots/api#sendchataction), so the working-on-it
     # refresh loop re-sends the typing action under this lifetime.
@@ -333,12 +336,9 @@ class TelegramChannel:
             callback_url=delivery.callback_url,
             interaction_id=delivery.interaction_id,
             ttl_deadline=delivery.timeout_at,
-            # Carry the ask's digression policy and per-send wording onto the parked record so
-            # the shared answer ladder reads them when a reply lands off-format: ``on_mismatch``
-            # decides retry-and-notify vs bridge, and ``wording.answer.rejected`` /
-            # ``rejected_final`` give the caller's refusal sentence in the end-user's language.
+            # The shared answer ladder reads the ask's digression policy off the parked record when
+            # a reply lands off-format: it decides retry-and-notify vs bridge.
             on_mismatch=delivery.on_mismatch,
-            wording=delivery.wording,
         )
         # The anchor is scoped by the chat it was delivered to: a Telegram message_id is
         # unique only per chat, so the reader (the inbound door) scopes by the incoming
@@ -455,6 +455,17 @@ class TelegramChannel:
         if not active:
             return
         await send_chat_action((await sending_bot(sender_identity)).token, int(recipient), "typing")
+
+    async def react_to_message(self, reaction: MessageReaction) -> None:
+        """Put one emoji on the participant's message, as the bot ``reaction.sender_identity`` names.
+
+        The chat and the message are the numeric ids the inbound door handed over; another value is
+        a caller error and lets ``int()`` raise. An emoji Telegram refuses raises
+        :class:`~tai42_contract.channels.ChannelInputError`, any other failure
+        :class:`~tai42_contract.channels.ChannelDeliveryError`.
+        """
+        bot = await sending_bot(reaction.sender_identity)
+        await set_message_reaction(bot.token, int(reaction.recipient), int(reaction.medium_message_id), reaction.emoji)
 
     @staticmethod
     def _plain_body(notification: ChannelNotification) -> str:

@@ -206,7 +206,7 @@ class RouteRegistry:
             max_body_bytes=behaviour.max_body_bytes,
             resolve_max_body_bytes=behaviour.resolve_max_body_bytes,
             max_body_refusal=behaviour.max_body_refusal,
-            request_media_types=behaviour.request_media_types,
+            request_models_by_media_type=behaviour.request_models_by_media_type,
             rate_limit_family=behaviour.rate_limit_family,
             rate_limit_budget=behaviour.rate_limit_budget,
         )

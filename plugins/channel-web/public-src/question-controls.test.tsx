@@ -35,8 +35,6 @@ function answerWording(partial: Partial<AnswerWording>): AnswerWording {
     decline: null,
     submit: null,
     replyHint: null,
-    rejected: null,
-    rejectedFinal: null,
     ...partial,
   };
 }
@@ -45,7 +43,6 @@ function formWording(partial: Partial<FormWording>): FormWording {
   return {
     submit: null,
     back: null,
-    updateFailed: null,
     stepProgress: null,
     fields: {},
     ...partial,
@@ -63,7 +60,6 @@ function statusWording(partial: Partial<StatusWording>): StatusWording {
     expired: null,
     closed: null,
     sent: null,
-    unavailable: null,
     countdown: null,
     ...partial,
   };
@@ -123,6 +119,31 @@ describe('QuestionControls', () => {
     expect(onAnswer).toHaveBeenCalledWith('int-1', 'Tonight');
   });
 
+  it.each([
+    ['confirm', 'Yes', 'tcw-buttons tcw-buttons--row'],
+    ['select', 'Now', 'tcw-buttons'],
+    ['external', 'Open to answer', 'tcw-buttons'],
+    ['form', 'Answer', 'tcw-buttons tcw-buttons--row'],
+  ] as const)(
+    'lays the buttons of a %s question out as the shared group',
+    (format, label, classes) => {
+      renderCard(question(format));
+
+      expect(screen.getByText(label).closest('.tcw-buttons')).toHaveClass(classes, { exact: true });
+    },
+  );
+
+  it('keeps the sending mark out of the group, so it takes no share of a button', async () => {
+    const user = userEvent.setup();
+    renderCard(question('confirm'), { onAnswer: () => new Promise<void>(() => {}) });
+
+    const confirm = screen.getByRole('button', { name: 'Yes' });
+    await user.click(confirm);
+
+    const mark = screen.getByRole('status', { name: 'Sending your answer' });
+    expect(confirm.parentElement).not.toContainElement(mark);
+  });
+
   it('sends an external question out to its own callback page', () => {
     renderCard(question('external'));
 
@@ -144,7 +165,9 @@ describe('QuestionControls', () => {
     const malformed = { ...question('form'), schema: null } as unknown as QuestionItem;
     renderCard(malformed);
 
-    expect(screen.getByRole('alert')).toHaveTextContent(/malformed/i);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This form is malformed: its schema must be an object.',
+    );
   });
 });
 

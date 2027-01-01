@@ -121,7 +121,7 @@ class BaseConversationsManager(ABC):
     async def rewrite_route(self, route: ConversationRoute) -> bool:
         """Replace the stored row ``route`` names with ``route``, its door unchanged; ``False`` when none is stored.
 
-        The write of a route whose definition is unchanged — its ownership fields rewritten — so it
+        The write of a route with its ownership fields or its conversion lines alone rewritten, so it
         takes none of the route write service's rules and never stores a route a delete removed.
         """
         ...

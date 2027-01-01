@@ -1,8 +1,9 @@
-"""Shared answer/bridge routing for both inbound doors.
+"""The routing of both inbound doors into the conversation.
 
 The correlated-answer ladder (a threaded reply or option tap resolved against its
 pending ask) and the conversation bridge (any uncorrelated human message entering
-as a fresh turn), plus the notice for content a door cannot pass on.
+as a fresh turn), the hand-over of a person's emoji on a message, plus the notice
+for content a door cannot pass on.
 """
 
 from __future__ import annotations
@@ -12,8 +13,8 @@ from typing import TYPE_CHECKING
 
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import InboundAnswerOutcome, InboundBridge
-from tai42_contract.conversations import InboundRejectionReason
+from tai42_contract.channels import InboundAnswerOutcome, InboundBridge, MessageReactionIn
+from tai42_contract.conversations import InboundRejectionReason, ReactionRateLimitedError
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
 from tai42_channel_slack.channel_door import CHANNEL_DOOR_NAME
@@ -108,6 +109,32 @@ async def bridge_message(
         )
     except LookupError:
         logger.debug("slack inbound: no conversation route for channel=%s; acking", channel)
+        return JSONResponse({"status": "ignored"})
+    return JSONResponse({"status": "accepted"})
+
+
+async def bridge_reaction(bot: SlackBot, channel: str, reaction: MessageReactionIn) -> Response:
+    """Hand one person's emoji on a message of ``channel``, or its removal, to the conversation's reaction door.
+
+    The conversation's route is the one of ``bot``'s workspace. No route bound, or no thread standing on it, acks
+    with a debug log; a reaction over the hourly cap acks with a warning, and is lost. Any other failure propagates
+    so Slack redelivers.
+    """
+    try:
+        await tai42_app.conversations.accept_reaction(
+            channel="slack",
+            our_identity=bot.workspace_id,
+            client_address=channel,
+            # The provider attests the channel id, so it is both the conversation identity
+            # and the party the reaction cap holds accountable.
+            cap_key=channel,
+            reaction=reaction,
+        )
+    except LookupError:
+        logger.debug("slack inbound: no conversation route or thread for a reaction in channel=%s; acking", channel)
+        return JSONResponse({"status": "ignored"})
+    except ReactionRateLimitedError as exc:
+        logger.warning("slack inbound: reaction event %s dropped: %s", reaction.event_id, exc)
         return JSONResponse({"status": "ignored"})
     return JSONResponse({"status": "accepted"})
 

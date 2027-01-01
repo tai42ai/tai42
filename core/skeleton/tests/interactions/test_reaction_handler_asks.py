@@ -130,7 +130,7 @@ async def handlers(platform: RecordedStatesPlatform) -> _Handlers:
 async def _reacted(handlers: _Handlers, handler: str) -> InteractionRequest:
     """The question left by the reaction of a form whose handler is ``handler``."""
     form = await handlers.form(handler)
-    update = await reaction_module.react(form, {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    update = await reaction_module.react(form, {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
     assert update == FORM_UPDATE
     return await handlers.question_left()
 
@@ -196,7 +196,7 @@ async def test_a_reaction_inside_an_open_run_leaves_a_question_that_writes_nothi
     @app.tools.tool(force=True)
     async def fills() -> str:
         """Fill a field of the form."""
-        await reaction_module.react(form, {"kind": "field_changed", "field": "name"}, {"name": "x"})
+        await reaction_module.react(form, {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
         return "the filling run's end"
 
     await app.preset_manager.register(

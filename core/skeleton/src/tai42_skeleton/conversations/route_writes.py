@@ -7,8 +7,9 @@ compiles every expression that loads a stored file; the restore asks only the re
 none of those; both compile the expressions that load no stored file.
 Its refusals are typed so each caller classifies them by exact type:
 :class:`RouteBindRefusedError` (the target cannot bind the route), :class:`RouteWriteRefusedError`
-(an expression the jq compile check refuses, an ``our_identity`` that is not an address, a connection
-the route may not name), :class:`RouteAccountTakenError` (another route answers for the account), and
+(conversion lines whose form is wrong, an expression the jq compile check refuses, a reply its door
+does not admit or could not draw, an ``our_identity`` that is not an address, a connection the route
+may not name), :class:`RouteAccountTakenError` (another route answers for the account), and
 :class:`DoorFlipRefusedError` from the store's own write. Anything else is not a refusal of the route
 and propagates.
 
@@ -40,7 +41,9 @@ from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection
 from tai42_skeleton.conversations.address import answers_for, canonical_address
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
+from tai42_skeleton.conversations.reply_texts import admitted_reply_texts
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body, target_bind_refusal_lines
+from tai42_skeleton.media_formats.lines import ConversionLinesRefusedError, check_lines
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
 from tai42_skeleton.template.expression_check import ExpressionRefusedError, assert_expression_compiles
 from tai42_skeleton.template.stored_refs import route_template_refs
@@ -68,7 +71,7 @@ class RouteBindRefusedError(Exception):
 
 
 class RouteWriteRefusedError(ValueError):
-    """A route the write refuses for its own content: an expression, its ``our_identity``, or its connection.
+    """A route the write refuses for its own content: its lines, an expression, a reply text, identity or connection.
 
     ``extra`` names the refused ``field`` where the refusal is about the route's account.
     """
@@ -227,6 +230,29 @@ async def _unclaimed_channel_identity(
     return identity
 
 
+def _assert_reply_texts_admitted(route: ConversationRoute) -> None:
+    """Refuse a reply the route's door does not admit, and a text its reply could not be drawn with.
+
+    The codes a channel declares are known only while it is registered, so a restored route of any
+    other channel is written as it stands.
+    """
+    if route.reply_texts is None:
+        return
+    channel = door_channel(route.door)
+    if channel is not None and channel not in tai42_app.channels.names():
+        return
+    admitted = admitted_reply_texts(channel)
+    for code, by_locale in route.reply_texts.root.items():
+        declaration = admitted.get(code)
+        if declaration is None:
+            raise RouteWriteRefusedError(f"reply_texts.{code}: {route.door} has no such reply")
+        for locale, text in by_locale.root.items():
+            try:
+                declaration.check_text(text)
+            except ValueError as exc:
+                raise RouteWriteRefusedError(f"reply_texts.{code}.{locale}: {exc}") from exc
+
+
 async def write_route(route: ConversationRoute, *, manager: BaseConversationsManager) -> RouteWriteResult:
     """Write ``route`` (an upsert) from the route door: each stored file it names is the writer's use of it.
 
@@ -259,11 +285,17 @@ async def restore_route(route: ConversationRoute, *, manager: BaseConversationsM
 async def _write_route_checked(route: ConversationRoute, *, manager: BaseConversationsManager) -> RouteWriteResult:
     """The route write once its bind and references are checked, minting its callback secret.
 
-    In order: the inline expressions' compile, the canonical ``our_identity`` and its claim, then the store write.
+    In order: the reply texts, the form of the conversion lines, the inline expressions' compile, the canonical
+    ``our_identity`` and its claim, then the store write.
     An ``api`` row that declares a ``callback_url`` gets a fresh ``callback_secret`` (returned
     once); every other row carries none. The store write refuses a door flip on a route that holds
     threads with :class:`DoorFlipRefusedError`, writing nothing.
     """
+    _assert_reply_texts_admitted(route)
+    try:
+        check_lines(route.conversions)
+    except ConversionLinesRefusedError as exc:
+        raise RouteWriteRefusedError(str(exc)) from exc
     await _assert_inline_exprs_compile(route)
     update: dict[str, object] = {}
     # Only a ``channel`` row carries both; its identity is stored canonicalized.

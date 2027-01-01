@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
+from tai42_contract.errors import CallerFacingError
 
 from tai42_skeleton.app.route_registry.route_action import RouteAction
 from tai42_skeleton.app.route_shapes import Shape
@@ -26,7 +27,7 @@ __all__ = [
 ]
 
 
-class CrossOwnerRouteCollisionError(RuntimeError):
+class CrossOwnerRouteCollisionError(RuntimeError, CallerFacingError):
     """A route registration whose shape+methods collide with a DIFFERENT owner's registered route.
 
     Raised to kill silent registry shadowing by construction — one owner per route, enforced at
@@ -43,7 +44,7 @@ class RouteDoorError(ValueError):
     """
 
 
-class EpochRouteAuditError(RuntimeError):
+class EpochRouteAuditError(RuntimeError, CallerFacingError):
     """An epoch rebuild dropped EVERY HTTP route of a plugin still declared in the manifest.
 
     Raised before the atomic commit so the build discards the staged generation and the OLD
@@ -186,9 +187,9 @@ class RouteMetadata:
     # ``max_body_bytes``, mirrored from the route's
     # :attr:`DeclaredRouteMetadata.resolve_max_body_bytes`; ``None`` = not resolved per request.
     resolve_max_body_bytes: Callable[[Mapping[str, str]], Awaitable[int]] | None = None
-    # The media types the request body is published under, mirrored from the route's
-    # :attr:`DeclaredRouteMetadata.request_media_types`; ``None`` = ``application/json``.
-    request_media_types: tuple[str, ...] | None = None
+    # The model of each request body read as another media type than JSON, by that media type,
+    # mirrored from the route's :attr:`DeclaredRouteMetadata.request_models_by_media_type`.
+    request_models_by_media_type: Mapping[str, type[BaseModel]] = field(default_factory=dict[str, type[BaseModel]])
     # The ``413`` text ``BodyLimitMiddleware`` answers past the route's own bound, mirrored from its
     # :attr:`DeclaredRouteMetadata.max_body_refusal`; ``None`` = the middleware's own text.
     max_body_refusal: str | None = None

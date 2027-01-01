@@ -20,6 +20,7 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
 
@@ -44,6 +45,8 @@ def _manager(storage: type[Storage]) -> ResourceManager:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
 
 

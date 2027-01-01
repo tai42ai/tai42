@@ -13,6 +13,7 @@ from tai42_e2e.manifests import (
     build_agents_stack,
     build_auth_stack,
     build_bare_stack,
+    build_bridge_publishing_stack,
     build_channel_stack,
     build_connections_stack,
     build_core_stack,
@@ -56,6 +57,7 @@ _SWEPT_BUILDERS: list[Callable[[StackResources, Variants], StackConfig]] = [
     build_stripe_stack,
     build_doors_stack,
     build_plugin_doors_users_stack,
+    build_bridge_publishing_stack,
 ]
 
 

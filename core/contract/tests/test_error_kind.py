@@ -30,6 +30,7 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.errors import (
     ERROR_KIND_ATTR,
+    CallerFacingError,
     ClientConnectError,
     ClientDisconnectedError,
     ClientRequestNotRunError,
@@ -37,6 +38,7 @@ from tai42_contract.errors import (
     ErrorKind,
     FailedCallResultError,
     error_kind,
+    own_error_kind,
     register_error_kind,
 )
 from tai42_contract.interactions.models.media_errors import (
@@ -356,6 +358,16 @@ def test_a_failed_call_s_result_is_raised_with_its_own_text_and_kind():
     assert error_kind(failure) is ErrorKind.UNAVAILABLE
 
 
+def test_an_errors_own_kind_is_its_stamp_or_registration_and_never_its_causes():
+    wrapper = RuntimeError("the run ended in error")
+    wrapper.__cause__ = TimeoutError("no answer")
+    assert error_kind(wrapper) is ErrorKind.TIMED_OUT
+    assert own_error_kind(wrapper) is None
+    assert own_error_kind(TimeoutError("no answer")) is ErrorKind.TIMED_OUT
+    setattr(wrapper, ERROR_KIND_ATTR, ErrorKind.CANCELLED)
+    assert own_error_kind(wrapper) is ErrorKind.CANCELLED
+
+
 def test_invalid_stamp_never_masquerades_as_a_real_kind():
     # A garbage stamp is not a recognised member: it is IGNORED (never coerced into a
     # real kind and never raised). Resolution proceeds as if unstamped — here nothing
@@ -489,3 +501,12 @@ def test_a_non_bool_marker_raises():
 def test_the_transport_keyword_leaves_error_kind_unchanged_for_every_seed():
     # The seeds resolve to the same kinds whether or not they are transport failures.
     test_builtin_registry_seeds()
+
+
+def test_a_refusal_written_for_the_caller_keeps_the_kind_and_the_text_of_its_own_base():
+    class _RefusedKeyError(ValueError, CallerFacingError):
+        pass
+
+    refusal = _RefusedKeyError("SAMPLE_LIMIT is not a setting")
+    assert str(refusal) == "SAMPLE_LIMIT is not a setting"
+    assert error_kind(refusal) is ErrorKind.BAD_INPUT

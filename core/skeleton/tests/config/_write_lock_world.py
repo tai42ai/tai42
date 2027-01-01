@@ -14,8 +14,6 @@ from tai42_contract.presets import PresetBody
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.epoch import Epoch
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService
 
 from .._fakes.bus import FakeBus
@@ -103,7 +101,7 @@ class WriteLockWorld:
     def build(self, *, entered: asyncio.Event | None = None, release: asyncio.Event | None = None) -> Any:
         """A build that records its env, optionally blocks, then applies it to the process env."""
 
-        async def build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+        async def build(env: dict[str, str], **_: Any) -> None:
             self.builds.append(dict(env))
             if entered is not None:
                 entered.set()
@@ -115,7 +113,6 @@ class WriteLockWorld:
                     self.monkeypatch.setenv(key, env[key])
                 else:
                     self.monkeypatch.delenv(key, raising=False)
-            return Epoch(number=0)
 
         return build
 
@@ -123,11 +120,10 @@ class WriteLockWorld:
         async def save_previous(_env: dict[str, str]) -> None:
             return None
 
+        cast("FakeReloadAdmin", service._admin).build = build
         return await service.apply_replace_env(
             profile_env,
             save_previous=save_previous,
-            build_and_swap=build,
-            build_and_discard=build,
         )
 
 

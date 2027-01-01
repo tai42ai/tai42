@@ -1,7 +1,6 @@
 """Only a drain that marked the hook's tool supervisor interrupts an attempt; any other cancel fails it.
 
-A drained start of a tool that declares crash-resume is released and replayed alone; every other
-drained acted run is held as failed. A cancel of the attempt task itself takes the shutdown path.
+A drained acted run is held as failed. A cancel of the attempt task itself takes the shutdown path.
 A ``CancelledError`` the hook's own work raises, with no drain and no stop, fails the job at once.
 """
 
@@ -11,12 +10,10 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.runs import attempt as attempt_module
 from tai42_skeleton.hooks.runs import runtime
-from tai42_skeleton.hooks.runs.models import StartSpec
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
 from .conftest import blocked, get_run, held_run, hook, metric
@@ -79,10 +76,8 @@ async def _drain(how: str, monkeypatch) -> None:
 _DRAINS = [("epoch", _REASON), ("retire", _REASON), ("shutdown", _SHUTDOWN)]
 
 
-async def _started_attempt(manager, world, *, flagged: bool):
+async def _started_attempt(manager, world):
     await manager.register(hook("a"))
-    if flagged:
-        world.tools.flagged = {"probe"}
     gate, started = asyncio.Event(), asyncio.Event()
     world.tools.behave["probe"] = blocked(gate, started)
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
@@ -91,11 +86,12 @@ async def _started_attempt(manager, world, *, flagged: bool):
 
 
 @pytest.mark.parametrize(("how", "reason"), _DRAINS)
-async def test_a_drained_flagged_start_is_released_and_replayed_alone(
-    how, reason, backend, world, tool_runs_store, hook_runs, clock, monkeypatch, interrupts, admitting_epoch
+async def test_a_drained_start_is_held_failed(
+    how, reason, backend, world, tool_runs_store, hook_runs, clock, monkeypatch, interrupts, notices, admitting_epoch
 ) -> None:
     manager = hook_runs.use(backend.manager())
-    run_id, task, gate = await _started_attempt(manager, world, flagged=True)
+    run_id, task, _gate = await _started_attempt(manager, world)
+
     drained_before = metric("tai42_hook_runs_interrupted_total", cause="drain")
 
     await _drain(how, monkeypatch)
@@ -105,42 +101,6 @@ async def test_a_drained_flagged_start_is_released_and_replayed_alone(
     assert not task.cancelled()
     assert task.exception() is None
     assert metric("tai42_hook_runs_interrupted_total", cause="drain") - drained_before == 1
-    run = await get_run(manager, run_id)
-    assert run is not None
-    assert (run.status, run.attempts, run.acted, run.next_attempt_at, run.claimed_by) == (
-        "pending",
-        1,
-        "start",
-        clock.t,
-        None,
-    )
-    assert run.start is not None
-    start = StartSpec.from_json(run.start)
-    assert start.tool == "probe"
-
-    gate.set()
-    await sweep_tick()
-    await hook_runs.drain()
-
-    assert await get_run(manager, run_id) is None
-    first, replay = world.tools.calls
-    assert replay.input == first.input
-    assert replay.extras[TOOL_EXTRA_IDEMPOTENCY_KEY] == first.extras[TOOL_EXTRA_IDEMPOTENCY_KEY] == run_id
-    assert len(world.interactions.parked_reads) == 1
-
-
-@pytest.mark.parametrize(("how", "reason"), _DRAINS)
-async def test_a_drained_unflagged_start_is_held_failed(
-    how, reason, backend, world, tool_runs_store, hook_runs, clock, monkeypatch, interrupts, notices, admitting_epoch
-) -> None:
-    manager = hook_runs.use(backend.manager())
-    run_id, task, _gate = await _started_attempt(manager, world, flagged=False)
-
-    await _drain(how, monkeypatch)
-    await asyncio.gather(task, return_exceptions=True)
-
-    assert interrupts == [("drain", reason)]
-    assert not task.cancelled()
     run = await get_run(manager, run_id)
     assert run is not None
     assert (run.status, run.acted, run.last_error_kind) == ("failed", "start", "unknown")
@@ -157,7 +117,7 @@ async def test_a_cancel_of_the_attempt_itself_takes_the_shutdown_path_even_besid
     backend, world, tool_runs_store, hook_runs, clock, interrupts
 ) -> None:
     manager = hook_runs.use(backend.manager())
-    run_id, task, _gate = await _started_attempt(manager, world, flagged=True)
+    run_id, task, _gate = await _started_attempt(manager, world)
     shutdown_before = metric("tai42_hook_runs_interrupted_total", cause="shutdown")
     drained_before = metric("tai42_hook_runs_interrupted_total", cause="drain")
 
@@ -172,7 +132,7 @@ async def test_a_cancel_of_the_attempt_itself_takes_the_shutdown_path_even_besid
     assert metric("tai42_hook_runs_interrupted_total", cause="drain") == drained_before
     run = await get_run(manager, run_id)
     assert run is not None
-    assert (run.status, run.acted) == ("pending", "start")
+    assert (run.status, run.acted) == ("failed", "start")
 
 
 # -- the hook's own CancelledError ------------------------------------------------------
@@ -210,14 +170,11 @@ async def _assert_failed_as_its_own_cancel(manager, world, hook_runs, clock, run
 
 
 @pytest.mark.parametrize("own_cancel", _OWN_CANCELS)
-@pytest.mark.parametrize("flagged", [True, False])
 async def test_a_tool_s_own_cancel_fails_the_job_at_once_with_the_store_on(
-    own_cancel, flagged, backend, world, tool_runs_store, hook_runs, clock, interrupts
+    own_cancel, backend, world, tool_runs_store, hook_runs, clock, interrupts
 ) -> None:
     manager = hook_runs.use(backend.manager())
     await manager.register(hook("a"))
-    if flagged:
-        world.tools.flagged = {"probe"}
     world.tools.behave["probe"] = own_cancel
     interrupted_before = {
         cause: metric("tai42_hook_runs_interrupted_total", cause=cause) for cause in ("drain", "shutdown")
@@ -238,7 +195,7 @@ async def test_a_tool_s_own_cancel_fails_the_job_at_once_with_the_store_on(
 
 async def test_with_the_store_off_a_drain_finds_no_hook_supervisor(backend, world, hook_runs, clock) -> None:
     manager = hook_runs.use(backend.manager())
-    run_id, task, gate = await _started_attempt(manager, world, flagged=True)
+    run_id, task, gate = await _started_attempt(manager, world)
 
     await _supervisor().drain_supervisors(reason=_REASON)
     assert task.cancelling() == 0

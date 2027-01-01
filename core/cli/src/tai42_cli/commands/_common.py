@@ -299,6 +299,12 @@ def unreadable_path(path: str | Path, exc: OSError, *, param_hint: str) -> typer
     return typer.BadParameter(f"cannot read {str(path)!r}: {exc}", param_hint=param_hint)
 
 
+def local_failure(exc: Exception) -> typer.Exit:
+    """Print what failed on this machine, in the error's own words, and give the command's exit."""
+    write_text(f"Error: {exc}", err=True)
+    return typer.Exit(1)
+
+
 def read_text_file(path: str | Path, *, param_hint: str) -> str:
     """The whole text of the file at ``path``, decoded as UTF-8, its line breaks as they are.
 
@@ -322,7 +328,7 @@ def read_bytes_file(path: str | Path, *, param_hint: str) -> bytes:
 
 def upload_media(client: ApiClient, file: tuple[str, bytes]) -> str:
     """Upload one ``(name, content)`` file through ``POST /api/media`` and return the media id it minted."""
-    return client.request_raw("POST", "/api/media", files={"file": file}).json()["data"]["media_id"]
+    return client.request_raw("POST", "/api/media", files=[("file", file)]).json()["data"]["media_id"]
 
 
 def read_migration(path: Path) -> dict[str, str]:

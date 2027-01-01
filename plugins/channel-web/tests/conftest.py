@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -24,8 +24,10 @@ from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, ChannelNotification
+from tai42_contract.conversations import PluralForms, ReplyTemplate
 from tai42_contract.interactions import IngestedMedia, MediaItem, MediaKind, MediaOrigin
 from tai42_contract.interactions.models.media import MEDIA_ROUTE_PREFIX
+from tai42_contract.publications import PublishedPageKind
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import ClientsByClass
 from tai42_kit.conversations.testing import StubChannels, StubConversations
@@ -105,6 +107,54 @@ class _StubHttp:
 _ACCEPT_OPTIONS = ("params", "form", "attachments", "locale", "form_tag")
 
 
+class _Replies:
+    """One conversation's replies: the route's own ``texts`` over the channel's; a platform code reads as itself."""
+
+    def __init__(self, texts: Mapping[str, str | PluralForms], locale: str) -> None:
+        from tai42_channel_web.channel import WebChannel
+
+        self._own = {declaration.code: declaration for declaration in WebChannel.reply_texts}
+        self._texts = texts
+        self._locale = locale
+
+    def template(self, code: str) -> ReplyTemplate:
+        own = self._own.get(code)
+        text = self._texts.get(code, code if own is None else own.default)
+        plural_token = own.plural_token if own is not None and isinstance(text, PluralForms) else None
+        locale = self._locale if code in self._texts else "en"
+        return ReplyTemplate(text=text, locale=locale, plural_token=plural_token)
+
+    def text(self, code: str, **tokens: str | float) -> str:
+        assert not tokens, "the doors draw no reply with tokens"
+        text = self.template(code).text
+        assert isinstance(text, str)
+        return text
+
+
+class _StubConversations(StubConversations):
+    """The kit's ``conversations`` stand-in with the web doors' accept options and its conversations' replies.
+
+    ``routes`` holds the texts each web route sets, by code and language; ``languages`` the language of each
+    visitor's conversation. A visitor with none named reads the browser's, English where it names none.
+    Every draw is kept on ``reply_texts_calls`` as ``(our_identity, client_address, inbound_locale)``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(accept_options=_ACCEPT_OPTIONS)
+        self.routes: dict[str, dict[str, dict[str, str | PluralForms]]] = {}
+        self.languages: dict[str, str] = {}
+        self.reply_texts_calls: list[tuple[str | None, str | None, str | None]] = []
+
+    async def reply_texts(
+        self, *, channel: str, our_identity: str | None, client_address: str | None, inbound_locale: str | None
+    ) -> _Replies:
+        assert channel == "web"
+        self.reply_texts_calls.append((our_identity, client_address, inbound_locale))
+        language = self.languages.get(client_address or "", inbound_locale or "en")
+        route = self.routes.get(our_identity or "", {})
+        return _Replies({code: texts[language] for code, texts in route.items() if language in texts}, language)
+
+
 class _StubMedia:
     """Records ``bind_media`` calls and replays queued ``IngestedMedia`` results or raises
     a queued exception, so the message-door tests assert the bind origin/id and drive the
@@ -153,15 +203,26 @@ class _StubInteractions:
         return self.prefix
 
 
+class _StubPageKinds:
+    """Records the page kinds the plugin registers."""
+
+    def __init__(self) -> None:
+        self.registered: list[PublishedPageKind] = []
+
+    def register(self, kind: PublishedPageKind) -> None:
+        self.registered.append(kind)
+
+
 class _StubApp:
     def __init__(self) -> None:
         self.lifecycle = RecordingLifecycle()
         self.channels = StubChannels()
         self.clients = ClientsByClass()
         self.http = _StubHttp()
-        self.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
+        self.conversations = _StubConversations()
         self.media = _StubMedia()
         self.interactions = _StubInteractions()
+        self.page_kinds = _StubPageKinds()
 
 
 _stub_app = _StubApp()
@@ -433,7 +494,7 @@ def stub_app() -> Iterator[_StubApp]:
     _stub_app.clients.by_class.clear()
     _stub_app.clients.openings.clear()
     _stub_app.channels.reset()
-    _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
+    _stub_app.conversations = _StubConversations()
     _stub_app.media = _StubMedia()
     _stub_app.interactions = _StubInteractions()
 

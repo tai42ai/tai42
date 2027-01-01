@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from tai42_contract.conversations import AnswerPart
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.states import StateBinding, StateInjection, StateUpdate
 from tai42_contract.template import TemplatedText
 
@@ -536,6 +537,36 @@ async def test_a_route_with_no_binding_shapes_nothing_the_record_stores(route):
     opened = await opened_route_turn(turn_opening("m1", "hi"))
 
     assert (opened.input, opened.shaped, opened.binding) == (ShapedInput(text="hi"), None, None)
+
+
+async def test_the_opened_turn_carries_the_route_s_name_lines_and_owner_read_once_with_the_route(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    lines = [ConversionLine(from_format="application/pdf", to_format="text/plain")]
+    wire_session_route(
+        monkeypatch, session_route(target_kind).model_copy(update={"conversions": lines, "owner": "bob"})
+    )
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
+    reads: list[str] = []
+    get_route = FakeManager.get_route
+
+    async def counted(self: FakeManager, name: str):
+        reads.append(name)
+        return await get_route(self, name)
+
+    monkeypatch.setattr(FakeManager, "get_route", counted)
+
+    opened = await opened_route_turn(turn_opening("m1", "hi"))
+
+    assert (opened.route_name, opened.conversions, opened.route_owner) == ("line", lines, "bob")
+    assert reads == ["line"]
+
+
+async def test_the_opened_turn_of_a_route_with_no_line_carries_none(route):
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
+
+    assert (await opened_route_turn(turn_opening("m1", "hi"))).conversions == []
 
 
 async def test_a_binding_naming_no_subject_keeps_one_record_per_address_s_thread_whatever_its_session(

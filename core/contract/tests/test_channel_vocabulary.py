@@ -504,11 +504,11 @@ def test_channel_delivery_carries_on_mismatch():
     assert ChannelDelivery(**base, on_mismatch=AnswerMismatchPolicy.BRIDGE).on_mismatch is AnswerMismatchPolicy.BRIDGE
 
 
-def test_rejection_wording_defaults_bounds_and_rides_the_shapes():
+def test_wording_defaults_bounds_and_rides_the_shapes():
     from datetime import timedelta
 
     from tai42_contract.channels import ChannelDelivery, Correlation
-    from tai42_contract.interactions.models import REJECTION_NOTICE_MAX_CHARS, InteractionRequest, Wording
+    from tai42_contract.interactions.models import InteractionRequest, Wording
 
     now = datetime.now(UTC)
 
@@ -523,39 +523,37 @@ def test_rejection_wording_defaults_bounds_and_rides_the_shapes():
             **over,
         )
 
-    # Default None (built-in sentence); a set refusal sentence rides verbatim in the payload.
+    # Default None (built-in words); a set word rides verbatim in the payload.
     assert _ask().wording is None
-    rejected = {"wording": {"answer": {"rejected": "Please pick a listed option ({reason})."}}}
-    assert _ask(format_payload=rejected).format_payload == rejected
-    with pytest.raises(ValidationError, match=r"wording.answer.rejected must be non-blank"):
-        _ask(format_payload={"wording": {"answer": {"rejected": "   "}}})
-    with pytest.raises(ValidationError, match=f"at most {REJECTION_NOTICE_MAX_CHARS}"):
-        _ask(format_payload={"wording": {"answer": {"rejected": "x" * (REJECTION_NOTICE_MAX_CHARS + 1)}}})
+    worded = {"wording": {"answer": {"reply_hint": "Pick one"}}}
+    assert _ask(format_payload=worded).format_payload == worded
+    with pytest.raises(ValidationError, match=r"wording.answer.reply_hint must be non-blank"):
+        _ask(format_payload={"wording": {"answer": {"reply_hint": "   "}}})
 
-    # It rides the delivery and the parked correlation the ladder reads.
+    # It rides the delivery and the parked correlation.
     delivery = ChannelDelivery(
         interaction_id="i",
         question="pick",
         answer_format="text",
         callback_url="https://x/cb",
         timeout_at=now,
-        wording=Wording.model_validate({"answer": {"rejected": "Try again: {reason}"}}),
+        wording=Wording.model_validate({"answer": {"reply_hint": "Pick one"}}),
         sensitive=False,
     )
     assert delivery.wording is not None
     assert delivery.wording.answer is not None
-    assert delivery.wording.answer.rejected == "Try again: {reason}"
+    assert delivery.wording.answer.reply_hint == "Pick one"
     entry = Correlation(
         callback_url="https://x/cb",
         interaction_id="i",
         ttl_deadline=now + timedelta(minutes=5),
-        wording=Wording.model_validate({"answer": {"rejected": "Try again: {reason}"}}),
+        wording=Wording.model_validate({"answer": {"reply_hint": "Pick one"}}),
     )
     assert entry.wording is not None
     assert entry.wording.answer is not None
-    assert entry.wording.answer.rejected == "Try again: {reason}"
+    assert entry.wording.answer.reply_hint == "Pick one"
 
-    # ChannelDelivery re-validates the sentence defensively — the SAME non-blank + cap bound the
+    # ChannelDelivery re-validates the words defensively — the SAME non-blank bound the
     # ask REQUEST enforces, so the delivery frame is bounded exactly as the ask that produced it.
     assert (
         ChannelDelivery(
@@ -568,24 +566,14 @@ def test_rejection_wording_defaults_bounds_and_rides_the_shapes():
         ).wording
         is None
     )
-    with pytest.raises(ValidationError, match=r"wording.answer.rejected must be non-blank"):
+    with pytest.raises(ValidationError, match=r"wording.answer.reply_hint must be non-blank"):
         ChannelDelivery(
             interaction_id="i",
             question="pick",
             answer_format="text",
             callback_url="https://x/cb",
             timeout_at=now,
-            wording=Wording.model_validate({"answer": {"rejected": "   "}}),
-            sensitive=False,
-        )
-    with pytest.raises(ValidationError, match=f"at most {REJECTION_NOTICE_MAX_CHARS}"):
-        ChannelDelivery(
-            interaction_id="i",
-            question="pick",
-            answer_format="text",
-            callback_url="https://x/cb",
-            timeout_at=now,
-            wording=Wording.model_validate({"answer": {"rejected": "x" * (REJECTION_NOTICE_MAX_CHARS + 1)}}),
+            wording=Wording.model_validate({"answer": {"reply_hint": "   "}}),
             sensitive=False,
         )
 

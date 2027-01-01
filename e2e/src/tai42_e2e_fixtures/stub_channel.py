@@ -104,7 +104,6 @@ class _CountingWorkingSignalChannel(StubAddressing):
             interaction_id=delivery.interaction_id,
             ttl_deadline=delivery.timeout_at,
             on_mismatch=delivery.on_mismatch,
-            wording=delivery.wording,
         )
         await stub_correlation_store.reserve(delivery.interaction_id, entry)
         await record_asked(outcome.address, {"interaction_id": delivery.interaction_id, "recipient": outcome.address})

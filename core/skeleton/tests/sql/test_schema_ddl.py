@@ -13,7 +13,9 @@ import re
 
 from tai42_contract.connectors.models import ConnectionFacts
 from tai42_contract.connectors.types import CustomConnectorRecord
+from tai42_contract.media_formats import MediaConversionRecord
 from tai42_contract.ownership import OwnedRecord
+from tai42_contract.publications import PublicationSettings
 from tai42_contract.sandbox_profiles import DEFAULT_SANDBOX_PROFILE
 from tai42_kit.db import discover_migrations
 
@@ -305,6 +307,29 @@ def test_person_limits_share_with_everyone_is_nullable() -> None:
     assert re.search(r"^\s*share_with_everyone\s+BOOLEAN,$", block, re.MULTILINE) is not None
 
 
+def test_person_limits_holds_a_nullable_column_for_each_limit_on_publications() -> None:
+    block = _table_block("person_limits")
+    for column in ("max_publications", "max_apps", "max_publication_version_bytes"):
+        assert re.search(rf"^\s*{column}\s+BIGINT\s+CHECK \({column} > 0\),$", block, re.MULTILINE), column
+    assert re.search(r"^\s*publish_not_live\s+BOOLEAN,$", block, re.MULTILINE) is not None
+
+
+def test_a_media_conversion_has_a_column_for_every_field() -> None:
+    lines = [line.split() for line in _table_block("media_conversions").strip().splitlines()]
+    columns = {words[0] for words in lines if words[0] not in ("CONSTRAINT", "CHECK")}
+    assert columns == set(MediaConversionRecord.model_fields)
+
+
+def test_a_tool_stands_once_for_a_pair_in_a_list_and_a_pair_has_one_default_there() -> None:
+    """The rows without an owner are one list to both, so each treats NULL owners as equal."""
+    block = _table_block("media_conversions")
+    assert "UNIQUE NULLS NOT DISTINCT (owner, from_format, to_format, tool)" in block
+    assert "CHECK (from_format <> to_format)" in block
+    index = re.search(r"CREATE UNIQUE INDEX IF NOT EXISTS media_conversions_default\s+ON (.*?);", _baseline_sql())
+    assert index is not None
+    assert index.group(1) == "media_conversions (owner, from_format, to_format) NULLS NOT DISTINCT WHERE is_default"
+
+
 def test_principal_ends_holders_defaults_to_an_empty_list() -> None:
     block = _table_block("principal_ends")
     assert re.search(r"^\s*holders\s+JSONB\s+NOT NULL DEFAULT '\[\]'::jsonb,$", block, re.MULTILINE) is not None
@@ -334,3 +359,46 @@ def test_a_secret_variable_s_row_holds_no_clear_text() -> None:
     block = _table_block("variables")
     assert "CHECK (secret = (value IS NULL))" in block
     assert "CHECK (secret OR sealed_value IS NULL)" in block
+
+
+# ---------------------------------------------------------------------------
+# Publications
+# ---------------------------------------------------------------------------
+
+
+def _columns(table: str) -> set[str]:
+    """The column names of ``table``."""
+    names = {line.split()[0] for line in _table_block(table).strip().splitlines()}
+    return names - {"PRIMARY", "CONSTRAINT"}
+
+
+def test_a_publication_s_settings_row_holds_every_setting_and_the_test_token() -> None:
+    assert _columns("publication_settings") == {"document_id", "test_token", *PublicationSettings.model_fields}
+
+
+def test_a_custom_domain_is_one_publication_s() -> None:
+    assert "CONSTRAINT publication_settings_domain_unique UNIQUE (domain)" in _table_block("publication_settings")
+
+
+def test_an_app_has_one_row_per_lane() -> None:
+    block = _table_block("publication_apps")
+    assert "CHECK (lane IN ('live', 'test'))" in block
+    assert "PRIMARY KEY (document_id, lane)" in block
+    assert _columns("publication_apps") == {
+        "document_id",
+        "lane",
+        "session",
+        "held_version",
+        "held_profile",
+        "starting_since",
+        "started_at",
+        "start_outcome",
+        "start_error",
+        "start_output",
+    }
+
+
+def test_the_rows_of_a_publication_go_with_its_document() -> None:
+    cascade = r"document_id\s+BIGINT\s+NOT NULL REFERENCES versioned_documents \(id\) ON DELETE CASCADE"
+    for table in ("publication_settings", "publication_apps"):
+        assert re.search(cascade, _table_block(table)) is not None, table

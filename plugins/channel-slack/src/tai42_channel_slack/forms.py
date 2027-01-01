@@ -1,7 +1,7 @@
 """Schema → Block Kit mapping for ``answer_format == "form"`` questions.
 
 * the outbound message blocks: the message's text and one button (:data:`FORM_OPEN_ACTION_ID`) whose
-  ``value`` carries the interaction id and the caller's unavailable line;
+  ``value`` is the interaction id;
 * the fields view (:data:`FORM_SUBMIT_CALLBACK_ID`): one input block per property, interleaved with the
   display blocks of its page, drawn from the question's record and the view's own;
 * the pieces every other view of the modal is made of.
@@ -47,7 +47,7 @@ from typing import Any
 from tai42_contract.interactions.models import declared_choices, has_choice_control
 from tai42_kit.interactions import display_slot_text, drawing_order, element_drawing_order, hidden_fields
 
-from tai42_channel_slack.blocks import MAX_BUTTON_TEXT_LEN, MAX_BUTTON_VALUE_LEN, authored_mrkdwn, text_section
+from tai42_channel_slack.blocks import MAX_BUTTON_TEXT_LEN, authored_mrkdwn, text_section
 from tai42_channel_slack.correlation import QuestionRecord, ViewRecord
 from tai42_channel_slack.form_answer import field_block_id
 from tai42_channel_slack.form_blocks import (
@@ -66,16 +66,14 @@ __all__ = [
     "FORM_SUBMIT_CALLBACK_ID",
     "build_message_blocks",
     "button_text",
-    "carried",
-    "decode_open_value",
     "display_blocks",
-    "encode_open_value",
     "fields_view",
     "modal_view",
     "page_header",
     "shown_fields",
     "start_view",
     "validate_form_schema",
+    "view_conversation",
     "wording_chapter",
 ]
 
@@ -98,8 +96,6 @@ _MAX_HINT_LEN = 2000
 # A ``header`` block's plain_text cap — the surface a form page's title (and a
 # display heading) renders on.
 _MAX_HEADER_LEN = 150
-# The ``private_metadata`` string cap Slack enforces on a view.
-_MAX_PRIVATE_METADATA_LEN = 3000
 # A modal view's ``title``/``submit``/``close`` ``plain_text`` cap.
 _MAX_MODAL_TEXT_LEN = 24
 
@@ -235,11 +231,14 @@ def wording_chapter(question: QuestionRecord, chapter: str) -> dict[str, Any]:
     return (question.wording or {}).get(chapter) or {}
 
 
-def start_view(question: QuestionRecord, *, view_id: str, workspace_id: str, time_zone: str | None) -> ViewRecord:
+def start_view(
+    question: QuestionRecord, *, view_id: str, workspace_id: str, conversation: str, time_zone: str | None
+) -> ViewRecord:
     """The record of a view as it opens: the question's own values, options and display, nothing written yet."""
     return ViewRecord(
         view_id=view_id,
         workspace_id=workspace_id,
+        conversation=conversation,
         interaction_id=question.interaction_id,
         stage="fields",
         values=dict(question.values),
@@ -340,38 +339,7 @@ def fields_view(question: QuestionRecord, view: ViewRecord) -> dict[str, Any]:
         drawn += blocks
         if name is not None:
             drawn += _line_blocks(view, name)
-    return modal_view(question, drawn, submits=True)
-
-
-def _carry(what: str, cap: int, interaction_id: str, unavailable: str | None) -> str:
-    # The text a button or a view brings back: the question's id, and the caller's line for when it is gone.
-    # Written with its letters as they are, since Slack's cap counts characters.
-    payload = {"id": interaction_id}
-    if unavailable is not None:
-        payload["unavailable"] = unavailable
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if len(encoded) > cap:
-        raise FormSchemaError(f"form {what} exceeds {cap} characters")
-    return encoded
-
-
-def carried(text: str) -> tuple[str, str | None]:
-    """The interaction id and the caller's unavailable line a button's ``value`` or a view's metadata carries."""
-    payload = json.loads(text)
-    return payload["id"], payload.get("unavailable")
-
-
-def encode_open_value(interaction_id: str, unavailable: str | None) -> str:
-    """The open button's ``value``: the interaction id and the caller's ``status.unavailable`` line.
-
-    Raises :class:`FormSchemaError` where the two pass Slack's cap.
-    """
-    return _carry("open button value", MAX_BUTTON_VALUE_LEN, interaction_id, unavailable)
-
-
-def decode_open_value(value: str) -> tuple[str, str | None]:
-    """The interaction id and the unavailable line of an open button's ``value``."""
-    return carried(value)
+    return modal_view(question, view, drawn, submits=True)
 
 
 def _modal_text(role: str, label: str | None, default: str) -> dict[str, Any]:
@@ -390,30 +358,33 @@ def _submit_label(question: QuestionRecord) -> str | None:
     return wording_chapter(question, "form").get("submit")
 
 
-def modal_view(question: QuestionRecord, blocks: list[dict[str, Any]], *, submits: bool) -> dict[str, Any]:
-    """A view of the question's modal around ``blocks``, with the form's submit button where it ``submits``.
+def modal_view(
+    question: QuestionRecord, view: ViewRecord, blocks: list[dict[str, Any]], *, submits: bool
+) -> dict[str, Any]:
+    """The question's modal of ``view`` around ``blocks``, with the form's submit button where it ``submits``.
 
     Its title, submit and close words are the caller's, else the platform's; its ``private_metadata`` carries
-    what a view outlives its records with. Raises :class:`FormSchemaError` on a word or a size past Slack's caps.
+    the question and the conversation, which outlive the records. Raises :class:`FormSchemaError` on a word or a
+    size past Slack's caps.
     """
     _refuse_over_cap(len(blocks))
     words = wording_chapter(question, "form")
-    view: dict[str, Any] = {
+    modal: dict[str, Any] = {
         "type": "modal",
         "callback_id": FORM_SUBMIT_CALLBACK_ID,
-        "private_metadata": _carry(
-            "modal private_metadata",
-            _MAX_PRIVATE_METADATA_LEN,
-            question.interaction_id,
-            wording_chapter(question, "status").get("unavailable"),
-        ),
+        "private_metadata": json.dumps({"id": question.interaction_id, "conversation": view.conversation}),
         "title": _modal_text("title", words.get("title"), _MODAL_TITLE),
         "close": _modal_text("close", words.get("cancel"), _CLOSE_LABEL),
         "blocks": blocks,
     }
     if submits:
-        view["submit"] = _modal_text("submit", _submit_label(question), _SUBMIT_LABEL)
-    return view
+        modal["submit"] = _modal_text("submit", _submit_label(question), _SUBMIT_LABEL)
+    return modal
+
+
+def view_conversation(payload_view: Mapping[str, Any]) -> str:
+    """The conversation the form of a payload's view was opened in."""
+    return json.loads(payload_view["private_metadata"])["conversation"]
 
 
 def validate_form_schema(schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
@@ -440,19 +411,17 @@ def button_text(role: str, label: str) -> dict[str, Any]:
     return {"type": "plain_text", "text": label}
 
 
-def build_message_blocks(
-    question_text: str, interaction_id: str, open_label: str | None, unavailable: str | None
-) -> list[dict[str, Any]]:
+def build_message_blocks(question_text: str, interaction_id: str, open_label: str | None) -> list[dict[str, Any]]:
     """The ``chat.postMessage`` blocks: the message's text as sections, then the open-form button.
 
     ``question_text`` is the message's composed mrkdwn, its authors' texts already escaped. The button's text is
-    the caller's ``open_label``, else "Fill form"; its ``value`` is :func:`encode_open_value`'s. Raises
-    :class:`FormSchemaError` on a label or a value past Slack's caps.
+    the caller's ``open_label``, else "Fill form"; its ``value`` is ``interaction_id``. Raises
+    :class:`FormSchemaError` on a label past Slack's cap.
     """
     button = {
         "type": "button",
         "action_id": FORM_OPEN_ACTION_ID,
-        "value": encode_open_value(interaction_id, unavailable),
+        "value": interaction_id,
         "text": button_text("open", open_label if open_label is not None else _BUTTON_LABEL),
     }
     return [*text_section(question_text), {"type": "actions", "elements": [button]}]

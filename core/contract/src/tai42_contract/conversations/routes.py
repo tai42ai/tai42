@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import re
-import string
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, Self, cast
 from urllib.parse import urlsplit
 
 from pydantic import (
     AfterValidator,
-    BaseModel,
     ConfigDict,
     Discriminator,
     Field,
@@ -22,12 +20,15 @@ from pydantic import (
 
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations.overlap import OverlapPolicy
+from tai42_contract.conversations.reply_texts import ReplyTexts
 from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, ParkableDoorMixin
-from tai42_contract.interactions.reply_text import NON_BLANK_PATTERN, ReplyText
-from tai42_contract.locale import canonical_locale, normalize_optional_locale
+from tai42_contract.interactions.reply_text import NON_BLANK_PATTERN
+from tai42_contract.locale import normalize_optional_locale
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.record_target import refuse_another_targets_members
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
+from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 if TYPE_CHECKING:
     from tai42_contract.presets import PresetBody
@@ -145,125 +146,6 @@ def _require_https_url(value: str) -> str:
     return value
 
 
-# The fields a route's ``pairing_code`` reply may reference: the fresh code and its expiry.
-_PAIRING_CODE_FIELDS: Final = frozenset({"pairing_code", "expires_at"})
-
-
-def _check_pairing_code_template(template: str) -> str:
-    # Parsed exactly as :meth:`str.format` renders it, so a malformed template, an auto-numbered
-    # ``{}``, a foreign field, or a field carrying a conversion or format spec is refused at the
-    # write, never rendered wrong or raised when the reply is drawn. The code itself must appear:
-    # a code reply without the code tells the end user nothing.
-    try:
-        parsed = list(string.Formatter().parse(template))
-    except ValueError as exc:
-        raise ValueError(f"reply_texts.pairing_code is not a valid template: {exc}") from exc
-    names: set[str] = set()
-    for _literal, field_name, format_spec, conversion in parsed:
-        if field_name is None:
-            continue
-        if field_name not in _PAIRING_CODE_FIELDS or conversion is not None or format_spec:
-            raise ValueError(
-                "reply_texts.pairing_code may reference only the {pairing_code} and {expires_at} fields, "
-                f"got an unsupported field {field_name!r}"
-            )
-        names.add(field_name)
-    if "pairing_code" not in names:
-        raise ValueError("reply_texts.pairing_code must contain the {pairing_code} field")
-    return template
-
-
-class LocalizedReplyText(RootModel[Annotated[dict[str, ReplyText], Field(min_length=1)]]):
-    """One fixed reply in each language it is written in: BCP 47 tag to text, at least one. Frozen.
-
-    A tag is stored in its canonical spelling; two spellings of one tag are refused.
-    """
-
-    model_config = ConfigDict(frozen=True)
-
-    @field_validator("root")
-    @classmethod
-    def _canonical_tags(cls, value: dict[str, str]) -> dict[str, str]:
-        texts: dict[str, str] = {}
-        for tag, text in value.items():
-            canonical = canonical_locale(tag)
-            if canonical in texts:
-                raise ValueError(f"two texts are given for the language {canonical!r}")
-            texts[canonical] = text
-        return texts
-
-
-class ReplyTexts(BaseModel):
-    """The caller's words for the platform's fixed participant replies on one route. Frozen, strict keys.
-
-    ``error`` is sent when a turn the participant sent fails and the target gave no reply;
-    ``unavailable`` when a message is refused for the state of its session, of its route or of its
-    route's key, or when a session took it and later dropped it;
-    ``slow_down`` when an address is over the turn cap; ``pairing_linked`` when a pair code was
-    redeemed and the two persons merged; ``pairing_unlinked`` when ``/unlink`` detached the
-    address; ``pairing_not_linked`` when ``/unlink`` came from an address linked to nothing;
-    ``pairing_code_invalid`` when a redeem was refused; ``pairing_code_own_conversation`` when a
-    code was sent back in the conversation it was minted for; ``pairing_code`` is the ``/link`` reply
-    carrying the fresh code, a template that MUST reference ``{pairing_code}`` and may reference
-    ``{expires_at}`` (the code's ISO-8601 expiry), with no conversion or format spec;
-    ``pairing_link_unavailable`` when a redeem met a person being erased (its code is consumed,
-    so the reply asks for a new one); ``pairing_unlink_unavailable`` when ``/unlink`` met the
-    sender's person being erased; ``rejected_unsupported_type`` / ``rejected_too_large`` /
-    ``rejected_could_not_receive`` / ``rejected_unreadable`` / ``rejected_choice_unavailable``
-    are the notices for an inbound message the channel cannot bridge, a file over the cap, a
-    file the channel could not fetch, an inbound message whose body the channel could not read,
-    and a tap on a choice the channel can no longer read. Every member but
-    ``pairing_code`` is literal text: a ``{`` in it is drawn as written. Each is a
-    :class:`LocalizedReplyText`, one text per language. A participant reads the text of the
-    conversation's language, falling back as the platform orders its languages; where the member is
-    absent or holds none of them, the built-in English reply is sent. An empty catalogue names
-    nothing and is refused; an unknown key is refused.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    error: LocalizedReplyText | None = None
-    unavailable: LocalizedReplyText | None = None
-    slow_down: LocalizedReplyText | None = None
-    pairing_linked: LocalizedReplyText | None = None
-    pairing_unlinked: LocalizedReplyText | None = None
-    pairing_not_linked: LocalizedReplyText | None = None
-    pairing_code_invalid: LocalizedReplyText | None = None
-    pairing_code_own_conversation: LocalizedReplyText | None = None
-    pairing_code: LocalizedReplyText | None = None
-    pairing_link_unavailable: LocalizedReplyText | None = None
-    pairing_unlink_unavailable: LocalizedReplyText | None = None
-    rejected_unsupported_type: LocalizedReplyText | None = None
-    rejected_too_large: LocalizedReplyText | None = None
-    rejected_could_not_receive: LocalizedReplyText | None = None
-    rejected_unreadable: LocalizedReplyText | None = None
-    rejected_choice_unavailable: LocalizedReplyText | None = None
-
-    @field_validator("pairing_code")
-    @classmethod
-    def _pairing_code_template(cls, value: LocalizedReplyText | None) -> LocalizedReplyText | None:
-        if value is not None:
-            for template in value.root.values():
-                _check_pairing_code_template(template)
-        return value
-
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> ReplyTexts:
-        if all(getattr(self, name) is None for name in type(self).model_fields):
-            raise ValueError("reply_texts must set at least one member")
-        return self
-
-    def text(self, member: str, locales: tuple[str, ...]) -> str | None:
-        """The text of ``member`` in the first of ``locales`` it holds, ``None`` when it holds none of them.
-
-        A name that is no member raises :class:`KeyError`.
-        """
-        texts: LocalizedReplyText | None = dict(self)[member]
-        if texts is None:
-            return None
-        return next((texts.root[locale] for locale in locales if locale in texts.root), None)
-
-
 RouteStartExpr = Annotated[
     TemplatedText | None,
     Field(
@@ -292,7 +174,9 @@ RouteStartExpr = Annotated[
                     ),
                     (
                         "attachments",
-                        "inbound media the participant sent, present only when the inbound carried some",
+                        "inbound media the participant sent, present only when the inbound carried some; on a tool "
+                        "target a file the route's conversions reach carries converted, {format, tool, url, text, "
+                        "error}",
                     ),
                     (
                         "location",
@@ -473,6 +357,7 @@ class _ConversationRouteFields(ParkableDoorMixin):
     # literal — the api-gate flags a ``Field(default=...)`` redeclaration as breaking.
     start_expr: RouteStartExpr = None
     reply_expr: RouteReplyExpr = None
+    retry: ToolRetry = RetryLevel.NEVER_REACHED
     # The thread's control mode when no per-thread override is set: ``agent`` runs the
     # target turn, ``manual`` suppresses it for an operator to answer.
     initial_mode: ConversationMode = "agent"
@@ -497,10 +382,9 @@ class _ConversationRouteFields(ParkableDoorMixin):
     max_outbound_chunks: int | None = Field(default=None, gt=0)
     pair_code_ttl_seconds: int | None = Field(default=None, gt=0)
     owed_greeting_ttl_seconds: int | None = Field(default=None, gt=0)
-    # The catalogue of the platform's fixed participant replies on this line, a text per
-    # language; ``None`` or an unset member draws the built-in English. A member whose moment
-    # never comes on this line (a pairing member on a route whose target does not pair) is never
-    # drawn.
+    # The caller's own texts for the replies a person reads on this line, by code and language;
+    # ``None`` or an unset code draws the built-in English. A code whose moment never comes on this
+    # line (a pairing reply on a route whose target does not pair) is never drawn.
     reply_texts: ReplyTexts | None = None
     # The conversation's language of last resort, tried after the one its run stated, the person's
     # stored one and the message's own hint; canonicalized through the one locale seam (a malformed
@@ -511,6 +395,9 @@ class _ConversationRouteFields(ParkableDoorMixin):
     # (learn/cancel/carry). The default policy (continue/one/no window) runs one turn per
     # message and leaves the payload unchanged.
     overlap: OverlapPolicy = OverlapPolicy()
+    # The conversions of the files this route's turn hands on, whatever its target; an empty list
+    # converts nothing.
+    conversions: list[ConversionLine] = Field(default=[])
 
     @field_validator("locale")
     @classmethod
@@ -521,7 +408,7 @@ class _ConversationRouteFields(ParkableDoorMixin):
     def _tool_target_only_programs(self) -> Self:
         if self.target_kind != "tool":
             refuse_another_targets_members(
-                f"conversation route {self.route_name}", self, self.target_kind, shaped="turn"
+                f"conversation route {self.route_name}", self, self.target_kind, shaped="turn", retry=self.retry
             )
         return self
 

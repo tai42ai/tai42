@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import pytest
+from pydantic import TypeAdapter, ValidationError
 
+from tai42_contract.interactions import ConvertedMedia
 from tai42_contract.interactions.models import (
     MEDIA_CAPTION_MAX_CHARS,
     MEDIA_DATA_URI_MAX_CHARS,
@@ -19,6 +21,7 @@ from tai42_contract.interactions.models import (
     InteractionRequest,
     MediaItem,
     MediaKind,
+    media_as_sent,
 )
 
 
@@ -445,6 +448,86 @@ def test_media_exact_cap_boundaries_accepted():
 
     at_cap_caption = "c" * MEDIA_CAPTION_MAX_CHARS
     assert MediaItem(kind=MediaKind.LINK, url="https://h/x", caption=at_cap_caption).caption == at_cap_caption
+
+
+# -- MediaItem.converted -----------------------------------------------------
+
+
+_SERVED = "/api/interactions/media/" + "a" * 43
+
+
+@pytest.mark.parametrize(
+    "converted",
+    [
+        ConvertedMedia(format="text/plain", tool="to_text", url=_SERVED, text="Total 12"),
+        ConvertedMedia(format="image/png", tool="to_png", error="the tool failed"),
+        ConvertedMedia(error="the file is gone"),
+    ],
+)
+def test_media_built_with_its_conversion_holds_and_dumps_it_whole(converted: ConvertedMedia) -> None:
+    item = MediaItem(kind=MediaKind.DOCUMENT, url=_SERVED, converted=converted)
+    assert item.converted == converted
+    dumped = item.model_dump(mode="json")["converted"]
+    assert dumped == {
+        "format": converted.format,
+        "tool": converted.tool,
+        "url": converted.url,
+        "text": converted.text,
+        "error": converted.error,
+    }
+
+
+def test_media_without_a_conversion_dumps_no_converted_key() -> None:
+    item = MediaItem(kind=MediaKind.DOCUMENT, url=_SERVED)
+    assert item.converted is None
+    expected = {"kind": "document", "url": _SERVED, "caption": None, "filename": None}
+    assert item.model_dump(mode="json") == expected
+    assert json.loads(item.model_dump_json()) == expected
+    assert MediaItem.model_validate(expected) == item
+
+
+@pytest.mark.parametrize(
+    "converted",
+    [
+        ConvertedMedia(format="text/plain", tool="to_text", url=_SERVED, text="Total 12"),
+        ConvertedMedia(format="image/png", tool="to_png", error="the tool failed"),
+    ],
+)
+def test_a_target_that_types_its_files_reads_the_conversion_on_them(converted: ConvertedMedia) -> None:
+    handed = MediaItem(kind=MediaKind.DOCUMENT, url=_SERVED, filename="bill.pdf", converted=converted)
+    [read] = TypeAdapter(list[MediaItem]).validate_python([handed.model_dump(mode="json")])
+    assert read == handed
+
+
+def test_a_door_takes_a_file_without_its_conversion_and_any_other_as_it_is() -> None:
+    sent = MediaItem(kind=MediaKind.DOCUMENT, url=_SERVED, filename="bill.pdf")
+    assert media_as_sent(sent) is sent
+    assert media_as_sent(sent.model_copy(update={"converted": ConvertedMedia(error="the file is gone")})) == sent
+
+
+def test_an_ask_takes_a_handed_on_file_without_its_conversion() -> None:
+    sent = MediaItem(kind=MediaKind.DOCUMENT, url=_SERVED)
+    handed = sent.model_copy(update={"converted": ConvertedMedia(error="the file is gone")})
+    assert _interaction(media=[handed.model_dump(mode="json")]).media == [sent]
+
+
+@pytest.mark.parametrize(
+    ("converted", "loc"),
+    [
+        ({"foo": 1}, ("converted", "foo")),
+        ("garbage", ("converted",)),
+        ({"text": 5}, ("converted", "text")),
+    ],
+)
+def test_media_document_with_a_malformed_converted_is_refused(converted: object, loc: tuple[str, ...]) -> None:
+    with pytest.raises(ValidationError) as refused:
+        MediaItem.model_validate({"kind": "document", "url": _SERVED, "converted": converted})
+    assert [error["loc"] for error in refused.value.errors()] == [loc]
+
+
+@pytest.mark.parametrize("mode", ["validation", "serialization"])
+def test_media_schema_marks_converted_read_only(mode: Literal["validation", "serialization"]) -> None:
+    assert MediaItem.model_json_schema(mode=mode)["properties"]["converted"]["readOnly"] is True
 
 
 # -- InteractionRequest.media list rules -------------------------------------

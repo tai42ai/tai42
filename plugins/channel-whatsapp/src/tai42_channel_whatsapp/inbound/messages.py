@@ -158,8 +158,8 @@ async def _handle_claimed_message(message: dict[str, Any], number: SendingNumber
     except ChannelDeliveryError as exc:
         logger.warning("whatsapp read receipt for %s failed: %s", wamid, exc)
 
-    # Referral (ctwa/QR entry) and the quoted message are message-level and ride on
-    # WHATEVER turn or answer this message becomes, regardless of its type. Extract once, thread down.
+    # Referral (ctwa/QR entry) and the quoted message are message-level and ride on whatever
+    # message turn or answer this message becomes; a reaction is neither. Extract once, thread down.
     context = message_context(message)
 
     handler = _HANDLERS.get(message_type)

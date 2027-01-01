@@ -1,13 +1,19 @@
 """The engine's packet filter as text: the shell scripts that read and write it, and what their output says.
 
 The packets entering by a tier's bridge meet one of the tier's two chains on each of their paths.
-The engine's ``DOCKER-USER`` chain jumps to the first for those the engine host forwards: it accepts
-what the tier reaches and drops the rest. ``INPUT`` jumps to the second for those addressed to the
-engine host itself: it only refuses, so what the tier reaches returns to the engine host's own rules.
-The accepts of single containers, keyed by MAC address, stand in a chain of each path: the forwarded
-path's every tier chain goes through it first; the host path's refusals go through it, where a
-container's own accept returns and every other packet is dropped. Every script is POSIX ``sh`` and
-ends at its first failing command with that command's error on stderr.
+The engine's ``DOCKER-USER`` chain jumps to the first for those the engine host forwards: it drops
+what leaves by any tier's bridge, accepts what the tier reaches and drops the rest. ``INPUT`` jumps
+to the second for those addressed to the engine host itself: it only refuses, so what the tier
+reaches returns to the engine host's own rules. The accepts of single containers, keyed by MAC
+address, stand in a chain of each path: the forwarded path's every tier chain goes through it right
+after its drops to the tiers' bridges; the host path's refusals go through it, where a container's
+own accept returns and every other packet is dropped.
+
+A frame from one container to another on one tier's bridge is forwarded below IP and meets none of
+these chains: the bridge family's ``FORWARD`` chain jumps to one that drops it.
+
+Every script is POSIX ``sh`` and ends at its first failing command with that command's error on
+stderr.
 """
 
 from __future__ import annotations
@@ -40,6 +46,13 @@ HOST_TIER_CHAINS: dict[SandboxNetwork, str] = {
 # The chains a session's packets enter the engine host's filter by, forwarded and addressed to the
 # host, and the tier chains each jumps to.
 _ENTRY_CHAINS: dict[str, dict[SandboxNetwork, str]] = {_ENGINE_CHAIN: TIER_CHAINS, "INPUT": HOST_TIER_CHAINS}
+
+# The bridge family's chain, met by the frames a bridge forwards from one of its ports to another.
+BRIDGE_CHAIN = "TAI-SBX-BRIDGES"
+_BRIDGE_JUMP = f"FORWARD -j {BRIDGE_CHAIN}"
+_BRIDGE_DROPS: tuple[str, ...] = tuple(
+    f"{BRIDGE_CHAIN} --logical-in {network.bridge} -j DROP" for network in TIER_NETWORKS.values()
+)
 
 _COMMANDS: dict[IpVersion, str] = {4: "iptables", 6: "ip6tables"}
 
@@ -91,10 +104,16 @@ def _select_backend(ip_version: IpVersion) -> str:
     return f"command=$(backend {_COMMANDS[ip_version]})\n"
 
 
-# Prints the entry chains of each IP version, for :func:`jumps_stand`; it writes nothing.
+# Prints the entry chains of each IP version, then the bridge family's rules, for :func:`jumps_stand`; it
+# writes nothing. The bridge family is saved whole: a listing of one chain fails where the chain is absent.
 JUMPS_SCRIPT = _PRELUDE + f"echo {_FAMILY_SEPARATOR}\n".join(
-    _select_backend(ip_version) + "".join(f'"$command" -w -S {entry}\n' for entry in _ENTRY_CHAINS)
-    for ip_version in _COMMANDS
+    [
+        *(
+            _select_backend(ip_version) + "".join(f'"$command" -w -S {entry}\n' for entry in _ENTRY_CHAINS)
+            for ip_version in _COMMANDS
+        ),
+        "ebtables-nft-save\n",
+    ]
 )
 
 
@@ -127,6 +146,7 @@ def restore_text(
     chains = [f":{chain} - [0:0]" for chain in (*TIER_CHAINS.values(), *HOST_TIER_CHAINS.values())]
     rules: list[str] = []
     for tier, chain in TIER_CHAINS.items():
+        rules += [f"-A {chain} -o {network.bridge} -j DROP" for network in TIER_NETWORKS.values()]
         rules.append(f"-A {chain} -j {OWN_CHAIN}")
         bodies = tier_rules(tier, resolvers, internal_cidrs, reach.public_reach, reach.engine_host_addresses)
         rules += _rule_lines(chain, bodies, ip_version)
@@ -148,12 +168,31 @@ def _rule_lines(chain: str, bodies: Iterable[NetfilterRule], ip_version: IpVersi
     return [f"-A {chain} {' '.join(rule.arguments)}" for rule in bodies if rule.ip_version == ip_version]
 
 
+def bridge_restore_text() -> str:
+    """The ``ebtables-nft-restore`` input that writes the bridge family's chain whole under ``--noflush``."""
+    return "\n".join(["*filter", f":{BRIDGE_CHAIN} RETURN", *(f"-A {drop}" for drop in _BRIDGE_DROPS), ""])
+
+
+def _install_bridge_chain() -> str:
+    # ``ebtables-nft`` has no command that checks for a rule, so the jump is looked for in the saved rules.
+    return (
+        "ebtables-nft-restore --noflush <<'RULES'\n"
+        f"{bridge_restore_text()}"
+        "RULES\n"
+        "bridge_rules=$(ebtables-nft-save)\n"
+        'case "$bridge_rules" in\n'
+        f'*"\n-A {_BRIDGE_JUMP}\n"*) ;;\n'
+        f"*) ebtables-nft -I {_BRIDGE_JUMP} ;;\n"
+        "esac\n"
+    )
+
+
 def install_script(resolvers: Sequence[str], internal_cidrs: Sequence[str], reach: ReachPolicy) -> str:
     """The script that puts the whole filter in force, over none or over one that stands.
 
-    The jumps come last: a jump to a chain that does not exist is refused, and a jump that stands
-    says its chain was written whole. The host path's accepts' chain ends in a drop, appended where
-    absent; every accept is inserted ahead of it.
+    Each family's jumps come after its chains: a jump to a chain that does not exist is refused, and
+    a jump that stands says its chain was written whole. The bridge family comes last. The host path's
+    accepts' chain ends in a drop, appended where absent; every accept is inserted ahead of it.
     """
     script = _PRELUDE
     for ip_version in _COMMANDS:
@@ -166,16 +205,20 @@ def install_script(resolvers: Sequence[str], internal_cidrs: Sequence[str], reac
         script += restore_text(ip_version, resolvers, internal_cidrs, reach)
         script += "RULES\n"
         script += "".join(f"ensure_rule {shlex.join(jump)}\n" for jump in _JUMPS)
-    return script
+    return script + _install_bridge_chain()
 
 
 def jumps_stand(listing: str) -> bool:
-    """Whether :data:`JUMPS_SCRIPT`'s output holds every tier's jump in both IP versions."""
+    """Whether :data:`JUMPS_SCRIPT`'s output has each tier's jump in both IP versions and the bridge family's rules."""
     families = listing.split(f"{_FAMILY_SEPARATOR}\n")
-    if len(families) != len(_COMMANDS):
+    if len(families) != len(_COMMANDS) + 1:
         raise SandboxError(f"the engine's filter could not be read: {listing!r}")
+    *ip_families, bridge_family = families
     jumps = {f"-A {' '.join(jump)}" for jump in _JUMPS}
-    return all(jumps <= set(family.splitlines()) for family in families)
+    bridge_rules = {f"-A {rule}" for rule in (_BRIDGE_JUMP, *_BRIDGE_DROPS)}
+    return all(jumps <= set(family.splitlines()) for family in ip_families) and bridge_rules <= set(
+        bridge_family.splitlines()
+    )
 
 
 def own_accepts_script(mac_address: str, addresses: Iterable[str]) -> str:

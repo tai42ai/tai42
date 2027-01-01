@@ -6,9 +6,11 @@ read act. A deployment with no skeleton database stores no template, so the list
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.ownership import OwnershipAct
+from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 from tai42_contract.versioning.errors import DocumentNotFoundError, DocumentVersionNotFoundError
 from tai42_contract.versioning.models import DocumentVersion
 from tai42_kit.db import component_store_configured
@@ -26,7 +28,8 @@ from tai42_skeleton.operations.response_models.agent_templates import (
 )
 from tai42_skeleton.operations.sessions.default_agent_file import DEFAULT_AGENT_INSTRUCTIONS
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
-from tai42_skeleton.sessions.template_reach import reached_template, templates_in_reach
+from tai42_skeleton.ownership import records_in_reach
+from tai42_skeleton.sessions.template_reach import reached_template
 from tai42_skeleton.sessions.template_store import (
     agent_template_store,
     stored_template_body,
@@ -48,24 +51,40 @@ async def template_view(name: str) -> dict[str, Any]:
     return {"name": name, "version": version, **body.model_dump(), **ownership}
 
 
+@dataclass(frozen=True, slots=True)
+class ListedTemplate:
+    """One template a list holds: its active version, that version's body and its ownership record."""
+
+    name: str
+    version: int
+    body: AgentTemplateBody
+    ownership: AgentTemplateOwnership
+
+
+async def listed_templates() -> list[ListedTemplate]:
+    """The templates in the caller's reach, in name order; none with no skeleton database."""
+    if not component_store_configured(SKELETON_COMPONENT):
+        return []
+    store = agent_template_store()
+    active = await store.list_active()
+    return [
+        ListedTemplate(name, *active[name], ownership)
+        for name, ownership in await records_in_reach(await store.list_ownership())
+        if name in active
+    ]
+
+
 @operation(summary="List the agents", tags=["agents"], response_model=AgentTemplateListing)
 async def list_agents() -> dict[str, Any]:
     """The agent templates in the caller's reach, each with its kind, active version and ownership fields."""
-    if not component_store_configured(SKELETON_COMPONENT):
-        return {"items": [], "total": 0}
-    store = agent_template_store()
-    active = await store.list_active()
-    ownership = await store.list_ownership()
-    reached = await templates_in_reach(ownership)
     items = [
         {
-            "name": name,
-            "kind": active[name][1].kind,
-            "version": active[name][0],
-            **record.model_dump(include=_OWNERSHIP_FIELDS),
+            "name": each.name,
+            "kind": each.body.kind,
+            "version": each.version,
+            **each.ownership.model_dump(include=_OWNERSHIP_FIELDS),
         }
-        for name, record in ownership
-        if name in reached and name in active
+        for each in await listed_templates()
     ]
     return {"items": items, "total": len(items)}
 
@@ -142,11 +161,13 @@ async def get_agent_defaults() -> dict[str, Any]:
 
 
 __all__ = [
+    "ListedTemplate",
     "get_agent",
     "get_agent_defaults",
     "get_agent_version",
     "list_agent_versions",
     "list_agents",
+    "listed_templates",
     "template_view",
     "version_number",
 ]

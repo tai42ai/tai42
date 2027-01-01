@@ -1,10 +1,11 @@
-"""Unit tests for transport-aware dispatch + token_expired retry.
+"""Unit tests for transport-aware dispatch and the connector error framing.
 
 These cover the pure helpers — ``detect_transport`` (general, ``manifest.transport``)
-and ``_merge_http_auth`` / ``extract_connector_error_payload`` (connector glue,
-in ``connectors.token_injection``). The end-to-end wrapper exercise (resolver →
-transport branch → meta injection → retry) lands in the integration suite
-where the fastmcp client stack runs in-process.
+``_merge_http_auth`` (connector glue, in ``connectors.token_injection``) and
+``extract_connector_error_payload`` (in ``connectors.structured_errors``). The
+end-to-end wrapper exercise (resolver → transport branch → meta injection →
+retry) lands in the integration suite where the fastmcp client stack runs
+in-process.
 """
 
 from __future__ import annotations
@@ -15,11 +16,13 @@ from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
 import tai42_skeleton.app.instance  # noqa: F401 — binds app
-from tai42_skeleton.connectors.token_injection import (
+from tai42_skeleton.connectors.structured_errors import (
     CONNECTOR_ERROR_PREFIX,
+    extract_connector_error_payload,
+)
+from tai42_skeleton.connectors.token_injection import (
     ManagedAuth,
     _merge_http_auth,
-    extract_connector_error_payload,
 )
 from tai42_skeleton.manifest.transport import detect_transport
 

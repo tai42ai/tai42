@@ -10,7 +10,7 @@ ENGINE_DOOR = DoorDeclaration(
     identity="record",
     thread="session",
     may_start=(),
-    studio_page="sessions",
+    studio_page="agents",
     owner=__name__,
 )
 

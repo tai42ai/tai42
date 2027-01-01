@@ -6,8 +6,8 @@ declares ``requires``: every epoch build (process boot and reload) refuses befor
 of the plugin imports, and ``tai setup --recover`` refuses before any lifecycle module
 imports. A plugin is checked however the deployment loads it: through a manifest module,
 through ``studio_plugins``, or as the config provider ``TAI_CONFIG_MODE`` selects. Each
-required name resolves through its gated feature's own ``configured`` predicate, so the tests
-turn a feature on the way an operator does: by its enabling env var.
+required name resolves through its gated feature's own settings, so the tests turn a feature
+on the way an operator does: by its env vars.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.epoch import current_epoch
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.kind_status import gated_features
+from tai42_skeleton.app.kind_status import FeatureSetting, gated_features
 from tai42_skeleton.app.lifecycle.plugin_requirements import refuse_unmet_plugin_requirements
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
@@ -221,7 +221,7 @@ def test_a_required_feature_that_is_on_passes(monkeypatch: pytest.MonkeyPatch) -
     refuse_unmet_plugin_requirements([_spec("relay", ["versioning", "tool_meta"])])
 
 
-def test_a_required_feature_that_is_off_refuses_naming_its_enabling_var(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_required_feature_that_is_off_refuses_naming_the_var_to_set(monkeypatch: pytest.MonkeyPatch) -> None:
     _feature_off(monkeypatch)
 
     with pytest.raises(CorePluginBootError) as excinfo:
@@ -230,6 +230,26 @@ def test_a_required_feature_that_is_off_refuses_naming_its_enabling_var(monkeypa
     assert str(excinfo.value) == (
         f"{_REFUSAL}plugin 'acme/relay' requires the Versioning feature ('versioning'), "
         f"which is off: set {_DB_PASSWORD}{_REMEDY}"
+    )
+
+
+@pytest.mark.parametrize(
+    ("store_on", "missing"),
+    [(True, "CONNECTORS_KEK"), (False, f"{_DB_PASSWORD}, CONNECTORS_KEK")],
+    ids=["key unset", "both unset"],
+)
+def test_a_required_feature_of_two_settings_refuses_naming_each_one_not_set(
+    monkeypatch: pytest.MonkeyPatch, store_on: bool, missing: str
+) -> None:
+    (_feature_on if store_on else _feature_off)(monkeypatch)
+    monkeypatch.delenv("CONNECTORS_KEK", raising=False)
+
+    with pytest.raises(CorePluginBootError) as excinfo:
+        refuse_unmet_plugin_requirements([_spec("relay", ["connectors"])])
+
+    assert str(excinfo.value) == (
+        f"{_REFUSAL}plugin 'acme/relay' requires the Connectors store feature ('connectors'), "
+        f"which is off: set {missing}{_REMEDY}"
     )
 
 
@@ -260,24 +280,18 @@ def test_one_refusal_names_every_unmet_requirement_of_every_plugin(monkeypatch: 
     assert "set TAI_TOOL_RUNS_REDIS_URL" in message
 
 
-def test_each_name_resolves_through_its_features_own_predicate(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The check reads the gated feature's ``configured`` predicate, the one the kinds row reads:
-    # whatever that predicate answers is the verdict.
+def test_each_name_resolves_through_its_features_own_predicates(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The check reads the predicates of the gated feature's settings, the ones the kinds row reads:
+    # whatever they answer is the verdict.
     feature = gated_features()["states"]
-    answers: list[bool] = []
-
-    def configured() -> bool:
-        answers.append(False)
-        return False
-
+    setting = FeatureSetting(var=lambda: "X", configured=lambda: False)
     monkeypatch.setattr(
         "tai42_skeleton.app.lifecycle.plugin_requirements.gated_features",
-        lambda: {"states": replace(feature, configured=configured)},
+        lambda: {"states": replace(feature, settings=(setting,))},
     )
 
-    with pytest.raises(CorePluginBootError, match="'states'"):
+    with pytest.raises(CorePluginBootError, match=r"\('states'\), which is off: set X\."):
         refuse_unmet_plugin_requirements([_spec("relay", ["states"])])
-    assert answers == [False]
 
 
 # --- the doors ----------------------------------------------------------------

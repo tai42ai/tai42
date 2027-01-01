@@ -27,9 +27,7 @@ from tai42_contract.settings_profiles import SettingsProfileBody
 # classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
 import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app.bus import WorkerKind, WorkerRow
-from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.lifecycle import config_reload
 from tai42_skeleton.app.recycle import (
     RECYCLED,
     TIMED_OUT,
@@ -41,7 +39,6 @@ from tai42_skeleton.app.recycle import (
 )
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.operations import versioning_gate
@@ -144,16 +141,12 @@ class _Pipeline(ConfigService):
     applied: list[ProfileApplyOutcome]
 
     async def apply_replace_env(self, profile_env: dict[str, str], **kwargs: Any) -> ProfileApplyOutcome:
-        async def swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
-            return Epoch(number=0)
-
         async def save_previous(_stored: dict[str, str]) -> None:
             return None
 
         outcome = await super().apply_replace_env(
             profile_env,
             save_previous=save_previous,
-            build_and_swap=swap,
         )
         self.applied.append(outcome)
         return outcome
@@ -172,7 +165,8 @@ def _install_pipeline(
         bus = _reporting_drift(_DroppingBus() if outage else FakeBus(origin="serve-applier", remotes=list(_BACKENDS)))
         pipeline = _Pipeline(
             config_manager=store,
-            admin=FakeReloadAdmin(),
+            # The applier's own reload reports the key too.
+            admin=FakeReloadAdmin(result={"status": "ok", "env_keys": 1, "awaiting_respawn": [_MOVED_KEY]}),
             bus=cast("Any", bus),
             orchestrate=orchestrate_recycle if outage else _stopping_roll,
             live_surface_checks=FakeLiveSurfaceChecks(),
@@ -180,8 +174,6 @@ def _install_pipeline(
         pipeline.applied = applied
         return pipeline
 
-    # The applier's own reload reports the key too.
-    monkeypatch.setattr(config_reload, "awaiting_respawn", lambda: [_MOVED_KEY])
     monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: True)
     monkeypatch.setattr(profile_ops, "_profile_store", lambda: _ProfileStore())
     monkeypatch.setattr(profile_ops.ConfigService, "from_app", classmethod(from_app))

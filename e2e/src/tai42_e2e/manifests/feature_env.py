@@ -19,9 +19,17 @@ from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
 
+# The host of the public address below, never dialled. A stack whose public address is an IP address declares it as
+# ``TAI_PUBLICATIONS_DOMAIN``, since publishing needs a name.
+PUBLIC_HOST = "e2e.local"
+
 # The deployment public address a stack declares as ``TAI_PUBLIC_BASE_URL`` when it mints
-# callback URLs or advertises the MCP door; the host is never dialled.
-PUBLIC_BASE_URL = "https://e2e.local"
+# callback URLs or advertises the MCP door.
+PUBLIC_BASE_URL = f"https://{PUBLIC_HOST}"
+
+# The publish domain a stack declares as ``TAI_PUBLICATIONS_DOMAIN``: a stack whose public address is its own
+# loopback IP publishes only with a domain that is a name.
+PUBLICATIONS_DOMAIN = "localhost"
 
 # The deliver-only stub channel: its startup refuses a deployment with no ``TAI_PUBLIC_BASE_URL``.
 STUB_CHANNEL_MODULE = "tai42_e2e_fixtures.stub_channel"

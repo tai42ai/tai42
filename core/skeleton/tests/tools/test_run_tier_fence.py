@@ -30,7 +30,6 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import ForbiddenError
 from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.dispatch_gate import tools_in_reach
-from tai42_skeleton.tools.retry import ToolRetryRegistry
 from tai42_skeleton.tools.tier import ToolTierRegistry
 
 from .._fakes.async_returning import async_returning
@@ -69,7 +68,6 @@ def _binding(
     for name, tier in (tiers or {}).items():
         registry.register(name, tier)
     app_mock._registration_tier_registry = registry
-    app_mock._tool_retry_registry = ToolRetryRegistry()
     app_mock.tools.tier.side_effect = registry.get
     base_map = base_map or {}
     app_mock.tools.base_of.side_effect = lambda name: base_map.get(name, name)
@@ -248,7 +246,7 @@ def test_tier_registry_rejects_duplicate_registration() -> None:
 
 def test_tier_decorator_skips_a_manifest_excluded_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     # A tool the manifest excludes registers nothing — the declaration follows inclusion,
-    # exactly like the retry / tool_refs declarations.
+    # exactly like the tool_refs declarations.
     app_mock = MagicMock(spec=server_module.TaiMCP)
     # A tool of an item that names no connector: no connection is resolved for it.
     app_mock._manifest.connector_of_module.return_value = None

@@ -29,6 +29,11 @@ _ROUTES = [
         router.get_conversation_message,
         methods=["GET"],
     ),
+    Route(
+        "/api/conversations/{route_name}/messages/{message_id}/reaction",
+        router.react_to_message,
+        methods=["POST"],
+    ),
     Route("/api/conversations/{route_name}/threads", router.list_conversation_threads, methods=["GET"]),
     Route(
         "/api/conversations/{route_name}/thread",
@@ -70,11 +75,13 @@ _ROUTES = [
 ]
 _STANCES = {
     r"/api/conversations": AUTHED,
+    r"/api/conversation-reply-codes": AUTHED,
     r"/api/conversations/messages/failed": AUTHED,
     r"/api/conversations/[^/]+": AUTHED,
     r"/api/conversations/[^/]+/messages": AUTHED,
     r"/api/conversations/[^/]+/events": AUTHED,
     r"/api/conversations/[^/]+/messages/[^/]+": AUTHED,
+    r"/api/conversations/[^/]+/messages/[^/]+/reaction": AUTHED,
     r"/api/conversations/[^/]+/threads": AUTHED,
     r"/api/conversations/[^/]+/thread": AUTHED,
     r"/api/conversations/[^/]+/thread/messages": AUTHED,
@@ -123,6 +130,11 @@ def test_send_event_rejected_without_auth(monkeypatch):
 def test_get_message_rejected_without_auth(monkeypatch):
     client = boundary_client(monkeypatch, _ROUTES, _STANCES)
     assert client.get("/api/conversations/chat/messages/m1").status_code in (401, 403)
+
+
+def test_react_to_message_rejected_without_auth(monkeypatch):
+    client = boundary_client(monkeypatch, _ROUTES, _STANCES)
+    assert client.post("/api/conversations/chat/messages/m1/reaction", json={"emoji": "👍"}).status_code in (401, 403)
 
 
 def test_list_threads_rejected_without_auth(monkeypatch):
@@ -195,6 +207,7 @@ _REGISTERED_AUTHED = {
     ("/api/conversations/persons/{person_id}", ("GET",)): True,
     ("/api/conversations/persons/{person_id}/locale", ("PUT",)): True,
     ("/api/conversations", ("GET",)): True,
+    ("/api/conversation-reply-codes", ("GET",)): True,
     ("/api/conversations/messages/failed", ("GET",)): True,
     ("/api/conversations/{route_name}", ("GET",)): True,
     ("/api/conversations/{route_name}", ("POST",)): True,
@@ -204,6 +217,7 @@ _REGISTERED_AUTHED = {
     ("/api/conversations/{route_name}/messages", ("POST",)): True,
     ("/api/conversations/{route_name}/events", ("POST",)): True,
     ("/api/conversations/{route_name}/messages/{message_id}", ("GET",)): True,
+    ("/api/conversations/{route_name}/messages/{message_id}/reaction", ("POST",)): True,
     ("/api/conversations/{route_name}/messages/search", ("GET",)): True,
     ("/api/conversations/{route_name}/threads", ("GET",)): True,
     ("/api/conversations/persons/{person_id}", ("DELETE",)): True,

@@ -108,8 +108,10 @@ class ChannelsFacet:
         *,
         medium_message_id: str | None,
         params: dict[str, str] | None,
+        locale: str | None,
     ) -> AnswerClaim:
         """Claim an answer for the question ``callback_url`` names (see :meth:`AppChannels.claim_answer`)."""
+        from tai42_skeleton.conversations.drawn_replies import question_replies
         from tai42_skeleton.interactions.callback_claim import claim_typed_answer, resolve_claim, ticket_of
 
         ticket = ticket_of(callback_url)
@@ -125,26 +127,30 @@ class ChannelsFacet:
             params=params,
             medium_message_id=medium_message_id,
             reply_to_medium_message_id=None,
+            replies=question_replies(interaction_id, state, inbound_locale=locale),
         )
 
-    async def react(self, callback_url: str, event: Any, values: Any) -> ReactionClaim:
+    async def react(self, callback_url: str, event: Any, values: Any, *, locale: str | None) -> ReactionClaim:
         """Run an open form's reaction (see :meth:`AppChannels.react`)."""
+        from tai42_skeleton.conversations.drawn_replies import question_replies
         from tai42_skeleton.interactions.callback_claim import resolve_claim, ticket_of
         from tai42_skeleton.interactions.reaction import react
 
         resolved = await resolve_claim(ticket_of(callback_url))
         if resolved is None:
             return ReactionClaim(gone=True)
-        interaction_id, _state = resolved
+        interaction_id, state = resolved
         try:
-            return ReactionClaim(update=await react(interaction_id, event, values, log_invalid_update=True))
+            update = await react(interaction_id, event, values, log_invalid_update=True, locale=locale)
+            return ReactionClaim(update=update)
         except FormReactionClosedError:
             return ReactionClaim(gone=True)
         except FormReactionRequestError as exc:
             return ReactionClaim(refused=exc.reason)
-        except FormReactionHandlerError as exc:
+        except FormReactionHandlerError:
             logger.exception("reaction: handler failed for interaction %s", interaction_id)
-            return ReactionClaim(refused=exc.reason)
+            replies = question_replies(interaction_id, state, inbound_locale=locale)
+            return ReactionClaim(failed=await replies.text("form_update_failed", reason=""))
 
     def probe_interval_seconds(self) -> int:
         """The deployment's one probe interval (see :meth:`AppChannels.probe_interval_seconds`)."""

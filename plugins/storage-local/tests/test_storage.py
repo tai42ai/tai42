@@ -277,6 +277,14 @@ async def test_every_call_refuses_until_the_root_is_set(unconfigured, tmp_path, 
     assert list(tmp_path.iterdir()) == []
 
 
+def test_the_unset_root_is_named_as_missing(unconfigured):
+    assert unconfigured.missing_settings() == ("STORAGE_LOCAL_ROOT_PATH",)
+
+
+def test_a_configured_root_leaves_nothing_missing(storage):
+    assert storage.missing_settings() == ()
+
+
 async def test_an_empty_root_reads_as_unset(unconfigured, monkeypatch):
     monkeypatch.setenv("STORAGE_LOCAL_ROOT_PATH", "")
     storage_settings.cache_clear()  # type: ignore[attr-defined]

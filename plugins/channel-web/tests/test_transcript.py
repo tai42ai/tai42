@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from typing import Literal
 
 import pytest
 
@@ -15,6 +16,7 @@ from tai42_channel_web.store.transcript import (
     append_answered,
     append_media,
     append_message,
+    append_message_reaction,
     append_question,
     capture_cursor,
     read_backlog_batch,
@@ -252,6 +254,48 @@ async def test_append_message_carries_no_key_when_the_sender_sent_none(fake_redi
     # An invented key would match no bubble the page ever drew.
     await append_message(IDENTITY, VISITOR_ID, "out", "hi")
     assert "client_message_id" not in _data(_entries(fake_redis)[0])
+
+
+async def test_append_message_carries_the_medium_message_id_only_when_given(fake_redis: FakeRedis):
+    await append_message(IDENTITY, VISITOR_ID, "in", "hi", entry_id="turn-1", medium_message_id="web-1")
+    await append_message(IDENTITY, VISITOR_ID, "out", "hello")
+    visitor, agent = (_data(entry) for entry in _entries(fake_redis))
+    assert visitor["id"] == "turn-1"
+    assert visitor["medium_message_id"] == "web-1"
+    assert "medium_message_id" not in agent
+
+
+@pytest.mark.parametrize("direction", ["in", "out"])
+@pytest.mark.parametrize("removed", [False, True])
+async def test_append_message_reaction_writes_its_frame_and_refreshes_the_ttl(
+    fake_redis: FakeRedis, direction: Literal["in", "out"], removed: bool
+):
+    await append_message_reaction(IDENTITY, VISITOR_ID, "web-1", direction, "👍", removed=removed)
+
+    (entry,) = _entries(fake_redis)
+    assert entry[1]["event"] == "chat.message_reaction"
+    payload = _data(entry)
+    assert payload == {
+        "id": payload["id"],
+        "ts": payload["ts"],
+        "message_id": "web-1",
+        "direction": direction,
+        "emoji": "👍",
+        "removed": removed,
+    }
+    assert payload["id"]
+    assert datetime.fromisoformat(payload["ts"]).tzinfo is not None
+    assert fake_redis.ttls[TRANSCRIPT_KEY] == 30 * 86400
+
+
+async def test_message_reactions_replay_in_the_order_they_were_appended(fake_redis: FakeRedis):
+    await append_message_reaction(IDENTITY, VISITOR_ID, "web-1", "in", "👍", removed=False)
+    await append_message_reaction(IDENTITY, VISITOR_ID, "web-1", "in", "👍", removed=True)
+
+    _, frames = await read_backlog_batch(fake_redis, IDENTITY, VISITOR_ID, "-", "+", 10)
+
+    assert [_frame_event(frame) for frame in frames] == ["chat.message_reaction"] * 2
+    assert [_frame_data(frame)["removed"] for frame in frames] == [False, True]
 
 
 async def test_append_message_carries_the_visitor_media_when_present(fake_redis: FakeRedis):

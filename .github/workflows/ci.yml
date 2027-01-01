@@ -39,7 +39,7 @@ concurrency:
 
 env:
   # The shards each backend leg's e2e suite is split into: a leg runs its tests for up to
-  # six hours in all, and a shard is to end well inside its job's 45 minutes.
+  # six hours in all, and a shard is to end well inside its job's 60 minutes.
   E2E_SHARDS: 15
 
 jobs:
@@ -968,7 +968,7 @@ jobs:
     if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_e2e == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
     name: e2e (${{ matrix.backend }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.e2e_matrix) }}
@@ -1129,6 +1129,9 @@ jobs:
         # credentials.
         if: matrix.sets == 'suite'
         working-directory: e2e
+        env:
+          # The structure check runs this container's pg_dump. A job's own `env` cannot read `job`.
+          TAI_E2E_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: >-
           uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-suite -o log_cli=true
           -m "${{ matrix.backend != 'arq' && 'not backendless and ' || '' }}not claude_code_real"

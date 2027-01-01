@@ -5,19 +5,33 @@ no silent fallback), ``load_file`` (text vs MediaBlock), and ``resolve_image``
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass, field
+from typing import NoReturn
 
 import httpx
 import pytest
 from fastmcp.utilities.types import Image
+from tai42_contract.interactions import (
+    MEDIA_ROUTE_PREFIX,
+    MediaKind,
+    MediaNotFoundError,
+    MediaStoreUnavailableError,
+    MediaTooLargeError,
+)
 from tai42_contract.template import ImageReference
 
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
+from tai42_skeleton.interactions.served_media import ServedMediaRecord
+from tai42_skeleton.interactions.served_reference import deployment_media_id
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import sources as sources_mod
-from tai42_skeleton.template.errors import SourceRefusedError
+from tai42_skeleton.template.errors import ContentNotLoadableError, NoStorageProviderError, SourceRefusedError
+from tai42_skeleton.template.settings import file_loading_settings
 
+from .._deployment_settings import set_public_base_url
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.served_references import unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
 
@@ -40,6 +54,8 @@ def _manager_over(store: InMemoryBytesStorage) -> ResourceManager:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=deployment_media_id,
+        load_served_media=unread_served_media,
     )
 
 
@@ -109,6 +125,140 @@ async def test_load_passes_on_the_failure_of_a_server_the_address_reaches(monkey
     monkeypatch.setattr(sources_mod, "fetch_url", unreachable)
     with pytest.raises(httpx.ConnectError):
         await _manager().load("https://example.com/a.bin")
+
+
+# --- a served reference of this deployment -----------------------------------
+
+_MEDIA_ID = "m" * 43
+_PATH = f"{MEDIA_ROUTE_PREFIX}{_MEDIA_ID}"
+_PUBLIC_BASE = "https://cb.example"
+_PRIVATE_BASE = "https://10.0.0.5:8443"
+
+_EVERY_REFERENCE = pytest.mark.parametrize(
+    ("base", "source"),
+    [
+        pytest.param(_PUBLIC_BASE, _PATH, id="public-path"),
+        pytest.param(_PUBLIC_BASE, f"{_PUBLIC_BASE}{_PATH}", id="public-link"),
+        pytest.param(_PRIVATE_BASE, _PATH, id="private-path"),
+        pytest.param(_PRIVATE_BASE, f"{_PRIVATE_BASE}{_PATH}", id="private-link"),
+        pytest.param(None, _PATH, id="no-address-path"),
+    ],
+)
+
+
+@dataclass
+class _ServedMediaStore:
+    """The served media of a deployment: one item or the fault its read raises, and every read asked of it."""
+
+    data: bytes = b"served text\n"
+    mime: str = "text/plain"
+    fault: Exception | None = None
+    reads: list[tuple[str, int | None]] = field(default_factory=list)
+
+    async def load(self, media_id: str, /, *, max_bytes: int | None) -> ServedMediaRecord:
+        self.reads.append((media_id, max_bytes))
+        if self.fault is not None:
+            raise self.fault
+        return ServedMediaRecord(mime=self.mime, data=self.data, kind=MediaKind.DOCUMENT, filename=None, expires_in=60)
+
+
+def _serving_manager(monkeypatch: pytest.MonkeyPatch, served: _ServedMediaStore, base: str | None) -> ResourceManager:
+    """A manager at the public address ``base`` that fails the test on a request or a stored id's use check."""
+
+    async def no_request(url: str) -> NoReturn:
+        raise AssertionError(f"{url} was asked of the guarded fetch")
+
+    def no_stored_use(_holder: object = None) -> NoReturn:
+        raise AssertionError("a stored id was asked for")
+
+    set_public_base_url(monkeypatch, base)
+    monkeypatch.setattr(sources_mod, "fetch_url", no_request)
+    return ResourceManager(
+        None,
+        on_evicted=lambda _eviction: None,
+        held_templates=app_held_templates,
+        held_alone=agent_holders_of,
+        stored_uses=no_stored_use,
+        deployment_media_id=deployment_media_id,
+        load_served_media=served.load,
+    )
+
+
+@_EVERY_REFERENCE
+async def test_a_served_reference_is_read_in_the_process(
+    monkeypatch: pytest.MonkeyPatch, base: str | None, source: str
+) -> None:
+    served = _ServedMediaStore()
+    manager = _serving_manager(monkeypatch, served, base)
+    assert await manager.load(source) == (b"served text\n", "text/plain")
+    assert await manager.load(source, with_mime=False) == (b"served text\n", "text/plain")
+    assert await manager.load_file(source) == "served text\n"
+    assert served.reads == [
+        (_MEDIA_ID, None),
+        (_MEDIA_ID, None),
+        (_MEDIA_ID, file_loading_settings().max_bytes),
+    ]
+
+
+@_EVERY_REFERENCE
+async def test_a_pending_media_is_not_found(monkeypatch: pytest.MonkeyPatch, base: str | None, source: str) -> None:
+    manager = _serving_manager(monkeypatch, _ServedMediaStore(fault=MediaNotFoundError("stored media not found")), base)
+    for read in (manager.load, manager.load_file):
+        with pytest.raises(FileNotFoundError) as caught:
+            await read(source)
+        assert _MEDIA_ID not in str(caught.value)
+
+
+async def test_a_served_media_over_the_cap_is_not_loadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = _serving_manager(monkeypatch, _ServedMediaStore(fault=MediaTooLargeError("too large")), None)
+    cap = file_loading_settings().max_bytes
+    with pytest.raises(ContentNotLoadableError, match=f"over the {cap}-byte FILE_LOADING_MAX_BYTES cap"):
+        await manager.load_file(_PATH)
+
+
+async def test_a_served_media_with_no_storage_provider_answers_as_a_stored_id_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _serving_manager(
+        monkeypatch, _ServedMediaStore(fault=MediaStoreUnavailableError("media store unavailable")), None
+    )
+    for read in (manager.load, manager.load_file):
+        with pytest.raises(NoStorageProviderError):
+            await read(_PATH)
+
+
+async def test_a_fault_of_the_served_media_store_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = _serving_manager(monkeypatch, _ServedMediaStore(fault=ConnectionError("store down")), None)
+    for read in (manager.load, manager.load_file):
+        with pytest.raises(ConnectionError, match="store down"):
+            await read(_PATH)
+
+
+@pytest.mark.parametrize("base", [_PUBLIC_BASE, _PRIVATE_BASE, None])
+async def test_another_hosts_served_link_goes_to_the_guarded_fetch(
+    monkeypatch: pytest.MonkeyPatch, base: str | None
+) -> None:
+    link = f"https://other.example{_PATH}"
+    fetched: list[str] = []
+
+    async def fetch(url: str) -> tuple[bytes, str | None]:
+        fetched.append(url)
+        return b"remote text\n", "text/plain"
+
+    served = _ServedMediaStore()
+    manager = _serving_manager(monkeypatch, served, base)
+    monkeypatch.setattr(sources_mod, "fetch_url", fetch)
+    assert await manager.load(link) == (b"remote text\n", "text/plain")
+    assert await manager.load_file(link) == "remote text\n"
+    assert fetched == [link, link]
+    assert served.reads == []
+
+
+async def test_resolve_image_reads_the_path_of_a_served_picture(monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = _serving_manager(monkeypatch, _ServedMediaStore(data=_PNG, mime="image/png"), None)
+    ref = await manager.resolve_image(_PATH)
+    expected = "data:image/png;base64," + base64.b64encode(_PNG).decode("ascii")
+    assert ref == ImageReference(url=expected, mime="image/png")
 
 
 # --- load_file: text vs MediaBlock ------------------------------------------

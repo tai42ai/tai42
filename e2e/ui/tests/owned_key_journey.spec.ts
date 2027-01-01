@@ -19,7 +19,7 @@
  * owned key does not hold, so deny-wins AND-across-tiers keeps it out of reach (the
  * `access_control_mapper` enforcement shape). The admin root still reaches it via `*`.
  */
-import { expect } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   apiHeaders,
@@ -34,7 +34,6 @@ import {
   uniq,
 } from './helpers';
 import { usesFetchStreams } from './engine-tags';
-import { test } from './test';
 
 const declared = needs(
   'kind:identity',

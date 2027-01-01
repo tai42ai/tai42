@@ -16,8 +16,8 @@ callback doors + static Studio UI assets; everything carrying data stays authed)
   static files as-is; an extensionless GET (a history-API route) falls back to
   ``index.html`` with the security headers, the per-response CSP nonce, and the
   injected import map, while a MISSING static asset (an extension-bearing path
-  that is not ``.html``) is a genuine 404 — never the HTML shell, so a missing
-  binary asset can't be masked as ``text/html`` (the SPA-fallback contract).
+  that is not ``.html``) or ``.well-known`` document is a genuine 404 — never the
+  HTML shell, so neither is masked as ``text/html`` (the SPA-fallback contract).
 
 Success bodies are ``{"data": ...}``; failures are ``{"error": "<message>"}``.
 
@@ -101,26 +101,33 @@ _INDEX_FILENAME = "index.html"
 # ESM and the ``public/``-copied root files (favicon / touch icon) copied verbatim at
 # the same URL — must revalidate, so replacing those bytes takes effect for browsers.
 _HASHED_ASSET_PREFIX = "assets/"
+_WELL_KNOWN_SEGMENT = ".well-known"
 
 
 def _error(message: str, status_code: int) -> JSONResponse:
     return JSONResponse({"error": message}, status_code=status_code)
 
 
-def _is_static_asset_request(spa_path: str) -> bool:
-    """True when the request targets a static asset — a last segment with a non-HTML file extension.
+def _is_never_a_page(spa_path: str) -> bool:
+    """True when a missing ``spa_path`` is a genuine 404, never the index.html shell.
 
-    The extension is one like ``.js``/``.css``/``.wasm``/… but not an HTML document.
-    The SPA-fallback contract: an extension-bearing path is a request for a concrete
-    file, so a miss is a genuine 404, NEVER the index.html shell. Serving the shell
-    for a missing binary asset masks a 404 as a ``text/html`` body — a missing
-    ``jq.wasm`` then fails streaming WebAssembly compilation on the ``<!do`` bytes.
-    Extensionless paths (history-API deep links) keep the shell fallthrough so
-    client-side routing survives a hard refresh. ``.html``/``.htm`` are excluded so
-    a missing static HTML page (e.g. an OAuth callback) still degrades to the shell.
+    Two kinds of path name a document rather than a page of the SPA:
+
+    - A static asset: a last segment with a file extension (``.js``/``.css``/``.wasm``/…).
+      The shell would mask its 404 as a ``text/html`` body — a missing ``jq.wasm`` then
+      fails streaming WebAssembly compilation on the ``<!do`` bytes. ``.html``/``.htm``
+      are excluded so a missing static HTML page (e.g. an OAuth callback) still degrades
+      to the shell.
+    - A well-known document: any ``.well-known`` segment (RFC 8615). A client looking for
+      a metadata document would read the shell's 200 as the document itself.
+
+    Every other path (a history-API deep link) keeps the shell fallthrough so client-side
+    routing survives a hard refresh.
     """
-    last_segment = spa_path.rsplit("/", 1)[-1]
-    suffix = Path(last_segment).suffix.lower()
+    segments = spa_path.split("/")
+    if _WELL_KNOWN_SEGMENT in segments:
+        return True
+    suffix = Path(segments[-1]).suffix.lower()
     return bool(suffix) and suffix not in (".html", ".htm")
 
 
@@ -293,10 +300,7 @@ async def serve_spa(request: Request) -> Response:
         # ship it without the import map — a dead app).
         if target is not None and target.is_file() and target.name != _INDEX_FILENAME:
             return _serve_static(dist_root, spa_path, target)
-        # A static-asset request (extension-bearing last segment, not .html) that did
-        # not resolve to a real file is a genuine 404 — never the index.html shell.
-        # This keeps missing binary assets from being masked as an HTML body.
-        if _is_static_asset_request(spa_path):
+        if _is_never_a_page(spa_path):
             return _error("not found", 404)
     return _serve_index(dist_root)
 

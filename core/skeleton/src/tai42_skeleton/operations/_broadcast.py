@@ -77,16 +77,16 @@ def fleet_fanout(fleet: FleetResult) -> dict[str, Any]:
 
 
 def apply_response(result: ApplyResult) -> dict[str, Any]:
-    """The standard mutation-op response: this worker's reload result, the fan-out summary, the roll, the verdict.
+    """The standard mutation-op response: this worker's build result, the fan-out summary, the roll, the verdict.
 
     The one shape every ConfigService writer returns from an
-    :class:`~tai42_skeleton.config.service.ApplyResult`: this worker's local reload result
+    :class:`~tai42_skeleton.config.service.ApplyResult`: what this worker's build of the change answered
     (``status``, ``env_keys``), ``fanout``, ``recycle`` — the fleet recycle roll the change ran
     (:func:`recycle_roll`, ``None`` when the roll had no worker to visit: every worker's reload
     confirmed no recycle-class key, or the only ones naming one were refused at their epoch build or are
     the writer whose own restart cannot follow as its exit) — and
     ``awaiting_respawn``, the operation's verdict (``result.awaiting_respawn``, computed by the
-    pipeline with :func:`awaiting_respawn_after`). The local reload's own ``awaiting_respawn``
+    pipeline with :func:`awaiting_respawn_after`). The build's own ``awaiting_respawn``
     is a fact the verdict judges; it never reaches the top level. ``span_release_error`` names
     each release of the write that failed after the persist with its error, ``None`` when every
     one released. ``roll_deferred`` is set when the roll is not judged in this reply, and

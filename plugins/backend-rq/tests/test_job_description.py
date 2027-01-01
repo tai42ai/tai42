@@ -12,7 +12,12 @@ from rq.job import Job
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretText
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, WAITING_RUN_ARG
+from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_DOOR_ARG,
+    SCHEDULE_RETRY_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
+    WAITING_RUN_ARG,
+)
 
 from tai42_backend_rq import schedule_store, task_door
 from tai42_backend_rq.queue import TaskBudgetQueue
@@ -36,7 +41,8 @@ _DESCRIPTION = (
 _SCHEDULE = "nightly"
 _SCHEDULE_DESCRIPTION = (
     "tai42_backend_rq.tasks.tool_execution"
-    f"({SCHEDULE_DOOR_ARG}='{_SCHEDULE}', {SCHEDULE_TARGET_KIND_ARG}='tool', {rq_settings().tool_name_arg}='store',"
+    f"({SCHEDULE_DOOR_ARG}='{_SCHEDULE}', {SCHEDULE_RETRY_ARG}='never_reached',"
+    f" {SCHEDULE_TARGET_KIND_ARG}='tool', {rq_settings().tool_name_arg}='store',"
     f" name='A', value='{SECRET_PLACEHOLDER}')"
 )
 
@@ -73,7 +79,7 @@ def _record() -> ScheduleRecord:
         target_kind="tool",
         target_name="store",
         args=[],
-        kwargs=dict(_ARGUMENTS),
+        kwargs={SCHEDULE_RETRY_ARG: "never_reached", **_ARGUMENTS},
         cadence=IntervalCadence(every=3600),
         paused=False,
         ownership=SCHEDULE_OWNERSHIP,

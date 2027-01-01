@@ -168,3 +168,19 @@ class ThreadModeSet(BaseModel):
         min_length=1, pattern=r"\S", description="The thread whose mode override to set, as the send door returned it."
     )
     mode: ConversationMode = Field(description="The control mode to set: ``agent`` or ``manual``.")
+
+
+class MessageReactionSend(BaseModel):
+    """The message-reaction door's JSON body ``{emoji}``.
+
+    ``emoji`` holds at least one non-whitespace character.
+
+    Spec metadata only — the door parses this body at the HTTP edge.
+    """
+
+    emoji: str = Field(
+        min_length=1,
+        pattern=r"\S",
+        description="The emoji to put, as the channel takes it: a character, or a name where the channel names its "
+        "emoji.",
+    )

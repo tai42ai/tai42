@@ -14,7 +14,9 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, replace
-from typing import Literal
+from typing import Any, Literal, cast
+
+from tai42_contract.interactions import MediaItem
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations import records as _records
@@ -22,7 +24,10 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.person_thread import person_routes
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.conversations.turn.context import (
+    NOTHING_CONVERTED,
+    FileOutcomes,
     _event_block,
+    _file_entry,
     _inbound_id_and_source,
     _participant_text,
     _record_inbound_fields,
@@ -260,13 +265,20 @@ class ThreadUnseen:
         """The ids of the participant records listed still pending, oldest first."""
         return [record.message_id for record in self.records if record.origin == "client" and _status(record) is None]
 
-    def block(self) -> dict[str, object]:
+    @property
+    def media(self) -> list[MediaItem]:
+        """The media of the records listed, each message's attachments then its answer's files, oldest first."""
+        roles: tuple[MemoryRole, ...] = ("user", "assistant")
+        return [item for record in self.records for role in roles for item in record_media(record, role)]
+
+    def block(self, converted: FileOutcomes = NOTHING_CONVERTED) -> dict[str, object]:
         """The ``turn.unseen`` block: ``{truncated, entries}``, each entry as the participant saw it.
 
         An entry's ``outcome`` is what the caller-scoped read publishes (the text and parts the
-        participant read); the record's internal ``error`` detail never enters the block.
+        participant read); the record's internal ``error`` detail never enters the block. A file an
+        entry holds whole carries what it was converted to, by ``converted``.
         """
-        return {"truncated": self.truncated, "entries": [_entry(record) for record in self.records]}
+        return {"truncated": self.truncated, "entries": [_entry(record, converted) for record in self.records]}
 
     def lines_block(self) -> list[dict[str, object]]:
         """The ``turn.lines`` block: the listed ``lines``, each ``{role, content, attachments}``."""
@@ -300,21 +312,35 @@ async def thread_unseen(
     )
 
 
-def _entry(record: ConversationRecord) -> dict[str, object]:
+def _entry(record: ConversationRecord, converted: FileOutcomes) -> dict[str, object]:
     """One ``turn.unseen`` entry: the record's id, origin, its turn's target and action, inbound and outcome."""
     published = record.caller_view()
+    parts = cast("list[dict[str, Any]] | None", published["answer_parts"])
     return {
         "id": record.message_id,
         "origin": record.origin,
         "target_action": record.target_action,
         "target_kind": record.target_kind,
         "target_name": record.target_name,
-        "inbound": _inbound(record) if record.origin == "client" else None,
-        "outcome": {"status": _status(record), "answer": published["answer"], "parts": published["answer_parts"]},
+        "inbound": _inbound(record, converted) if record.origin == "client" else None,
+        "outcome": {
+            "status": _status(record),
+            "answer": published["answer"],
+            "parts": None if parts is None else [_part_entry(part, converted) for part in parts],
+        },
     }
 
 
-def _inbound(record: ConversationRecord) -> dict[str, object]:
+def _part_entry(part: dict[str, Any], converted: FileOutcomes) -> dict[str, Any]:
+    """The published answer part ``part``, its files and its header each with its outcome of ``converted``."""
+    media, header = part["media"], part["header"]
+    return part | {
+        "media": None if media is None else [_file_entry(file, converted) for file in media],
+        "header": None if header is None else _file_entry(header, converted),
+    }
+
+
+def _inbound(record: ConversationRecord, converted: FileOutcomes) -> dict[str, object]:
     """A participant record's inbound, in the shapes the live turn payload uses for the same facts."""
     inbound_id, source = _inbound_id_and_source(record)
     inbound: dict[str, object] = {"id": inbound_id, "kind": record.inbound_kind, "source": source}
@@ -323,7 +349,7 @@ def _inbound(record: ConversationRecord) -> dict[str, object]:
         inbound["event"] = _event_block(record)
     else:
         inbound["text"] = record.inbound_text
-    return inbound | _record_inbound_fields(record)
+    return inbound | _record_inbound_fields(record, converted)
 
 
 class _UnseenWalk:

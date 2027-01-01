@@ -221,13 +221,13 @@ async def test_ask_forwards_on_mismatch(monkeypatch: pytest.MonkeyPatch) -> None
     assert helper.calls[0][1]["on_mismatch"] is AnswerMismatchPolicy.BRIDGE
 
 
-async def test_ask_forwards_wording_rejected_notice(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The caller's refusal sentence rides the wording catalogue and is forwarded verbatim;
+async def test_ask_forwards_the_wording(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The caller's wording catalogue is forwarded verbatim;
     # on_mismatch defaults to retry.
     helper = _RecordingHelper(answer=_answered("ok"))
     monkeypatch.setattr(builtin_interactions, "_ask", helper)
 
-    wording = {"answer": {"rejected": "Please answer yes or no ({reason})."}}
+    wording = {"answer": {"reply_hint": "Yes or no"}}
     result = await builtin_interactions.ask("Ping?", channel="telegram", wording=wording)
 
     assert result == _answered_json("ok")

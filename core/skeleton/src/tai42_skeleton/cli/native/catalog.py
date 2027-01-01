@@ -122,12 +122,12 @@ _BUILTIN_ROWS: list[dict[str, str]] = [
         "description": "Apply a named update-purpose template_jq program to the calling subject's state document.",
     },
     {
-        "name": "file_loader",
+        "name": "document_link_to_text",
         "kind": "tool",
         "package": "tai42-skeleton",
         "source": "builtin",
-        "module": "tai42_skeleton.tools.builtin.file_loader",
-        "description": "Load a file from a url or a storage resource id and return its content.",
+        "module": "tai42_skeleton.tools.builtin.document_link_to_text",
+        "description": "Return the text of a document by its link, data: address, stored key or served reference.",
     },
     {
         "name": "get_pairing_code",

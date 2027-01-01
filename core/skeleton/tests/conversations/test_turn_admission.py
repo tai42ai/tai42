@@ -1,7 +1,7 @@
 """Every door that schedules a turn refuses during a config reload, before anything is written.
 
-The three turn entry points — the channel ``accept``, the api-door ``submit_api_message`` and the
-event-door ``submit_event`` — refuse first with the retriable contract ``ServerReloadingError``, so a
+The turn entry points — the channel ``accept``, the api-door ``submit_api_message`` and the
+event-door ``submit_event`` among them — refuse first with the retriable contract ``ServerReloadingError``, so a
 channel door (a plugin's included) answers the reload ``503`` through the app's error handler and no
 record, claim or caps slot is left behind.
 

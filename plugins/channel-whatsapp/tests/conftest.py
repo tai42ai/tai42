@@ -81,6 +81,7 @@ class _StubHttp:
             invite_query_key="invite",
             oauth_callback_path="/oauth/callback",
             connectors_path="/connectors",
+            authorize_path="/authorize",
         )
 
     def custom_route(
@@ -125,9 +126,51 @@ class _StubHttp:
         return decorator
 
 
+# The platform's own text of each reply this channel draws, by code.
+_PLATFORM_REPLIES = {
+    "question_unavailable": "This question is no longer available.",
+    "form_refused": "Invalid submission, please check your answers. {fields}",
+    "form_update_failed": "Sorry, this form could not be updated right now. Please try again.",
+    "answer_rejected": "Sorry, that didn't match what the question expects. {reason} Please try again.",
+    "answer_rejected_final": "Sorry, that answer wasn't accepted and this question is now closed. {reason}",
+    "no_reason_retry": "The answer wasn't in the expected format.",
+    "no_reason_final": "The answer wasn't accepted.",
+    "field_required": "This field is required",
+    "field_format_email": "Enter a valid email address",
+    "field_minimum": "Enter a number of at least {min}",
+    "field_min_items": "Choose at least {min} options",
+    "field_enum": "Choose one of the offered options",
+    "field_min_date": "Choose a date on or after {min}",
+    "field_max_date": "Choose a date on or before {max}",
+    "field_range_order": "The end date must be on or after the start date",
+    "field_range_order_time": "The end time must be on or after the start time",
+    "field_range_span_min": "Choose at least {min} days",
+}
+
+
+class _Replies:
+    """One conversation's replies: the route's own ``texts`` over the platform's and the channel's."""
+
+    def __init__(self, texts: Mapping[str, str]) -> None:
+        from tai42_channel_whatsapp.channel.adapter import WhatsAppChannel
+
+        own = {declaration.code: str(declaration.default) for declaration in WhatsAppChannel.reply_texts}
+        self._texts = {**_PLATFORM_REPLIES, **own, **texts}
+
+    def text(self, code: str, **tokens: str | float) -> str:
+        text = self._texts[code]
+        for token, value in tokens.items():
+            text = text.replace(f"{{{token}}}", str(value))
+        return text.rstrip()
+
+
 class _StubConversations(StubConversations):
-    """The kit's ``conversations`` stand-in with the WhatsApp door's accept options, its delivery hold
-    and its recorded sends.
+    """The kit's ``conversations`` stand-in with the WhatsApp door's accept options, its delivery hold,
+    its recorded sends and its conversations' replies.
+
+    ``routes`` holds the texts each sending number's route sets, by code and language; ``languages`` the
+    language of each person's conversation, English where it names none. Every draw is kept on
+    ``reply_texts_calls`` as ``(our_identity, client_address)``.
 
     Every ``await_delivery`` call is kept on ``await_delivery_calls`` as ``(channel,
     provider_message_id)`` and lands as ``("await_delivery", provider_message_id)`` on ``events``;
@@ -142,6 +185,18 @@ class _StubConversations(StubConversations):
         self.await_delivery_calls: list[tuple[str, str]] = []
         self.events: list[tuple[str, str]] = []
         self.await_delivery_error: Exception | None = None
+        self.routes: dict[str, dict[str, dict[str, str]]] = {}
+        self.languages: dict[str, str] = {}
+        self.reply_texts_calls: list[tuple[str | None, str | None]] = []
+
+    async def reply_texts(
+        self, *, channel: str, our_identity: str | None, client_address: str | None, inbound_locale: str | None
+    ) -> _Replies:
+        assert channel == "whatsapp"
+        self.reply_texts_calls.append((our_identity, client_address))
+        language = self.languages.get(client_address or "", "en")
+        route = self.routes.get(our_identity or "", {})
+        return _Replies({code: texts[language] for code, texts in route.items() if language in texts})
 
     async def await_delivery(self, channel: str, provider_message_id: str) -> None:
         self.await_delivery_calls.append((channel, provider_message_id))
@@ -1184,8 +1239,18 @@ def form_delivery(schema: dict[str, Any], **overrides: Any) -> Any:
     return make_delivery(**fields)
 
 
-async def cache_form(token: str, form: Any) -> None:
-    """Cache ``form`` under ``token`` for five minutes."""
+def ask_token(question: str) -> str:
+    """The token of the form asked as ``question`` in the test pair's conversation."""
+    return f"tai42-f:{PHONE_NUMBER_ID}:{WA_ID}:{question}"
+
+
+def notice_token(schema_hash: str, *rest: str) -> str:
+    """The token of an ask-less form sent in the test pair's conversation."""
+    return ":".join(("tai42-nf", PHONE_NUMBER_ID, WA_ID, schema_hash, *(rest or ("nonce1",))))
+
+
+async def cache_form(question: str, form: Any) -> None:
+    """Cache ``form`` under ``question`` for five minutes."""
     from tai42_channel_whatsapp.endpoint_form_sidecar import cache_endpoint_form
 
-    await cache_endpoint_form(token, form, datetime.now(UTC) + timedelta(minutes=5))
+    await cache_endpoint_form(question, form, datetime.now(UTC) + timedelta(minutes=5))

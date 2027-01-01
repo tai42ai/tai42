@@ -1,128 +1,154 @@
-"""The per-tool retry-policy declaration (``@app.tools.tool(retry=...)``).
+"""The retry choice a record makes for the tool it names, what is known of a failed attempt, and the caller's stop.
 
-A tool OPTS IN to automatic retry of transient failures at the host's shared
-dispatch seam by declaring a :class:`ToolRetryPolicy` at registration. No
-declaration means exactly one attempt — today's behavior, untouched; there is no
-environment-level default policy, so the seam retries nothing a tool did not
-explicitly declare.
-
-THE DOUBLE-SEND GUARD
----------------------
-A retry re-fires the tool BODY, so a non-idempotent tool (one whose repeat has a
-side effect a caller cannot distinguish from the first — a send, a charge, a
-create) must never be blanket-retried. ``idempotent`` is therefore REQUIRED (the
-author must state the claim, never inherit a default) and a policy asking for
-more than one attempt with ``idempotent=False`` is rejected at declaration —
-the guard is structural, not a runtime honor-system.
-
-COMPOSITION WITH A TOOL'S OWN INTERNAL RETRY
---------------------------------------------
-Some tool bodies already loop attempts internally (the channel delivery seams
-retry their sends against their own budget). The seam composes with those by
-DECLARATION OWNERSHIP: a tool with an internal loop simply declares no policy
-and the seam adds zero attempts; a tool that declares one is explicitly
-asserting the outer attempts on top of whatever its body does internally — the
-multiplication is the declarer's, never the platform's.
+Every record that names a tool carries one :data:`ToolRetry`. The host's dispatch seam makes a failed call once
+more where the record's :class:`RetryLevel` admits the failed attempt's :class:`FailureState`. The owner of the
+fact writes that state with :func:`note_failure_state` before its failure leaves it, and with
+:func:`note_retry_in_vain` that no second attempt could do better, after which none is made at any level.
 """
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from enum import StrEnum
+from typing import Annotated, Final
 
-from tai42_contract.errors import ErrorKind
+from pydantic import Field
 
-#: The error kinds a policy with ``retryable=True`` treats as transient: a
-#: timeout or an unreachable dependency may pass on a fresh attempt. Everything
-#: else — bad input, a permission denial, a not-found, an UNKNOWN — is either
-#: deterministic or unclassified, and an unclassified failure is never retried.
-DEFAULT_RETRYABLE_KINDS: frozenset[ErrorKind] = frozenset({ErrorKind.TIMED_OUT, ErrorKind.UNAVAILABLE})
-
-#: Kinds a policy may never declare retryable: an UNKNOWN failure is one nothing
-#: classified (blind-retrying it is the exact hazard the allowlist exists to
-#: prevent), a cancellation is a control-flow signal, not a failure, and a landed
-#: act is never repeated.
-NEVER_RETRYABLE_KINDS: frozenset[ErrorKind] = frozenset(
-    {ErrorKind.UNKNOWN, ErrorKind.CANCELLED, ErrorKind.COMPLETION_OWED}
-)
-
-#: Hard ceiling on ``max_attempts`` — bounded by construction, so a declaration
-#: can never spin a dispatch into an effectively unbounded loop.
-MAX_ATTEMPTS_CEILING = 10
+from tai42_contract.errors import ErrorKind, is_transport_error, own_error_kind
 
 
-class ToolRetryBackoff(BaseModel):
-    """The exponential-backoff shape between attempts.
+class FailureState(StrEnum):
+    """What is known of a failed attempt: whether the tool ran."""
 
-    Attempt ``n`` waits ``min(cap_seconds, initial_seconds * multiplier**(n-1))`` before attempt
-    ``n+1``. A server-provided ``retry_after`` on the failed attempt's error WIDENS the wait when
-    it asks for longer, even past the cap, up to five minutes: the cap bounds the platform's
-    growth, the five minutes one wait the server asked for.
+    NEVER_REACHED = "never_reached"
+    NOT_KNOWN = "not_known"
+    RAN = "ran"
+
+
+class RetryLevel(StrEnum):
+    """After which failures a tool call is made once more, each level admitting what the ones before it admit."""
+
+    NEVER = "never"
+    NEVER_REACHED = "never_reached"
+    NOT_KNOWN = "not_known"
+    RETURNED_FAILURE = "returned_failure"
+
+    def admits(self, state: FailureState) -> bool:
+        """Whether a call at this level is made once more after an attempt that failed in ``state``."""
+        return state in _ADMITTED[self]
+
+
+_ADMITTED: Final[dict[RetryLevel, frozenset[FailureState]]] = {
+    RetryLevel.NEVER: frozenset(),
+    RetryLevel.NEVER_REACHED: frozenset({FailureState.NEVER_REACHED}),
+    RetryLevel.NOT_KNOWN: frozenset({FailureState.NEVER_REACHED, FailureState.NOT_KNOWN}),
+    RetryLevel.RETURNED_FAILURE: frozenset(FailureState),
+}
+
+ToolRetry = Annotated[
+    RetryLevel,
+    Field(
+        description=(
+            "Whether the call is made once more after a failure, by what is known of the failed call: `never`; "
+            "`never_reached`, only where the tool was never reached; `not_known`, also where it is not known whether "
+            "the tool ran; `returned_failure`, also where the tool returned a failure. Each admits the ones before "
+            "it. A tool made again may act twice."
+        )
+    ),
+]
+"""The one field every record that names a tool carries its choice in, defaulting to ``RetryLevel.NEVER_REACHED``."""
+
+
+_UNANSWERED_KINDS: Final = frozenset({ErrorKind.TIMED_OUT, ErrorKind.UNAVAILABLE})
+
+_failure_state: ContextVar[FailureState | None] = ContextVar("tai42_failure_state", default=None)
+_retry_in_vain: ContextVar[bool] = ContextVar("tai42_retry_in_vain", default=False)
+_caller_stops: ContextVar[tuple[Callable[[], bool], ...]] = ContextVar("tai42_caller_stops", default=())
+
+
+@contextmanager
+def failure_state_scope() -> Generator[None]:
+    """One attempt: nothing is noted of it as it begins, and what is noted inside it ends with it."""
+    state = _failure_state.set(None)
+    in_vain = _retry_in_vain.set(False)
+    try:
+        yield
+    finally:
+        _retry_in_vain.reset(in_vain)
+        _failure_state.reset(state)
+
+
+def note_failure_state(state: FailureState) -> None:
+    """Write what the owner of the fact knows of the attempt in flight, whose failure it is about to give.
+
+    ``never_reached`` is noted only by what stands before the tool on the attempt's path, or by a tool about itself
+    before it acts: a note made inside a tool's body is the body's about itself, never the outer call's. A shared
+    function a body may call never notes it, since it cannot know whether its caller has acted.
+
+    It is read in the context it is written in: a task or a thread the attempt started writes only its own copy.
     """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    initial_seconds: float = Field(default=1.0, gt=0)
-    multiplier: float = Field(default=2.0, ge=1.0)
-    cap_seconds: float = Field(default=30.0, gt=0)
-
-    @model_validator(mode="after")
-    def _cap_covers_initial(self) -> ToolRetryBackoff:
-        if self.cap_seconds < self.initial_seconds:
-            raise ValueError("cap_seconds must be at least initial_seconds")
-        return self
+    _failure_state.set(state)
 
 
-class ToolRetryPolicy(BaseModel):
-    """A tool's declared retry policy, consumed by the host dispatch seam.
+def failure_state() -> FailureState | None:
+    """The state noted of the attempt in flight, ``None`` where nobody wrote one."""
+    return _failure_state.get()
 
-    ``max_attempts`` is the TOTAL attempt budget, first attempt included
-    (``1`` = no retry, just per-attempt monitoring). ``idempotent`` is the
-    author's explicit claim that re-firing the body is safe — REQUIRED, and a
-    retrying policy (``max_attempts > 1``) without it is rejected (the
-    double-send guard).
 
-    ``retryable`` is the classification door — an explicit allowlist, never a
-    blanket:
+def note_retry_in_vain() -> None:
+    """Write that a second attempt would gain nothing: what it needs was sought during this one and not obtained.
 
-    * ``True`` — retry the :data:`DEFAULT_RETRYABLE_KINDS`;
-    * a tuple of :class:`ErrorKind` — retry exactly those kinds
-      (:data:`NEVER_RETRYABLE_KINDS` are rejected at declaration);
-    * ``False`` — no kind-based retry at all.
-
-    In every mode, an error carrying its OWN boolean ``retryable`` verdict (the
-    ``ChannelDeliveryError`` shape) wins in BOTH directions: ``True`` admits it
-    even off-list, ``False`` vetoes it even on-list — the raiser knows its
-    failure better than any kind bucket. An error with neither a verdict nor an
-    allowlisted kind is never retried.
+    The attempt's state stays what it is; the call is not made again at any level, and this attempt's failure is its
+    outcome. It is read in the context it is written in, as the state is.
     """
+    _retry_in_vain.set(True)
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
-    max_attempts: int = Field(ge=1, le=MAX_ATTEMPTS_CEILING)
-    backoff: ToolRetryBackoff = ToolRetryBackoff()
-    retryable: bool | tuple[ErrorKind, ...] = True
-    idempotent: bool
+def retry_in_vain() -> bool:
+    """Whether a second attempt was noted to gain nothing over the attempt in flight."""
+    return _retry_in_vain.get()
 
-    @model_validator(mode="after")
-    def _guards(self) -> ToolRetryPolicy:
-        if self.max_attempts > 1 and not self.idempotent:
-            raise ValueError(
-                "a retrying policy (max_attempts > 1) requires idempotent=True — "
-                "a non-idempotent tool must not be re-fired (the double-send guard)"
-            )
-        if isinstance(self.retryable, tuple):
-            if not self.retryable:
-                raise ValueError("retryable kinds must be non-empty; use retryable=False to disable kind-based retry")
-            forbidden = NEVER_RETRYABLE_KINDS.intersection(self.retryable)
-            if forbidden:
-                raise ValueError(f"retryable kinds may never include: {', '.join(sorted(k.value for k in forbidden))}")
-        return self
+
+def raised_state(exc: BaseException) -> FailureState:
+    """What is known of an attempt that raised ``exc`` where nobody noted a state.
+
+    A transport failure, or an error whose own kind says that nobody answered, leaves it not known whether the tool
+    ran; every other raise is a tool that ran. A kind only the error's cause has is not read.
+    """
+    unanswered = is_transport_error(exc) or own_error_kind(exc) in _UNANSWERED_KINDS
+    return FailureState.NOT_KNOWN if unanswered else FailureState.RAN
+
+
+@contextmanager
+def caller_stop(check: Callable[[], bool]) -> Generator[None]:
+    """Every tool call dispatched inside is not made again once ``check`` answers true.
+
+    A stop set around this one stays in force beside it.
+    """
+    token = _caller_stops.set((*_caller_stops.get(), check))
+    try:
+        yield
+    finally:
+        _caller_stops.reset(token)
+
+
+def caller_stopped() -> bool:
+    """Whether any caller this call is dispatched under was stopped."""
+    return any(check() for check in _caller_stops.get())
 
 
 __all__ = [
-    "DEFAULT_RETRYABLE_KINDS",
-    "MAX_ATTEMPTS_CEILING",
-    "NEVER_RETRYABLE_KINDS",
-    "ToolRetryBackoff",
-    "ToolRetryPolicy",
+    "FailureState",
+    "RetryLevel",
+    "ToolRetry",
+    "caller_stop",
+    "caller_stopped",
+    "failure_state",
+    "failure_state_scope",
+    "note_failure_state",
+    "note_retry_in_vain",
+    "raised_state",
+    "retry_in_vain",
 ]

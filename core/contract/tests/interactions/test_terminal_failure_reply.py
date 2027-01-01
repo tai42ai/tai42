@@ -16,7 +16,6 @@ from tai42_contract.conversations import NON_BLANK_PATTERN as CONVERSATIONS_NON_
 from tai42_contract.conversations import ApiConversationRoute
 from tai42_contract.interactions import (
     NON_BLANK_PATTERN,
-    REJECTION_NOTICE_MAX_CHARS,
     REPLY_TEXT_MAX_CHARS,
     RunFailed,
     RunTerminalFailed,
@@ -36,11 +35,10 @@ _INVALID_REPLIES = [
 
 def test_the_reply_bound_is_the_route_reply_texts_bound():
     assert REPLY_TEXT_MAX_CHARS == 2000
-    assert REJECTION_NOTICE_MAX_CHARS == REPLY_TEXT_MAX_CHARS
     # One definition, exported from both packages.
     assert CONVERSATIONS_NON_BLANK_PATTERN is NON_BLANK_PATTERN
     text_branch = ApiConversationRoute.model_json_schema()["$defs"]["LocalizedReplyText"]["additionalProperties"]
-    assert text_branch == {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": r"\S"}
+    assert text_branch["anyOf"][0] == {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": r"\S"}
 
 
 def test_validate_reply_text_returns_the_text_unchanged():

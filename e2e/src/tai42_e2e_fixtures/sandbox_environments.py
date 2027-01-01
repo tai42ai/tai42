@@ -49,8 +49,7 @@ def make_prepared(root: str, environment: PreparedEnvironment, cache_key: str) -
     remove_tree(target)
     try:
         make_dir(target)
-        # The definition's own fields: its cache key is derived from them, never read back.
-        definition = environment.model_dump_json(exclude={"cache_key"})
+        definition = environment.model_dump_json()
         Path(target, _DEFINITION).write_text(definition, encoding="utf-8")
         venv_bin, node_bin = path_entries(target)
         _write_commands(venv_bin, environment.packages.pip)

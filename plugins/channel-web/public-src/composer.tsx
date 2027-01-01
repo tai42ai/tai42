@@ -18,7 +18,8 @@ import { useLayoutEffect, useRef } from 'react';
 
 import { MAX_MESSAGE_CHARS } from '@/api';
 import { AttachTray } from '@/attach-tray';
-import { attachCapCopy, type AttachItem, imagesFromClipboard } from '@/uploads';
+import { type AttachItem, attachLimitText, imagesFromClipboard } from '@/uploads';
+import { replyText } from '@/words';
 
 /** How tall the field may grow before it scrolls instead. */
 const MAX_HEIGHT_PX = 160;
@@ -37,7 +38,7 @@ export function charactersLeftAnnouncement(remaining: number): string {
   if (remaining > COUNTER_FROM) return '';
   if (remaining > 100) return '200 characters left';
   if (remaining > 0) return '100 characters left';
-  return 'You have reached the message length limit';
+  return replyText('message_too_long');
 }
 
 export interface ComposerProps {
@@ -93,7 +94,7 @@ export function Composer({
   // At the cap the control stays focusable (so its reason can be read) but refuses to
   // open the picker; the copy names the one thing that changes the outcome.
   const atCapMessage =
-    attachAtCap && maxAttachments !== null ? attachCapCopy(maxAttachments) : undefined;
+    attachAtCap && maxAttachments !== null ? attachLimitText(maxAttachments) : undefined;
   const blank = value.trim() === '';
   const remaining = MAX_MESSAGE_CHARS - value.length;
   const hasReadyAttachment = attachments.some((item) => item.status === 'ready');
@@ -114,16 +115,19 @@ export function Composer({
     if (images.length > 0) onAddFiles(images);
   };
 
-  // Grow to fit the text, up to the cap. Measured after layout and reset to `auto`
-  // first, because scrollHeight of an element already sized to its content only
-  // ever grows. A zero height means nothing has been laid out (no measurable
-  // geometry), so the field is left at its CSS size rather than collapsed to 0.
+  // Grow to fit the text, or the placeholder in its place, up to the cap. Measured
+  // after layout and reset to `auto` first, because scrollHeight of an element already
+  // sized to its content only ever grows. A zero height means nothing has been laid out
+  // (no measurable geometry), so the field is left at its CSS size rather than collapsed
+  // to 0. The height set is the border box, and scrollHeight leaves the border out.
   useLayoutEffect(() => {
     const el = localRef.current;
     if (el === null) return;
     el.style.height = 'auto';
-    if (el.scrollHeight > 0) el.style.height = `${Math.min(el.scrollHeight, MAX_HEIGHT_PX)}px`;
-  }, [value]);
+    const border = el.offsetHeight - el.clientHeight;
+    if (el.scrollHeight > 0)
+      el.style.height = `${Math.min(el.scrollHeight + border, MAX_HEIGHT_PX)}px`;
+  }, [value, placeholder]);
 
   // Enter while an IME is composing CONFIRMS a candidate — it is not the end of the
   // message — so the key must reach the IME untouched: no send, and no

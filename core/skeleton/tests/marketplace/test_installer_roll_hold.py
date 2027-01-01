@@ -107,27 +107,14 @@ async def test_an_update_rolls_after_its_row_is_upserted_with_the_key_held_share
     world.assert_the_key_is_free()
 
 
-def _fail_the_writer_s_next_reload(world: World) -> None:
-    """The writer's next reload raises, its change landed; every later one reports."""
-    report = world.bindings.report
-
-    def failing_report(name: str) -> dict[str, Any]:
-        if name == "serve-writer":
-            world.bindings.report = report  # type: ignore[method-assign]
-            raise RuntimeError("reload failed")
-        return report(name)
-
-    world.bindings.report = failing_report  # type: ignore[method-assign]
-
-
 async def test_a_failed_install_whose_undo_moved_a_sibling_s_key_rolls_once_with_no_writer_exit(
     world: World,
 ) -> None:
-    _fail_the_writer_s_next_reload(world)
+    world.bus.fail_next = RuntimeError("broadcast failed")
     # The sibling still runs on a value the undo does not put back.
     world.bindings.bound["serve-b"] = "EARLIER"
 
-    with pytest.raises(RuntimeError, match="reload failed"):
+    with pytest.raises(RuntimeError, match="broadcast failed"):
         await world.install("NEW")
 
     # The forward change and the unwind's revert both landed; one roll covers them.
@@ -141,9 +128,9 @@ async def test_a_failed_install_whose_undo_moved_a_sibling_s_key_rolls_once_with
 
 
 async def test_a_failed_install_whose_undo_put_every_setting_back_rolls_no_recycle(world: World) -> None:
-    _fail_the_writer_s_next_reload(world)
+    world.bus.fail_next = RuntimeError("broadcast failed")
 
-    with pytest.raises(RuntimeError, match="reload failed"):
+    with pytest.raises(RuntimeError, match="broadcast failed"):
         await world.install("NEW")
 
     # Every worker confirmed the unwind's reload with no recycle-class key off its bound value.

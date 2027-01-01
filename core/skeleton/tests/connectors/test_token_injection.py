@@ -1,4 +1,4 @@
-"""Connector auth glue: resolve, inject, error framing, force-refresh retry."""
+"""Connector auth glue: resolve, inject, the forced refresh and what is known of the call it was for."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import sys
 import traceback
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from typing import cast
 
 import httpx
@@ -19,11 +18,16 @@ import pytest
 from mcp.shared.exceptions import McpError
 from pydantic import SecretStr
 from tai42_contract.connectors import ConnectorCardinality, bound_call_connection
-from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.connectors.providers import ConnectorDescriptor
-from tai42_contract.errors import ClientConnectError, ErrorKind, error_kind
+from tai42_contract.errors import (
+    ClientConnectError,
+    ClientDisconnectedError,
+    ErrorKind,
+    error_kind,
+)
 from tai42_contract.manifest import MCPConfig, MCPTransport, TaiMCPConfig
+from tai42_contract.tools import FailureState, failure_state, failure_state_scope
 from tai42_kit.clients import connection_scope
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
@@ -35,18 +39,17 @@ from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorConnectionError,
     ConnectorInsufficientScopeError,
 )
+from tai42_skeleton.connectors.structured_errors import CONNECTOR_ERROR_PREFIX, extract_connector_error_payload
 from tai42_skeleton.connectors.token_injection import (
-    CONNECTOR_ERROR_PREFIX,
     CONNECTOR_META_TOKEN_KEY,
     ManagedAuth,
     check_managed_transport,
-    extract_connector_error_payload,
-    is_token_expired,
 )
 from tai42_skeleton.tools.binding import call_connection as call_connection_module
 
 from .._fakes.failing_mcp_client import failing_mcp_client
 from .._fakes.no_arguments_input_model import NO_ARGUMENTS_SCHEMA, no_arguments_input_model
+from .._fakes.refused_credential import refused_call
 from .._fakes.resolved_connection import resolved_connection
 from . import mcp_fakes
 from .conftest import (
@@ -57,6 +60,7 @@ from .conftest import (
     make_oauth_descriptor,
     make_oauth_record,
 )
+from .mcp_fakes import call_result
 
 
 def _managed_http(url="https://acme.test/mcp/mail", headers=None):
@@ -77,20 +81,6 @@ def _managed_stdio(env=None):
 
 def _unmanaged():
     return TaiMCPConfig(title="hand", config=MCPConfig(type="http", url="https://x/mcp"))
-
-
-def _result(*, is_error, texts) -> mcp.types.CallToolResult:
-    # extract_connector_error_payload reads only .isError, .content and each
-    # block's .text. CallToolResult is a concrete pydantic model whose content
-    # requires typed ContentBlocks, so the lightweight SimpleNamespace fake is
-    # cast to it.
-    return cast(
-        mcp.types.CallToolResult,
-        SimpleNamespace(
-            isError=is_error,
-            content=[SimpleNamespace(text=t) for t in texts],
-        ),
-    )
 
 
 # -- the managed request's credential ------------------------------------------
@@ -132,7 +122,7 @@ async def test_a_request_is_sent_with_the_connection_its_dispatch_bound(monkeypa
     assert seen == []
 
 
-async def test_a_bound_connection_whose_token_expired_is_refreshed_and_the_call_answers(monkeypatch, acme):
+async def test_a_bound_connection_whose_token_is_refused_is_refreshed_and_the_call_is_not_sent_again(monkeypatch, acme):
     refreshes: list[str | None] = []
 
     async def fresh(cid, *, failed_access_token=None):
@@ -141,11 +131,11 @@ async def test_a_bound_connection_whose_token_expired_is_refreshed_and_the_call_
         return record.model_copy(update={"access_token": SecretStr("fresh")})
 
     monkeypatch.setattr(ti, "force_refresh", fresh)
-    pool = _FakePool([_marker(), _ok()])
-    with bound_call_connection(_resolved(token="old")):
-        assert (await _call(_managed_http(), pool)).isError is False
+    pool = _FakePool([refused_call()])
+    with bound_call_connection(_resolved(token="old")), pytest.raises(ConnectorAuthExpiredError):
+        await _call(_managed_http(), pool)
     assert refreshes == ["old"]
-    assert [dump["config"]["headers"]["authorization"] for dump in pool.opened] == ["Bearer old", "Bearer fresh"]
+    assert [dump["config"]["headers"]["authorization"] for dump in pool.opened] == ["Bearer old"]
 
 
 async def test_an_unmanaged_entry_resolves_nothing_and_is_sent_as_written(monkeypatch):
@@ -308,63 +298,6 @@ def test_check_managed_transport_ignores_unmanaged():
     check_managed_transport(_unmanaged(), "uds")  # no raise
 
 
-# -- extract_connector_error_payload -----------------------------------------
-
-
-def test_extract_returns_none_when_not_error():
-    assert extract_connector_error_payload(_result(is_error=False, texts=["x"])) is None
-
-
-def test_extract_parses_framed_payload():
-    payload = json.dumps({"code": "token_expired"})
-    result = _result(is_error=True, texts=[f"{CONNECTOR_ERROR_PREFIX}{payload}"])
-    assert extract_connector_error_payload(result) == {"code": "token_expired"}
-
-
-def test_extract_parses_after_fastmcp_framing():
-    payload = json.dumps({"code": "boom"})
-    text = f"Error calling tool 'mytool': {CONNECTOR_ERROR_PREFIX}{payload}"
-    result = _result(is_error=True, texts=[text])
-    assert extract_connector_error_payload(result) == {"code": "boom"}
-
-
-def test_extract_rejects_forged_prefix_mid_string():
-    payload = json.dumps({"code": "token_expired"})
-    # prefix not at an anchored position → not trusted
-    result = _result(is_error=True, texts=[f"user said: {CONNECTOR_ERROR_PREFIX}{payload}"])
-    assert extract_connector_error_payload(result) is None
-
-
-def test_extract_skips_bad_json():
-    result = _result(is_error=True, texts=[f"{CONNECTOR_ERROR_PREFIX}not-json"])
-    assert extract_connector_error_payload(result) is None
-
-
-def test_extract_skips_payload_without_code():
-    payload = json.dumps({"detail": "x"})
-    result = _result(is_error=True, texts=[f"{CONNECTOR_ERROR_PREFIX}{payload}"])
-    assert extract_connector_error_payload(result) is None
-
-
-def test_extract_skips_non_text_blocks():
-    # A non-text block (text=None) is not expressible as a real ContentBlock, so
-    # the SimpleNamespace fake is cast to the concrete CallToolResult model.
-    result = cast(
-        mcp.types.CallToolResult,
-        SimpleNamespace(isError=True, content=[SimpleNamespace(text=None)]),
-    )
-    assert extract_connector_error_payload(result) is None
-
-
-# -- is_token_expired --------------------------------------------------------
-
-
-def test_is_token_expired():
-    assert is_token_expired({"code": "token_expired"}) is True
-    assert is_token_expired({"code": "other"}) is False
-    assert is_token_expired(None) is False
-
-
 # -- the seam: shared doubles --------------------------------------------------------------------
 
 
@@ -449,11 +382,11 @@ def _effective_dump(config: TaiMCPConfig, auth: ManagedAuth | None, transport: s
 
 
 def _ok() -> mcp.types.CallToolResult:
-    return _result(is_error=False, texts=["done"])
+    return call_result(is_error=False, texts=["done"])
 
 
 def _marker() -> mcp.types.CallToolResult:
-    return _result(is_error=True, texts=[f"{CONNECTOR_ERROR_PREFIX}{json.dumps({'code': 'token_expired'})}"])
+    return call_result(is_error=True, texts=[f"{CONNECTOR_ERROR_PREFIX}{json.dumps({'code': 'token_expired'})}"])
 
 
 async def _call(config: TaiMCPConfig, pool: _FakePool | FastMCPClient, transport: str = "http"):
@@ -461,6 +394,14 @@ async def _call(config: TaiMCPConfig, pool: _FakePool | FastMCPClient, transport
         return await client.call_tool_mcp("send", {}, meta=meta)
 
     return await ti.with_managed_auth(config, transport, cast(FastMCPClient, pool), run, tool_name="send")
+
+
+async def _expired_call(config: TaiMCPConfig, pool: _FakePool) -> tuple[ConnectorAuthExpiredError, FailureState | None]:
+    """The error of a call whose sign-in expired, and what is noted of it."""
+    with failure_state_scope():
+        with pytest.raises(ConnectorAuthExpiredError) as raised:
+            await _call(config, pool)
+        return raised.value, failure_state()
 
 
 class _Resolver:
@@ -510,7 +451,7 @@ def _acme_entry(
     )
 
 
-# -- call: the marker and the retry -------------------------------------------------------------
+# -- call: the marker and the renewed sign-in -------------------------------------------------------------
 
 
 @pytest.mark.parametrize("own", [None, 600.0])
@@ -528,77 +469,96 @@ async def test_a_stdio_call_carries_the_token_in_meta_and_the_call_budget(monkey
     assert session.metas == [({CONNECTOR_META_TOKEN_KEY: "tok"}, budget)]
 
 
-async def test_the_marker_refreshes_once_fenced_and_the_retry_answers(monkeypatch, acme):
+def _answered_401() -> Exception:
+    lost = ClientDisconnectedError("the session ended")
+    lost.__cause__ = _http_error(401)
+    return lost
+
+
+@pytest.mark.parametrize(
+    ("outcome", "text", "state"),
+    [
+        (
+            refused_call(),
+            "the sign-in had expired before the call was run; it has been renewed; this call was not made",
+            FailureState.NEVER_REACHED,
+        ),
+        (
+            _answered_401(),
+            "the sign-in expired during the call; it has been renewed; this call was not sent again because the tool "
+            "may have acted",
+            FailureState.NOT_KNOWN,
+        ),
+        (
+            _marker(),
+            "the tool answered that the sign-in had expired; it has been renewed; this call was not repeated",
+            FailureState.RAN,
+        ),
+    ],
+    ids=["refused before the tool ran", "refused, the tool perhaps run", "answered by the tool"],
+)
+async def test_an_expired_sign_in_is_renewed_once_and_the_call_says_what_is_known_of_it(
+    monkeypatch, acme, caplog, outcome, text, state
+):
     resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
-    pool = _FakePool([_marker(), _ok()])
-    out = await _call(_acme_entry(), pool)
-    assert out.isError is False
+    pool = _FakePool([outcome, _ok()])
+    with caplog.at_level(logging.INFO):
+        raised, noted = await _expired_call(_acme_entry(), pool)
+    assert str(raised) == text
+    assert (raised.connection_id, raised.connector_id, raised.sub_service) == (CID, "acme", "mail")
+    assert raised.__cause__ is (outcome if isinstance(outcome, Exception) else None)
+    assert noted is state
     assert resolver.refreshes == ["old"]
-    assert pool.requests == 2
+    assert pool.requests == 1
+    assert f"token expired from acme/mail (connection_id={CID}): {text}" in caplog.text
 
 
-async def test_a_second_marker_raises_auth_expired(monkeypatch, acme):
-    _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
-    pool = _FakePool([_marker(), _marker()])
-    with pytest.raises(ConnectorAuthExpiredError):
-        await _call(_acme_entry(), pool)
-
-
-async def test_an_http_rotation_evicts_the_superseded_session_and_keeps_the_fresh(monkeypatch, acme):
-    _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
-    config = _acme_entry()
-    pool = _FakePool([_ok()])
-    old_session = _FakeSession([_marker()])
-    pool.seed(_effective_dump(config, ManagedAuth(connection_id=CID, access_token="old"), "http"), old_session)
-    out = await _call(config, pool)
-    assert out.isError is False
-    assert old_session.close_calls == 1
-    assert list(pool.pool) == [
-        pool._key(_effective_dump(config, ManagedAuth(connection_id=CID, access_token="fresh"), "http"))
-    ]
-
-
-async def test_a_stdio_rotation_closes_nothing(monkeypatch):
-    _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
+async def test_a_stdio_rotation_closes_nothing(monkeypatch, acme):
     config = _managed_stdio()
-    pool = _FakePool([])
-    live = _FakeSession([_marker(), _ok()])
-    pool.seed(_effective_dump(config, ManagedAuth(connection_id=CID, access_token="old"), "stdio"), live)
-    out = await _call(config, pool, "stdio")
-    assert out.isError is False
-    assert live.close_calls == 0
+    pool = _FakePool([_ok(), _ok()])
+    for token in ("old", "new"):
+        await _call_as(monkeypatch, config, pool, "stdio", _resolved("widgets", token=token))
+    (session,) = pool.pool.values()
+    assert [meta for meta, _ in session.metas] == [{CONNECTOR_META_TOKEN_KEY: token} for token in ("old", "new")]
+    assert pool.closed == []
 
 
 async def test_a_failing_close_of_the_superseded_session_is_logged_and_not_fatal(monkeypatch, acme, caplog):
-    _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
     config = _acme_entry()
     pool = _FakePool([_ok()])
-    old_session = _FakeSession([_marker()])
+    old_session = _FakeSession([_ok()])
     old_session.close_raises = True
     pool.seed(_effective_dump(config, ManagedAuth(connection_id=CID, access_token="old"), "http"), old_session)
+    await _call_as(monkeypatch, config, pool, "http", _resolved(token="old"))
     with caplog.at_level(logging.WARNING):
-        out = await _call(config, pool)
+        out = await _call_as(monkeypatch, config, pool, "http", _resolved(token="new"))
     assert out.isError is False
     assert "failed to close a pooled MCP session superseded by a newer credential" in caplog.text
 
 
-@pytest.mark.parametrize("retry_outcome", ["error result", "second expiry"])
-async def test_the_superseded_session_is_evicted_whatever_the_retry_answers(monkeypatch, acme, retry_outcome):
-    _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
+@pytest.mark.parametrize("answer", ["error result", "marker", "refusal"])
+async def test_the_superseded_session_is_evicted_whatever_the_next_call_answers(monkeypatch, acme, answer):
     config = _acme_entry()
-    second = _result(is_error=True, texts=["plain tool error"]) if retry_outcome == "error result" else _marker()
-    pool = _FakePool([second])
-    old_session = _FakeSession([_marker()])
+    answers = {
+        "error result": call_result(is_error=True, texts=["plain tool error"]),
+        "marker": _marker(),
+        "refusal": refused_call(),
+    }
+    pool = _FakePool([answers[answer]])
+    old_session = _FakeSession([refused_call()])
     pool.seed(_effective_dump(config, ManagedAuth(connection_id=CID, access_token="old"), "http"), old_session)
-    if retry_outcome == "second expiry":
-        with pytest.raises(ConnectorAuthExpiredError):
-            await _call(config, pool)
-    else:
+    _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
+    await _expired_call(config, pool)
+    assert old_session.close_calls == 0
+    _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="fresh"))
+    if answer == "error result":
         await _call(config, pool)
+    else:
+        await _expired_call(config, pool)
     assert old_session.close_calls == 1
 
 
-async def test_no_eviction_when_the_refresh_fails_before_the_retry(monkeypatch, acme):
+async def test_no_eviction_when_the_refresh_fails(monkeypatch, acme):
     resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
 
     async def failing_force(cid, *, failed_access_token=None):
@@ -607,7 +567,7 @@ async def test_no_eviction_when_the_refresh_fails_before_the_retry(monkeypatch, 
     monkeypatch.setattr(ti, "force_refresh", failing_force)
     config = _acme_entry()
     pool = _FakePool([])
-    old_session = _FakeSession([_marker()])
+    old_session = _FakeSession([refused_call()])
     pool.seed(_effective_dump(config, ManagedAuth(connection_id=CID, access_token="old"), "http"), old_session)
     with pytest.raises(RuntimeError, match="refresh boom"):
         await _call(config, pool)
@@ -651,39 +611,6 @@ async def test_another_connection_or_another_entry_closes_no_session(monkeypatch
 # -- call: an HTTP 401 means the token expired -------------------------------------------------
 
 
-async def test_a_401_refreshes_once_fenced_on_the_failing_token_and_the_retry_answers(monkeypatch, acme):
-    resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
-    config = _acme_entry()
-    pool = _FakePool([_ok()])
-    old_session = _FakeSession([_http_error(401)])
-    pool.seed(_effective_dump(config, ManagedAuth(connection_id=CID, access_token="old"), "http"), old_session)
-    out = await _call(config, pool)
-    assert out.isError is False
-    assert resolver.refreshes == ["old"]
-    assert pool.requests == 2
-    assert pool.opened[1]["config"]["headers"]["authorization"] == "Bearer fresh"
-    assert old_session.close_calls == 1
-
-
-async def test_a_second_401_raises_auth_expired(monkeypatch, acme):
-    resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
-    pool = _FakePool([_http_error(401), _http_error(401)])
-    with pytest.raises(ConnectorAuthExpiredError) as caught:
-        await _call(_acme_entry(), pool)
-    assert resolver.refreshes == ["old"]
-    assert pool.requests == 2
-    assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)
-
-
-async def test_the_marker_and_a_401_share_the_retry_count(monkeypatch, acme):
-    resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
-    pool = _FakePool([_marker(), _http_error(401)])
-    with pytest.raises(ConnectorAuthExpiredError):
-        await _call(_acme_entry(), pool)
-    assert pool.requests == 2
-    assert resolver.refreshes == ["old"]
-
-
 async def test_a_401_for_a_hand_written_entry_is_a_failed_call(monkeypatch):
     resolver = _Resolver(monkeypatch, initial=None)
     pool = _FakePool([_http_error(401)])
@@ -719,23 +646,15 @@ async def test_a_plain_403_is_not_retried(monkeypatch, acme):
 
 async def test_a_connect_time_401_takes_the_auth_path(monkeypatch, acme):
     resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="old"))
-    pool = _FakePool([_ok()])
-    real_current = pool.current
-    attempts = {"n": 0}
+    pool = _FakePool([])
 
     def current(*, config):
-        attempts["n"] += 1
-        if attempts["n"] == 1:
-            pool.opened.append(config)
-            try:
-                raise _http_error(401)
-            except httpx.HTTPStatusError as cause:
-                raise ClientConnectError("MCP client connect failed") from cause
-        return real_current(config=config)
+        raise ClientConnectError("MCP client connect failed") from _http_error(401)
 
     monkeypatch.setattr(pool, "current", current)
-    out = await _call(_acme_entry(), pool)
-    assert out.isError is False
+    raised, noted = await _expired_call(_acme_entry(), pool)
+    assert isinstance(raised.__cause__, ClientConnectError)
+    assert noted is FailureState.NEVER_REACHED
     assert resolver.refreshes == ["old"]
 
 
@@ -831,54 +750,11 @@ def test_the_scope_error_is_an_unauthorized_kind():
     assert error_kind(exc) is ErrorKind.UNAUTHORIZED
 
 
-def test_the_scope_error_becomes_the_insufficient_scope_result():
-    exc = ConnectorInsufficientScopeError(
-        connection_id=CID, connector_id="acme", sub_service="mail", scopes=["files:read", "files:write"]
-    )
-    payload = extract_connector_error_payload(ti.managed_auth_error_result(exc))
-    assert payload is not None
-    assert payload["code"] == "insufficient_scope"
-    assert payload["scopes"] == ["files:read", "files:write"]
-    assert payload["connection_id"] == CID
-    assert payload["connector_id"] == "acme"
-    assert payload["sub_service"] == "mail"
-    assert "reconnect" in payload["message"]
-
-
-# -- the kind a structured error result and a dispatch failure carry -----------------------------
-
-
-@pytest.mark.parametrize(
-    ("exc", "kind"),
-    [
-        (ConnectionRefusedByResolverError("no connection"), "bad_input"),
-        (ConnectorConnectionError("reconnect", connection_id=CID), "upstream_error"),
-        (ConnectorAuthExpiredError(connection_id=CID, connector_id="acme", sub_service="mail"), "upstream_error"),
-        (
-            ConnectorInsufficientScopeError(connection_id=CID, connector_id="acme", sub_service="mail", scopes=["a"]),
-            "unauthorized",
-        ),
-    ],
-    ids=lambda value: type(value).__name__ if isinstance(value, Exception) else value,
-)
-def test_a_managed_auth_error_result_carries_its_errors_kind(exc, kind):
-    payload = extract_connector_error_payload(ti.managed_auth_error_result(exc))
-    assert payload is not None
-    assert payload["error_kind"] == kind
+# -- the kind a dispatch failure carries ---------------------------------------------------------
 
 
 def _protocol_error(code: int) -> McpError:
     return McpError(mcp.types.ErrorData(code=code, message="refused"))
-
-
-def test_the_unavailable_and_the_dispatch_failed_results_carry_their_kind():
-    config = _acme_entry(url="https://acme.test/mcp/mail")
-    unavailable = extract_connector_error_payload(ti.upstream_mcp_unavailable_result(config))
-    failed = extract_connector_error_payload(ti.mcp_dispatch_failed_result(config, "send", ErrorKind.TIMED_OUT))
-    assert unavailable is not None
-    assert failed is not None
-    assert (unavailable["code"], unavailable["error_kind"]) == ("upstream_mcp_unavailable", "unavailable")
-    assert (failed["code"], failed["error_kind"]) == ("mcp_dispatch_failed", "timed_out")
 
 
 @pytest.mark.parametrize(
@@ -1103,26 +979,40 @@ def _register_acme_at(url: str, cardinality: ConnectorCardinality = "one") -> No
 
 
 @pytest.mark.usefixtures("loop_resources_released")
-async def test_a_connect_time_401_through_the_adapter_refreshes_and_answers(monkeypatch, server):
+async def test_a_connect_time_401_through_the_adapter_renews_the_sign_in_and_connects_once(monkeypatch, server):
     _register_acme_at(server.url)
     server.reset(mcp_fakes.bearer_only("fresh"))
     resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="stale"))
-    result = await _through_adapter(_acme_entry(url=server.url))
-    assert result == {"result": "pong"}
+    payload = _payload(await _through_adapter(_acme_entry(url=server.url)))
+    assert payload["code"] == "auth_expired"
+    assert payload["message"].endswith("this call was not made")
     assert resolver.refreshes == ["stale"]
-    assert [s.authorization for s in server.initializes] == ["Bearer stale", "Bearer fresh"]
+    assert [s.authorization for s in server.initializes] == ["Bearer stale"]
 
 
 @pytest.mark.usefixtures("loop_resources_released")
-async def test_a_refused_fresh_token_through_the_adapter_answers_auth_expired_as_a_value(monkeypatch, server):
+async def test_a_call_refused_with_a_401_through_the_adapter_renews_the_sign_in_and_is_sent_once(monkeypatch, server):
     _register_acme_at(server.url)
-    server.reset(mcp_fakes.bearer_only())
-    _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="stale"))
-    result = await _through_adapter(_acme_entry(url=server.url))
-    payload = _payload(result)
+    resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="stale"))
+    server.refused_calls = mcp_fakes.UNAUTHORIZED
+    payload = _payload(await _through_adapter(_acme_entry(url=server.url)))
     assert payload["code"] == "auth_expired"
-    # The fresh-session retry for an unreachable upstream is not taken for an auth failure.
-    assert len(server.initializes) == 2
+    assert payload["message"].endswith("this call was not made")
+    assert resolver.refreshes == ["stale"]
+    calls = [seen.authorization for seen in server.seen if seen.rpc_method == "tools/call"]
+    assert calls == ["Bearer stale"]
+
+
+@pytest.mark.usefixtures("loop_resources_released")
+async def test_an_answered_call_whose_tools_listing_is_refused_with_a_401_is_not_sent_again(monkeypatch, server):
+    _register_acme_at(server.url)
+    resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="stale"))
+    server.refused_listings = mcp_fakes.UNAUTHORIZED
+    payload = _payload(await _through_adapter(_acme_entry(url=server.url)))
+    assert payload["code"] == "auth_expired"
+    assert "this call was not sent again" in payload["message"]
+    assert resolver.refreshes == ["stale"]
+    assert [seen.rpc_method for seen in server.seen].count("tools/call") == 1
 
 
 @pytest.mark.usefixtures("loop_resources_released")
@@ -1162,7 +1052,7 @@ async def test_a_server_that_cannot_be_connected_to_tells_neither_the_error_nor_
 
 
 @pytest.mark.usefixtures("loop_resources_released")
-async def test_a_scope_challenge_through_the_adapter_takes_no_fresh_session_retry(monkeypatch, server):
+async def test_a_scope_challenge_through_the_adapter_renews_nothing_and_connects_once(monkeypatch, server):
     _register_acme_at(server.url)
     server.reset(lambda token: mcp_fakes.insufficient_scope("files:read files:write"))
     resolver = _Resolver(monkeypatch, initial=ManagedAuth(connection_id=CID, access_token="tok"))
@@ -1306,6 +1196,37 @@ def test_a_managed_tool_is_called_with_the_callers_connection_and_its_run_row_re
     assert asked == [chosen]
     (row,) = run_rows
     assert row.connections == [{"connection_id": chosen or CID, "shared": False}]
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
+def test_a_call_whose_sign_in_had_expired_is_made_once_more_with_the_renewed_one(
+    monkeypatch, mcp_server: mcp_fakes.FakeMcpServer, run_rows
+):
+    from tai42_skeleton.app.instance import app
+
+    mcp_server.reset(mcp_fakes.bearer_only("fresh"))
+    stored = ["stale"]
+
+    async def resolve(*_args, **_admitted):
+        return _resolved(token=stored[-1])
+
+    async def renew(cid, *, failed_access_token=None):
+        stored.append("fresh")
+        return make_oauth_record(connection_id=cid)
+
+    monkeypatch.setattr(call_connection_module, "resolve_connection", resolve)
+    monkeypatch.setattr(ti, "force_refresh", renew)
+
+    async def call_the_managed_tool() -> object:
+        return await app._tool_binding.run_tool("acme_mail_ping", {})
+
+    assert _run_beside_the_managed_ping(mcp_server.url, "one", call_the_managed_tool) == {"result": "pong"}
+    assert [request.authorization for request in mcp_server.initializes] == ["Bearer stale", "Bearer fresh"]
+    (row,) = run_rows
+    assert [(attempt["outcome"], attempt.get("state"), attempt.get("retried")) for attempt in row.attempts] == [
+        ("error", "never_reached", True),
+        ("success", None, None),
+    ]
 
 
 @pytest.mark.usefixtures("preset_use_admitted", "door_context")

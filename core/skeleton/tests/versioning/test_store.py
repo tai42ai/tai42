@@ -693,3 +693,16 @@ async def test_set_ownership_replaces_the_record_and_writes_no_version(versionin
 async def test_set_ownership_of_an_absent_document_raises(versioning_pg, store):
     with pytest.raises(DocumentNotFoundError):
         await store.set_ownership("preset", "absent", _OWNERSHIP)
+
+
+async def _set_ownership_before_a_failure(store):
+    async with store.transaction() as tx:
+        await store.set_ownership("preset", "owned", {**_OWNERSHIP, "owner": "bob"}, tx=tx)
+        raise RuntimeError("later write failed")
+
+
+async def test_set_ownership_rolls_back_with_the_caller_s_transaction(versioning_pg, store):
+    await store.create("preset", "owned", {"n": 1}, ownership=_OWNERSHIP)
+    with pytest.raises(RuntimeError, match="later write failed"):
+        await _set_ownership_before_a_failure(store)
+    assert (await store.get("preset", "owned")).ownership == _OWNERSHIP

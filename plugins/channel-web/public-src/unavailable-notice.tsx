@@ -5,13 +5,12 @@
  */
 import type { ReactElement } from 'react';
 
-/** The fixed copy — neutral, carried by the renderer rather than the wire. */
-export const UNAVAILABLE_TEXT = 'This message is unavailable.';
+import { replyText } from '@/words';
 
 export function UnavailableNotice(): ReactElement {
   return (
     <p className="tcw-unavailable" role="note" data-testid="tcw-unavailable">
-      <span>{UNAVAILABLE_TEXT}</span>
+      <span>{replyText('message_unavailable')}</span>
     </p>
   );
 }

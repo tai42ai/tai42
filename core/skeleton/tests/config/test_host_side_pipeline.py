@@ -13,18 +13,23 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
+import fakeredis
 import pytest
 import yaml
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import load_manifest
 
+import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideChecks
 from tai42_skeleton.manifest.curated_operation import CuratedOperation
+
+from .._fakes.client_ctx import client_ctx_on_server
+from .._worker_bus import disable_bus, enable_bus
 
 pytestmark = pytest.mark.usefixtures("process_env_restored")
 
@@ -79,12 +84,17 @@ class _SpanRecordingManager(FileConfigManager):
         return super().mutate_manifest(mutator)
 
 
-async def test_a_host_side_write_after_the_boot_read_persists_under_the_write_span_and_reloads_nothing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("with_bus", [False, True], ids=["no_bus", "a_bus_it_never_joins"])
+async def test_a_host_side_write_after_the_boot_read_persists_under_the_write_span_and_builds_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, with_bus: bool
 ) -> None:
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
-    reset_all_settings()
+    monkeypatch.setattr(app, "_bus", None)
+    if with_bus:
+        enable_bus(monkeypatch)
+        monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(fakeredis.FakeServer()))
+    else:
+        disable_bus(monkeypatch)
     manifest = {
         "default_routers": "none",
         "tools": [{"title": "pkg.tools.uuid", "module": "pkg.tools.uuid"}, {"title": "keep", "module": "keep.mod"}],
@@ -99,7 +109,12 @@ async def test_a_host_side_write_after_the_boot_read_persists_under_the_write_sp
 
     persisted = await ConfigService.host_side().persist_change(strip)
 
+    # It serves nothing, so it builds nothing: the write persists with no result of its own.
+    assert persisted.built.result is None
+    assert persisted.built.local is None
+    assert persisted.built.start is None
     assert manager.events == ["span:open", "persist:in-span", "span:close"]
+    assert persisted.document is not None
     assert persisted.document["tools"] == [{"title": "keep", "module": "keep.mod"}]
     assert load_manifest((tmp_path / "manifest.yml").read_text())["tools"] == [{"title": "keep", "module": "keep.mod"}]
 

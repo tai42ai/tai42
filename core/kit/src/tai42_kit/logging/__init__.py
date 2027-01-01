@@ -11,11 +11,14 @@ from tai42_kit.logging.redaction import (
     TRANSPORT_LOGGERS,
     URL_REDACTION,
     RecordScope,
+    RedactionRegistrations,
     install_record_redaction,
     redact_url_userinfo,
     redact_urls_in_text,
+    redaction_registrations,
     register_record_redactor,
     register_transport_redaction,
+    restore_redaction_registrations,
 )
 from tai42_kit.logging.settings import LoggingSettings, logging_settings
 
@@ -26,11 +29,14 @@ __all__ = [
     "AccessLogQueryMaskingFilter",
     "LoggingSettings",
     "RecordScope",
+    "RedactionRegistrations",
     "install_record_redaction",
     "logging_settings",
     "redact_url_userinfo",
     "redact_urls_in_text",
+    "redaction_registrations",
     "register_record_redactor",
     "register_transport_redaction",
+    "restore_redaction_registrations",
     "setup_logging",
 ]

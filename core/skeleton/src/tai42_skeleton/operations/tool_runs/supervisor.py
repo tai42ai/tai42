@@ -42,7 +42,7 @@ from tai42_skeleton.interactions.origin import reset_interaction_origin, set_int
 from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
-from tai42_skeleton.states.context import current_state_context, state_context
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
 from tai42_skeleton.tools.run_admission import detached_submit_run
 from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_unencodable_place
@@ -57,6 +57,7 @@ if TYPE_CHECKING:
     from tai42_contract.interactions import VisitOutcome
     from tai42_contract.monitoring import RunAttribution
     from tai42_contract.states import StateContext
+    from tai42_contract.tools import RetryLevel
 
     from tai42_skeleton.authz.identity import CallerIdentity
 
@@ -224,15 +225,19 @@ class _SupervisedRunContext:
                 reset_request_secret_capability(secret_token)
 
 
-async def _run_submitted(tool_name: str, arguments: dict[str, Any], extras: Mapping[str, Any]) -> Any:
+async def _run_submitted(
+    tool_name: str, arguments: dict[str, Any], extras: Mapping[str, Any], retry: RetryLevel
+) -> Any:
     """Dispatch a background submit's tool as the submit's detached run, which its door starts as ``tool-submit``."""
     with detached_submit_run():
         return await tai42_app.tools.run_tool(
-            tool_name, arguments, offload_sync=True, extras=extras, raise_failed_result=True
+            tool_name, arguments, offload_sync=True, extras=extras, raise_failed_result=True, retry=retry
         )
 
 
-def _spawn_supervisor(run_id: str, tool_name: str, arguments: dict[str, Any], submit_context: StateContext) -> None:
+def _spawn_supervisor(
+    run_id: str, tool_name: str, arguments: dict[str, Any], submit_context: StateContext, retry: RetryLevel
+) -> None:
     """Detach the task that runs ``tool_name`` and persists its outcome, as a fresh root of execution.
 
     The task is a NEW root: it runs in a fresh context (:func:`spawn_root_task`) and inherits none
@@ -246,13 +251,14 @@ def _spawn_supervisor(run_id: str, tool_name: str, arguments: dict[str, Any], su
     ``submit_context`` is the submit door's :class:`StateContext` — its door, its named subject
     (``None`` when it named none) and its caller: the detached run runs under it, so a tool that
     async-parks indexes the park under that subject and a later run on the same subject finds and
-    resumes it.
+    resumes it. ``retry`` is the submission's choice.
     """
     task = spawn_root_task(
         _supervise(
             run_id,
             tool_name,
             arguments,
+            retry=retry,
             submit_context=submit_context,
             acting_context=_SupervisedRunContext.capture(),
         )
@@ -414,12 +420,13 @@ async def _supervise(
     tool_name: str,
     arguments: dict[str, Any],
     *,
+    retry: RetryLevel,
     acting_context: _SupervisedRunContext,
     propagate_failure: bool = False,
     submit_context: StateContext | None = None,
     extras: Mapping[str, Any] | None = None,
 ) -> None:
-    """Run ``tool_name`` and persist its terminal record, refreshing liveness while it runs.
+    """Run ``tool_name`` at ``retry`` and persist its terminal record, refreshing liveness while it runs.
 
     ``acting_context`` carries the facts the run acts under, captured by the spawning caller
     (see :class:`_SupervisedRunContext`) and rebound here rather than read from an ambient
@@ -474,18 +481,18 @@ async def _supervise(
                 with collect_resumed_interactions() as resumed:
                     try:
                         if propagate_failure:
-                            # Both inline callers reach this branch, and neither opens a second visit
-                            # here: the hook/trigger fire runs INSIDE the hook door's OWN visit (that
-                            # visit's start IS this run), and the crash-resume re-drive replays a
-                            # lost background submit under the SAME state context that submit ran under,
-                            # as its detached run, both deposited around this call by the reconciler. A
-                            # visit here would nest a visit inside a visit — the already-deposited ambient
-                            # context owns the run. Run the tool
-                            # under that context and normalise the raw return the SAME way the visit
-                            # does, so the record carries the one park-answer shape both direct doors
-                            # return.
+                            # An inline caller has its own visit open around this call, whose start IS
+                            # this run: a visit here would nest a visit inside a visit. Run the tool
+                            # under the already-deposited ambient context and normalise the raw return
+                            # the SAME way the visit does, so the record carries the one park-answer
+                            # shape both direct doors return.
                             result = await tai42_app.tools.run_tool(
-                                tool_name, arguments, offload_sync=True, extras=extras, raise_failed_result=True
+                                tool_name,
+                                arguments,
+                                offload_sync=True,
+                                extras=extras,
+                                raise_failed_result=True,
+                                retry=retry,
                             )
                             outcome = await tai42_app.interactions.normalise_started(result)
                         else:
@@ -498,7 +505,9 @@ async def _supervise(
                                     target_name=tool_name,
                                     cancel=[],
                                     resume=[],
-                                    start=lambda started_extras: _run_submitted(tool_name, arguments, started_extras),
+                                    start=lambda started_extras: _run_submitted(
+                                        tool_name, arguments, started_extras, retry
+                                    ),
                                     extras=extras or {},
                                     receives_outcome=False,
                                 )
@@ -571,25 +580,13 @@ async def run_recorded(
     arguments: dict[str, Any],
     *,
     extras: Mapping[str, Any] | None = None,
-    crash_resume_eligible: bool,
+    retry: RetryLevel,
 ) -> None:
     """Execute ``tool_name`` under the CURRENTLY bound execution identity, writing the full run-record lifecycle.
 
-    ``crash_resume_eligible`` is whether the record may carry the tool's crash-resume flag, so a
-    read-path reconcile re-drives it when it is found lost. A caller that redelivers the run itself
-    (a hook run, which replays its own start) passes ``False``, so the record is never re-driven;
-    the read-path re-drive passes ``True``.
-
-    ``extras`` is the door start ``extras`` mapping the fired run reads through ``app.tools.extras()``;
-    a hook door threads its ``extras_expr`` result here. It is stored beside ``arguments`` on a
-    crash-resume-declared record so a re-drive replays the run WITH its warm data, and passed on both
-    ``run_tool`` call sites (the store-off inline run and the ``_supervise`` task); ``None`` binds an
-    empty mapping, exactly as a run with no door extras.
-
-    On a crash-resume-declared record the ambient :class:`StateContext` (``current_state_context()``,
-    the fire's own subject) is stored alongside ``arguments``/``extras`` too, so the re-drive can
-    replay the run under the SAME subject the fire ran under — a park then indexes where the
-    original's would have and a caller ask can still be raised. A fire with no subject stores none.
+    ``retry`` is the choice the call is made at, the firing record's. ``extras`` is the door start
+    ``extras`` mapping the fired run reads through ``app.tools.extras()``; a hook door threads its
+    ``extras_expr`` result here. ``None`` binds an empty mapping, exactly as a run with no door extras.
 
     Writes the SAME running -> succeeded/failed lifecycle a background submit
     writes — so a hook- or trigger-dispatched fire is listable via ``GET /api/tool-runs``
@@ -617,7 +614,7 @@ async def run_recorded(
         detached_token = mark_detached_run()
         try:
             await tai42_app.tools.run_tool(
-                tool_name, arguments, offload_sync=True, extras=extras, raise_failed_result=True
+                tool_name, arguments, offload_sync=True, extras=extras, raise_failed_result=True, retry=retry
             )
         finally:
             reset_detached_run(detached_token)
@@ -626,22 +623,9 @@ async def run_recorded(
     store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
     # The record's principal and key are the fire's own bound identity's, so the record is
     # attributed and per-identity indexed exactly as a submit's is.
-    # Create the detached record through the ONE shared seam both detached-record doors call:
-    # it reads the generic crash-resume flag off the tool's registration meta and stores the
-    # re-drive inputs (arguments, door extras, and — for a crash-resume run — the fire's ambient
-    # subject context) with no second copy of the field list. The fire's ambient context is the
-    # subject the re-drive replays under; the store writes it only on a crash-resume record.
     async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
         run_id = await reconcile.create_recorded_run(
-            r,
-            store,
-            tool_name,
-            principal=acting_principal(),
-            key=acting_key(),
-            arguments=arguments,
-            extras=extras,
-            state_context=current_state_context(),
-            crash_resume_eligible=crash_resume_eligible,
+            r, store, tool_name, principal=acting_principal(), key=acting_key()
         )
     # Run under a supervisor task ENROLLED in the drain registry exactly like a submitted
     # run — so a drain (process shutdown or an epoch retire) cancels-and-awaits it and its
@@ -656,6 +640,7 @@ async def run_recorded(
             run_id,
             tool_name,
             arguments,
+            retry=retry,
             extras=extras,
             propagate_failure=True,
             acting_context=_SupervisedRunContext.capture(),

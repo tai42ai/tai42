@@ -13,17 +13,14 @@ from tai42_channel_web.store.entry_gate import (
     entry_attempts_spent,
     is_gate_enabled,
 )
-from tai42_channel_web.words import ENTRY_REFUSED_MESSAGE
 
 logger = logging.getLogger(__name__)
 
 # The route is gated and the navigation's code is missing, unknown, expired, revoked,
-# or the client is throttled — ONE code and ONE wording for all five, so no response
-# ever differs by code validity (no oracle). The built-in message is shared by the page
-# door's refusal page and the rotate door's JSON refusal; a route's own words replace it
-# on its page (``page.entry_refused``) and in the widget (``transport.entry_refused``).
+# or the client is throttled — ONE code and ONE message for all five, so no response
+# ever differs by code validity (no oracle).
 _ENTRY_REFUSED_CODE = "entry_refused"
-_ENTRY_REFUSED_MESSAGE = ENTRY_REFUSED_MESSAGE
+_ENTRY_REFUSED_MESSAGE = "a new visitor needs a live entry code"
 
 
 async def _entry_gate_outcome(request: Request, identity: str, entry_code: str | None) -> str | None:

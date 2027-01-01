@@ -111,11 +111,12 @@ class InteractionsFacet(_Facet):
         ``reaction_tool`` under its stored identity with a deadline, validates the returned form
         update, and returns it. STATELESS — nothing durable is recorded or resolved. Raises a
         :class:`~tai42_contract.interactions.FormReactionError` subclass on a closed
-        interaction, a malformed request, or a handler failure; its ``reason`` is the door's sentence.
+        interaction, a malformed request, or a handler failure; its ``reason`` tells the
+        person why, empty for a handler failure.
         """
         from tai42_skeleton.interactions.reaction import react
 
-        return await react(interaction_id, event, partial_values)
+        return await react(interaction_id, event, partial_values, locale=None)
 
     async def assert_resume_authorized(self, interaction_id: str) -> None:
         """Authorise the caller to resume/deliver-for ``interaction_id``'s run — or raise.
@@ -411,6 +412,18 @@ class InteractionsFacet(_Facet):
         from tai42_skeleton.tools.stage_frames import record_frames_bound
 
         return record_frames_bound(frames)
+
+    async def note_waited_under(self, key: str, *, for_seconds: int) -> None:
+        """Note under ``key``, for ``for_seconds``, that its attempt waited for a person's answer."""
+        from tai42_skeleton.interactions.ask.waited_under import note_waited_under
+
+        await note_waited_under(key, for_seconds=for_seconds)
+
+    async def waited_under(self, key: str) -> bool:
+        """Whether the attempt of ``key`` waited for a person's answer, however the wait ended."""
+        from tai42_skeleton.interactions.ask.waited_under import waited_under
+
+        return await waited_under(key)
 
     def bound_execution_identity_for_fire(
         self, runs_as: str | None, fingerprint: str | None, *, owner: str

@@ -8,10 +8,9 @@
  * a `withdrawn` badge). The advisory summary is uniq'd and the withdrawn
  * rendering is asserted, so this stays order-independent from the Studio spec.
  */
-import { expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
-import { MP_URL, MP_WEB_URL, mpAdminHeaders, sendRepeatable, uniq } from './helpers';
-import { test } from './test';
+import { MP_URL, MP_WEB_URL, mpAdminHeaders, uniq } from './helpers';
 
 test.describe('', { tag: needs('helper:marketplace-site') }, () => {
   const ALPHA_REF = 'tai42/e2e-alpha';
@@ -136,7 +135,7 @@ test.describe('', { tag: needs('helper:marketplace-site') }, () => {
     // (`PluginItemKind`), so `GET /api/v1/kinds` is the source of truth for the facet
     // — a new contract kind flows through with zero web changes. The envelope is
     // `{"data":{"kinds":[...]}}`. Never assert against a hardcoded kind list here.
-    const served = await sendRepeatable(page.request, 'get', `${MP_URL}/api/v1/kinds`);
+    const served = await page.request.get(`${MP_URL}/api/v1/kinds`);
     expect(served.ok(), await served.text()).toBeTruthy();
     const kinds = ((await served.json()) as { data: { kinds: string[] } }).data.kinds;
     // The fixture's router/middleware items only reach the facet if the contract still

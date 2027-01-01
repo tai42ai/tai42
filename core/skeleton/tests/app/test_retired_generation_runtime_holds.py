@@ -32,13 +32,15 @@ import uvloop
 from mcp.server import streamable_http_manager
 from mcp.server.streamable_http import StreamableHTTPServerTransport
 from sse_starlette import EventSourceResponse
+from tai42_kit.referrer_testing import referrer_chains
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, poll_until_blocking
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
-from .._env_gated_tiers import require_real_redis
+from .._env_gated_tiers import real_pg_given, require_real_redis
+from .._platform_chains import apply_platform_chains
 from ._fixtures.pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
 from ._served_app import (
     ADMIN_KEY,
@@ -146,73 +148,14 @@ def _serve_on_a_fresh_thread(
         raise raised[0]
 
 
-def _describe(obj: object) -> str:
-    if isinstance(obj, types.FrameType):
-        return f"frame {obj.f_code.co_qualname} ({obj.f_code.co_filename}:{obj.f_lineno})"
-    if isinstance(obj, types.ModuleType):
-        return f"module {obj.__name__}"
-    if isinstance(obj, asyncio.Task):
-        coro = obj.get_coro()
-        code = getattr(coro, "cr_code", None)
-        return f"Task {obj.get_name()} coro={getattr(code, 'co_qualname', coro)!r}"
-    return f"{type(obj).__module__}.{type(obj).__qualname__}"
-
-
-def _is_root(obj: object) -> bool:
-    return isinstance(obj, (types.ModuleType, types.FrameType, asyncio.Task, asyncio.Handle))
-
-
 def _is_excused_hold(obj: object) -> bool:
     loop = asyncio.get_running_loop()
     return isinstance(loop, _SdkIdleTimerLoop) and loop.is_cancelled_sdk_idle_timer(obj)
 
 
-def _referrer_chains(target: object, *, max_depth: int = 30, max_chains: int = 6) -> list[str]:
-    """The referrer chains from ``target`` up to a root (a module, a frame, a task, a loop callback).
-
-    A chain that ends in an excused hold is left out, so ``max_chains`` never hides another.
-    """
-    own_frames = {id(frame) for frame in _frames_of_this_module()}
-    seen = {id(target)}
-    frontier: list[list[object]] = [[target]]
-    chains: list[str] = []
-    for _ in range(max_depth):
-        deeper: list[list[object]] = []
-        for path in frontier:
-            referrers = gc.get_referrers(path[-1])
-            for referrer in referrers:
-                if id(referrer) in seen or id(referrer) in own_frames or referrer is frontier or referrer is deeper:
-                    continue
-                if isinstance(referrer, list) and any(referrer is p for p in frontier):
-                    continue
-                seen.add(id(referrer))
-                extended = [*path, referrer]
-                if _is_excused_hold(referrer):
-                    continue
-                if _is_root(referrer):
-                    chains.append(" <- ".join(_describe(obj) for obj in extended))
-                    if len(chains) >= max_chains:
-                        return chains
-                else:
-                    deeper.append(extended)
-            del referrers
-        frontier = deeper
-    return chains
-
-
-def _frames_of_this_module() -> list[types.FrameType]:
-    frames = []
-    frame: types.FrameType | None = sys._getframe()
-    while frame is not None:
-        if frame.f_code.co_filename == __file__:
-            frames.append(frame)
-        frame = frame.f_back
-    return frames
-
-
 def _chains_to(surface: weakref.ref[object]) -> str:
     alive = surface()
-    return "collected" if alive is None else "\n".join(_referrer_chains(alive))
+    return "collected" if alive is None else "\n".join(referrer_chains(alive, is_excused=_is_excused_hold))
 
 
 def _collected(surface: weakref.ref[object]) -> bool:
@@ -226,7 +169,9 @@ def _collected_or_held_by_excused_holds_alone(surface: weakref.ref[object]) -> b
         return True
     alive = surface()
     return (
-        alive is not None and isinstance(asyncio.get_running_loop(), _SdkIdleTimerLoop) and not _referrer_chains(alive)
+        alive is not None
+        and isinstance(asyncio.get_running_loop(), _SdkIdleTimerLoop)
+        and not referrer_chains(alive, is_excused=_is_excused_hold)
     )
 
 
@@ -289,6 +234,9 @@ def test_a_pooled_redis_connection_a_request_opened_keeps_no_retired_generation_
     monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: served_manifest)
 
     async def scenario() -> None:
+        if real_pg_given():
+            # The platform's start reads its tables wherever a database is configured.
+            await apply_platform_chains()
         async with served(monkeypatch, served_manifest) as server, httpx.AsyncClient() as client:
             surface = _boot_surface()
             request = asyncio.create_task(client.get(f"{server.base_url}{POOLED_STORE_PATH}", timeout=WAIT_TIMEOUT_S))

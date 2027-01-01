@@ -12,6 +12,7 @@ import typer
 from pydantic import ValidationError
 from tai42_contract.backend import ScheduleCreate
 from tai42_contract.conversations import ConversationTargetKind
+from tai42_contract.tools import RetryLevel
 
 from tai42_cli.commands._common import (
     app_context,
@@ -22,6 +23,7 @@ from tai42_cli.commands._common import (
     parse_json_object,
     seg,
 )
+from tai42_cli.commands._retry_option import RETRY_HELP
 from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
@@ -93,6 +95,7 @@ def create_schedule(
     tool_kw: Annotated[
         list[str] | None, typer.Option("--tool-kw", help="A key=value tool argument (repeatable).")
     ] = None,
+    retry: Annotated[RetryLevel | None, typer.Option("--retry", help=RETRY_HELP)] = None,
     every: Annotated[
         float | None, typer.Option("--every", help="Run every SECONDS (an interval cadence, > 0).", metavar="SECONDS")
     ] = None,
@@ -149,7 +152,7 @@ def create_schedule(
 
     ``--target-kind`` says what TARGET names: a ``tool`` (the default) gets a run, a ``session``
     or an ``agent`` gets an input. A tool target takes the tool arguments (``--tool-kwargs`` and
-    its forms) and the four door-contract jqs (``--start-expr`` / ``--cancel-expr`` /
+    its forms), ``--retry`` and the four door-contract jqs (``--start-expr`` / ``--cancel-expr`` /
     ``--resume-expr`` / ``--extras-expr``), which make the schedule a parkable-driving door. A
     session or agent target takes ``--input``, required, and ``--start-expr`` alone. The cadence
     is one of ``--every`` / ``--cron`` / ``--cadence`` (at most one); with none the target is
@@ -185,6 +188,8 @@ def create_schedule(
     ):
         if value is not None:
             fields[field] = {"content": value}
+    if retry is not None:
+        fields["retry"] = retry
     if session_input is not None:
         fields["input"] = parse_json_object(session_input, param_hint="--input")
     if subject is not None:

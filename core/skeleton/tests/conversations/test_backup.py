@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ApiConversationRoute, ChannelConversationRoute, ConversationRoute, channel_door
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
@@ -158,6 +159,47 @@ async def test_round_trip_preserves_every_field_but_the_secret(monkeypatch):
     # The secret is a fresh mint, not the pre-export one.
     assert row.callback_secret
     assert row.callback_secret != "live-secret"
+
+
+async def test_an_export_and_a_restore_keep_a_route_s_conversions(wired):
+    lines = [ConversionLine(from_format="application/pdf", to_format="text/plain")]
+    await wired.put_route(_channel_route("line").model_copy(update={"conversions": lines}))
+    payload = await backup.export_conversation_routes()
+    wired.rows.clear()
+
+    report = await backup.import_conversation_routes(payload)
+
+    assert report.created == 1
+    assert wired.rows["line"].conversions == lines
+
+
+@pytest.mark.parametrize(
+    ("to_formats", "words"),
+    [
+        pytest.param(
+            ["text/plain", "image/png"],
+            "application/pdf is converted by two lines: a place has one line per from-format",
+            id="two lines of one from-format",
+        ),
+        pytest.param(["application/pdf"], "the two formats are the same", id="two equal formats"),
+    ],
+)
+async def test_import_rejects_a_row_whose_lines_have_a_wrong_form_and_writes_the_others(
+    wired, to_formats: list[str], words: str
+):
+    lines = [{"from_format": "application/pdf", "to_format": to_format} for to_format in to_formats]
+    wrong = _api_route("wrong", "old").model_dump(mode="json") | {"conversions": lines}
+    good = _api_route("good", "old").model_dump(mode="json")
+    for row in (wrong, good):
+        del row["callback_secret"]
+
+    report = await backup.import_conversation_routes({"routes": [wrong, good]})
+
+    assert (report.skipped, report.created) == (1, 1)
+    [error] = report.errors
+    assert error.startswith("route 'wrong': ")
+    assert words in error
+    assert set(wired.rows) == {"good"}
 
 
 async def test_import_rejects_a_malformed_envelope(wired):
@@ -512,17 +554,19 @@ async def test_a_restored_channel_route_stores_the_canonical_identity(wired):
 
 async def test_a_restored_channel_route_naming_an_unregistered_channel_restores(wired, monkeypatch):
     # Restore never judges a row against the live registries: a route whose channel no plugin
-    # registered is written, and stays loud at send.
+    # registered is written, any reply its channel declared with it, and stays loud at send.
     from tai42_skeleton.app import instance
 
     monkeypatch.setattr(instance.app._channel_registry, "_channels", {})
     assert instance.app.channels.names() == []
-    row = _channel_route("line").model_dump(mode="json") | {"door": channel_door("ghost")}
+    worded = {"visit_over": {"de": "Ihr Besuch ist zu Ende."}}
+    row = _channel_route("line").model_dump(mode="json") | {"door": channel_door("ghost"), "reply_texts": worded}
 
     report = await backup.import_conversation_routes({"routes": [row]})
 
     assert report.created == 1
     assert wired.rows["line"].door == channel_door("ghost")
+    assert wired.rows["line"].reply_texts.model_dump() == worded
 
 
 async def test_a_restored_agent_route_carrying_a_tool_target_only_program_is_refused_per_row(gated, wired):

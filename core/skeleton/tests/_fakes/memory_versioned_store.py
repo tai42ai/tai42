@@ -63,14 +63,18 @@ class MemoryVersionedStore(VersionedStore):
         *,
         tx: VersionedStoreTransaction | None = None,
         checked: ActiveVersion[Any] | None = None,
+        make_active: bool = True,
     ) -> DocumentVersion:
         doc = self._require(kind, name)
         if checked is not None and (checked.record_id, checked.version) != (doc["id"], doc["active"]):
             raise DocumentActiveVersionMovedError(kind, name, checked.version)
         new_version = max(doc["versions"]) + 1
         doc["versions"][new_version] = (dict(body), list(tags or []))
-        doc["active"] = new_version
-        return DocumentVersion(version=new_version, body=body, tags=list(tags or []), created_at="t", is_current=True)
+        if make_active:
+            doc["active"] = new_version
+        return DocumentVersion(
+            version=new_version, body=body, tags=list(tags or []), created_at="t", is_current=make_active
+        )
 
     async def list(self, kind) -> list[DocumentRecord]:
         return [self._record(k, n) for (k, n) in self.docs if k == kind]
@@ -128,7 +132,7 @@ class MemoryVersionedStore(VersionedStore):
         doc["active"] = version
         return self._record(kind, name)
 
-    async def set_ownership(self, kind, name, ownership) -> None:
+    async def set_ownership(self, kind, name, ownership, *, tx: VersionedStoreTransaction | None = None) -> None:
         self._require(kind, name)["ownership"] = ownership
 
     async def soft_delete(self, kind, name, *, tx: VersionedStoreTransaction | None = None) -> None:

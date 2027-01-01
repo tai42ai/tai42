@@ -6,7 +6,8 @@ command line, where a reader reads nothing and where the process listing fails o
 prepared-environment item fails against a fake whose prepare's hit keeps ``last_used_at``, whose
 create naming the environment keeps it, that prepares a definition anew on each call, lists nothing,
 keeps an environment past the retention, or reports a prepare whose primitive raised done or as
-another failure, and passes a provider whose create outlasts the retention. The package items fail
+another failure, or whose stopped preparer's claim holds the next one, and passes a provider whose create outlasts the
+retention or whose prepare takes minutes. The package items fail
 where an environment's commands are not on ``PATH``, before a sleep or after the wake, and the removed-environment
 item where a provider says an environment it no longer holds still stands. The private-directory item fails where the
 session finds that directory to be its temp folder.
@@ -14,6 +15,7 @@ session finds that directory to be its temp folder.
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import subprocess
 from collections.abc import Awaitable, Callable, Sequence
@@ -34,9 +36,11 @@ from tai42_contract.sandbox import (
 
 from tai42_kit.sandbox import ClaimRenewal, ProviderRef, ReadyEnvironment
 from tai42_kit.sandbox.base import ManagedSandbox
+from tai42_kit.sandbox.claims import Claim
 from tai42_kit.sandbox.conformance_env import (
     _NOT_THE_TEMP_FOLDER_SCRIPT,
     _PROCESS_LIST_ARGV,
+    _prepared_after,
     check_a_package_on_path,
     check_a_removed_environment_is_prepared_again,
     check_credential_channels_are_invisible,
@@ -44,7 +48,12 @@ from tai42_kit.sandbox.conformance_env import (
     check_the_environment_is_rebuilt_on_a_wake,
     check_the_private_directory_is_not_the_temp_folder,
 )
-from tai42_kit.sandbox.conformance_harness import no_claim_to_lose, overridden_settings, with_permissive_policy
+from tai42_kit.sandbox.conformance_harness import (
+    environment_template_of,
+    no_claim_to_lose,
+    overridden_settings,
+    with_permissive_policy,
+)
 from tai42_kit.sandbox.environment_ledger import EnvironmentLedger, EnvironmentUse
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 from tai42_kit.sandbox.ledger import SessionRow
@@ -222,6 +231,35 @@ async def test_a_prepare_whose_primitive_raised_reported_done_is_caught() -> Non
 async def test_a_prepare_whose_primitive_raised_raising_another_failure_is_caught() -> None:
     with pytest.raises(AssertionError, match="a prepare that raised after its claim did not keep its class"):
         await check_prepared_environment(_with_environments(_FailureReplacingEnvironments), FAKE_CONFORMANCE_CONFIG)
+
+
+class _KeptClaimLedger(EnvironmentLedger):
+    """A ledger whose take of a free key leaves a claim that lapses only after an hour."""
+
+    async def take_free(self, cache_key: str, claim: Claim) -> bool:
+        return await super().take_free(cache_key, Claim.new(3600))
+
+
+@in_virtual_time
+async def test_a_stopped_preparer_s_claim_that_holds_the_next_one_is_caught() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    environment = environment_template_of(FAKE_CONFORMANCE_CONFIG).definition
+    assert await _KeptClaimLedger(sandbox._store, now=sandbox._now).take_free(environment.cache_key, Claim.new(0.1))
+    with pytest.raises(TimeoutError):
+        await _prepared_after(sandbox, environment, "a lapsed claim")
+
+
+class _SlowPrepareSandbox(FakeSandbox):
+    """A provider whose prepare takes ten minutes."""
+
+    async def _prepare_environment(self, *args: Any, **kwargs: Any) -> ReadyEnvironment:
+        await asyncio.sleep(600)
+        return await super()._prepare_environment(*args, **kwargs)
+
+
+@in_virtual_time
+async def test_a_provider_whose_prepare_takes_minutes_passes_the_prepared_environment_item() -> None:
+    await check_prepared_environment(with_permissive_policy(_SlowPrepareSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
 class _SlowCreateSandbox(FakeSandbox):

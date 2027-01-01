@@ -20,6 +20,7 @@ from tai42_contract.agent_kinds import AgentKind, AskOutcome, ConnectionEntry, W
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.sandbox import SandboxSession
 from tai42_contract.sessions import AgentTemplate, SessionRecord
+from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.sessions.act_refusals import LeftToNextHolderError
 from tai42_skeleton.sessions.store import read_record
@@ -71,11 +72,15 @@ class TurnAddress:
 
 @dataclass(frozen=True, slots=True)
 class TurnBind:
-    """What a turn's acts run under: its door, its bound identity and the tool reach that identity has."""
+    """What a turn's acts run under: its door, its bound identity, the tool reach that identity has, its tools' retry.
+
+    ``retry`` is the agent's own choice, which every tool call of the turn is made at.
+    """
 
     door: str
     identity: Any
     reach: list[str]
+    retry: RetryLevel
 
 
 @dataclass
@@ -86,15 +91,17 @@ class RunningTurn:
     input's whose attachments failed before its task, both ended on the caller's stack. ``failure`` is
     what the turn's run or end raised, for either; ``ended`` is set at the end's settlement either way.
     ``stop_cause`` is why a stop withdraws the turn's pending asks, and ``ended_cause`` the cause its ``turn.ended``
-    names, where one does. ``address`` is the address the turn answers to, ``None`` for none; ``answered`` whether a
-    final of its own was sent there. ``engine_gone_message`` is the message of the kind's report of its engine's end
-    during the turn, the turn's end writing it. ``events_ended`` is set once the turn's events ended and its end began:
-    no stop step runs on it then. ``end_writing`` is set as the end write takes the hold's writes lock, before it reads
-    the turn's end, a later report being one between turns. ``origin_kind_unnamed`` is whether an engine turn's
-    ``turn.started`` carries no origin kind, and ``ended_origin_kind`` the kind its end then names, written on its
-    ``turn.ended``. ``bound`` is the input bound to the state binding the turn runs under, its updates the turn's
-    end's; ``None`` for a turn under none. ``failed_by`` is the text of the newest ``error`` written under the turn
-    that fails it, the kind's or the platform's, ``None`` for a turn that has not failed.
+    names, where one does. ``stopped_before_kind`` is set where the turn's stop reached it before its kind ran on its
+    input, whose route's message is then owed to the next turn. ``address`` is the address the turn answers to, ``None``
+    for none; ``answered`` whether a final of its own was sent there. ``engine_gone_message`` is the message of the
+    kind's report of its engine's end during the turn, the turn's end writing it. ``events_ended`` is set once the
+    turn's events ended and its end began: no stop step runs on it then. ``end_writing`` is set as the end write takes
+    the hold's writes lock, before it reads the turn's end, a later report being one between turns.
+    ``origin_kind_unnamed`` is whether an engine turn's ``turn.started`` carries no origin kind, and
+    ``ended_origin_kind`` the kind its end then names, written on its ``turn.ended``. ``bound`` is the input bound to
+    the state binding the turn runs under, its updates the turn's end's; ``None`` for a turn under none. ``failed_by``
+    is the text of the newest ``error`` written under the turn that fails it, the kind's or the platform's, ``None`` for
+    a turn that has not failed.
     """
 
     number: int
@@ -109,6 +116,7 @@ class RunningTurn:
     stopped: bool = False
     stop_cause: WithdrawCause = "stopped"
     ended_cause: str | None = None
+    stopped_before_kind: bool = False
     usage: TokenUsage | None = None
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     failure: BaseException | None = None
@@ -219,7 +227,8 @@ class HeldSession:
     """One session as its holder holds it.
 
     ``template`` is ``None`` at the hold of a session that has ended and whose agent is gone; its read then raises.
-    ``bridge_calls`` holds every bridge call of this hold from its presentation to its task's end, by its ``call_id``.
+    ``bridge_calls`` holds every bridge call of this hold from its presentation to its task's end, by its ``call_id``,
+    and the running turn's conversion of its files while it runs.
     ``partner_ids`` names the session a fork of this one opens while the fork runs; ``held_under``
     names, on that fork-opened session, the source whose hold this one is a part of. ``engine_epoch``
     moves at every change of ``engine_up``: a take's attach finding the engine up, a start or end of the engine, or a

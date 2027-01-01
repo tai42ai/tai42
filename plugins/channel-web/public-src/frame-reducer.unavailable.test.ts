@@ -21,7 +21,13 @@ describe('applyFrame: chat.unavailable', () => {
 
   it('orders the placeholder among the surrounding entries by id, one per stream entry', () => {
     const before = frame('chat.message', { id: 'm0', direction: 'out', text: 'hi', ts: TS });
-    const after = frame('chat.message', { id: 'm2', direction: 'in', text: 'bye', ts: TS });
+    const after = frame('chat.message', {
+      id: 'm2',
+      direction: 'in',
+      medium_message_id: 'wm-1',
+      text: 'bye',
+      ts: TS,
+    });
     const second = frame('chat.unavailable', { id: 'u2', ts: TS });
     const model = fold(EMPTY_MODEL, before, unavailable, second, after);
 

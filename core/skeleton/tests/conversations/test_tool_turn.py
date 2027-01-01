@@ -3,16 +3,31 @@
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
 
 import pytest
+from fastmcp.exceptions import ToolError
+from tai42_contract.access_control import acting_principal
+from tai42_contract.conversations import ROUTE_KIND, AnswerPart, ConversationRoute, OverlapPolicy
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
+from tai42_contract.media_formats import ConversionLine, MediaConversionRecord
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RetryLevel
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils import render as door_contract_module
 from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.drawn_replies import built_in_text
+from tai42_skeleton.conversations.media_meta import CONVERSION_MEDIA_KIND, file_names_result
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
@@ -20,10 +35,21 @@ from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import route_reply as route_reply_module
+from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
+from tai42_skeleton.conversations.turn.unseen import MemoryLine, ThreadUnseen
 from tai42_skeleton.interactions import hand_over as hand_over_module
+from tai42_skeleton.interactions import media_ingest
+from tai42_skeleton.interactions.media_claims import ClaimingKind, register_claiming_kind
+from tai42_skeleton.media_formats import convert
+from tai42_skeleton.media_formats.convert import ConvertingPlace
+from tai42_skeleton.media_formats.store import DefaultConversions
+from tai42_skeleton.tools.binding.errors import UnreachedToolError
 
+from .._fakes.caller_identity import caller_identity, executing_as
 from .._fakes.ownership_check import admit_every_use
+from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+from ..operations.model_call._rig import on_the_platform
 from .conftest import (
     NO_REPLY_WINDOW,
     NO_UNSEEN,
@@ -33,6 +59,7 @@ from .conftest import (
     _accepting_callback,
     _connected,
     _FakeTemplateApp,
+    _FakeTools,
     _settle,
     _store,
     _tool_api_route,
@@ -40,7 +67,10 @@ from .conftest import (
     _wire,
     _wire_tool,
     denying_bind,
+    media_blob,
 )
+from .fetched_media import Uploads, media_id, uploads_of
+from .thread_records import ADDRESS, IDENTITY, THREAD, THREAD_BASE_EPOCH, client_record, operator_record
 
 
 async def test_tool_target_delivers_its_string_reply(conversations_env, monkeypatch):
@@ -147,6 +177,27 @@ async def test_tool_target_start_expr_maps_the_kwargs(conversations_env, monkeyp
     await _settle()
 
     assert tools.calls[0]["arguments"] == {"example_config_kwargs": {"text": "run it", "from": "+15550002222"}}
+
+
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_tool_target_runs_at_its_route_s_retry_choice(conversations_env, monkeypatch, level):
+    route = _tool_channel_route().model_copy(update={"retry": level})
+    _wire(monkeypatch, FakeManager(route), FakeChannel())
+    tools = _wire_tool(monkeypatch, lambda kw: "ok")
+
+    await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        "run it",
+        "PID1",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+    await _settle()
+
+    assert tools.retries == [level]
 
 
 def _asks_record(route):
@@ -461,7 +512,7 @@ async def test_tool_target_wrong_typed_result_is_an_error(conversations_env, mon
     assert record is not None
     assert record.answer_status == "error"
     assert record.error is not None
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 @pytest.mark.parametrize(
@@ -499,7 +550,7 @@ async def test_a_result_that_is_no_reply_on_a_route_with_no_reply_expr_says_what
     assert record.error == (
         f"the tool's result is not a reply: {fault}; set a reply_expr on the route that builds the reply"
     )
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_tool_target_that_raises_is_an_error(conversations_env, monkeypatch):
@@ -528,7 +579,7 @@ async def test_tool_target_that_raises_is_an_error(conversations_env, monkeypatc
     assert record.answer_status == "error"
     assert record.error is not None
     assert "tool blew up" in record.error
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_a_channel_tool_error_uses_the_route_reply_texts_error_when_set(conversations_env, monkeypatch):
@@ -595,8 +646,8 @@ async def test_a_channel_tool_error_falls_back_to_the_default_when_unset(convers
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert record.answer == built_in_text("error")
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_tool_target_start_expr_multi_emit_is_an_error(conversations_env, monkeypatch):
@@ -621,7 +672,7 @@ async def test_tool_target_start_expr_multi_emit_is_an_error(conversations_env, 
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_a_door_program_s_failure_is_logged_with_no_word_of_the_message(conversations_env, monkeypatch, caplog):
@@ -674,7 +725,7 @@ async def test_tool_target_start_expr_non_object_is_an_error(conversations_env, 
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_tool_target_reply_expr_multi_emit_is_an_error(conversations_env, monkeypatch):
@@ -698,7 +749,7 @@ async def test_tool_target_reply_expr_multi_emit_is_an_error(conversations_env, 
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_tool_target_reply_expr_non_string_is_an_error(conversations_env, monkeypatch):
@@ -723,7 +774,7 @@ async def test_tool_target_reply_expr_non_string_is_an_error(conversations_env, 
     assert record is not None
     assert record.answer_status == "error"
     assert record.error == "reply_expr error: reply_expr must emit null, a string, or an array of parts, emitted int"
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_tool_target_denied_bind_is_an_error_answered_unavailable(conversations_env, monkeypatch):
@@ -752,7 +803,7 @@ async def test_tool_target_denied_bind_is_an_error_answered_unavailable(conversa
     assert record.answer_status == "error"
     assert record.error is not None
     assert "denied" in record.error
-    assert [n.message for n in channel.sends] == [outcome_module.owed_line_text(None, "unavailable", ())]
+    assert [n.message for n in channel.sends] == [built_in_text("unavailable")]
 
 
 async def test_tool_target_dispatch_is_offloaded_off_the_event_loop(conversations_env, monkeypatch):
@@ -941,7 +992,7 @@ async def test_tool_turn_deposits_the_route_state_binding_on_the_ambient_invocat
     seen: dict = {}
 
     class _RecordingTools(DeclaresNoRunKind):
-        async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+        async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, retry=None):
             inv = current_tool_invocation()
             seen["binding"] = inv.state_binding if inv is not None else None
             seen["owner"] = inv.binding_owner if inv is not None else None
@@ -997,3 +1048,352 @@ async def test_a_tool_target_turn_drains_its_subjects_once_at_its_visit(conversa
     # One drain at the turn's visit, over the turn's candidate subject, before the tool ran.
     assert spy.keys == [[subject_key("tool", "echo-tool", "thread", "bridge:tool-line:+15550002222")]]
     assert [n.message for n in channel.sends] == ["done"]
+
+
+# -- the route's conversions --------------------------------------------------
+
+_PDF, _TEXT = "application/pdf", "text/plain"
+_TO_TEXT = ConversionLine(from_format=_PDF, to_format=_TEXT)
+
+
+def _file(letter: str) -> MediaItem:
+    return MediaItem(kind=MediaKind.DOCUMENT, url=f"{MEDIA_ROUTE_PREFIX}{media_id(letter)}", filename=f"{letter}.pdf")
+
+
+@dataclass
+class _Converting:
+    """The platform's app with its converting tools, the files' store, and the tool the route ``line`` runs.
+
+    ``events`` holds the steps of a turn in their order, ``ran`` each run of a converting tool as its name, the file
+    it was given and who it ran as.
+    """
+
+    app: Any
+    manager: FakeManager
+    uploads: Uploads
+    runs: RecordingRunIndexStore
+    target: _FakeTools
+    events: list[str]
+    declared: dict[tuple[str | None, str, str], MediaConversionRecord] = field(default_factory=dict)
+    ran: list[tuple[str, str, str | None]] = field(default_factory=list)
+    locked: set[str] = field(default_factory=set)
+
+    async def upload(self, letter: str) -> MediaItem:
+        """A PDF a message of the thread owns."""
+        named = media_id(letter)
+        await self.uploads.store.put(
+            named,
+            mime=_PDF,
+            size=8,
+            sha256="abc",
+            filename=f"{letter}.pdf",
+            kind=MediaKind.DOCUMENT,
+            storage_path=media_blob(named),
+            pending=False,
+            owner_channel_id="twilio",
+            owner_participant_identity=ADDRESS,
+            bound_record_id="m-1",
+            expiry_at=time.time() + 3600,
+        )
+        return _file(letter)
+
+    def serve(self, name: str, *, owner: str | None = None) -> None:
+        """Serve the tool ``name``, the default of PDF to Text in ``owner``'s list, everyone's for ``None``.
+
+        It answers ``<name> read <source>``, or fails on a file of ``locked``.
+        """
+
+        async def read(source: str):
+            """Read the source."""
+            self.ran.append((name, source, acting_principal()))
+            if source in self.locked:
+                raise ToolError("the file is locked")
+            return f"{name} read {source}"
+
+        self.app.tools.tool(force=True, name=name)(read)
+        self.declared[owner, _PDF, _TEXT] = MediaConversionRecord(
+            owner=owner,
+            from_format=_PDF,
+            to_format=_TEXT,
+            tool=name,
+            file_argument="source",
+            is_default=True,
+            declared_by="svc",
+            declared_at=datetime.now(UTC),
+        )
+
+    async def route(self, *lines: ConversionLine, overlap: OverlapPolicy | None = None) -> ConversationRoute:
+        """Store the route ``line``, whose tool is handed the whole payload, with ``lines``."""
+        route = _tool_channel_route("line", IDENTITY, start_expr=".").model_copy(
+            update={"conversions": list(lines), "overlap": overlap or OverlapPolicy()}
+        )
+        await self.manager.put_route(route)
+        return route
+
+    async def message(self, *attachments: MediaItem) -> ConversationRecord:
+        """One message through the channel's door, its turn run to its end: its record."""
+        message = await turn_module.accept(
+            "twilio",
+            IDENTITY,
+            ADDRESS,
+            ADDRESS,
+            "hi",
+            f"PID-{uuid4()}",
+            medium_message_id=None,
+            reply_to_medium_message_id=None,
+            attachments=list(attachments),
+        )
+        await _settle()
+        record = await _store().get_record(message)
+        assert record is not None
+        return record
+
+    def payload(self) -> dict[str, Any]:
+        """The payload of the one turn the route's tool ran."""
+        [call] = self.target.calls
+        return call["arguments"]
+
+    async def shown(self, item: MediaItem, *, tool: str = "reader") -> dict[str, Any]:
+        """``item`` as a payload holds it with the result ``tool`` gave for it."""
+        meta = await self.uploads.meta(item.url.removeprefix(MEDIA_ROUTE_PREFIX))
+        return _with_outcome(
+            item,
+            format=_TEXT,
+            tool=tool,
+            url=f"{MEDIA_ROUTE_PREFIX}{meta.converted[_TEXT].media_id}",
+            text=f"{tool} read {item.url}",
+        )
+
+
+def _with_outcome(item: MediaItem, **outcome: str) -> dict[str, Any]:
+    empty = dict.fromkeys(("format", "tool", "url", "text", "error"))
+    return item.model_dump(mode="json") | {"converted": empty | outcome}
+
+
+@pytest.fixture
+async def converting(
+    conversations_env, monkeypatch, preset_use_admitted, every_preset_has_an_owner, preset_manager_restored
+) -> AsyncIterator[_Converting]:
+    """The route ``line`` on the platform's own app, whose tool ``reader`` is the default of PDF to Text."""
+    conversations_env.seed_route("line")
+    manager = FakeManager()
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def bind(runs_as, **_bound):
+        events.append("bind")
+        identity = caller_identity(runs_as)
+        with executing_as(identity):
+            yield identity
+
+    def run(_kwargs: dict) -> str:
+        events.append("dispatch")
+        return "done"
+
+    runs = install_run_index_store(monkeypatch, RecordingRunIndexStore())
+    async with on_the_platform(monkeypatch) as app, uploads_of(monkeypatch, manager) as uploads:
+        register_claiming_kind(
+            ClaimingKind(name=CONVERSION_MEDIA_KIND, names_media=file_names_result, retention_seconds=None)
+        )
+        for module in (convert, media_ingest):
+            monkeypatch.setattr(module, "get_conversations_manager", lambda: manager)
+        monkeypatch.setattr(route_identity_module, "bind_execution_identity", bind)
+        _wire(monkeypatch, manager, FakeChannel())
+        rig = _Converting(app, manager, uploads, runs, _wire_tool(monkeypatch, run), events)
+
+        async def read_defaults(_owners: Sequence[str]) -> DefaultConversions:
+            return DefaultConversions(dict(rig.declared))
+
+        monkeypatch.setattr(convert, "read_defaults", read_defaults)
+        rig.serve("reader")
+        yield rig
+
+
+async def test_each_file_the_payload_holds_whole_carries_its_outcome(converting: _Converting) -> None:
+    own, gathered, overtaken, missed, sent, header = [await converting.upload(letter) for letter in "abcdef"]
+    route = await converting.route(_TO_TEXT, overlap=OverlapPolicy(deliver="all"))
+
+    def inbound(message_id: str, file: MediaItem) -> ConversationRecord:
+        return record_module._new_record(
+            route=route,
+            message_id=message_id,
+            thread_id=THREAD,
+            client_address=ADDRESS,
+            caller_principal=None,
+            provider_message_id=f"P-{message_id}",
+            inbound_text=message_id,
+            inbound_attachments=[file],
+            delivery_status=DeliveryStatus.ACCEPTED,
+        )
+
+    lead, follower, dropped = inbound("lead", own), inbound("follower", gathered), inbound("dropped", overtaken)
+    message = client_record(
+        "m-1", THREAD_BASE_EPOCH, status="silent", target=None, target_action="none", inbound_attachments=[missed]
+    )
+    choice = {
+        "message": "pick one",
+        "options": [{"kind": "reply", "id": "a", "text": "A"}],
+        "header": header.model_dump(),
+    }
+    by_hand = operator_record(
+        "op-1",
+        THREAD_BASE_EPOCH + 1,
+        operator_send=True,
+        answer="the report\n\npick one",
+        answer_parts=[AnswerPart(message="the report", media=[sent]), AnswerPart.model_validate(choice)],
+    )
+    records = [lead, follower, dropped, message, by_hand]
+    stored = [record.model_dump_json() for record in records]
+
+    await tool_turn_module._run_tool_turn(
+        route,
+        "dropped\n\nlead\n\nfollower",
+        THREAD,
+        ADDRESS,
+        attachments=[overtaken, own, gathered],
+        record=lead,
+        locales=(),
+        batch=overlap_module.Batch(lead=lead, members=[lead, follower], superseded=[dropped]),
+        reply_window=NO_REPLY_WINDOW,
+        unseen=ThreadUnseen(
+            records=[message, by_hand],
+            truncated=False,
+            target=("tool", "echo-tool"),
+            projected=(),
+            lines=(MemoryLine("m-1", "user", "text m-1", (media_id("d"),)),),
+        ),
+    )
+
+    payload = converting.payload()
+    assert payload["attachments"] == [await converting.shown(item) for item in (overtaken, own, gathered)]
+    assert [entry["attachments"] for entry in payload["messages"]] == [
+        [await converting.shown(own)],
+        [await converting.shown(gathered)],
+    ]
+    assert [entry["attachments"] for entry in payload["superseded"]] == [[await converting.shown(overtaken)]]
+    said, answered = payload["turn"]["unseen"]["entries"]
+    assert said["inbound"]["attachments"] == [await converting.shown(missed)]
+    report, pick = answered["outcome"]["parts"]
+    assert report["media"] == [await converting.shown(sent)]
+    assert pick["header"] == await converting.shown(header)
+    assert payload["turn"]["lines"] == [{"role": "user", "content": "text m-1", "attachments": [media_id("d")]}]
+    # Each file ran once, wherever the payload holds it, and no record was written its outcome.
+    assert sorted(source for _tool, source, _as in converting.ran) == [_file(letter).url for letter in "abcdef"]
+    assert [record.model_dump_json() for record in records] == stored
+
+
+async def test_a_turn_converts_once_under_the_route_s_identity_before_its_payload_is_built(
+    converting: _Converting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read_unseen, convert_files, turn_payload = (
+        target_module.read_unseen,
+        tool_turn_module.convert_files,
+        tool_turn_module.turn_payload,
+    )
+    converted: list[tuple[Any, ...]] = []
+
+    async def reading(*args: Any, **kwargs: Any) -> ThreadUnseen:
+        converting.events.append("missed lines")
+        return await read_unseen(*args, **kwargs)
+
+    async def noting(*args: Any) -> frozenset[str]:
+        converting.events.append("convert")
+        converted.append(args)
+        return await convert_files(*args)
+
+    def building(*args: Any, **kwargs: Any) -> dict[str, object]:
+        converting.events.append("payload")
+        return turn_payload(*args, **kwargs)
+
+    monkeypatch.setattr(target_module, "read_unseen", reading)
+    monkeypatch.setattr(tool_turn_module, "convert_files", noting)
+    monkeypatch.setattr(tool_turn_module, "turn_payload", building)
+    file = await converting.upload("a")
+    await converting.route(_TO_TEXT)
+
+    record = await converting.message(file)
+
+    assert converting.events == ["missed lines", "bind", "convert", "payload", "dispatch"]
+    assert converted == [(ConvertingPlace(ROUTE_KIND, "line"), [_TO_TEXT], "svc", [media_id("a")])]
+    assert converting.ran == [("reader", file.url, "svc")]
+    [start] = converting.runs.starts
+    assert (start["door"], start["tool_name"]) == ("media-conversion", "reader")
+    # The stored message and what the transcript reads of it show the file as it was sent.
+    assert converting.payload()["attachments"] == [await converting.shown(file)]
+    assert record.inbound_attachments == [file]
+    assert record.caller_view()["inbound_attachments"] == [file.model_dump(mode="json")]
+
+
+async def test_the_route_owner_s_own_private_tool_converts_under_the_route_s_identity(
+    converting: _Converting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def usable(name: str) -> None:
+        if name == "private" and acting_principal() != "svc":
+            raise UnreachedToolError(name)
+
+    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.assert_dispatch_usable", usable)
+    converting.serve("private", owner="svc")
+    file = await converting.upload("a")
+    await converting.route(_TO_TEXT)
+
+    await converting.message(file)
+
+    assert converting.ran == [("private", file.url, "svc")]
+    assert converting.payload()["attachments"] == [await converting.shown(file, tool="private")]
+
+
+async def test_a_route_without_a_line_hands_a_file_on_as_it_is_though_a_result_stands_on_it(
+    converting: _Converting,
+) -> None:
+    file = await converting.upload("a")
+    await converting.route(_TO_TEXT)
+    await converting.message(file)
+    converting.ran.clear()
+    converting.target.calls.clear()
+    await converting.route()
+
+    await converting.message(file)
+
+    assert converting.ran == []
+    assert converting.payload()["attachments"] == [file.model_dump(mode="json")]
+
+
+async def test_a_file_that_is_not_converted_says_why_and_the_turn_goes_on(
+    converting: _Converting, caplog: pytest.LogCaptureFixture
+) -> None:
+    locked, good, gone = await converting.upload("a"), await converting.upload("b"), _file("c")
+    elsewhere = MediaItem(kind=MediaKind.DOCUMENT, url="https://cdn.example/report.pdf")
+    converting.locked.add(locked.url)
+    await converting.route(_TO_TEXT)
+
+    record = await converting.message(locked, good, gone, elsewhere)
+
+    assert (record.answer_status, record.answer) == ("answered", "done")
+    refusal = f"media {media_id('c')} is unknown, expired or not yours"
+    assert converting.payload()["attachments"] == [
+        _with_outcome(locked, format=_TEXT, tool="reader", error="the file is locked"),
+        await converting.shown(good),
+        _with_outcome(gone, error=refusal),
+        elsewhere.model_dump(mode="json"),
+    ]
+    assert sorted(entry.getMessage() for entry in caplog.records if entry.name == convert.__name__) == [
+        f"media conversion: the route line has a file that is gone: {refusal}",
+        f"media conversion: the route line has a file that was not converted: media {media_id('a')}, PDF to Text: "
+        "the file is locked",
+    ]
+
+
+async def test_a_person_holding_the_conversation_converts_nothing(
+    converting: _Converting, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def manual(_route: ConversationRoute, _thread_id: str) -> str:
+        return "manual"
+
+    monkeypatch.setattr(target_module, "effective_mode", manual)
+    file = await converting.upload("a")
+    await converting.route(_TO_TEXT)
+
+    await converting.message(file)
+
+    assert (converting.ran, converting.target.calls) == ([], [])
+    assert (await converting.uploads.meta(media_id("a"))).converted == {}

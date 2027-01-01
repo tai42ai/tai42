@@ -22,7 +22,6 @@ import pytest
 from tai42_contract.interactions.models import FieldElement, FormData, FormOption, FormPage, FormReactions
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
-from tai42_channel_whatsapp.channel.forms import NOTIFY_FORM_TOKEN_PREFIX
 from tai42_channel_whatsapp.flows import build_form_flow
 
 from .conftest import (
@@ -153,7 +152,7 @@ async def test_published_flow_carries_no_recipient_identifier(fake_redis: FakeRe
     # runtime, not persisted in the published Flow.
     send = fake_httpx.calls[-1]["json"]
     assert send["to"] == recipient_phone
-    assert send["interactive"]["action"]["parameters"]["flow_token"] == interaction_id
+    assert send["interactive"]["action"]["parameters"]["flow_token"].endswith(f":{interaction_id}")
 
 
 async def test_published_reacting_flow_carries_no_recipient_identifier(
@@ -243,12 +242,9 @@ async def test_notify_form_tag_rides_the_token_not_the_published_flow(fake_redis
 
     artefact = _published_artefact(fake_httpx)
     assert "corr-xyzzy" not in artefact  # the tag is not baked into the published Flow
-    # The tag rides the send's flow token as its 4th ``:``-delimited segment.
+    # The tag rides the send's flow token as its last ``:``-delimited segment.
     token = fake_httpx.calls[-1]["json"]["interactive"]["action"]["parameters"]["flow_token"]
-    assert token.startswith(NOTIFY_FORM_TOKEN_PREFIX)
-    segments = token.split(":")
-    assert len(segments) == 4
-    assert segments[3] == "corr-xyzzy"
+    assert token.split(":")[-1] == "corr-xyzzy"
 
 
 async def test_published_flow_with_prefill_and_options_carries_no_recipient_identifier(

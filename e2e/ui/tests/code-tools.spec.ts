@@ -9,7 +9,7 @@
  * their served names, a call the code makes of the platform stands on both runs, and an
  * administrator who takes the tool over runs it at once, under a key of their own.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { FETCH_STREAMS_TAG } from './engine-tags';
 import {
@@ -35,7 +35,6 @@ import {
   uniq,
 } from './helpers';
 import { toolOptionName } from './pickers';
-import { test } from './test';
 
 const declared = needs(
   'kind:connectors',
@@ -758,7 +757,7 @@ test.describe('', { tag: declared }, () => {
           )
           .toBe('idle');
 
-        await page.goto(`/sessions?session=${id}`);
+        await page.goto(`/agents?tab=sessions&session=${id}`);
         await page
           .getByRole('textbox', { name: 'Message' })
           .fill(JSON.stringify({ tool: echo, arguments: { text: 'one' } }));

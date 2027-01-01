@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from botocore.exceptions import ClientError
+from pydantic import ValidationError
 from tai42_contract.storage import ObjectStat, Storage, StoragePathConflictError, StoredObject
 from tai42_kit.settings import NotConfiguredError
 
@@ -49,6 +50,31 @@ def test_settings_accessor_is_cached() -> None:
 
 
 # --- bucket config guard -----------------------------------------------------
+
+
+@pytest.mark.parametrize(("bucket", "missing"), [(None, ("STORAGE_S3_BUCKET",)), ("content", ())])
+def test_the_unset_bucket_is_named_as_missing(
+    monkeypatch: pytest.MonkeyPatch, bucket: str | None, missing: tuple[str, ...]
+) -> None:
+    from types import SimpleNamespace
+
+    from tai42_storage_s3 import storage as storage_module
+
+    monkeypatch.setattr(storage_module, "s3_settings", lambda: SimpleNamespace(bucket=bucket))
+
+    assert S3Storage().missing_settings() == missing
+
+
+def test_a_refused_setting_is_raised_and_not_named_as_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tai42_storage_s3 import storage as storage_module
+    from tai42_storage_s3.settings import S3Settings
+
+    monkeypatch.setenv("STORAGE_S3_BUCKET", "b")
+    monkeypatch.setenv("STORAGE_S3_CONNECT_TIMEOUT", "5s")
+    monkeypatch.setattr(storage_module, "s3_settings", S3Settings)
+
+    with pytest.raises(ValidationError, match="connect_timeout"):
+        S3Storage().missing_settings()
 
 
 @pytest.mark.parametrize(

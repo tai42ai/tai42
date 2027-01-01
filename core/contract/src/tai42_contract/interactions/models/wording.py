@@ -1,9 +1,9 @@
 """The one catalogue of a send's platform-drawn texts — the ``Wording`` model and its admission.
 
 ``Wording`` carries the caller's words for ONE send: a question's or a notification's buttons,
-headings, input hints, message lines, answer-page sentences, refusal sentences, settled-card
-badges and screen-reader labels, grouped into chapters (``form``, ``choice``, ``answer``,
-``lines``, ``answer_page``, ``status``). :data:`ADMISSION` records which member a given send may
+headings, input hints, message lines, answer-page sentences, settled-card badges and
+screen-reader labels, grouped into chapters (``form``, ``choice``, ``answer``, ``lines``,
+``answer_page``, ``status``). :data:`ADMISSION` records which member a given send may
 draw; :func:`check_wording_for_ask` and :func:`check_wording_for_notification` consult it so a
 member that rides a send it cannot be drawn on is refused loudly rather than silently dropped.
 """
@@ -11,15 +11,9 @@ member that rides a send it cannot be drawn on is refused loudly rather than sil
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import ClassVar, Self
 
 from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
-
-from tai42_contract.interactions.reply_text import REPLY_TEXT_MAX_CHARS
-
-#: Cap on a caller-set refusal sentence (``answer.rejected`` / ``answer.rejected_final``) — the
-#: participant-facing text drawn when an answer is refused. The shared participant-facing reply
-#: bound, :data:`~tai42_contract.interactions.reply_text.REPLY_TEXT_MAX_CHARS`.
-REJECTION_NOTICE_MAX_CHARS = REPLY_TEXT_MAX_CHARS
 
 
 def _member_non_blank(value: str | None, info: ValidationInfo, prefix: str) -> str | None:
@@ -30,7 +24,19 @@ def _member_non_blank(value: str | None, info: ValidationInfo, prefix: str) -> s
     return value
 
 
-class PageCopy(BaseModel):
+class _WordGroup(BaseModel):
+    """A group of the caller's words, refused when it sets none; ``_nothing_set`` is the refusal's text."""
+
+    _nothing_set: ClassVar[str]
+
+    @model_validator(mode="after")
+    def _at_least_one_set(self) -> Self:
+        if not any(getattr(self, name) for name in type(self).model_fields):
+            raise ValueError(self._nothing_set)
+        return self
+
+
+class PageCopy(_WordGroup):
     """The heading and sentence of one platform-drawn answer page. Frozen, strict keys.
 
     ``heading`` is the page's ``<title>`` and ``<h1>``; ``text`` is its one sentence. Each is
@@ -40,6 +46,7 @@ class PageCopy(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "an answer page copy must set at least one of heading, text"
 
     heading: str | None = None
     text: str | None = None
@@ -49,14 +56,8 @@ class PageCopy(BaseModel):
     def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
         return _member_non_blank(value, info, "wording.answer_page page")
 
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> PageCopy:
-        if self.heading is None and self.text is None:
-            raise ValueError("an answer page copy must set at least one of heading, text")
-        return self
 
-
-class FieldWording(BaseModel):
+class FieldWording(_WordGroup):
     """The caller's words for one form field's platform-drawn controls. Frozen, strict keys.
 
     ``choice_label`` is the placeholder of the field's picker (its empty-state prompt); ``invalid``
@@ -76,6 +77,7 @@ class FieldWording(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "a form field wording must set at least one member"
 
     choice_label: str | None = None
     invalid: str | None = None
@@ -118,33 +120,23 @@ class FieldWording(BaseModel):
             raise ValueError("wording.form.fields entry.item_label must contain the {n} token")
         return value
 
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> FieldWording:
-        if all(getattr(self, name) is None for name in type(self).model_fields):
-            raise ValueError("a form field wording must set at least one member")
-        return self
 
-
-class FormWording(BaseModel):
+class FormWording(_WordGroup):
     """The caller's words for a form's platform-drawn chrome and sentences, for ONE send. Frozen, strict keys.
 
     ``title`` heads the form surface; ``open`` labels the button that opens the form; ``cancel``
     labels its cancel/close; ``back`` labels the button that returns to the previous step of a
-    stepped form; ``submit`` labels the terminal button of a form with no pages; ``review_empty``
-    is the line the review step shows before anything is filled; ``error_line`` is the one line a
-    surface shows above a form it refused, in place of its own per-field summary; ``update_failed``
-    is the sentence a surface shows when it could not update the form (a reaction failed or
-    returned something the surface cannot draw) and takes an OPTIONAL ``{reason}`` token, filled
-    with the reaction door's reason (``FormReactionError.reason``) and empty when the surface has
-    none; ``step_progress`` is the progress line a stepped form shows above its current step; it
-    MUST contain ``{step}`` (the current step's number) and ``{steps}`` (the step count), each filled
-    by a plain substitution; ``fields`` carries per-field words keyed by property name. Each text is
-    the sender's own words, in the end-user's language; absent, the surface shows its own generic
-    word. A set value is non-blank; an empty object names nothing and is refused; an unknown key is
-    refused.
+    stepped form; ``submit`` labels the terminal button of a form with no pages; ``review_empty`` is
+    the line the review step shows before anything is filled; ``step_progress`` is the progress line
+    a stepped form shows above its current step; it MUST contain ``{step}`` (the current step's
+    number) and ``{steps}`` (the step count), each filled by a plain substitution; ``fields``
+    carries per-field words keyed by property name. Each text is the sender's own words, in the
+    end-user's language; absent, the surface shows its own generic word. A set value is non-blank;
+    an empty object names nothing and is refused; an unknown key is refused.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "wording.form must set at least one member"
 
     title: str | None = None
     open: str | None = None
@@ -152,14 +144,10 @@ class FormWording(BaseModel):
     back: str | None = None
     submit: str | None = None
     review_empty: str | None = None
-    error_line: str | None = None
-    update_failed: str | None = None
     step_progress: str | None = None
     fields: dict[str, FieldWording] = {}
 
-    @field_validator(
-        "title", "open", "cancel", "back", "submit", "review_empty", "error_line", "update_failed", "step_progress"
-    )
+    @field_validator("title", "open", "cancel", "back", "submit", "review_empty", "step_progress")
     @classmethod
     def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
         return _member_non_blank(value, info, "wording.form")
@@ -173,25 +161,8 @@ class FormWording(BaseModel):
                     raise ValueError(f"wording.form.step_progress must contain the {token} token")
         return value
 
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> FormWording:
-        if (
-            self.title is None
-            and self.open is None
-            and self.cancel is None
-            and self.back is None
-            and self.submit is None
-            and self.review_empty is None
-            and self.error_line is None
-            and self.update_failed is None
-            and self.step_progress is None
-            and not self.fields
-        ):
-            raise ValueError("wording.form must set at least one member")
-        return self
 
-
-class ChoiceWording(BaseModel):
+class ChoiceWording(_WordGroup):
     """The caller's words for a choice list, for ONE send. Frozen, strict keys.
 
     ``label`` is the word on the control that presents the list (the button or control that opens
@@ -203,6 +174,7 @@ class ChoiceWording(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "wording.choice must set at least one of label, reply_hint, group_label"
 
     label: str | None = None
     reply_hint: str | None = None
@@ -213,70 +185,34 @@ class ChoiceWording(BaseModel):
     def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
         return _member_non_blank(value, info, "wording.choice")
 
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> ChoiceWording:
-        if self.label is None and self.reply_hint is None and self.group_label is None:
-            raise ValueError("wording.choice must set at least one of label, reply_hint, group_label")
-        return self
 
-
-class AnswerWording(BaseModel):
-    """The caller's words for a non-form question's answer controls and refusal sentences. Frozen, strict keys.
+class AnswerWording(_WordGroup):
+    """The caller's words for a non-form question's answer controls, for ONE send. Frozen, strict keys.
 
     ``open`` labels the control that opens the question's answer page; ``confirm`` labels its
     affirmative control; ``decline`` labels its negative control; ``submit`` labels the button that
     sends a typed or picked answer; ``reply_hint`` is the hint shown in an empty reply input.
-    ``rejected`` is the sentence drawn when an answer is refused and may be given again; its
-    OPTIONAL ``{reason}`` token takes the door's reason by a plain substitution and is empty when
-    the door gave no reason it may show. ``rejected_final`` is the sentence drawn when a refused
-    answer also closes the question; it too takes an OPTIONAL ``{reason}``. Each is the sender's own
-    words, in the end-user's language; absent, the surface shows its own generic word. A set value
-    is non-blank; ``rejected`` / ``rejected_final`` are bounded by
-    :data:`REJECTION_NOTICE_MAX_CHARS`; an empty object names nothing and is refused; an unknown key
-    is refused.
+    Each is the sender's own words, in the end-user's language; absent, the surface shows its own
+    generic word. A set value is non-blank; an empty object names nothing and is refused; an unknown
+    key is refused.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "wording.answer must set at least one member"
 
     open: str | None = None
     confirm: str | None = None
     decline: str | None = None
     submit: str | None = None
     reply_hint: str | None = None
-    rejected: str | None = None
-    rejected_final: str | None = None
 
-    @field_validator("open", "confirm", "decline", "submit", "reply_hint", "rejected", "rejected_final")
+    @field_validator("open", "confirm", "decline", "submit", "reply_hint")
     @classmethod
     def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
         return _member_non_blank(value, info, "wording.answer")
 
-    @field_validator("rejected", "rejected_final")
-    @classmethod
-    def _within_cap(cls, value: str | None, info: ValidationInfo) -> str | None:
-        if value is not None and len(value) > REJECTION_NOTICE_MAX_CHARS:
-            raise ValueError(
-                f"wording.answer.{info.field_name} must be at most {REJECTION_NOTICE_MAX_CHARS} characters, "
-                f"got {len(value)}"
-            )
-        return value
 
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> AnswerWording:
-        if (
-            self.open is None
-            and self.confirm is None
-            and self.decline is None
-            and self.submit is None
-            and self.reply_hint is None
-            and self.rejected is None
-            and self.rejected_final is None
-        ):
-            raise ValueError("wording.answer must set at least one member")
-        return self
-
-
-class LineWording(BaseModel):
+class LineWording(_WordGroup):
     """The caller's words for the lines of a delivery message, for ONE send. Frozen, strict keys.
 
     ``answer_link`` is the sentence carrying the tappable answer link and MUST contain the ``{url}``
@@ -289,6 +225,7 @@ class LineWording(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "wording.lines must set at least one of answer_link, deadline, reply, options"
 
     answer_link: str | None = None
     deadline: str | None = None
@@ -321,79 +258,25 @@ class LineWording(BaseModel):
             raise ValueError("wording.lines.options must contain the {options} token")
         return value
 
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> LineWording:
-        if self.answer_link is None and self.deadline is None and self.reply is None and self.options is None:
-            raise ValueError("wording.lines must set at least one of answer_link, deadline, reply, options")
-        return self
 
-
-class FormPageWording(BaseModel):
-    """The caller's words for the form page's own sentences, for ONE send. Frozen, strict keys.
-
-    ``failed`` is the line when the send did not land; ``network_error`` is the line when the
-    browser could not reach the server; ``choose_one`` is the validation line for a required
-    multi-choice left empty; ``date_unavailable`` is the validation line for a blocked date. Each
-    is the sender's own words, in the end-user's language; absent, the page shows its own generic
-    word. A set value is non-blank; an empty object names nothing and is refused; an unknown key is
-    refused.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    failed: str | None = None
-    network_error: str | None = None
-    choose_one: str | None = None
-    date_unavailable: str | None = None
-
-    @field_validator("failed", "network_error", "choose_one", "date_unavailable")
-    @classmethod
-    def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        return _member_non_blank(value, info, "wording.answer_page.form")
-
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> FormPageWording:
-        if (
-            self.failed is None
-            and self.network_error is None
-            and self.choose_one is None
-            and self.date_unavailable is None
-        ):
-            raise ValueError("wording.answer_page.form must set at least one member")
-        return self
-
-
-class AnswerPageWording(BaseModel):
+class AnswerPageWording(_WordGroup):
     """The caller's words for the pages a question's link opens, for ONE send. Frozen, strict keys.
 
     ``confirm`` is the confirm page's copy; ``done`` the already-answered page's; ``awaiting`` the
-    reply-on-the-channel page's; ``submitted`` the form page's post-submit copy; ``form`` carries the
-    form page's own validation/error sentences. Each is drawn where a surface has that page or
-    sentence. An empty object names nothing and is refused; an unknown key is refused.
+    reply-on-the-channel page's; ``submitted`` the form page's post-submit copy. Each is drawn where a
+    surface has that page. An empty object names nothing and is refused; an unknown key is refused.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "wording.answer_page must set at least one of confirm, done, awaiting, submitted"
 
     confirm: PageCopy | None = None
     done: PageCopy | None = None
     awaiting: PageCopy | None = None
     submitted: PageCopy | None = None
-    form: FormPageWording | None = None
-
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> AnswerPageWording:
-        if (
-            self.confirm is None
-            and self.done is None
-            and self.awaiting is None
-            and self.submitted is None
-            and self.form is None
-        ):
-            raise ValueError("wording.answer_page must set at least one of confirm, done, awaiting, submitted, form")
-        return self
 
 
-class CountdownWording(BaseModel):
+class CountdownWording(_WordGroup):
     """The caller's words for a live question card's countdown, for ONE send. Frozen, strict keys.
 
     ``seconds_left`` is the visible plural line and MUST contain the ``{seconds}`` token (the card
@@ -405,6 +288,7 @@ class CountdownWording(BaseModel):
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "wording.status.countdown must set at least one member"
 
     seconds_left: str | None = None
     one_second_left: str | None = None
@@ -424,78 +308,51 @@ class CountdownWording(BaseModel):
             raise ValueError("wording.status.countdown.seconds_left must contain the {seconds} token")
         return value
 
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> CountdownWording:
-        if (
-            self.seconds_left is None
-            and self.one_second_left is None
-            and self.under_minute is None
-            and self.under_half_minute is None
-            and self.under_ten_seconds is None
-        ):
-            raise ValueError("wording.status.countdown must set at least one member")
-        return self
 
-
-class StatusWording(BaseModel):
+class StatusWording(_WordGroup):
     """The caller's words for in-flight and settled status copy, for ONE send. Frozen, strict keys.
 
     ``sending`` is the screen-reader label while a send is in flight; ``answered`` / ``expired`` /
     ``closed`` are the badges once a question settles; ``sent`` is the badge after an ask-less form
-    is submitted; ``unavailable`` is the line when a form's door no longer resolves; ``countdown``
-    carries the live-countdown words. Each is the sender's own words, in the end-user's language;
-    absent, the surface shows its own generic word. A set value is non-blank; an empty object names
-    nothing and is refused; an unknown key is refused.
+    is submitted; ``countdown`` carries the live-countdown words. Each is the sender's own words, in
+    the end-user's language; absent, the surface shows its own generic word. A set value is
+    non-blank; an empty object names nothing and is refused; an unknown key is refused.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "wording.status must set at least one member"
 
     sending: str | None = None
     answered: str | None = None
     expired: str | None = None
     closed: str | None = None
     sent: str | None = None
-    unavailable: str | None = None
     countdown: CountdownWording | None = None
 
-    @field_validator("sending", "answered", "expired", "closed", "sent", "unavailable")
+    @field_validator("sending", "answered", "expired", "closed", "sent")
     @classmethod
     def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
         return _member_non_blank(value, info, "wording.status")
 
-    @model_validator(mode="after")
-    def _at_least_one_set(self) -> StatusWording:
-        if (
-            self.sending is None
-            and self.answered is None
-            and self.expired is None
-            and self.closed is None
-            and self.sent is None
-            and self.unavailable is None
-            and self.countdown is None
-        ):
-            raise ValueError("wording.status must set at least one member")
-        return self
 
-
-class Wording(BaseModel):
+class Wording(_WordGroup):
     """The one catalogue of a send's platform-drawn texts, for ONE send. Frozen, strict keys.
 
     Every platform-drawn text of a question or a notification — a button, a heading, an input hint,
-    a line of the message, a sentence of an answer page, a screen-reader label, the sentence that
-    tells the end user their answer was refused, a settled card's badge — carries the caller's
-    words, the platform's word as the default. ``wording`` is the catalogue of those words for ONE
-    send, in the end-user's language, grouped by what each word decorates: the form (``form``), the
-    choice list (``choice``), a question's answer controls and refusal sentences (``answer``), the
-    lines of the delivery message (``lines``), the pages a question's link opens (``answer_page``),
-    and in-flight and settled status (``status``). A page's primary button is the one text not here:
-    it is on the page (``pages[].button_label``). Each member is drawn where a surface has that
-    control or sentence and is admitted only on a send that draws it (:data:`ADMISSION`); a surface
-    with no such control draws nothing for it. A set value is non-blank; an empty chapter names
-    nothing and is refused; an unknown key is refused.
+    a line of the message, a sentence of an answer page, a screen-reader label, a settled card's
+    badge — carries the caller's words, the platform's word as the default. ``wording`` is the
+    catalogue of those words for ONE send, in the end-user's language, grouped by what each word
+    decorates: the form (``form``), the choice list (``choice``), a question's answer controls
+    (``answer``), the lines of the delivery message (``lines``), the pages a question's link opens
+    (``answer_page``), and in-flight and settled status (``status``). A page's primary button is the
+    one text not here: it is on the page (``pages[].button_label``). Each member is drawn where a
+    surface has that control or sentence and is admitted only on a send that draws it
+    (:data:`ADMISSION`); a surface with no such control draws nothing for it. A set value is
+    non-blank; an empty chapter names nothing and is refused; an unknown key is refused.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
+    _nothing_set: ClassVar[str] = "wording must set at least one chapter"
 
     form: FormWording | None = None
     choice: ChoiceWording | None = None
@@ -503,19 +360,6 @@ class Wording(BaseModel):
     lines: LineWording | None = None
     answer_page: AnswerPageWording | None = None
     status: StatusWording | None = None
-
-    @model_validator(mode="after")
-    def _at_least_one_chapter(self) -> Wording:
-        if (
-            self.form is None
-            and self.choice is None
-            and self.answer is None
-            and self.lines is None
-            and self.answer_page is None
-            and self.status is None
-        ):
-            raise ValueError("wording must set at least one chapter")
-        return self
 
 
 # The five channel-deliverable ask formats and the three notification surfaces a member may ride.
@@ -533,22 +377,18 @@ ADMISSION: dict[str, frozenset[str]] = {
     "form.back": frozenset({"form", "notify:form"}),
     "form.submit": frozenset({"form", "notify:form"}),
     "form.review_empty": frozenset({"form", "notify:form"}),
-    "form.error_line": frozenset({"form", "notify:form"}),
-    "form.update_failed": frozenset({"form", "notify:form"}),
     "form.step_progress": frozenset({"form", "notify:form"}),
     "form.fields": frozenset({"form", "notify:form"}),
     # ``choice`` — the choice list.
     "choice.label": frozenset({"text", "select", "notify:options", "notify:sections"}),
     "choice.reply_hint": frozenset({"text", "select", "notify:options", "notify:sections"}),
     "choice.group_label": frozenset({"select", "notify:options"}),
-    # ``answer`` — a non-form question's answer controls and refusal sentences.
+    # ``answer`` — a non-form question's answer controls.
     "answer.open": frozenset({"confirm", "external"}),
     "answer.confirm": frozenset({"confirm", "external"}),
     "answer.decline": frozenset({"confirm"}),
     "answer.submit": frozenset({"text", "select"}),
     "answer.reply_hint": frozenset({"text"}),
-    "answer.rejected": frozenset({"text", "confirm", "select", "form"}),
-    "answer.rejected_final": frozenset({"text", "confirm", "select", "form"}),
     # ``lines`` — the lines of the delivery message.
     "lines.answer_link": frozenset({"confirm", "external"}),
     "lines.deadline": frozenset({"text", "confirm", "select", "form", "external"}),
@@ -559,14 +399,12 @@ ADMISSION: dict[str, frozenset[str]] = {
     "answer_page.done": frozenset({"text", "confirm", "select", "form", "external"}),
     "answer_page.awaiting": frozenset({"text", "select"}),
     "answer_page.submitted": frozenset({"form"}),
-    "answer_page.form": frozenset({"form"}),
     # ``status`` — in-flight and settled status copy.
     "status.sending": frozenset({"text", "confirm", "select", "form", "external", "notify:form"}),
     "status.answered": frozenset({"text", "confirm", "select", "form", "external"}),
     "status.expired": frozenset({"text", "confirm", "select", "form", "external"}),
     "status.closed": frozenset({"text", "confirm", "select", "form", "external", "notify:form"}),
     "status.sent": frozenset({"notify:form"}),
-    "status.unavailable": frozenset({"form", "notify:form"}),
     "status.countdown": frozenset({"text", "confirm", "select", "form", "external"}),
 }
 

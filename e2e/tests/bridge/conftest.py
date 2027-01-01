@@ -3,8 +3,8 @@ reset of the channel stubs. The ``bridge_stack`` / ``fake_*`` fixtures come from
 ``tests/conftest.py``.
 
 The twilio stub posts a signed ``delivered`` receipt for an accepted send that names a status
-callback, the whatsapp stub for every accepted send while its receipts have a door; a spec that posts
-a message's status itself withholds that message's receipt (``receipts.withhold``)."""
+callback, the whatsapp stub for every accepted send but a reaction while its receipts have a door; a
+spec that posts a message's status itself withholds that message's receipt (``receipts.withhold``)."""
 
 from __future__ import annotations
 

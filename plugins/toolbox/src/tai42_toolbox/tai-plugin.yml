@@ -107,7 +107,7 @@ provides:
   - kind: extension
     name: prometheus_metrics
     module: tai42_toolbox.extensions.prometheus
-    description: Branch a tool into a variant that records a Prometheus call metric.
+    description: Branch a tool into a variant that records three Prometheus metrics, the calls, the calls that raised and the run time.
     tags:
       - metrics
     group: extensions

@@ -1,4 +1,4 @@
-"""A job reclaimed after its holder died once the hook acted: a flagged start is replayed alone, all else fails."""
+"""A job reclaimed after its holder died once the hook acted fails; an operator's retry decides what runs again."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import pytest
 from tai42_contract.interactions import VisitAct
 from tai42_contract.states import StateAttach, StateBinding, StateContext
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
+from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
 
 from tai42_skeleton.hooks.managers import base_hooks_manager
 from tai42_skeleton.hooks.runs import attempt as attempt_module
@@ -56,21 +56,25 @@ def spies(monkeypatch) -> dict[str, list]:
     return seen
 
 
-_CANCEL_THEN_START = [
-    (VisitAct("cancel", ("i9",), "before"), None),
-    (VisitAct("start", (), "before"), _START),
-]
-
-
-async def test_a_flagged_start_is_replayed_alone(backend, world, hook_runs, clock, monkeypatch, spies) -> None:
+async def test_a_start_fails_and_a_retry_replays_it_alone(
+    backend, world, hook_runs, clock, monkeypatch, notices, spies
+) -> None:
     manager = hook_runs.use(backend.manager())
     await manager.register(hook("a", cancel_expr=TemplatedText(content='["i9"]')))
-    world.tools.flagged = {"probe"}
-    run_id = await acted_then_died(manager, monkeypatch, _CANCEL_THEN_START)
+    acts = [(VisitAct("cancel", ("i9",), "before"), None), (VisitAct("start", (), "before"), _START)]
+    run_id = await acted_then_died(manager, monkeypatch, acts)
 
     await reclaim(manager, hook_runs, clock)
 
-    assert await get_run(manager, run_id) is None
+    run = await get_run(manager, run_id)
+    assert run is not None
+    assert (run.status, run.acted, run.last_error) == ("failed", "start", "interrupted after the hook acted (start)")
+    assert world.tools.calls == []
+    assert [n for n in notices if run_id in n]
+
+    await operator(monkeypatch, manager).retry_hook_run(run_id)
+    await hook_runs.drain()
+
     [handed] = world.interactions.tool_hand_overs
     assert (handed.target_name, handed.cancel, handed.resume) == ("probe", [], [])
     [visit] = world.interactions.visit_calls
@@ -86,53 +90,31 @@ async def test_a_flagged_start_is_replayed_alone(backend, world, hook_runs, cloc
     assert call.invocation is not None
     assert call.invocation.state_binding == _BINDING
     assert handed.binding_owner == call.invocation.binding_owner == "k-hook"
+    assert await get_run(manager, run_id) is None
 
 
-async def test_a_replayed_start_s_binding_is_its_hook_s_owner_s_as_the_hook_stands_at_the_replay(
+async def test_a_retried_start_runs_at_its_hook_s_choice_and_owner_as_the_hook_stands_at_the_retry(
     backend, world, hook_runs, clock, monkeypatch
 ) -> None:
     manager = hook_runs.use(backend.manager())
-    await manager.register(hook("a", owner="alice"))
-    world.tools.flagged = {"probe"}
-    await acted_then_died(manager, monkeypatch, [(VisitAct("start", (), "before"), _START)])
-    await manager._store_hook(hook("a", owner="carol"))
-
-    await reclaim(manager, hook_runs, clock)
-
-    [handed] = world.interactions.tool_hand_overs
-    assert (handed.state_binding, handed.binding_owner) == (_BINDING, "carol")
-
-
-async def test_an_unflagged_start_fails_and_a_retry_replays_it(
-    backend, world, hook_runs, clock, monkeypatch, notices, spies
-) -> None:
-    manager = hook_runs.use(backend.manager())
-    await manager.register(hook("a"))
+    await manager.register(hook("a", owner="alice", retry=RetryLevel.NEVER))
     run_id = await acted_then_died(manager, monkeypatch, [(VisitAct("start", (), "before"), _START)])
-
     await reclaim(manager, hook_runs, clock)
-
-    run = await get_run(manager, run_id)
-    assert run is not None
-    assert (run.status, run.acted, run.last_error) == ("failed", "start", "interrupted after the hook acted (start)")
-    assert world.tools.calls == []
-    assert [n for n in notices if run_id in n]
+    await manager._store_hook(hook("a", owner="carol", retry=RetryLevel.NOT_KNOWN))
 
     await operator(monkeypatch, manager).retry_hook_run(run_id)
     await hook_runs.drain()
 
+    [handed] = world.interactions.tool_hand_overs
+    assert (handed.state_binding, handed.binding_owner) == (_BINDING, "carol")
     [call] = world.tools.calls
-    assert call.input == {"n": 1}
-    assert call.extras[TOOL_EXTRA_IDEMPOTENCY_KEY] == run_id
-    assert spies["evaluate"] == []
-    assert await get_run(manager, run_id) is None
+    assert call.retry is RetryLevel.NOT_KNOWN
 
 
 @pytest.mark.parametrize(("action", "phrase"), [("resume", "interactions reaper"), ("take", "nothing redelivers")])
 async def test_a_committed_claim_is_never_rerun(action, phrase, backend, world, hook_runs, clock, monkeypatch) -> None:
     manager = hook_runs.use(backend.manager())
     await manager.register(hook("a"))
-    world.tools.flagged = {"probe"}
     run_id = await acted_then_died(
         manager,
         monkeypatch,

@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from tai42_contract.interactions import VisitOutcome
     from tai42_contract.sessions import HandedInput, SessionInput
     from tai42_contract.states import StateBinding, StateSubject
+    from tai42_contract.tools import RetryLevel
 
 
 #: The schedule door: every scheduled fire enters through it.
@@ -70,6 +71,7 @@ async def fire_schedule_door(
     state_binding: StateBinding | None,
     binding_owner: str | None,
     contract: ParkableDoorMixin | None,
+    retry: RetryLevel,
     receives_outcome: bool,
 ) -> VisitOutcome:
     """Hand one schedule fire (a recurring worker fire, or the run-once create dispatch) to its tool.
@@ -79,7 +81,8 @@ async def fire_schedule_door(
     nothing) with ``$parked`` bound, and hands the visit's request over, with ``state_binding`` applied
     around the start alone; ``binding_owner`` is the owner of the schedule that holds the
     binding and the contract, ``None`` where the caller gave them. The contract's programs compose in
-    that principal's view of the jq library. ``receives_outcome`` is ``True`` for the run-once create (a live
+    that principal's view of the jq library. ``retry`` is the schedule's choice, which the started tool's
+    call is made at. ``receives_outcome`` is ``True`` for the run-once create (a live
     HTTP receiver takes the outcome inline) and ``False`` for a recurring worker fire (receiver-less — a park is
     subject-tracked and a ``to="caller"`` resume fires the run's own delivery).
 
@@ -98,7 +101,7 @@ async def fire_schedule_door(
                 )
         except DOOR_EXPRESSION_FAILURES as exc:
             raise ScheduleExpressionError(str(exc)) from exc
-        start = _schedule_start(dispatch_name, arguments, outcome, receives_outcome=receives_outcome)
+        start = _schedule_start(dispatch_name, arguments, outcome, retry=retry, receives_outcome=receives_outcome)
         return await tai42_app.interactions.hand_over_to_tool(
             ToolHandOver(
                 target_name=dispatch_name,
@@ -166,7 +169,7 @@ def _programs_owner(binding_owner: str | None) -> str | None:
 
 
 def _schedule_start(
-    dispatch_name: str, arguments: dict[str, Any], outcome: Any, *, receives_outcome: bool
+    dispatch_name: str, arguments: dict[str, Any], outcome: Any, *, retry: RetryLevel, receives_outcome: bool
 ) -> Callable[[Mapping[str, Any]], Awaitable[Any]] | None:
     """The ``visit`` start callable for a schedule fire, or ``None`` when the contract starts nothing.
 
@@ -182,7 +185,12 @@ def _schedule_start(
 
     async def _start(extras: Mapping[str, Any]) -> Any:
         return await tai42_app.tools.run_tool(
-            dispatch_name, kwargs, offload_sync=True, extras=extras, raise_failed_result=not receives_outcome
+            dispatch_name,
+            kwargs,
+            offload_sync=True,
+            extras=extras,
+            raise_failed_result=not receives_outcome,
+            retry=retry,
         )
 
     return _start

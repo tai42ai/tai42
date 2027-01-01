@@ -64,7 +64,6 @@ if TYPE_CHECKING:
         ToolPauseRegistry,
         ToolRefsRegistry,
         ToolRegistry,
-        ToolRetryRegistry,
         ToolRunKindRegistry,
         ToolTierRegistry,
     )
@@ -386,7 +385,6 @@ class LifecycleState(ABC):
     _registration_tier_registry: "ToolTierRegistry"
     _tool_refs_registry: "ToolRefsRegistry"
     _template_refs_registry: "TemplateRefsRegistry"
-    _tool_retry_registry: "ToolRetryRegistry"
     _tool_extras_registry: "ToolExtrasRegistry"
     _tool_pause_registry: "ToolPauseRegistry"
     _tool_run_kind_registry: "ToolRunKindRegistry"

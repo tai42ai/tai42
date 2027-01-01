@@ -6,10 +6,9 @@
  * reaches the grantable tools-entries doors, so its "Tools" section renders in the same
  * card: the agents section's absence is the fence, not a page the member cannot open.
  */
-import { expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { createMemberSession, provisionAdminSession, seedCredential } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('kind:identity', 'kind:accounts', 'mutable') }, () => {
   /** Open the Manifest page once the caller's capability projection has answered. */

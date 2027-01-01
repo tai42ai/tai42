@@ -28,6 +28,10 @@ class LimitValues(BaseModel):
     network_reach: NetworkReach
     environment_reach: EnvironmentReach
     share_with_everyone: bool
+    max_publications: int
+    max_apps: int
+    max_publication_version_bytes: int
+    publish_not_live: bool
 
 
 def values_in_effect(override: PersonLimitsOverride, defaults: PersonSettingsDefaults) -> LimitValues:
@@ -43,6 +47,12 @@ def values_in_effect(override: PersonLimitsOverride, defaults: PersonSettingsDef
         network_reach=pick(override.network_reach, defaults.sessions_network_reach),
         environment_reach=pick(override.environment_reach, defaults.agents_environment_reach),
         share_with_everyone=pick(override.share_with_everyone, SHARE_WITH_EVERYONE_DEFAULT),
+        max_publications=pick(override.max_publications, defaults.publications_max_per_person),
+        max_apps=pick(override.max_apps, defaults.publications_max_apps_per_person),
+        max_publication_version_bytes=pick(
+            override.max_publication_version_bytes, defaults.publications_max_version_bytes
+        ),
+        publish_not_live=pick(override.publish_not_live, defaults.publications_not_live_per_person),
     )
 
 

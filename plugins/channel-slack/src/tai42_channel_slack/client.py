@@ -19,7 +19,7 @@ from typing import Any
 import httpx
 from pydantic import SecretStr
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
 from tai42_kit.clients.impl.http import HttpxClient
 
 from tai42_channel_slack.connection import SlackBot, write_credential_refusal
@@ -133,6 +133,19 @@ async def post_ephemeral(bot: SlackBot, channel: str, user: str, text: str, bloc
         "chat.postEphemeral",
         payload={"channel": channel, "user": user, "text": text, "blocks": blocks, "parse": "none"},
     )
+
+
+async def add_reaction(bot: SlackBot, channel: str, ts: str, name: str) -> None:
+    """Put the emoji ``name`` on the message ``ts`` of ``channel``, by ``reactions.add``.
+
+    A name Slack does not take raises :class:`ChannelInputError` with Slack's error.
+    """
+    try:
+        await _call(bot, "reactions.add", payload={"channel": channel, "name": name, "timestamp": ts})
+    except SlackCallError as exc:
+        if exc.error != "invalid_name":
+            raise
+        raise ChannelInputError(str(exc)) from exc
 
 
 async def open_modal_view(bot: SlackBot, trigger_id: str, view: dict[str, Any]) -> str:

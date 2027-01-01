@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from tai42_contract.doors import DoorDeclaration
 
-#: The plugin's own caller door: the routes that manage a web route's gate, words and settings.
+#: The plugin's own caller door: the routes that manage a web route's gate and settings.
 PLUGIN_DOOR = DoorDeclaration(
     name="plugin:tai42/channel-web",
     identity="caller",

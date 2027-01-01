@@ -2,6 +2,7 @@ import { cleanup, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { mountPageRoot } from '@/page-root.test-support';
 import { formQuestion, renderCard } from '@/question-card.test-support';
 import type { JsonSchema } from '@/transcript-model';
 
@@ -32,9 +33,18 @@ describe('a required field left empty', () => {
     await user.clear(screen.getByRole('textbox', { name: 'Name' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    expect(await screen.findByText('"name" is required')).toBeInTheDocument();
-    expect(screen.getByText('"tags" is required')).toBeInTheDocument();
+    expect(await screen.findAllByText('This field is required')).toHaveLength(2);
     expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it("reads the route's own text, in its language", async () => {
+    mountPageRoot({}, { field_required: 'Bitte ausfüllen.' }, 'de');
+    const user = userEvent.setup();
+    renderCard(formQuestion({ ...SCHEMA, required: ['name'] }, null, null));
+
+    await user.click(screen.getByRole('button', { name: 'Answer' }));
+
+    expect(await screen.findByText('Bitte ausfüllen.')).toBeInTheDocument();
   });
 
   it('reads as required for a list of blank lines', async () => {
@@ -44,7 +54,7 @@ describe('a required field left empty', () => {
     await user.click(screen.getByRole('button', { name: 'Add item' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    expect(await screen.findByText('"lines" is required')).toBeInTheDocument();
+    expect(await screen.findByText('This field is required')).toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });
 

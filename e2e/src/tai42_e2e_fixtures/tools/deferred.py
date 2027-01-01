@@ -23,7 +23,9 @@ from tai42_e2e_fixtures.probe_record import ProbeRedisSettings
 _GATE_CEILING_SECONDS = 30
 
 
-async def _record_and_wait(key: str) -> str:
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_deferred_gate(key: str) -> str:
+    """Record ``{key, idempotency_key, pid}`` on ``e2e:rec:{key}``, then block until ``e2e:gate:{key}`` is pushed."""
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
 
@@ -37,18 +39,6 @@ async def _record_and_wait(key: str) -> str:
     if released is None:
         raise TimeoutError(f"e2e gate {key!r} was not released within {_GATE_CEILING_SECONDS}s")
     return "released"
-
-
-@tai42_app.tools.tool(tags={"e2e"})
-async def e2e_deferred_gate(key: str) -> str:
-    """Record ``{key, idempotency_key, pid}`` on ``e2e:rec:{key}``, then block until ``e2e:gate:{key}`` is pushed."""
-    return await _record_and_wait(key)
-
-
-@tai42_app.tools.tool(tags={"e2e"}, meta={"tai42/crash_resume": True})
-async def e2e_deferred_gate_resumable(key: str) -> str:
-    """The same gate, declared crash-resumable: a call a process exit interrupted is run again."""
-    return await _record_and_wait(key)
 
 
 @tai42_app.tools.tool(tags={"e2e"})

@@ -56,7 +56,7 @@ async def test_a_callback_whose_claim_a_withdrawal_won_is_refused_as_withdrawn(w
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"ok":1}'))
 
     assert resp.status_code == 409
-    assert response_error(resp) == f"ask {iid} was withdrawn (stopped)"
+    assert response_error(resp) == "This question is no longer available."
 
 
 async def test_a_cancel_whose_claim_a_withdrawal_won_is_refused_as_withdrawn(wired, monkeypatch):

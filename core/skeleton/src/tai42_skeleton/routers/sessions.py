@@ -152,7 +152,6 @@ def _error(message: str, status_code: int) -> JSONResponse:
     methods=["PUT"],
     summary="Put a file into a session's workspace",
     tags=["sessions"],
-    request_model=FileBody,
     response_model=FilePut,
     declared=DeclaredRouteMetadata(
         reload_gated=False,
@@ -161,7 +160,7 @@ def _error(message: str, status_code: int) -> JSONResponse:
         success_status=200,
         max_body_bytes=_PUT_FILE_MAX_BYTES,
         max_body_refusal=files.transfer_over_bound(_PUT_FILE_MAX_BYTES),
-        request_media_types=("application/octet-stream", _TAR),
+        request_models_by_media_type={"application/octet-stream": FileBody, _TAR: FileBody},
     ),
     action="write",
 )

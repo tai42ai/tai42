@@ -11,10 +11,7 @@ from tai42_kit.interactions import hidden_fields, offered_picks
 from tai42_channel_slack.correlation import QuestionRecord, ViewLine, ViewRecord
 from tai42_channel_slack.form_answer import split_block_id, taken_entries
 from tai42_channel_slack.form_blocks import field_instant, form_properties
-from tai42_channel_slack.forms import shown_fields, wording_chapter
-
-# Drawn where the caller set no ``form.update_failed`` line.
-_UPDATE_FAILED_LINE = "Sorry, this form could not be updated right now. Please try again."
+from tai42_channel_slack.forms import shown_fields
 
 
 @dataclass(frozen=True)
@@ -106,16 +103,6 @@ def refusal_line(question: QuestionRecord, view: ViewRecord, name: str | None, t
         return field_line(name, text)
     first = shown[0] if shown else None
     return ViewLine(field=first, text=text, about=first, painted=None)
-
-
-def failed_line(question: QuestionRecord, *, reason: str = "", about: str | None = None) -> ViewLine:
-    """The line over a form that could not be updated: the caller's, with ``reason`` in it, else the platform's.
-
-    ``about`` is the field whose change failed.
-    """
-    template = wording_chapter(question, "form").get("update_failed")
-    text = _UPDATE_FAILED_LINE if template is None else template.replace("{reason}", reason)
-    return ViewLine(field=None, text=text, about=about, painted=None)
 
 
 def answer_of(question: QuestionRecord, view: ViewRecord) -> dict[str, Any]:

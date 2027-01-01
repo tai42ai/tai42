@@ -7,8 +7,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from arq.constants import retry_key_prefix
 from arq.jobs import Job, JobStatus
-from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
+from tai42_contract.backend import CallbackSchema, TaskRunCutError, TaskWaitTimeoutError
 from tai42_contract.interactions import RunTerminalFailed
 
 from tai42_backend_arq import task_door
@@ -222,3 +223,21 @@ async def test_a_failed_run_is_read_back_with_its_outcome_and_its_reply(
     assert await backend_tools().backend_list_failed_tasks() == [
         {"task_id": ref.job_id, "error": "RunTerminalFailed('run reached a terminal to deliver FAILED')"}
     ]
+
+
+# arq's own ``Worker.close`` closes its pool through redis-py's deprecated ``close``.
+@pytest.mark.filterwarnings("ignore:Call to deprecated close:DeprecationWarning")
+async def test_a_job_whose_worker_died_inside_it_is_told_as_a_cut_run(
+    stub_app: StubApp, queue: Any, bind_pool: Any
+) -> None:
+    bind_pool(queue)
+    ref = await submit_job()
+    # What a worker that died inside the job leaves: the pickup it counted, the job still queued.
+    await queue.incr(retry_key_prefix + ref.job_id)
+    async with built_worker("--burst") as runtime:
+        await asyncio.wait_for(runtime.run_on_loop(), 5)
+
+    with pytest.raises(TaskRunCutError, match=rf"^job {ref.job_id}: the run was cut ") as raised:
+        await ArqTaskDoor().wait(ref, 5)
+    assert isinstance(raised.value.__cause__, TaskFailedError)
+    stub_app.tools.reply.assert_not_awaited()

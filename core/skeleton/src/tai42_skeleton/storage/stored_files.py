@@ -27,7 +27,7 @@ from tai42_skeleton.ownership import check_act, check_principal_act, owners_upse
 from tai42_skeleton.ownership.standing import owned_writes
 from tai42_skeleton.ownership.transfer_settle import settle_transfers_on
 from tai42_skeleton.storage.configuration_hold import refuse_held_edit, refuse_held_lowering
-from tai42_skeleton.storage.own_door_places import JQ_LIBRARY_PLACE
+from tai42_skeleton.storage.own_door_places import PLATFORM_PLACES
 from tai42_skeleton.storage.ownership import (
     FILE_KIND,
     HeldStoredFileRecords,
@@ -145,12 +145,13 @@ async def _holds_object(resource_id: str) -> bool:
 def _refuse_platform_place(resource_id: str) -> None:
     """Refuse with a ``400`` a stored file's write naming a key on or under a place of the platform's own objects.
 
-    The places are the records' reserved prefix and the jq library's place: no stored file is written under either.
+    The places are the records' reserved prefix and :data:`PLATFORM_PLACES`: no stored file is written under any.
     """
     if is_reserved_key(resource_id):
         raise BadRequestError(f"key {resource_id} is under the platform's reserved prefix {STORED_FILE_RECORDS_PREFIX}")
-    if JQ_LIBRARY_PLACE.holds(resource_id):
-        raise BadRequestError(JQ_LIBRARY_PLACE.refusal(resource_id))
+    for place in PLATFORM_PLACES:
+        if place.holds(resource_id):
+            raise BadRequestError(place.refusal(resource_id))
 
 
 async def _claimed_write[T](resource_id: str, write_object: Callable[[], Awaitable[T]]) -> T:

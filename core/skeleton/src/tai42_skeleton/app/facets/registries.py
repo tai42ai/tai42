@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.extensions.registry import extension_name
+from tai42_skeleton.publications.kinds import register_page_kind
 from tai42_skeleton.sessions.kind_registry import installed_kind, kind_item, register_agent_kind
 from tai42_skeleton.template.reads import template_reads
 
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
     from tai42_contract.manifest import ExtensionElement
     from tai42_contract.monitoring import Monitoring
     from tai42_contract.ownership import OwnedRecord
+    from tai42_contract.publications import PublishedPageKind
     from tai42_contract.sandbox import Sandbox, SandboxPolicy
     from tai42_contract.storage import Storage
     from tai42_contract.template import ImageReference, TemplateEviction
@@ -54,6 +56,14 @@ class AgentKindsFacet(_Facet):
         """The installed kind ``name``, or ``None``."""
         installed = installed_kind(name)
         return None if installed is None else installed.kind
+
+
+class PageKindsFacet(_Facet):
+    """``app.page_kinds`` — page-kind registration (``AppPageKinds``)."""
+
+    def register(self, kind: PublishedPageKind) -> None:
+        """Register ``kind``; a name that is the platform's own or already held raises ``ValueError``."""
+        register_page_kind(kind)
 
 
 class BackendsFacet(_Facet):

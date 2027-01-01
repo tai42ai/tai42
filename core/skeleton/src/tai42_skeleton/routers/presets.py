@@ -159,6 +159,7 @@ def _create_fields(body: dict[str, Any]) -> dict[str, Any]:
         "input_map": read_input_map(body.get("input_map")),
         "output_map": read_output_map(body.get("output_map")),
         "state_binding": read_state_binding(body.get("state_binding")),
+        "conversions": body.get("conversions"),
     }
 
 
@@ -193,6 +194,7 @@ def _version_fields(body: dict[str, Any]) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "fixed_kwargs": fixed_kwargs,
         "extensions": read_edit_extensions("extensions" in body, body.get("extensions")),
+        "conversions": body.get("conversions"),
     }
     # An explicit ``null`` description is refused: a preset always has one.
     if "description" in body:

@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ChatApiError } from '@/api';
 import { FormCard } from '@/form-card';
 import { mountRoot, okUpdate, reactions } from '@/form-reaction.test-support';
 import { formQuestion, renderCard } from '@/question-card.test-support';
@@ -148,7 +149,9 @@ describe('a submit press on its way', () => {
 
   it('frees the fields after a failed reaction and after a refused post', async () => {
     const user = userEvent.setup();
-    renderNote({ onAnswer: vi.fn().mockRejectedValue(new Error('That was not accepted.')) });
+    renderNote({
+      onAnswer: vi.fn().mockRejectedValue(new ChatApiError('That was not accepted.', 400, null)),
+    });
     const field = screen.getByRole('textbox');
     const submit = screen.getByRole('button', { name: 'Answer' });
 

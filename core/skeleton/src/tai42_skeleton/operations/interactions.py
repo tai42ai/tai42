@@ -39,16 +39,22 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.interactions.form_values import FormValues
 from tai42_kit.utils.keyset_paging import page_past
 
 from tai42_skeleton.access_control.user import bound_identity
 from tai42_skeleton.channels.settle import complete_owed_settle
-from tai42_skeleton.interactions.answer_check import FormFieldRefusedError, check_answer, read_reply_text
+from tai42_skeleton.conversations.drawn_replies import request_replies
+from tai42_skeleton.interactions.answer_check import (
+    FormFieldRefusedError,
+    check_answer,
+    read_reply_text,
+    refusal_text,
+    refused_fields_text,
+)
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
 from tai42_skeleton.interactions.expiry import expired_refusal
-from tai42_skeleton.interactions.form_shape_words import row_labels
+from tai42_skeleton.interactions.form_shape_words import field_label, row_labels
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.question_format import stored_question
 from tai42_skeleton.interactions.reaction import (
@@ -244,24 +250,22 @@ async def _load_open_state(store: InteractionStore, r: Any, interaction_id: str)
     return _refuse_ended(interaction_id, await _held_person_ask(store, r, interaction_id))
 
 
-def _mismatch_text(exc: AnswerMismatchError, request: InteractionRequest) -> str:
+async def _mismatch_text(exc: AnswerMismatchError, request: InteractionRequest) -> str:
     """The 400 text for a refused answer: a FORM field's plain sentence led by that field's label.
 
     This door's error carries one message, so a FORM refusal that names its field reads
     ``"Label: sentence"``, the label the ``title`` of the field itself, at any depth, else its name, after the
-    rows it stands in — the person can tell which field failed and how. Any other refusal reads as the answer
-    check worded it.
+    rows it stands in — the person can tell which field failed and how. Every sentence reads as in the
+    conversation the question was sent into.
     """
-    message = str(exc)
+    message = await refusal_text(exc, request_replies(request, inbound_locale=None))
     payload = request.format_payload or {}
     schema = payload.get("schema")
     if request.answer_format is not AnswerFormat.FORM or exc.field is None or not isinstance(schema, dict):
         return message
     if not isinstance(exc, FormFieldRefusedError):
         return f"{exc.field}: {message}"
-    named = [step for step in exc.place if isinstance(step, str)]
-    title = FormValues(schema, lambda node: "title" in node).label(exc.answer, exc.place)
-    label = ", ".join([*row_labels(exc.place, payload.get("wording")), title or named[-1]])
+    label = ", ".join([*row_labels(exc.place, payload.get("wording")), field_label(schema, exc.answer, exc.place)])
     return f"{label}: {message}"
 
 
@@ -330,7 +334,7 @@ async def _record_answer(store: InteractionStore, r: Any, state: InteractionStat
         # (the single facet), so every answer door records the same effective answer.
         answer = check_answer(question, answer)
     except AnswerMismatchError as exc:
-        raise BadRequestError(_mismatch_text(exc, state.request)) from exc
+        raise BadRequestError(await _mismatch_text(exc, state.request)) from exc
     # The consumer's submit check is enforced HERE, by the server, before anything records:
     # a reacting form that declares ``submitted`` runs its handler through the one reaction
     # chokepoint with the effective answer. A clean run proceeds; per-field errors refuse the
@@ -339,11 +343,13 @@ async def _record_answer(store: InteractionStore, r: Any, state: InteractionStat
     try:
         await enforce_submitted_check(interaction_id, state.request.answer_format, state.request.format_payload, answer)
     except SubmittedCheckRejectedError as exc:
-        raise BadRequestError(exc.reason) from exc
+        schema = (question.format_payload or {})["schema"]
+        raise BadRequestError(refused_fields_text(exc.errors, schema, answer)) from exc
     except FormReactionClosedError as exc:
         raise ConflictError(exc.reason) from exc
     except FormReactionHandlerError as exc:
-        raise UpstreamError(exc.reason) from exc
+        replies = request_replies(state.request, inbound_locale=None)
+        raise UpstreamError(await replies.text("form_submit_failed")) from exc
     response = InteractionResponse(
         interaction_id=interaction_id,
         answer=answer,
@@ -418,13 +424,14 @@ async def react_interaction(interaction_id: str, event: dict, values: dict) -> d
         state = await _load_answerable_state(store, r, interaction_id)
         _authorize_actor(AskAddress.of_request(state.request))
     try:
-        update = await react(interaction_id, event, values, log_invalid_update=True)
+        update = await react(interaction_id, event, values, log_invalid_update=True, locale=None)
     except FormReactionClosedError as exc:
         raise ConflictError(exc.reason) from exc
     except FormReactionRequestError as exc:
         raise BadRequestError(exc.reason) from exc
     except FormReactionHandlerError as exc:
-        raise UpstreamError(exc.reason) from exc
+        replies = request_replies(state.request, inbound_locale=None)
+        raise UpstreamError(await replies.text("form_update_failed", reason="")) from exc
     return {"interaction_id": interaction_id, "update": update}
 
 

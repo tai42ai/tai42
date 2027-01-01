@@ -29,8 +29,10 @@ from tests._fakes.plugin_environment_dists import (
 from tai42_skeleton.marketplace.environments import activate as activate_module
 from tai42_skeleton.marketplace.environments.activate import (
     activate_plugins_dir,
+    activated_layer,
     drop_layer_modules,
     exposed_server_commands,
+    restore_activated_layer,
 )
 from tai42_skeleton.marketplace.environments.change import prepare_change
 from tai42_skeleton.marketplace.environments.layout import BuildInput, layer_dir, layer_site_dirs, server_dir
@@ -121,6 +123,21 @@ def test_a_new_current_build_drops_the_layer_modules_so_they_import_from_it(plug
     assert importlib.import_module(_MODULE).VALUE == 2
 
 
+def test_a_current_pointed_back_drops_the_newer_builds_modules_and_imports_the_previous_ones(plugins_dir: Path) -> None:
+    _layer_build(plugins_dir, "b1", 1)
+    _layer_build(plugins_dir, "b2", 2)
+    point_current(layer_dir(plugins_dir), "b2")
+    activate_plugins_dir()
+    assert importlib.import_module(_MODULE).VALUE == 2
+    point_current(layer_dir(plugins_dir), "b1")
+
+    activate_plugins_dir()
+
+    assert _MODULE not in sys.modules
+    assert sys.path[-1] == str(layer_site_dirs(layer_dir(plugins_dir).current)[0])
+    assert importlib.import_module(_MODULE).VALUE == 1
+
+
 def test_dropping_the_layer_modules_leaves_every_other_module(plugins_dir: Path) -> None:
     build = current_layer_build(plugins_dir)
     install_fake_dist(build, _MODULE, "1.0.0")
@@ -166,6 +183,45 @@ def test_a_package_with_a_compiled_module_stays_loaded_whole_and_the_log_names_i
     # A plugin beside it still loads anew.
     assert importlib.import_module(_MODULE).VALUE == 2
     assert f"{_COMPILED} (it has compiled modules)" in caplog.text
+
+
+def test_restoring_the_activated_layer_drops_the_newer_builds_modules_so_they_import_from_the_restored_one(
+    plugins_dir: Path,
+) -> None:
+    _add_compiled_package(_layer_build(plugins_dir, "b1", 1))
+    point_current(layer_dir(plugins_dir), "b1")
+    activate_plugins_dir()
+    importlib.import_module(_MODULE)
+    compiled = {name: importlib.import_module(name) for name in (_COMPILED, f"{_COMPILED}._speedups")}
+    path_before = list(sys.path)
+    before = activated_layer()
+    newer = _layer_build(plugins_dir, "b2", 2)
+    (layer_site_dirs(newer)[0] / _MODULE / "added.py").write_text("", encoding="utf-8")
+    _add_compiled_package(newer)
+    point_current(layer_dir(plugins_dir), "b2")
+    activate_plugins_dir()
+    assert importlib.import_module(_MODULE).VALUE == 2
+    importlib.import_module(f"{_MODULE}.added")
+
+    restore_activated_layer(before)
+
+    assert _MODULE not in sys.modules
+    assert f"{_MODULE}.added" not in sys.modules
+    assert {name: sys.modules.get(name) for name in compiled} == compiled
+    assert activated_layer() == before
+    assert sys.path == path_before
+
+
+def test_restoring_an_activated_layer_no_build_changed_keeps_the_modules_imported_since(plugins_dir: Path) -> None:
+    _layer_build(plugins_dir, "b1", 1)
+    point_current(layer_dir(plugins_dir), "b1")
+    activate_plugins_dir()
+    before = activated_layer()
+    module = importlib.import_module(_MODULE)
+
+    restore_activated_layer(before)
+
+    assert sys.modules[_MODULE] is module
 
 
 def test_a_package_the_image_also_provides_stays_loaded_whole_and_the_log_names_it(

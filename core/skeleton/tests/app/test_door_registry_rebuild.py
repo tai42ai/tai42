@@ -48,6 +48,7 @@ _CORE_BUILD_CACHED = {
     "continuation",
     "hook",
     "code",
+    "media-conversion",
     "mcp",
     "sub-mcp",
     "api:storage",

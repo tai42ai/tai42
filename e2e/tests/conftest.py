@@ -23,7 +23,7 @@ from weakref import WeakKeyDictionary
 import pytest
 from psycopg import sql
 
-from tai42_e2e import Infra, StackResources
+from tai42_e2e import Infra, StackResources, ports
 from tai42_e2e.booting import boot_seeded_stack, boot_stack, connector_keys
 from tai42_e2e.channel_stubs import SLACK_TEAM, FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
 from tai42_e2e.connections import (
@@ -54,6 +54,7 @@ from tai42_e2e.manifests import (
     build_async_park_stack,
     build_auth_stack,
     build_bare_stack,
+    build_bridge_publishing_stack,
     build_bridge_stack,
     build_caller_cap_stack,
     build_caller_stack,
@@ -518,9 +519,15 @@ def runs_scope_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> 
 def accounts_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """REPLICAS access-control stack with the Postgres accounts provider (password
     login, sessions, invites) alongside the redis key provider — so a spec resolves
-    ``tai-sess-`` sessions and ``sk-`` keys against one deployment. Seeded with a
-    root key like ``auth_stack``."""
-    yield from _boot(infra, tmp_path_factory.mktemp("accounts"), build_accounts_stack, seed_auth=True)
+    ``tai-sess-`` sessions and ``sk-`` keys against one deployment. Its connector keys
+    turn the connectors on. Seeded with a root key like ``auth_stack``."""
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("accounts"),
+        build_accounts_stack,
+        resource_kwargs=connector_keys(),
+        seed_auth=True,
+    )
 
 
 @pytest.fixture(scope="module")
@@ -668,6 +675,34 @@ def bridge_stack(
     pins the unauthenticated channel webhook routes + the readiness probes public and maps
     every other path to the ``e2e-all`` scope the root satisfies and tests mint against."""
     yield from _bridge_profile(infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_bridge_stack, "bridge")
+
+
+@pytest.fixture(scope="module")
+def bridge_publishing_stack(
+    infra: Infra,
+    tmp_path_factory: pytest.TempPathFactory,
+    fake_twilio: FakeTwilio,
+    fake_whatsapp: FakeWhatsApp,
+) -> Iterator[tuple[TaiStack, str]]:
+    """The bridge profile that publishes, yielding ``(stack, root_token)``."""
+    yield from _bridge_profile(
+        infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_bridge_publishing_stack, "bridge-publishing"
+    )
+
+
+@pytest.fixture(scope="module")
+def app_port() -> Iterator[Callable[[], int]]:
+    """Gives a free port of the host at each call, one per lane of each published app: on the fake sandbox provider
+    an app listens on the host's loopback. The ports are held until the module's tests end."""
+    taken: list[int] = []
+
+    def take() -> int:
+        taken.append(ports.allocate_port())
+        return taken[-1]
+
+    yield take
+    for port in taken:
+        ports.release_port(port)
 
 
 @pytest.fixture(scope="module")

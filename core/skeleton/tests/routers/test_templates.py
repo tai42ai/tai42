@@ -39,6 +39,7 @@ from .._fakes.content_fixtures import (
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.owned_records import FixtureRecord, registered_records
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_agents import serve_stored_agents
 from .._fakes.stored_file_ownership import (
     MemoryStoredFileOwnership,
@@ -176,6 +177,8 @@ async def test_a_held_delete_is_409_naming_its_holders(monkeypatch, files, handl
                 held_templates=app_held_templates,
                 held_alone=agent_holders_of,
                 stored_uses=EveryStoredIdUsable,
+                deployment_media_id=no_media_of_this_deployment,
+                load_served_media=unread_served_media,
                 stored_ids_starting_with=stored_ids_starting_with,
             )
         )
@@ -208,6 +211,8 @@ def _identities_name_jq_gate(monkeypatch) -> InMemoryBytesStorage:
                 held_templates=app_held_templates,
                 held_alone=agent_holders_of,
                 stored_uses=EveryStoredIdUsable,
+                deployment_media_id=no_media_of_this_deployment,
+                load_served_media=unread_served_media,
                 stored_ids_starting_with=stored_ids_starting_with,
             )
         )
@@ -294,6 +299,8 @@ def _deleted_beside_a_preset(monkeypatch, files, **fields):
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
     fake_app = SimpleNamespace(storage=SimpleNamespace(resource_manager=resource_manager))
@@ -501,6 +508,8 @@ def real_manager(monkeypatch, files: MemoryStoredFileOwnership) -> StoredFilesSt
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
@@ -639,6 +648,8 @@ def no_provider(monkeypatch) -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=StoredFileUses,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
     monkeypatch.setattr(instance.app, "_bus", FakeBus())

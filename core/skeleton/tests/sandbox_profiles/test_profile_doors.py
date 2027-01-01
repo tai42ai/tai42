@@ -101,9 +101,10 @@ class _AskedSandbox(InMemorySandbox):
 
 @pytest.fixture
 def provider(process_app_with_empty_manifest: TaiMCP, monkeypatch: pytest.MonkeyPatch) -> type[_AskedSandbox]:
-    """The provider registered with the app, which has been asked nothing."""
+    """The provider registered with the app for the test, which has been asked nothing."""
     monkeypatch.setattr(_AskedSandbox, "asked", [])
     monkeypatch.setattr(_AskedSandbox, "answer", None)
+    monkeypatch.setattr(process_app_with_empty_manifest._sandbox_holder, "_sandbox", None)
     tai42_app.sandboxes.register_sandbox(_AskedSandbox)
     return _AskedSandbox
 

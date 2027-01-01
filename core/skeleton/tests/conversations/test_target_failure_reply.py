@@ -25,6 +25,7 @@ from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
@@ -81,12 +82,9 @@ def test_a_turn_the_participant_sent_without_a_reply_gets_the_route_text_else_th
     route = _tool_channel_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")
     assert outcome_module.failure_line(route, failed, participant_sent=True, locales=("es",)) == ROUTE_TEXT
     assert outcome_module.failure_line(_tool_channel_route(), failed, participant_sent=True, locales=("es",)) == (
-        outcome_module._ERROR_ANSWER_TEXT
+        built_in_text("error")
     )
-    assert (
-        outcome_module.failure_line(None, failed, participant_sent=True, locales=("es",))
-        == outcome_module._ERROR_ANSWER_TEXT
-    )
+    assert outcome_module.failure_line(None, failed, participant_sent=True, locales=("es",)) == built_in_text("error")
 
 
 def test_a_turn_no_participant_sent_without_a_reply_gets_no_line():
@@ -661,21 +659,3 @@ async def test_a_tool_turn_whose_key_cannot_be_bound_answers_unavailable(
     assert record.answer == line
     assert [n.message for n in channel.sends] == [line]
     assert tools.calls == []
-
-
-# === the route reply chokepoint ===============================================
-
-
-def test_reply_text_returns_a_set_member_else_the_default():
-    route = _tool_channel_route(reply_texts=reply_texts_in("es", slow_down="Más despacio."), locale="es")
-    assert outcome_module.reply_text(route, "slow_down", "Slow down.", ("es-AR", "es")) == "Más despacio."
-    assert outcome_module.reply_text(route, "slow_down", "Slow down.", ("it",)) == "Slow down."
-    assert outcome_module.reply_text(route, "slow_down", "Slow down.", ()) == "Slow down."
-    assert outcome_module.reply_text(route, "error", "Built in.", ("es",)) == "Built in."
-    assert outcome_module.reply_text(_tool_channel_route(), "slow_down", "Slow down.", ("es",)) == "Slow down."
-    assert outcome_module.reply_text(None, "slow_down", "Slow down.", ("es",)) == "Slow down."
-
-
-def test_reply_text_refuses_an_unknown_member_loudly():
-    with pytest.raises(KeyError, match="slowdown"):
-        outcome_module.reply_text(None, "slowdown", "Slow down.", ())

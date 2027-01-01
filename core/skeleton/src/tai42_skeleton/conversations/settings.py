@@ -73,7 +73,10 @@ class ConversationsSettings(TaiBaseSettings):
     per_address_turns_per_hour: int = Field(
         default=20,
         gt=0,
-        description="Turns one client address may start per rolling hour.",
+        description=(
+            "Turns one client address may start per rolling hour. A person's reactions are counted apart from their "
+            "messages, each at this limit."
+        ),
     )
 
     deferred_turns_per_hour: int = Field(
@@ -90,7 +93,8 @@ class ConversationsSettings(TaiBaseSettings):
         gt=0,
         description=(
             "Most hourly-limit buckets (client addresses, callers and conversations) one worker tracks; past it "
-            "the oldest are dropped."
+            "the oldest are dropped. A person's reactions are counted in a bucket apart from their messages', each at "
+            "the limit."
         ),
     )
 

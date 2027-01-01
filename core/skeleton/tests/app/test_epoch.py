@@ -16,14 +16,24 @@ import sys
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
 from tai42_kit.fork_gate import fork_gate
 from tai42_kit.process_lock import ProcessLock
-from tai42_kit.settings import bind_respawn_class_env, reset_all_settings
+from tai42_kit.settings import (
+    TaiBaseSettings,
+    bind_respawn_class_env,
+    env_readers,
+    owned_env_prefixes,
+    register_settings_again,
+    registered_settings,
+    reset_all_settings,
+    respawn_class_env,
+)
 from tai42_kit.settings import registry as settings_registry
 from tai42_kit.settings.cache_registry import (
     _stamp_settings,
@@ -39,7 +49,7 @@ from tai42_kit.time_testing import (
     run_on_virtual_clock,
     wait_reached,
 )
-from tests._fakes.rebuild import no_rebuild
+from tests._fakes.rebuild import empty_manifest, no_rebuild
 from tests._route_door import TEST_ROUTES_DOOR
 from tests._staged_generations import stage_in_place_of_the_route_registry
 
@@ -61,6 +71,7 @@ from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
 from tai42_skeleton.app.reload_gate import hold_recorded, recorded_wait, reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ._admitted_request import served_request
@@ -102,7 +113,7 @@ async def test_failed_build_keeps_old_surface_and_restores_env_and_raises_loudly
     os.environ["TAI_EPOCH_TEST_EXISTING"] = "old"
     env_before = dict(os.environ)
 
-    async def _rebuild(_epoch: Epoch) -> None:
+    async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
         # By now the primitive has applied the proposed env; the failure must leave
         # zero live-state mutation once it unwinds.
         assert os.environ["TAI_EPOCH_TEST_KEY"] == "proposed"
@@ -114,6 +125,7 @@ async def test_failed_build_keeps_old_surface_and_restores_env_and_raises_loudly
             rebuild=_rebuild,
             build_serving_app=serve_sentinel("should-not-build"),
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
     # Old surface still serving: the slot + the current-epoch pointer are untouched.
@@ -133,9 +145,10 @@ async def test_failed_build_does_not_advance_the_live_epoch_pointer() -> None:
     with pytest.raises(ValueError, match="boom"):
         await build_and_swap_epoch(
             {"K": "v"},
-            rebuild=lambda _epoch: (_ for _ in ()).throw(ValueError("boom")),
+            rebuild=lambda _epoch, _manifest: (_ for _ in ()).throw(ValueError("boom")),
             build_serving_app=serve_sentinel("x"),
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
     assert current_epoch().number == boot_number
@@ -147,12 +160,62 @@ async def test_a_failed_build_raises_a_failure_marked_as_a_discarded_build() -> 
     with pytest.raises(RuntimeError, match="deliberate build failure") as raised:
         await build_and_swap_epoch(
             {"K": "v"},
-            rebuild=lambda _epoch: (_ for _ in ()).throw(RuntimeError("deliberate build failure")),
+            rebuild=lambda _epoch, _manifest: (_ for _ in ()).throw(RuntimeError("deliberate build failure")),
             build_serving_app=serve_sentinel("x"),
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
     assert is_discarded_build_failure(raised.value)
+
+
+async def test_the_build_reads_its_manifest_under_the_proposed_env_and_rebuilds_from_it() -> None:
+    install_boot("boot-app")
+    manifest = Manifest.model_validate({})
+    read_under: list[str | None] = []
+    rebuilt_from: list[Manifest] = []
+
+    def _read_manifest() -> Manifest:
+        read_under.append(os.environ.get("TAI_EPOCH_TEST_KEY"))
+        return manifest
+
+    async def _rebuild(_epoch: Epoch, handed: Manifest) -> None:
+        rebuilt_from.append(handed)
+
+    await epoch_mod.build_and_discard_epoch(
+        {"TAI_EPOCH_TEST_KEY": "proposed"},
+        rebuild=_rebuild,
+        build_serving_app=serve_sentinel("proven"),
+        ownership=DeploymentOwnership(),
+        read_manifest=_read_manifest,
+    )
+
+    assert read_under == ["proposed"]
+    assert len(rebuilt_from) == 1
+    assert rebuilt_from[0] is manifest
+
+
+async def test_a_manifest_that_cannot_be_read_discards_the_build() -> None:
+    app_state = install_boot("boot-app")
+    boot_epoch = current_epoch()
+    env_before = dict(os.environ)
+
+    def _read_manifest() -> Manifest:
+        raise ValueError("deliberate manifest refusal")
+
+    with pytest.raises(ValueError, match="deliberate manifest refusal") as raised:
+        await build_and_swap_epoch(
+            {"TAI_EPOCH_TEST_KEY": "proposed"},
+            rebuild=no_rebuild,
+            build_serving_app=serve_sentinel("should-not-build"),
+            ownership=DeploymentOwnership(),
+            read_manifest=_read_manifest,
+        )
+
+    assert is_discarded_build_failure(raised.value)
+    assert app_state["app"].name == "boot-app"
+    assert current_epoch() is boot_epoch
+    assert dict(os.environ) == env_before
 
 
 _PLUG_KEY = "TAI_EPOCHPLUG_POOL_SIZE"
@@ -174,12 +237,13 @@ def _write_plugin_package(root: Path) -> None:
         "from tai42_kit.settings import ReloadClass, TaiBaseSettings\n"
         "class EpochPlugSettings(TaiBaseSettings):\n"
         "    model_config = SettingsConfigDict(env_prefix='TAI_EPOCHPLUG_')\n"
+        "    env_prefix_owned: ClassVar[bool] = True\n"
         "    reload_class: ClassVar[ReloadClass] = 'recycle'\n"
         "    pool_size: int = 1\n"
     )
 
 
-async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_and_its_key_change_reported(
+async def test_a_group_a_discarded_build_registered_is_gone_and_registers_again_at_the_next_build(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _write_plugin_package(tmp_path)
@@ -191,13 +255,14 @@ async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_an
         bind_respawn_class_env()
 
         def _import_plugin() -> None:
+            register_settings_again({"epochplug"})
             import_or_reload_package("epochplug.provider")
 
-        async def _failing_rebuild(_epoch: Epoch) -> None:
+        async def _failing_rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
             _import_plugin()
             raise RuntimeError("deliberate build failure")
 
-        async def _rebuild(_epoch: Epoch) -> None:
+        async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
             _import_plugin()
 
         try:
@@ -207,27 +272,173 @@ async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_an
                     rebuild=_failing_rebuild,
                     build_serving_app=serve_sentinel("should-not-build"),
                     ownership=DeploymentOwnership(),
+                    read_manifest=empty_manifest,
                 )
-            # The discarded build's binding is dropped: nothing reports a key it never served under.
+            # Neither the discarded build's group nor its binding stays.
+            assert "TAI_EPOCHPLUG_" not in owned_env_prefixes()
             assert awaiting_respawn() == []
-            assert _PLUG_KEY not in (settings_registry._BOUND_ENV or {})
+            assert _PLUG_KEY not in (respawn_class_env._BOUND_ENV or {})
 
             await build_and_swap_epoch(
                 {_PLUG_KEY: "4"},
                 rebuild=_rebuild,
                 build_serving_app=serve_sentinel("new-app"),
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
-            # The cached settings sibling never registers again; the swap binds it under the
-            # env the live generation was built under.
+            # The cached settings sibling's body never runs again; its group registers all the same,
+            # bound to the env the live generation was built under.
+            assert "TAI_EPOCHPLUG_" in owned_env_prefixes()
             assert awaiting_respawn() == []
-            assert _PLUG_KEY in (settings_registry._BOUND_ENV or {})
+            assert _PLUG_KEY in (respawn_class_env._BOUND_ENV or {})
 
             monkeypatch.setenv(_PLUG_KEY, "9")
             assert awaiting_respawn() == [_PLUG_KEY]
         finally:
             for name in [name for name in sys.modules if name == "epochplug" or name.startswith("epochplug.")]:
                 del sys.modules[name]
+
+
+async def test_a_persist_that_raises_between_the_build_and_the_swap_discards_the_build() -> None:
+    app_state = install_boot("boot-app")
+    boot_epoch = current_epoch()
+    env_before = dict(os.environ)
+    closed: list[str] = []
+    refused = OSError(16, "Device or resource busy")
+
+    async def _build(epoch: Epoch) -> SentinelServingApp:
+        epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+        return SentinelServingApp("should-not-serve")
+
+    def _persist() -> None:
+        assert os.environ["TAI_EPOCH_TEST_KEY"] == "proposed"
+        assert current_epoch() is boot_epoch
+        raise refused
+
+    async def _settled() -> None:
+        raise AssertionError("a discarded build settles nothing")
+
+    with pytest.raises(OSError, match="Device or resource busy") as raised:
+        await build_and_swap_epoch(
+            {"TAI_EPOCH_TEST_KEY": "proposed"},
+            persist=_persist,
+            settled=_settled,
+            rebuild=no_rebuild,
+            build_serving_app=_build,
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
+        )
+
+    assert raised.value is refused
+    assert not is_discarded_build_failure(refused)
+    assert app_state["app"].name == "boot-app"
+    assert current_epoch() is boot_epoch
+    assert dict(os.environ) == env_before
+    assert closed == ["closed"]
+
+
+async def test_the_swap_follows_the_persist_and_settles_before_the_previous_generation_retires(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_boot("boot-app")
+    boot_epoch = current_epoch()
+    order: list[tuple[str, bool]] = []
+
+    def _step(name: str) -> None:
+        order.append((name, current_epoch() is boot_epoch))
+
+    def _persist() -> None:
+        _step("persist")
+        # Runs at the first await after the persist: the swap is made by then.
+        asyncio.get_running_loop().call_soon(_step, "first await")
+
+    async def _settled() -> None:
+        await asyncio.sleep(0)
+        _step("settled")
+
+    async def _retire(*_args: object) -> None:
+        _step("retire")
+
+    monkeypatch.setattr(epoch_mod, "retire_epoch", _retire)
+    await build_and_swap_epoch(
+        {},
+        persist=_persist,
+        settled=_settled,
+        rebuild=no_rebuild,
+        build_serving_app=serve_sentinel("new-app"),
+        ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
+    )
+
+    assert order == [("persist", True), ("first await", False), ("settled", False), ("retire", False)]
+
+
+async def test_a_cancel_while_the_swap_settles_is_raised_after_the_retire_and_the_handlers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_boot("boot-app")
+    order: list[str] = []
+    settling, go_on = asyncio.Event(), asyncio.Event()
+
+    async def _settled() -> None:
+        settling.set()
+        await park_until(go_on)
+        order.append("settled")
+
+    async def _retire(*_args: object) -> None:
+        order.append("retire")
+
+    async def _handlers() -> None:
+        order.append("handlers")
+
+    monkeypatch.setattr(epoch_mod, "retire_epoch", _retire)
+    reload = asyncio.create_task(
+        build_and_swap_epoch(
+            {},
+            settled=_settled,
+            rebuild=no_rebuild,
+            build_serving_app=serve_sentinel("new-app"),
+            run_post_swap_handlers=_handlers,
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
+        )
+    )
+    await wait_reached(settling, "the swap settling")
+    reload.cancel()
+    await asyncio.sleep(0)
+    go_on.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await reload
+    assert order == ["settled", "retire", "handlers"]
+
+
+async def test_a_discarded_build_leaves_no_settings_group() -> None:
+    install_boot("boot-app")
+    groups = [group.qualname for group in registered_settings()]
+    prefixes, readers = owned_env_prefixes(), env_readers()
+
+    async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
+        class _ProbeSettings(TaiBaseSettings):
+            model_config = SettingsConfigDict(env_prefix="ZZPROBE_")
+            env_prefix_owned: ClassVar[bool] = True
+            size: int = 1
+
+        assert "ZZPROBE_" in owned_env_prefixes()
+        raise RuntimeError("deliberate build failure")
+
+    with pytest.raises(RuntimeError, match="deliberate build failure"):
+        await build_and_swap_epoch(
+            {},
+            rebuild=_rebuild,
+            build_serving_app=serve_sentinel("should-not-build"),
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
+        )
+
+    assert [group.qualname for group in registered_settings()] == groups
+    assert owned_env_prefixes() == prefixes
+    assert env_readers() == readers
 
 
 async def test_a_failure_after_the_swap_is_not_a_discarded_build() -> None:
@@ -243,6 +454,7 @@ async def test_a_failure_after_the_swap_is_not_a_discarded_build() -> None:
             build_serving_app=serve_sentinel("new-app"),
             run_post_swap_handlers=_failing_handlers,
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
     assert app_state["app"].name == "new-app"
@@ -285,7 +497,7 @@ async def test_route_audit_failure_in_rebuild_keeps_old_epoch_serving(monkeypatc
     app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
 
-    async def _rebuild(_epoch: Epoch) -> None:
+    async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
         # The re-import left the plugin's route module cached, so the staged generation
         # dropped its route while the manifest still declares it — the audit raises.
         registry.reset_generation()
@@ -297,6 +509,7 @@ async def test_route_audit_failure_in_rebuild_keeps_old_epoch_serving(monkeypatc
             rebuild=_rebuild,
             build_serving_app=serve_sentinel("should-not-build"),
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
     # Old surface still serving: the slot and the current-epoch pointer are untouched.
@@ -316,6 +529,7 @@ async def test_successful_build_flips_slot_and_epoch_pointer() -> None:
         rebuild=no_rebuild,
         build_serving_app=serve_sentinel("new-app"),
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
 
     assert current_epoch() is new
@@ -334,6 +548,7 @@ async def test_env_applied_on_build_stays_live_on_success() -> None:
         rebuild=no_rebuild,
         build_serving_app=serve_sentinel("new-app"),
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
 
     assert os.environ["TAI_EPOCH_STAYS"] == "live-value"
@@ -349,6 +564,7 @@ async def test_removed_key_reconciled_across_builds() -> None:
         rebuild=no_rebuild,
         build_serving_app=serve_sentinel("a"),
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     assert os.environ["TAI_EPOCH_DROPPED"] == "first"
 
@@ -358,6 +574,7 @@ async def test_removed_key_reconciled_across_builds() -> None:
         rebuild=no_rebuild,
         build_serving_app=serve_sentinel("b"),
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     assert "TAI_EPOCH_DROPPED" not in os.environ
     assert os.environ["TAI_EPOCH_OTHER"] == "second"
@@ -404,6 +621,7 @@ async def test_retire_cancels_periodic_loops_and_calls_drain_epoch(monkeypatch: 
         build_serving_app=serve_sentinel("new-app"),
         drain_deadline=0.01,
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
 
     assert app_state["app"].name == "new-app"
@@ -491,6 +709,7 @@ def test_a_retire_whose_three_drains_each_use_most_of_the_budget_fits_the_drain_
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=budget,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
         await asyncio.gather(*finishers)
         assert boot.in_flight == 0
@@ -568,6 +787,7 @@ async def test_a_drain_exempt_stream_does_not_block_the_retire_drain(monkeypatch
         build_serving_app=serve_sentinel("new-app"),
         drain_deadline=5.0,
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     # The retire's drain read the generation idle (the exempt slot was released) and returned
     # well inside its budget; a still-counted in-flight request would instead be WAITED for
@@ -604,6 +824,7 @@ async def test_a_non_exempt_in_flight_request_is_drained_before_aclose() -> None
         build_serving_app=serve_sentinel("new-app"),
         drain_deadline=5.0,
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     await finisher
     assert order == ["released", "aclose"], f"a non-exempt request was not drained before aclose: {order}"
@@ -740,6 +961,7 @@ async def test_reload_over_session_manager_defers_supervisor_close(monkeypatch: 
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=_DEFERRED_DRAIN_BUDGET_S,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
         swapped.set()
         await park_until(answer)
@@ -792,6 +1014,7 @@ async def test_a_driver_answering_past_the_drain_budget_keeps_its_transport(capl
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=budget,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
         await asyncio.sleep(budget * 10)  # the fleet wait, ten drain budgets long
         log.append("answered")
@@ -833,6 +1056,7 @@ async def test_a_request_waiting_on_the_gate_is_never_severed() -> None:
             build_serving_app=serve_sentinel("new-app"),
             drain_deadline=0.05,
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
         assert log == [], "the retire closed (or let run) before the gate turned over"
     await request
@@ -875,6 +1099,7 @@ async def test_a_request_waiting_on_a_recorded_lock_held_outside_the_generation_
             await build_and_swap_epoch(
                 {},
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
                 rebuild=no_rebuild,
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.05,
@@ -921,6 +1146,7 @@ async def test_a_request_in_a_recorded_wait_past_the_drain_budget_is_never_sever
             await build_and_swap_epoch(
                 {},
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
                 rebuild=no_rebuild,
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=budget,
@@ -974,6 +1200,7 @@ async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded
         await build_and_swap_epoch(
             {},
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
             rebuild=no_rebuild,
             build_serving_app=serve_sentinel("new-app"),
             drain_deadline=0.05,
@@ -1060,6 +1287,7 @@ async def test_a_pass_through_waiter_is_ordinary_work_once_the_gate_turns_over(
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=budget,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
         if held_past_budget:
             await deferred_tails_finished()
@@ -1097,6 +1325,7 @@ async def test_the_supervised_run_driving_a_reload_survives_its_own_retire() -> 
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.5,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
         await asyncio.sleep(0)  # the reload's tail (its fleet wait) runs after the swap
         outcome.append("completed")
@@ -1161,6 +1390,7 @@ async def test_retire_closes_the_previous_generations_serving_lifespan() -> None
         build_serving_app=serve_sentinel("new-app"),
         drain_deadline=0.01,
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
 
     # The retired generation's serving lifespan was closed (its transports terminated).
@@ -1205,6 +1435,7 @@ async def test_a_reload_cancelled_after_the_build_finished_closes_the_new_genera
             rebuild=no_rebuild,
             build_serving_app=_build,
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
     )
     await wait_reached(built, "the new generation's build")
@@ -1251,6 +1482,7 @@ async def test_a_reload_cancelled_after_the_swap_runs_the_post_swap_handlers_the
             run_post_swap_handlers=_handlers,
             drain_deadline=WAIT_TIMEOUT_S,
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
     )
     await wait_reached(reached, f"the reload's {cancelled_in}")
@@ -1277,7 +1509,11 @@ async def test_a_build_failing_after_its_lifespan_entered_closes_that_lifespan()
 
     with pytest.raises(RuntimeError, match="after the lifespan entered"):
         await build_and_swap_epoch(
-            {"K": "v"}, rebuild=no_rebuild, build_serving_app=_build, ownership=DeploymentOwnership()
+            {"K": "v"},
+            rebuild=no_rebuild,
+            build_serving_app=_build,
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
     assert closed == ["closed"]
@@ -1299,7 +1535,12 @@ async def test_a_proven_build_is_discarded_with_the_live_epoch_untouched(caplog:
     seen: list[str] = []
     closed: list[str] = []
 
-    async def _rebuild(_epoch: Epoch) -> None:
+    order: list[tuple[str, str | None]] = []
+
+    async def _settled() -> None:
+        order.append(("settled", os.environ.get("TAI_EPOCH_TEST_KEY")))
+
+    async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
         seen.append(os.environ["TAI_EPOCH_TEST_KEY"])
 
     async def _build(epoch: Epoch) -> SentinelServingApp:
@@ -1311,10 +1552,15 @@ async def test_a_proven_build_is_discarded_with_the_live_epoch_untouched(caplog:
             {"TAI_EPOCH_TEST_KEY": "proposed"},
             rebuild=_rebuild,
             build_serving_app=_build,
+            persist=lambda: order.append(("persist", os.environ.get("TAI_EPOCH_TEST_KEY"))),
+            settled=_settled,
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
     assert seen == ["proposed"]
+    # Stored over the proven build, settled once the build is discarded.
+    assert order == [("persist", "proposed"), ("settled", None)]
     assert app_state["app"].name == "boot-app"
     assert current_epoch() is boot_epoch
     assert current_client_epoch() == client_epoch
@@ -1336,7 +1582,7 @@ async def test_a_proof_build_that_fails_raises_and_discards_like_the_swap_form(
     boot_epoch = current_epoch()
     env_before = dict(os.environ)
 
-    async def _rebuild(_epoch: Epoch) -> None:
+    async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
         raise RuntimeError("deliberate proof failure")
 
     with caplog.at_level("ERROR"), pytest.raises(RuntimeError, match="deliberate proof failure"):
@@ -1345,6 +1591,7 @@ async def test_a_proof_build_that_fails_raises_and_discards_like_the_swap_form(
             rebuild=_rebuild,
             build_serving_app=serve_sentinel("x"),
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
     assert app_state["app"].name == "boot-app"
@@ -1367,18 +1614,19 @@ async def test_a_clean_build_and_swap_cycle_leaves_no_stale_settings() -> None:
         rebuild=no_rebuild,
         build_serving_app=serve_sentinel("new-app"),
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     assert sweep_stale_settings(retired_number) == []
 
 
-async def _install_boot_generation(rebuild: Callable[[Epoch], Awaitable[None]]) -> None:
+async def _install_boot_generation(rebuild: Callable[[Epoch, Manifest], Awaitable[None]]) -> None:
     """Install a boot epoch whose core the given ``rebuild`` seam builds, holding no local reference to it."""
     boot = Epoch(number=current_client_epoch(), serving_app=SentinelServingApp("boot"))
-    await rebuild(boot)
+    await rebuild(boot, empty_manifest())
     epoch_mod._current = boot
 
 
-async def _serving_core_rebuild(epoch: Epoch) -> None:
+async def _serving_core_rebuild(epoch: Epoch, _manifest: Manifest) -> None:
     """The default rebuild's serving-core step plus the identity provider a build instantiates per generation.
 
     The core carries the access-control adapter chain read under the applied env, and the
@@ -1430,6 +1678,7 @@ async def test_reloads_with_access_control_on_report_no_stale_settings(caplog: p
                 build_serving_app=_record_built_core,
                 drain_deadline=0.1,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
     # Each generation's settings carry its own epoch, so the live generation's adapter chain
     # and identity provider are never reported as holders of the generation it replaced.
@@ -1446,6 +1695,7 @@ async def _reload_access_control_generation() -> None:
         build_serving_app=_record_built_core,
         drain_deadline=0.1,
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
 
 
@@ -1569,12 +1819,22 @@ async def test_a_surface_collected_on_another_thread_is_certified_on_the_serving
     build_new_app = serve_sentinel("new-app")
 
     await build_and_swap_epoch(
-        {}, rebuild=no_rebuild, build_serving_app=build_new_app, drain_deadline=0.1, ownership=DeploymentOwnership()
+        {},
+        rebuild=no_rebuild,
+        build_serving_app=build_new_app,
+        drain_deadline=0.1,
+        ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     retired = current_epoch().number
     held.append(current_epoch().serving_app)
     await build_and_swap_epoch(
-        {}, rebuild=no_rebuild, build_serving_app=build_new_app, drain_deadline=0.1, ownership=DeploymentOwnership()
+        {},
+        rebuild=no_rebuild,
+        build_serving_app=build_new_app,
+        drain_deadline=0.1,
+        ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     assert [generation.surface_alive for generation in _pending(retired)] == [True]
 
@@ -1602,6 +1862,7 @@ async def test_clear_epoch_disarms_the_pending_certifications() -> None:
         build_serving_app=serve_sentinel("served-app"),
         drain_deadline=0.1,
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     surface = current_epoch().serving_app
     retired = current_epoch().number
@@ -1611,6 +1872,7 @@ async def test_clear_epoch_disarms_the_pending_certifications() -> None:
         build_serving_app=serve_sentinel("new-app"),
         drain_deadline=0.1,
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     assert [generation.number for generation in retired_mod.retired_generations()] == [retired]
 
@@ -1646,6 +1908,7 @@ async def _door_reload_with_a_concurrent_request(
         build_serving_app=serve_sentinel("served-app"),
         drain_deadline=0.1,
         ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     boot = current_epoch()
     order: list[str] = []
@@ -1672,6 +1935,7 @@ async def _door_reload_with_a_concurrent_request(
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.5,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
         swapped.set()
         await park_until(driver_answers)
@@ -1771,6 +2035,7 @@ async def test_a_door_driven_reload_starts_the_new_generations_tasks_outside_the
                     run_post_swap_handlers=_establish,
                     drain_deadline=1.0,
                     ownership=DeploymentOwnership(),
+                    read_manifest=empty_manifest,
                 )
         finally:
             os.environ.pop("TAI_EPOCH_DOOR_RELOAD", None)
@@ -1803,7 +2068,7 @@ async def test_the_rebuild_runs_on_the_serving_loop_as_the_reimports_own_work_ou
     install_boot("boot-app")
     seen: dict[str, object] = {}
 
-    async def _rebuild(_epoch: Epoch) -> None:
+    async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
         seen["loop"] = asyncio.get_running_loop()
         seen["driver"] = _rebuild_driver.get()
         with fork_gate._cond:
@@ -1818,6 +2083,7 @@ async def test_the_rebuild_runs_on_the_serving_loop_as_the_reimports_own_work_ou
                 build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.1,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
     finally:
         _rebuild_driver.reset(token)
@@ -1893,11 +2159,15 @@ async def test_is_epoch_rebuild_in_progress_true_only_during_a_build() -> None:
 
     seen: list[bool] = []
 
-    async def _rebuild(_epoch: Epoch) -> None:
+    async def _rebuild(_epoch: Epoch, _manifest: Manifest) -> None:
         seen.append(epoch_mod.is_epoch_rebuild_in_progress())
 
     await build_and_swap_epoch(
-        {"K": "v"}, rebuild=_rebuild, build_serving_app=serve_sentinel("new-app"), ownership=DeploymentOwnership()
+        {"K": "v"},
+        rebuild=_rebuild,
+        build_serving_app=serve_sentinel("new-app"),
+        ownership=DeploymentOwnership(),
+        read_manifest=empty_manifest,
     )
     assert seen == [True]  # True while the build populated the new generation
     assert epoch_mod.is_epoch_rebuild_in_progress() is False  # cleared once the swap completed

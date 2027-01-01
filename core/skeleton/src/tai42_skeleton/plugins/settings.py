@@ -54,6 +54,7 @@ _APPENDED_TO_PATH = {
     "login_path": "an invite link appends its own query",
     "connectors_path": "a connector's page appends its id",
     "sessions_path": "a session's page appends its id",
+    "authorize_path": "a sign-in request appends its own query",
 }
 
 
@@ -61,9 +62,10 @@ class HostedUiSettings(TaiBaseSettings):
     """``HOSTED_UI_*``: the page addresses of the hosted UI this deployment serves.
 
     Claim links, invite links, the OAuth redirect URI, the connectors landing page, a connector's page
-    (``<connectors_path>/<connector id>``, where a session's connect question leads) and a session's
-    page (``<sessions_path>/<session id>``, where a session's ask is answered) are composed from these,
-    so a hosted UI that serves its pages elsewhere declares it here.
+    (``<connectors_path>/<connector id>``, where a session's connect question leads), a session's
+    page (``<sessions_path>/<session id>``, where a session's ask is answered) and the consent page
+    (``<authorize_path>?request=<id>``, where a person approves an application's sign-in request) are
+    composed from these, so a hosted UI that serves its pages elsewhere declares it here.
     ``oauth_callback_path`` is registered with external OAuth providers: changing it registers
     a new dynamic client per origin, and every hand-registered app must allow the new address.
     """
@@ -96,8 +98,15 @@ class HostedUiSettings(TaiBaseSettings):
     sessions_path: str = Field(
         default="/sessions", description="Path of the hosted UI's sessions page; a link to a session opens it."
     )
+    authorize_path: str = Field(
+        default="/authorize",
+        description=(
+            "Path of the hosted UI's consent page, where a person approves an application's request to sign in as "
+            "them; an authorization server sends the browser there."
+        ),
+    )
 
-    @field_validator("login_path", "oauth_callback_path", "connectors_path", "sessions_path")
+    @field_validator("login_path", "oauth_callback_path", "connectors_path", "sessions_path", "authorize_path")
     @classmethod
     def _same_origin_path(cls, value: str, info: ValidationInfo) -> str:
         name = f"HOSTED_UI_{str(info.field_name).upper()}"
@@ -107,7 +116,7 @@ class HostedUiSettings(TaiBaseSettings):
             )
         return value
 
-    @field_validator("login_path", "connectors_path", "sessions_path")
+    @field_validator("login_path", "connectors_path", "sessions_path", "authorize_path")
     @classmethod
     def _path_carries_no_query(cls, value: str, info: ValidationInfo) -> str:
         if "?" in value:
@@ -130,6 +139,7 @@ class HostedUiSettings(TaiBaseSettings):
             invite_query_key=self.invite_query_key,
             oauth_callback_path=self.oauth_callback_path,
             connectors_path=self.connectors_path,
+            authorize_path=self.authorize_path,
         )
 
 

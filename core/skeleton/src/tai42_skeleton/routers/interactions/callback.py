@@ -28,11 +28,13 @@ from tai42_contract.interactions import (
     InteractionState,
     Wording,
 )
+from tai42_contract.locale import accept_language_locale
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.conversations.drawn_replies import question_replies, request_replies
 from tai42_skeleton.interactions.callback_claim import claim_typed_answer, resolve_claim
 from tai42_skeleton.interactions.caller_ask import is_caller_ask
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
@@ -296,6 +298,7 @@ async def _callback_post(request: Request, raw: bytes) -> Response:
         params=answer.params,
         medium_message_id=answer.medium_message_id,
         reply_to_medium_message_id=answer.reply_to_medium_message_id,
+        replies=question_replies(interaction_id, state, inbound_locale=accept_language_locale(request.headers)),
     )
     return _claim_reply(interaction_id, claim, external=external)
 
@@ -336,14 +339,15 @@ async def _callback_get(request: Request, r: Any, store: InteractionStore, setti
     if expired_refusal(interaction_id, state) is not None:
         # An expired question takes no answer: the same page as a question that is gone.
         return _callback_gone(settings)
+    replies = request_replies(state.request, inbound_locale=accept_language_locale(request.headers))
     if state.status == "answered":
-        return HTMLResponse(_render_done_page(_page_wording(state)), headers=_HTML_HEADERS)
+        return HTMLResponse(_render_done_page(_page_wording(state), await replies.texts()), headers=_HTML_HEADERS)
     if state.request.answer_format is AnswerFormat.FORM:
         # A channel-delivered form needs a real answer surface: render its schema
         # server-side. An unrenderable schema on a form record is a server bug —
         # answer a loud 500 with a logged reason, never a blank/half-rendered page.
         try:
-            page = _render_form_page(state.request.format_payload)
+            page = _render_form_page(state.request.format_payload, await replies.texts())
         except FormRenderError:
             return _callback_fault(settings, interaction_id, "unrenderable schema")
         return HTMLResponse(page, headers=_FORM_HTML_HEADERS)

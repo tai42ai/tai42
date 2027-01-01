@@ -1,5 +1,5 @@
 """Tests for ``ChannelDelivery`` — the one question handed to a channel for delivery —
-plus the ``ask`` channel-delivery keyword surface."""
+and ``MessageReaction``, plus the ``ask`` channel-delivery keyword surface."""
 
 from __future__ import annotations
 
@@ -484,3 +484,39 @@ def test_delivery_requires_sensitive_and_round_trips_it():
     for value in (True, False):
         delivery = ChannelDelivery(**_delivery_kwargs(sensitive=value))
         assert ChannelDelivery.model_validate(delivery.model_dump()).sensitive is value
+
+
+_REACTION = {"recipient": "alice", "sender_identity": "bot-1", "medium_message_id": "m-1", "emoji": "👍"}
+
+
+def test_a_message_reaction_keeps_its_values_and_is_frozen():
+    from pydantic import ValidationError
+
+    from tai42_contract.channels import MessageReaction
+
+    reaction = MessageReaction(**_REACTION)
+    assert reaction.model_dump() == _REACTION
+    with pytest.raises(ValidationError):
+        reaction.emoji = "+1"
+
+
+def test_a_message_reaction_refuses_an_unknown_key():
+    from pydantic import ValidationError
+
+    from tai42_contract.channels import MessageReaction
+
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        MessageReaction.model_validate({**_REACTION, "note": "x"})
+
+
+@pytest.mark.parametrize("field", list(_REACTION))
+def test_a_message_reaction_requires_every_field_non_blank(field: str):
+    from pydantic import ValidationError
+
+    from tai42_contract.channels import MessageReaction
+
+    with pytest.raises(ValidationError, match=f"(?s){field}.*missing"):
+        MessageReaction.model_validate({name: value for name, value in _REACTION.items() if name != field})
+    for blank in ("", "  "):
+        with pytest.raises(ValidationError, match=f"(?s){field}.*non-blank"):
+            MessageReaction.model_validate({**_REACTION, field: blank})

@@ -55,7 +55,7 @@ class _FakeTools:
     async def has_tool(self, key):
         return key in self._registered
 
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         from tai42_kit.utils.state_context import current_state_context
 
         if key == "backend_get_schedule":
@@ -237,6 +237,7 @@ async def test_create_dispatches_a_typed_crontab_to_the_vehicle(install):
                 "to": "a",
                 "backend_schedule_name": "nightly",
                 "backend_schedule": _ROW["cadence"],
+                "backend_schedule_retry": "never_reached",
             },
         )
     ]
@@ -375,7 +376,7 @@ async def test_create_maps_unknown_tool_raised_for_another_name_to_structured_50
     # name, and never an unstructured propagation out of the door.
     fake = install(_FakeTools(_MARKERS | {"send_report"}))
 
-    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def _run_tool(key, arguments, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         raise UnknownToolError("some_inner_tool")
 
     monkeypatch.setattr(fake, "run_tool", _run_tool)

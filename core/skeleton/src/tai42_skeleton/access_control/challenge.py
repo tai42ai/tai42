@@ -1,11 +1,10 @@
 """The ``WWW-Authenticate`` pointer on every 401 an MCP endpoint answers — one chokepoint.
 
 :class:`McpChallengeMiddleware` is the outermost member of the access-control stack, so
-every refusal produced beneath it passes through it: the credential backend's 401, the
-resource guard's 401, and the MCP library's own inner gate. On a 401 for a request whose
-canonical path addresses an MCP endpoint, while the deployment advertises an
-authorization server, it guarantees the RFC 9728 pointer to that endpoint's
-protected-resource metadata document::
+every refusal produced beneath it passes through it: the credential backend's 401 and the
+resource guard's 401. On a 401 for a request whose canonical path addresses an MCP
+endpoint, while the deployment advertises an authorization server, it guarantees the
+RFC 9728 pointer to that endpoint's protected-resource metadata document::
 
     WWW-Authenticate: Bearer resource_metadata="<public base URL>/.well-known/oauth-protected-resource<endpoint>"
 

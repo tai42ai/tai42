@@ -20,6 +20,7 @@ from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.config.boundary import refuse_dangling_env_markers
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ApplyResult, OrphanEnvWriteError, PersistedChange
+from tai42_skeleton.config.service.results import BuiltGeneration
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.store import InstallRecord
 
@@ -135,7 +136,7 @@ class _FakeSvc:
         document = copy.deepcopy(self._cm._manifest)
         mutator(document)
         self._cm._manifest = document
-        return PersistedChange(document=document)
+        return PersistedChange(document=document, built=BuiltGeneration(None, None, None))
 
     async def converge(self, persisted: PersistedChange) -> ApplyResult:
         return ApplyResult(fleet=_fleet_report(), local={"reloaded": True}, document=persisted.document)

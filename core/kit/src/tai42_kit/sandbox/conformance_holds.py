@@ -48,9 +48,6 @@ from tai42_kit.sandbox.conformance_harness import (
 )
 from tai42_kit.sandbox.conformance_key import computes_on, drop_key, expect_key_state, expect_no_compute, key_state
 
-# How long a case waits for a create it holds inside its primitive.
-_HELD_CREATE_TIMEOUT_SECONDS = 30.0
-
 
 async def _expect_held(sandbox: ManagedSandbox, spec: SandboxSessionSpec, what: str) -> None:
     await expect_refusal(
@@ -129,7 +126,7 @@ async def _create_held_in_its_primitive(sandbox: ManagedSandbox, spec: SandboxSe
             yield entered.result()
         finally:
             go_on.set()
-            await asyncio.wait_for(create, timeout=_HELD_CREATE_TIMEOUT_SECONDS)
+            await create
 
 
 async def check_an_ephemeral_create_over_durable_disks(

@@ -3920,7 +3920,8 @@ def test_the_save_version_emptiness_refusal_names_the_maps(versioning_pg, emit):
             assert resp.status_code == 400
             assert response_error(resp) == (
                 "body must provide at least one of 'fixed_kwargs', 'extensions', 'output_schema', "
-                "'input_schema', 'input_map', 'output_map', 'description', 'state_binding'"
+                "'input_schema', 'input_map', 'output_map', 'description', 'state_binding', "
+                "'conversions'"
             )
 
     asyncio.run(run())
@@ -4135,5 +4136,117 @@ def test_a_preset_restore_refuses_extensions_over_an_input_schema_they_cannot_pr
             report = await import_versioned_documents(payload)
             assert report.errors == [f"preset 'probe-open': {_UNPRESENTABLE_PREFIX}{_UNPRESENTABLE[0][1]}"]
             assert report.skipped == 1
+
+    asyncio.run(run())
+
+
+# -- the conversions of the caller's files -----------------------------------------
+
+
+_PDF_TO_TEXT = {"from_format": "application/pdf", "to_format": "text/plain"}
+_PDF_TO_CSV = {"from_format": "application/pdf", "to_format": "text/csv"}
+_TWO_LINES_REFUSED = "application/pdf is converted by two lines: a place has one line per from-format"
+
+
+@pytest.mark.usefixtures("as_the_platform")
+def test_the_conversions_of_a_body_are_stored_carried_and_cleared(versioning_pg, emit):
+    async def active() -> list[Any]:
+        detail = await router.get_preset(json_request("GET", "/api/presets/p", name="p"))
+        return response_data(detail)["conversions"]
+
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            body = _create_body("p", "weather", conversions=[_PDF_TO_TEXT])
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=body))
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(resp)["conversions"] == [_PDF_TO_TEXT]
+            for carried in ({"description": "new"}, {"description": "newer", "conversions": None}):
+                assert (await _save("p", carried)).status_code == 200
+                assert await active() == [_PDF_TO_TEXT]
+            assert (await _save("p", {"conversions": []})).status_code == 200
+            assert await active() == []
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("as_the_platform")
+@pytest.mark.parametrize(
+    ("conversions", "refusal"),
+    [
+        ([_PDF_TO_TEXT, _PDF_TO_CSV], _TWO_LINES_REFUSED),
+        (
+            [{"from_format": "text/plain", "to_format": "text/plain"}],
+            "invalid preset body: conversions.0.to_format: Value error, the two formats are the same",
+        ),
+        ({}, "invalid preset body: conversions: Input should be a valid list"),
+    ],
+)
+def test_a_wrong_line_is_refused_at_every_write_and_dry_run(versioning_pg, emit, conversions, refusal):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            await router.create_preset(json_request("POST", "/api/presets", body=_create_body("p", "weather")))
+            draft = _create_body("q", "weather", conversions=conversions)
+            for resp in (
+                await router.create_preset(json_request("POST", "/api/presets", body=draft)),
+                await _save("p", {"conversions": conversions}),
+            ):
+                assert (resp.status_code, response_error(resp)) == (400, refusal)
+            for resp in (await _validate(draft), await _validate_version("p", {"conversions": conversions})):
+                assert response_data(resp) == {"valid": False, "error": refusal}
+
+    asyncio.run(run())
+
+
+def test_a_restore_refuses_a_preset_with_two_lines_of_one_from_format_and_restores_the_next(
+    versioning_pg, emit, monkeypatch
+) -> None:
+    from tai42_skeleton.versioning.backup import import_versioned_documents
+
+    serve_backup_over(versioning_pg, monkeypatch)
+    body = {"base_tool": "weather", "description": "d"}
+    payload = _restore_payload(
+        (9061, "twice", {**body, "conversions": [_PDF_TO_TEXT, _PDF_TO_CSV]}),
+        (9062, "once", {**body, "conversions": [_PDF_TO_TEXT]}),
+    )
+
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            report = await import_versioned_documents(payload)
+            assert report.errors == [f"preset 'twice': {_TWO_LINES_REFUSED}"]
+            assert report.skipped == 1
+            restored = await instance.app.presets.store.get_active_body("once")
+            assert restored.model_dump()["conversions"] == [_PDF_TO_TEXT]
+            with pytest.raises(PresetNotFoundError):
+                await instance.app.presets.store.get_preset("twice")
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("as_the_platform")
+def test_an_export_and_a_restore_on_an_empty_server_keep_every_version_s_lines(versioning_pg, emit, monkeypatch):
+    from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
+
+    serve_backup_over(versioning_pg, monkeypatch)
+    # No conversion is declared for the pair.
+    undeclared = {"from_format": "application/x-acme", "to_format": "image/x-acme"}
+    lines = [[_PDF_TO_TEXT], [undeclared, _PDF_TO_TEXT]]
+
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            await _create_versioned("p", conversions=lines[0])
+            saved = await _save("p", {"conversions": lines[1]})
+            assert saved.status_code == 200, response_error(saved)
+            store = instance.app.presets.store
+            second = await store.get_active_body("p")
+
+            archive = await export_versioned_documents()
+            versioning_pg.documents.clear()
+            versioning_pg.versions.clear()
+            report = await import_versioned_documents(archive)
+
+            assert report.errors == []
+            assert (await store.get_preset("p")).active_version == 2
+            assert await store.get_active_body("p") == second
+            assert [version.body["conversions"] for version in await store.list_versions("p")] == lines
 
     asyncio.run(run())

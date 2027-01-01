@@ -38,7 +38,6 @@ from tai42_kit.utils.data.yaml_util import (
     ManifestTagError,
     dump_manifest,
     load_manifest,
-    merge_and_dump_manifest,
     parse_manifest_expanded,
 )
 
@@ -71,7 +70,6 @@ __all__ = [
     "json_schema_to_pydantic_model",
     "load_manifest",
     "makefun_func_name",
-    "merge_and_dump_manifest",
     "parse_env_marker",
     "parse_manifest_expanded",
     "render_form_text",

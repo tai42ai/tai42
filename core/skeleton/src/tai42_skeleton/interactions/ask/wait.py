@@ -11,6 +11,7 @@ import asyncio
 
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
+from tai42_contract.tools import FailureState, note_failure_state, note_person_waited
 from tai42_kit.clients.impl.redis import RedisClient, blocking_read_settings
 
 from tai42_skeleton.channels.settle import complete_owed_settle
@@ -60,10 +61,11 @@ async def await_answer(
     from tai42_skeleton.interactions import helper
 
     loop = asyncio.get_running_loop()
-    # Redis BLPOP serves an answer the list already holds at once, whatever its timeout, so a spent budget
-    # still reads the list. It reads its timeout at 1ms resolution and takes 0 as "block forever".
-    remaining = max(window.deadline - loop.time(), 0.001)
     try:
+        await note_person_waited()
+        # Redis BLPOP serves an answer the list already holds at once, whatever its timeout, so a spent budget
+        # still reads the list. It reads its timeout at 1ms resolution and takes 0 as "block forever".
+        remaining = max(window.deadline - loop.time(), 0.001)
         # The store wraps the BLPOP in an outer wait_for (the passed timeout + grace), so a
         # black-holed redis still fails loudly.
         reply_redis = blocking_read_settings(helper.interactions_settings().redis)
@@ -84,6 +86,8 @@ async def await_answer(
         # until the idle TTL and stays claimable by a late callback. The prune result
         # names which of the three end states the question reached.
         result = await prune(store, interaction_id, group)
+        # Its kind says nobody answered, but the tool ran: it asked.
+        note_failure_state(FailureState.RAN)
         if result == "pruned":
             raise InteractionTimeoutError(no_answer_text(window.budget, interaction_id))
         if result == "answered":

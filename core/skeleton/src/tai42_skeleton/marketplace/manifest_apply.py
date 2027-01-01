@@ -1,14 +1,14 @@
 """Mutate the persisted manifest through :class:`ConfigService` and shape the reload/fanout report.
 
 Every manifest edit crosses the config-mutation pipeline: it validates the RESOLVED
-projection of the mutated document (``!ENV`` markers materialized), persists,
-reloads locally through the reload gate, and broadcasts the confirmed change on the
+projection of the mutated document (``!ENV`` markers materialized), builds it on this
+process, persists, and broadcasts the confirmed change on the
 worker bus — so a compose the resolved schema or the backend-needs-bus invariant
-rejects raises loudly inside the transaction instead of corrupting the stored
-manifest, mapped here to the typed :class:`ManifestComposeError`; a boundary refusal of
-the composed document maps to the typed :class:`ManifestRefusedError`. The write stage
-(:func:`persist_composed`) and the convergence are separate, so a door with no serving
-surface converges at the deployment's next start (:data:`Convergence`).
+rejects raises loudly before anything is stored, mapped here to the typed
+:class:`ManifestComposeError`; a boundary refusal of the composed document maps to the typed
+:class:`ManifestRefusedError`. The write stage (:func:`persist_composed`), the build in it, and the
+convergence are separate, so a door with no serving surface converges at the deployment's next
+start (:data:`Convergence`).
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ async def persist_composed(svc: ConfigService, mutator: Callable[[dict[str, Any]
     :class:`ValueError`: a tool-extension combo whose dry-run bind refuses, named by its
     manifest path, or a dangling ``!ENV`` marker) reflects the deployment's own manifest
     state, not the registry spec, so it is re-raised as :class:`ManifestRefusedError` (a
-    400) with its text kept. Each raises inside the transaction, so nothing persists. A
+    400) with its text kept. Each raises before the persist, so nothing persists. A
     resolved-secret leak (a ``ResolvedSecretError``) cannot arise here:
     the structural provides patch ingests no resolved secret value, so the pipeline's
     secret seal is a no-op.
@@ -67,7 +67,7 @@ Convergence = Callable[[ConfigService, PersistedChange], Awaitable[ApplyResult |
 
 
 async def converge_fleet(svc: ConfigService, persisted: PersistedChange) -> ApplyResult:
-    """The live door's convergence: reload locally and broadcast to the fleet now."""
+    """The live door's convergence: broadcast to the fleet now."""
     return await svc.converge(persisted)
 
 

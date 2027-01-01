@@ -125,7 +125,7 @@ async def test_an_answer_ended_in_an_error_fails_the_run_and_names_the_provider(
     assert ran == []
     assert len(sent) == 1
     assert [message.text for message in await loop.history()] == ["go"]
-    assert loop.raised_by_model_request(raised.value)
+    assert loop.model_request_error(raised.value) is raised.value
     assert not loop.first_request_refused
 
 
@@ -303,7 +303,7 @@ async def test_a_stream_whose_pieces_keep_coming_ends_at_its_total_time() -> Non
         with pytest.raises(RequestTotalTimeoutError, match=_TOO_LONG.format("openai")) as raised:
             await _ran(loop, streamed=True)
     assert 1 < server.sent < 30
-    assert loop.raised_by_model_request(raised.value)
+    assert loop.model_request_error(raised.value) is raised.value
 
 
 @pytest.mark.parametrize("provider", ["openai", "xai", "mistral", "anthropic", "google", "ollama", "huggingface"])

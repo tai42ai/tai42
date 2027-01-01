@@ -27,6 +27,7 @@ from tai42_contract.connectors.errors import ConnectorOutOfReachError
 from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.providers import ConnectorCardinality, ConnectorDescriptor
 from tai42_contract.connectors.types import get_connector_type
+from tai42_contract.errors import CallerFacingError
 from tai42_contract.ownership import OwnedRecord, OwnershipAct, RecordDisabledError
 from tai42_kit.registry import StagedGeneration
 
@@ -45,6 +46,11 @@ SEED_CATEGORY_IDS = (
     "ai-ml",
     "other",
 )
+
+
+class ConnectorRegistrationError(ValueError, CallerFacingError):
+    """A manifest ``connectors`` entry the registry refuses: its id is taken, or its category is not a seeded one."""
+
 
 #: Why a principal may not do an act on a connector.
 type ConnectorRefusal = ConnectorOutOfReachError | RecordDisabledError
@@ -115,14 +121,14 @@ _GENERATION: StagedGeneration[dict[str, ConnectorEntry]] = StagedGeneration(dict
 def register_connector(entry: InstalledConnector) -> None:
     """Register an installed item's connector in the write-target generation.
 
-    A duplicate id and an unseeded category are refused.
+    A duplicate id and an unseeded category raise :class:`ConnectorRegistrationError`.
     """
     target = _GENERATION.write_target()
     connector_id = entry.connector.id
     if connector_id in target:
-        raise ValueError(f"connector {connector_id!r} already registered")
+        raise ConnectorRegistrationError(f"connector {connector_id!r} already registered")
     if entry.connector.category not in SEED_CATEGORY_IDS:
-        raise ValueError(
+        raise ConnectorRegistrationError(
             f"connector {connector_id!r} category {entry.connector.category!r} is not "
             f"a seed category (expected one of {', '.join(SEED_CATEGORY_IDS)})"
         )

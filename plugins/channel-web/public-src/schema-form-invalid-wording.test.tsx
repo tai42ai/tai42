@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 const SENTENCE = 'Use your work address';
-const PATTERN_WORD = 'must match the required pattern';
+const PATTERN_WORD = 'This value is not in the expected form';
 
 /** One string field whose value must carry an `@`; `required` when asked. */
 function emailSchema(required = false): JsonSchema {
@@ -26,7 +26,7 @@ function emailSchema(required = false): JsonSchema {
 /** A `Wording` whose form chapter carries the given per-field words and nothing else. */
 function fieldsWording(fields: Readonly<Record<string, FieldWording>>): Wording {
   return {
-    form: { submit: null, back: null, updateFailed: null, stepProgress: null, fields },
+    form: { submit: null, back: null, stepProgress: null, fields },
     choice: null,
     answer: null,
     status: null,
@@ -92,7 +92,7 @@ describe("a form field's declared invalid sentence", () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    expect(await screen.findByText('"email" is required')).toBeInTheDocument();
+    expect(await screen.findByText('This field is required')).toBeInTheDocument();
     expect(screen.queryByText(SENTENCE)).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });

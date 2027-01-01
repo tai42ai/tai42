@@ -2,6 +2,7 @@ import { cleanup, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { mountPageRoot } from '@/page-root.test-support';
 import { formQuestion, renderCard } from '@/question-card.test-support';
 import type { FieldWording, FormPage, FormWording, JsonSchema, Wording } from '@/transcript-model';
 
@@ -29,7 +30,6 @@ function formWording(partial: Partial<FormWording>): Wording {
     form: {
       submit: null,
       back: null,
-      updateFailed: null,
       stepProgress: null,
       fields: {},
       ...partial,
@@ -50,10 +50,7 @@ const QTY: JsonSchema = { type: 'object', properties: { qty: { type: 'string', t
 const REACTS = { fieldChanged: ['qty'], pageAdvanced: [], submitted: false, choices: [] };
 
 beforeEach(() => {
-  const root = document.createElement('div');
-  root.id = 'root';
-  root.dataset.reactionEndpoint = REACTION_ENDPOINT;
-  document.body.appendChild(root);
+  mountPageRoot({ reactionEndpoint: REACTION_ENDPOINT });
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
@@ -64,12 +61,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('the could-not-update line', () => {
-  it("draws the caller's line with the door's own reason", async () => {
+describe('the line of a form that could not update', () => {
+  it("draws the route's line with the door's own reason", async () => {
+    mountPageRoot(
+      { reactionEndpoint: REACTION_ENDPOINT },
+      { form_update_failed: 'No update ({reason})' },
+    );
     const user = userEvent.setup();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(doorError(400, 'qty is odd', 'qty is odd')));
-    const wording = formWording({ updateFailed: 'No update ({reason})' });
-    renderCard(formQuestion(QTY, null, null, REACTS, wording));
+    renderCard(formQuestion(QTY, null, null, REACTS));
 
     await user.type(screen.getByRole('textbox'), 'x');
 
@@ -78,14 +78,14 @@ describe('the could-not-update line', () => {
     );
   });
 
-  it('fills {reason} with nothing when the door gave none, never the widget English', async () => {
-    const user = userEvent.setup();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(doorError(413, 'request body is too large', null)),
+  it('fills {reason} with nothing when the door gave none', async () => {
+    mountPageRoot(
+      { reactionEndpoint: REACTION_ENDPOINT },
+      { form_update_failed: 'No update. {reason}' },
     );
-    const wording = formWording({ updateFailed: 'No update.{reason}' });
-    renderCard(formQuestion(QTY, null, null, REACTS, wording));
+    const user = userEvent.setup();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(doorError(500, 'No update.', null)));
+    renderCard(formQuestion(QTY, null, null, REACTS));
 
     await user.type(screen.getByRole('textbox'), 'x');
 
@@ -94,16 +94,16 @@ describe('the could-not-update line', () => {
     );
   });
 
-  it("keeps the widget's own line when the send set none", async () => {
+  it('draws the built-in line when neither the route nor the door gave one', async () => {
     const user = userEvent.setup();
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(doorError(400, 'qty is odd', 'qty is odd')));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(doorError(400, 'bad body', null)));
     renderCard(formQuestion(QTY, null, null, REACTS));
 
     await user.type(screen.getByRole('textbox'), 'x');
 
     await waitFor(() =>
       expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(
-        "The form could not update: That form couldn't be sent.",
+        'Sorry, this form could not be updated right now. Please try again.',
       ),
     );
   });
@@ -137,7 +137,7 @@ describe('the step-progress line', () => {
     expect(screen.getByText('Page 1/2 · Name')).toHaveClass('tcw-form-progress');
   });
 
-  it("keeps the widget's own line when the send set none", () => {
+  it('draws the built-in line when the route set none', () => {
     renderCard(formQuestion(schema, null, pages, null));
 
     const line = screen.getByText('Step 1 of 2').closest('p');

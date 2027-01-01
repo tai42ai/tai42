@@ -15,6 +15,7 @@ describe('applyFrame: chat.message', () => {
         kind: 'message',
         id: 'm1',
         direction: 'out',
+        mediumMessageId: null,
         text: 'hi',
         ts: TS,
         media: null,
@@ -26,10 +27,31 @@ describe('applyFrame: chat.message', () => {
   it('folds an inbound message with no media key as a text-only message', () => {
     const model = fold(
       EMPTY_MODEL,
-      frame('chat.message', { id: 'm1', direction: 'in', text: 'hi', ts: TS }),
+      frame('chat.message', {
+        id: 'm1',
+        direction: 'in',
+        medium_message_id: 'wm-1',
+        text: 'hi',
+        ts: TS,
+      }),
     );
 
     expect(model.items[0]).toMatchObject({ kind: 'message', media: null });
+  });
+
+  it("carries the visitor's medium message id, the id a reaction names their message by", () => {
+    const model = fold(
+      EMPTY_MODEL,
+      frame('chat.message', {
+        id: 'm1',
+        direction: 'in',
+        medium_message_id: 'wm-1',
+        text: 'hi',
+        ts: TS,
+      }),
+    );
+
+    expect(model.items[0]).toMatchObject({ id: 'm1', mediumMessageId: 'wm-1' });
   });
 
   it("carries the sender's own idempotency key back off the frame", () => {
@@ -40,6 +62,7 @@ describe('applyFrame: chat.message', () => {
       frame('chat.message', {
         id: 'm1',
         direction: 'in',
+        medium_message_id: 'wm-1',
         text: 'hi',
         ts: TS,
         client_message_id: 'c0ffee-cafe_1234',
@@ -97,6 +120,10 @@ describe('applyFrame: chat.message', () => {
         ts: TS,
         client_message_id: null,
       }),
+    ],
+    [
+      "a visitor's message without its medium message id",
+      frame('chat.message', { id: 'm', direction: 'in', text: 'x', ts: TS }),
     ],
     ['an unknown event', frame('chat.something', { id: 'x' })],
   ])('surfaces %s as malformed rather than dropping it', (_label, bad) => {

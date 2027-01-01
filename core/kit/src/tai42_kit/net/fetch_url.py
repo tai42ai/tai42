@@ -34,6 +34,7 @@ from tai42_kit.clients.facade import client_ctx
 from tai42_kit.net import url_guard
 from tai42_kit.net.response_body import ACCEPT_ENCODING, iter_response_body
 from tai42_kit.net.url_guard import HostLookupError, UrlGuardError
+from tai42_kit.utils.raised_chain import raised_chain
 
 
 class _PinningBackend(httpcore.AsyncNetworkBackend):
@@ -260,14 +261,7 @@ def unwrap_guard_error(exc: BaseException) -> UrlGuardError | None:
     and a transport could map it to an error of its own. Walking the chain lets the
     caller re-raise the SSRF failure loudly rather than whatever displaced it.
     """
-    seen: set[int] = set()
-    current: BaseException | None = exc
-    while current is not None and id(current) not in seen:
-        if isinstance(current, UrlGuardError):
-            return current
-        seen.add(id(current))
-        current = current.__cause__ or current.__context__
-    return None
+    return next((raised for raised in raised_chain(exc) if isinstance(raised, UrlGuardError)), None)
 
 
 async def fetch_url(url: str) -> tuple[bytes, str | None]:

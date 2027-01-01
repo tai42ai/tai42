@@ -239,7 +239,7 @@ def test_factory_string_backend_without_bus_refuses(tmp_path: Path) -> None:
 def test_apply_window_below_the_drain_floor_refuses(tmp_path: Path) -> None:
     """A6: ``tai serve`` with the bus configured, a 20 s fleet apply window and the default
     10 s drain budget refuses nonzero: a reload's retire may legally spend three drains
-    (30 s), so the refusal names both settings and the floor. The rule fires at the
+    (30 s), so the refusal names both settings and how they relate. The rule fires at the
     ``app_context`` seam before the process joins the bus."""
     config_dir, manifest = _seed_config(tmp_path, backend=False)
     env = _bus_env(tmp_path, config_dir, manifest)
@@ -257,9 +257,7 @@ def test_apply_window_below_the_drain_floor_refuses(tmp_path: Path) -> None:
         str(manifest),
     ]
     stderr = spawn_expect_refusal(argv, env, config_dir)
-    assert "TAI_BUS_APPLY_TIMEOUT=20" in stderr, stderr
-    assert "TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS=10" in stderr, stderr
-    assert "30 s" in stderr, stderr
+    assert "Set TAI_BUS_APPLY_TIMEOUT to at least 3 times TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS" in stderr, stderr
 
 
 @pytest.mark.needs(
@@ -294,7 +292,7 @@ def test_multiworker_serve_without_sub_mcp_store_refuses(tmp_path: Path) -> None
     ]
     stderr = spawn_expect_refusal(argv, env, config_dir)
     assert "SUB_MCP_REDIS_URL" in stderr, stderr
-    assert "4 workers" in stderr, stderr
+    assert "more than one worker" in stderr, stderr
 
 
 @pytest.mark.needs(
@@ -329,7 +327,7 @@ def test_multiworker_serve_without_hooks_store_refuses(tmp_path: Path) -> None:
     ]
     stderr = spawn_expect_refusal(argv, env, config_dir)
     assert "HOOKS_REDIS_URL" in stderr, stderr
-    assert "4 workers" in stderr, stderr
+    assert "more than one worker" in stderr, stderr
 
 
 @pytest.mark.needs("no-stack", "process", "cli", "files", "setting:TAI_BUS_REDIS_URL=unset")

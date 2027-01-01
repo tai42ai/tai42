@@ -10,6 +10,7 @@ refused naming both.
 """
 
 import asyncio
+import os
 from typing import Any
 
 from langchain_core.embeddings import Embeddings
@@ -226,15 +227,20 @@ def _build_huggingface_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embe
 
     The class loads a local ``SentenceTransformer`` with its ``model_kwargs``, so a name it does not
     declare is carried when the loader takes it; ``api_key`` is the loader's hub ``token`` (for a
-    private or gated model).
+    private or gated model). The loader runs no compiled code from the hub (hub kernels) unless the
+    host's ``USE_HUB_KERNELS`` or a given ``use_kernels`` says so.
     """
     if "api_key" in kwargs:
         if "token" in kwargs:
             refuse_twice("huggingface", "api_key", "token")
         set_client_option("huggingface", kwargs, ("model_kwargs", "token"), kwargs.pop("api_key"), flat="api_key")
-    return replay_embeddings_class(cls, shaped_by=_HUGGINGFACE_SHAPE)(
-        **carried("huggingface", kwargs, cls, _sentence_transformer_parameters, model=_MODEL)
-    )
+    built = carried("huggingface", kwargs, cls, _sentence_transformer_parameters, model=_MODEL)
+    # Only the torch backend has kernels; the others refuse the option.
+    torch = (built.get("model_kwargs") or {}).get("backend", "torch") == "torch"
+    if torch and "USE_HUB_KERNELS" not in os.environ:
+        path = ("model_kwargs", "model_kwargs", "use_kernels")
+        set_client_option("huggingface", built, path, False, flat="use_kernels", keep=True)
+    return replay_embeddings_class(cls, shaped_by=_HUGGINGFACE_SHAPE)(**built)
 
 
 def _sentence_transformer_parameters(*_: Any) -> frozenset[str]:

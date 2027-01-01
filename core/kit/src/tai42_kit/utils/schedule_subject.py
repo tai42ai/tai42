@@ -27,9 +27,10 @@ from tai42_contract.interactions import RunFollowUp
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.sessions import SessionInput
-from tai42_contract.states import StateBinding, StateContext, StateSubject, SubjectCandidates
+from tai42_contract.states import StateBinding, StateContext, StateSubject
+from tai42_contract.tools import RetryLevel
 
-from tai42_kit.utils.state_context import state_context
+from tai42_kit.utils.state_context import state_context, subject_candidates
 
 # The reserved namespace every schedule-door job kwarg lives under. The platform STAMPS each
 # one from a validated input and REFUSES any caller-supplied key in this namespace, so a caller can
@@ -151,6 +152,9 @@ SCHEDULE_RUNS_AS_ARG = "backend_schedule_runs_as"
 SCHEDULE_RUNS_AS_FINGERPRINT_ARG = "backend_schedule_runs_as_fingerprint"
 SCHEDULE_CONTRACT_ARG = "backend_schedule_contract"
 
+# The reserved job kwarg a scheduled fire of a tool carries its retry choice under, a retry level's value.
+SCHEDULE_RETRY_ARG = "backend_schedule_retry"
+
 # The reserved job kwarg every scheduled job carries, the plain one's included: the schedule door's
 # signal, the schedule's name. Stamped by the schedule writer from the record it stores
 # (:func:`~tai42_kit.backend.schedule_writes.fired_kwargs`), so the worker's fire deposits the
@@ -187,8 +191,8 @@ WAITING_RUN_ARG = "backend_schedule_waiting_run"
 FOLLOWED_END_ARG = "backend_schedule_followed_end"
 
 # The reserved schedule-door kwargs the CREATE door stamps onto a recurring fire's arguments before
-# it dispatches ``<tool>_schedule_task`` (the subject, the firing identity pair, the door contract and
-# the state binding, which rides its plain request key and is re-stamped INSIDE the branch).
+# it dispatches ``<tool>_schedule_task`` (the subject, the firing identity pair, the door contract, the
+# retry choice and the state binding, which rides its plain request key and is re-stamped INSIDE the branch).
 # They reach the branch as validated dispatch kwargs, so every backend's schedule branch must widen its
 # signature to accept them (each optional, defaulting absent) or the tool binding refuses them as
 # unexpected — the worker's ``backend_fire`` pop reads them back off the stored job. One kit
@@ -199,6 +203,7 @@ SCHEDULE_STAMPED_DOOR_OPTS: dict[str, Any] = {
     SCHEDULE_RUNS_AS_ARG: str | None,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG: str | None,
     SCHEDULE_CONTRACT_ARG: dict[str, Any] | None,
+    SCHEDULE_RETRY_ARG: str | None,
     SCHEDULE_STATE_BINDING_REQUEST_KEY: dict[str, Any] | None,
 }
 
@@ -309,6 +314,16 @@ def pop_schedule_contract(kwargs: dict[str, Any]) -> ParkableDoorMixin | None:
     return ParkableDoorMixin.model_validate(raw)
 
 
+def pop_schedule_retry(kwargs: dict[str, Any]) -> RetryLevel | None:
+    """Strip :data:`SCHEDULE_RETRY_ARG` from ``kwargs``: the choice the fire's tool call is made at.
+
+    Returns ``None`` when the job carries none. Mutates ``kwargs`` in place so the reserved kwarg never
+    reaches the tool. A value naming no choice raises loudly.
+    """
+    raw = kwargs.pop(SCHEDULE_RETRY_ARG, None)
+    return None if raw is None else RetryLevel(raw)
+
+
 def pop_forwarded_state_context(kwargs: dict[str, Any]) -> StateContext | None:
     """Strip :data:`FORWARDED_STATE_CONTEXT_ARG` from ``kwargs`` and parse it into a :class:`StateContext`.
 
@@ -354,14 +369,6 @@ def schedule_subject_context(subject: StateSubject | None) -> Iterator[None]:
     :func:`tai42_kit.backend.schedule_fire.fire_schedule_door` and
     :func:`tai42_kit.backend.schedule_fire.fire_schedule_input`.
     """
-    candidates = (
-        None
-        if subject is None
-        else SubjectCandidates(
-            target_kind=subject.target_kind,
-            target_name=subject.target_name,
-            by_kind={subject.kind: subject.key},
-        )
-    )
+    candidates = subject_candidates(subject)
     with state_context(StateContext(door=SCHEDULE_DOOR_NAME, candidates=candidates, thread=None, actor=None)):
         yield

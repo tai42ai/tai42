@@ -18,12 +18,11 @@
 import { mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { expect, type APIRequestContext, type APIResponse, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type APIResponse, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
 import { apiHeaders, mintKey, resolveWebVisitorId, uniq, webSessionCookie } from './helpers';
 import { FETCH_STREAMS_TAG } from './engine-tags';
-import { test } from './test';
 
 test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'store:redis'), FETCH_STREAMS_TAG] }, () => {
   /** Where the widget shots land: `TAI_E2E_SHOTS_DIR` when set, else a per-suite output
@@ -449,11 +448,11 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
       const code = card.getByLabel('Code', { exact: true });
       const answer = card.getByRole('button', { name: 'Answer', exact: true });
       // "12a4" breaks the pattern: the card stays open and shows the caller's sentence, not the
-      // widget's own "must match the required pattern".
+      // widget's own "This value is not in the expected form".
       await code.fill('12a4');
       await answer.click();
       await expect(card.getByText('Escribe cuatro cifras', { exact: true })).toBeVisible();
-      await expect(card.getByText('must match the required pattern')).toHaveCount(0);
+      await expect(card.getByText('This value is not in the expected form')).toHaveCount(0);
 
       // A value in the field's shape resolves the parked ask.
       await code.fill('1234');
@@ -514,10 +513,10 @@ test.describe('', { tag: [...needs('kind:channels:web', 'kind:interactions', 'st
       const answer = card.getByRole('button', { name: 'Answer', exact: true });
       await expect(card.getByText('Sin etiquetas', { exact: true })).toBeVisible();
 
-      // An empty required label keeps the card open with the caller's sentence, not '"label" is required'.
+      // An empty required label keeps the card open with the caller's sentence, not "This field is required".
       await answer.click();
       await expect(card.getByText('Escribe una etiqueta', { exact: true })).toBeVisible();
-      await expect(card.getByText('"label" is required')).toHaveCount(0);
+      await expect(card.getByText('This field is required')).toHaveCount(0);
 
       await card.getByRole('button', { name: 'Añadir etiqueta', exact: true }).click();
       await expect(card.getByText('Sin etiquetas', { exact: true })).toHaveCount(0);

@@ -4,6 +4,9 @@ Thin wrappers over the ``/api/backup/*`` routes. ``export`` streams the raw back
 document to stdout (redirect it to a file); ``import`` consumes exactly that file. A
 section whose exporter failed is absent from the document and named under its
 ``errors`` map; ``export`` prints each one to stderr and exits 1.
+
+The files of the publications travel apart from the document, as a tar: ``export-files``
+writes it to a file and ``import-files`` sends one back, each streamed and never held whole.
 """
 
 from __future__ import annotations
@@ -11,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
@@ -21,9 +24,11 @@ from tai42_cli.commands._common import (
     echo_stderr,
     emit_records,
     emit_result,
+    local_failure,
     parse_json_value,
     print_download,
     read_text_file,
+    unreadable_path,
 )
 from tai42_cli.render import write_text
 
@@ -102,4 +107,65 @@ def import_backup(
             for note in report["notes"]:
                 write_text(f"{name}: {note}")
     if not data["ok"]:
+        raise typer.Exit(code=1)
+
+
+@app.command("export-files")
+@covers(("GET", "/api/backup/publication-files"))
+def export_publication_files(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument(dir_okay=False, help="The local file to write the archive to.")],
+) -> None:
+    """Export the files of every publication's versions as a tar archive.
+
+    Export the backup document first: every version it holds then has its files in the archive.
+
+    Example: ``tai backup export-files publication-files.tar``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client, client.open_raw("GET", "/api/backup/publication-files") as response:
+        try:
+            with file.open("wb") as archive:
+                for chunk in response.iter_bytes():
+                    archive.write(chunk)
+        except OSError as exc:
+            raise local_failure(exc) from exc
+    emit_result(ctx_obj, {"file": str(file)})
+
+
+@app.command("import-files")
+@covers(("POST", "/api/backup/publication-files"))
+def import_publication_files(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument(dir_okay=False, help="An archive export-files wrote.")],
+    mode: Annotated[
+        Literal["skip", "overwrite"],
+        typer.Option("--mode", help="What to do with a file the server already holds: leave it, or write it again."),
+    ] = "skip",
+) -> None:
+    r"""Import the files of publications' versions from a tar archive.
+
+    Import the backup document first: the files are read once a publication names them.
+
+    When the server refuses any entry, the command still prints the report and exits 1.
+
+    Example: ``tai backup import-files publication-files.tar \
+    --mode overwrite``
+    """
+    ctx_obj = app_context(ctx)
+    try:
+        archive = file.open("rb")
+    except OSError as exc:
+        raise unreadable_path(file, exc, param_hint="FILE") from exc
+    with archive, ctx_obj.client() as client:
+        response = client.request_raw(
+            "POST",
+            "/api/backup/publication-files",
+            params={"mode": mode},
+            content=archive,
+            headers={"Content-Type": "application/x-tar"},
+        )
+    report = response.json()["data"]
+    emit_result(ctx_obj, report)
+    if report["refused"]:
         raise typer.Exit(code=1)

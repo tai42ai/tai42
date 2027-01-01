@@ -14,12 +14,13 @@ import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from tai42_contract.conversations import AnswerPart, Person, PersonAddress
 from tai42_contract.interactions import (
     MEDIA_ROUTE_PREFIX,
+    ConvertedMedia,
     DisplayBlock,
     FieldElement,
     FormPage,
@@ -563,6 +564,30 @@ async def test_a_sent_message_s_files_are_its_assistant_line_s_attachments_on_ev
         ("c3", "assistant", "done", (_DOC_ID,)),
     ]
     assert tool.lines_block() == [line.block() for line in session.lines]
+
+
+async def test_a_missed_file_carries_its_outcome_on_every_entry_that_holds_it_and_on_no_record(thread, hold):
+    await hold(_PHOTO_ID, _DOC_ID)
+    parts = [_sent("the report", _DOC), _pick_under(_DOC), _sent("a photo", _PHOTO)]
+    await seed(
+        _before_kind("c1", THREAD_BASE_EPOCH + 1, inbound_attachments=[_PHOTO, _DOC]),
+        _operator("op2", THREAD_BASE_EPOCH + 2, answer="the report\n\npick one\n\na photo", answer_parts=parts),
+    )
+    await _read()
+    tool = await _read_for_tool()
+    plain = tool.block()
+    outcome = ConvertedMedia(format="text/plain", tool="reader", url=f"{MEDIA_ROUTE_PREFIX}{'t' * 43}", text="Total 12")
+
+    said, sent = cast("list[dict[str, Any]]", tool.block({_DOC.url: outcome})["entries"])
+
+    photo = _PHOTO.model_dump(mode="json")
+    doc = _DOC.model_dump(mode="json") | {"converted": outcome.model_dump(mode="json")}
+    assert tool.media == [_PHOTO, _DOC, _DOC, _DOC, _PHOTO]
+    assert said["inbound"]["attachments"] == [photo, doc]
+    report, pick, last = sent["outcome"]["parts"]
+    assert (report["media"], pick["header"], last["media"]) == ([doc], doc, [photo])
+    assert tool.block() == plain
+    assert "converted" not in str(plain)
 
 
 async def test_a_sent_form_s_stored_picture_is_among_its_assistant_line_s_attachments(thread, hold, caplog):

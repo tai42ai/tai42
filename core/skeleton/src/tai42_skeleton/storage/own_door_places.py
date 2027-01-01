@@ -1,4 +1,4 @@
-"""The places of the store that their own doors alone write, and the jq library's place among them."""
+"""The places of the store that their own doors alone write, and those that hold the platform's own objects."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from typing import Final, NamedTuple
 
 from tai42_contract.storage import directory_prefix
 
-__all__ = ["JQ_LIBRARY_PLACE", "OwnDoorPlace"]
+__all__ = ["JQ_LIBRARY_PLACE", "PLATFORM_PLACES", "PUBLICATIONS_PLACE", "OwnDoorPlace"]
 
 
 class OwnDoorPlace(NamedTuple):
@@ -34,3 +34,13 @@ JQ_LIBRARY_PLACE: Final = OwnDoorPlace(
     ),
 )
 """Where the jq library's files live: the platform's own objects, so no stored file is written on or under it."""
+
+PUBLICATIONS_PLACE: Final = OwnDoorPlace(
+    "publications",
+    "the publications' place",
+    ("POST /api/publications/{name}/versions, DELETE /api/publications/{name} and POST /api/backup/publication-files"),
+)
+"""Where the published versions' bytes live: the platform's own objects, so no stored file is written on or under it."""
+
+PLATFORM_PLACES: Final = (JQ_LIBRARY_PLACE, PUBLICATIONS_PLACE)
+"""Every place of the platform's own objects."""

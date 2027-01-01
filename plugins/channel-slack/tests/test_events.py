@@ -468,7 +468,7 @@ async def test_event_callback_without_event_object_raises(fake_redis):
     [
         pytest.param(_reply_event(subtype="message_changed"), id="subtype-present"),
         pytest.param(_reply_event(subtype="channel_join"), id="join-subtype"),
-        pytest.param(_reply_event(type="reaction_added"), id="not-a-message"),
+        pytest.param(_reply_event(type="pin_added"), id="not-a-message"),
     ],
 )
 async def test_non_message_traffic_is_acked_ignored_never_bridged(fake_redis, http_script, stub_conversations, event):

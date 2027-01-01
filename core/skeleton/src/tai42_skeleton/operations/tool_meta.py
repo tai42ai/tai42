@@ -70,6 +70,7 @@ from tai42_skeleton.operations.owned_tools import record_behind, records_behind
 from tai42_skeleton.operations.response_models.tool_meta import FolderDeleted, ToolMetaDeleted, ToolMetaListView
 from tai42_skeleton.ownership import check_act, records_permitting
 from tai42_skeleton.tools.dispatch_gate import tools_in_reach
+from tai42_skeleton.tools.registered import registered_tools
 
 # The machine-readable code the tool-meta write OFF refusals carry when the overlay
 # store is unconfigured; the message is rendered from the live binding at raise time.
@@ -154,16 +155,11 @@ def _read_patch(patch: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
-async def _bound(names: Iterable[str]) -> list[str]:
-    """The names among ``names`` a tool is bound to."""
-    return [name for name in names if await instance.app.tools.has_tool(name)]
-
-
 async def _rows_shown(tool_names: Iterable[str]) -> set[str]:
     """The names among ``tool_names`` whose row the caller reads: the tools they reach, and those they may edit."""
-    bound = await _bound(tool_names)
+    bound = await registered_tools(instance.app, tool_names)
     reached = await tools_in_reach(instance.app, bound)
-    behind = await records_behind(set(bound) - reached)
+    behind = await records_behind(bound - reached)
     standing = [(tool, record) for tool, record in behind.items() if record is not None]
     editable = await records_permitting(standing, OwnershipAct.EDIT)
     return reached | {tool for tool, _ in editable}
@@ -185,7 +181,7 @@ async def _require_editable(tool_name: str) -> None:
             return
     except RecordOutOfReachError as exc:
         refused = exc
-    if tool_name not in await tools_in_reach(instance.app, await _bound([tool_name])):
+    if tool_name not in await tools_in_reach(instance.app, await registered_tools(instance.app, [tool_name])):
         raise NotFoundError(f"unknown tool: {tool_name}")
     if refused is not None:
         raise refused

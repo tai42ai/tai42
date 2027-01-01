@@ -1,6 +1,6 @@
 """Unit oracles for :class:`~tai42_skeleton.config.service.ConfigService` — the post-persist
-reload + broadcast tail and its failure discipline: a local reload that fails after the
-persist landed still broadcasts and then re-raises with the fleet report; a raw broadcast
+broadcast tail and its failure discipline: a build that fails persists and broadcasts
+nothing; a raw broadcast
 fault becomes a :class:`~tai42_skeleton.operations._broadcast.FleetBroadcastError` carrying
 the honest bus-unreachable shape; an unconfirmed origin is a loud ERROR log but a returned
 success; expected membership is pinned to op start, not publish time; the
@@ -29,17 +29,13 @@ from tai42_skeleton.app.boot_rules import (
     WorkersNeedSubMcpStoreError,
 )
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
-from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS
-from tai42_skeleton.app.epoch import Epoch
-from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
+from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.file_manager import FileConfigManager
-from tai42_skeleton.config.recycle_policy import RecycleReason
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
+from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from .._deployment_settings import turn_env_file_reading_on
-from .._fakes.bus import FakeBus
 from .._fakes.combo_check_app import CHECK_DOCUMENT, booted_check_app, factory_calls
 from .._fakes.mcp_surface import clean_server
 from .._worker_bus import disable_bus, enable_bus
@@ -61,13 +57,14 @@ pytestmark = pytest.mark.usefixtures("writer_exit_edge")
 
 
 @pytest.mark.usefixtures(clean_server.__name__)
-async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_reload_refusal_still_raises(
+async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_build_refuses_it_with_nothing_persisted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     enable_bus(monkeypatch)
     async with booted_check_app():
         store = FakeConfigStore(manifest=dict(CHECK_DOCUMENT))
-        admin = FakeReloadAdmin(raise_reload=RuntimeError("Tools 'fresh' not found in server."))
+        refusal = await discarded_build_failure(TaiValidationError("Tools 'fresh' not found in server."))
+        admin = FakeReloadAdmin(raise_reload=refusal)
         service, _admin, _bus = _service(store, admin=admin, live_surface_checks=ServingSideChecks(instance.app))
         factory_calls().clear()
         combo = [{"name": "labelled", "config": {"label": "ok"}}]
@@ -75,142 +72,35 @@ async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_reload_refusa
         def attach(document: dict[str, Any]) -> None:
             document["tools"][0] |= {"include": [], "extensions": {"fresh": [combo]}}
 
-        with pytest.raises(FleetBroadcastError, match="'fresh' not found"):
+        with pytest.raises(UnstartableConfigError, match=r"Tools 'fresh' not found in server\.$"):
             await service.apply_change(attach)
 
         assert factory_calls() == []
-        assert store.manifest["tools"][0]["extensions"] == {"fresh": [combo]}
+        assert store.persisted == []
         assert admin.calls == 1
 
 
-async def test_local_reload_failure_after_persist_still_broadcasts_then_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    enable_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"mcp": []})
-    admin = FakeReloadAdmin(raise_reload=RuntimeError("reload boom"))
-    service, _admin, bus = _service(store, admin=admin)
-
-    def add_server(document: dict[str, Any]) -> None:
-        document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
-
-    with pytest.raises(FleetBroadcastError) as exc:
-        await service.apply_change(add_server)
-
-    # The persist landed; the failed local reload does NOT strand the fleet.
-    assert store.persisted == [{"mcp": [{"title": "srv", "config": {"url": "http://x"}}]}]
-    assert len(bus.publish_calls) == 1
-    _op, _targets, local = bus.publish_calls[0]
-    assert local is not None
-    assert local.outcome == OpOutcome.failed
-    # The fleet report the broadcast produced rides the raised error.
-    assert exc.value.report.op == "reload_config"
-
-
-async def test_a_local_reload_failure_still_restarts_the_drifted_siblings_and_raises_with_the_roll(
+async def test_a_build_that_fails_past_its_swap_raises_its_own_error_with_nothing_persisted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The writer's own reload failed after the persist: the siblings' reports still decide the
-    # roll — serve-b reports a key and is restarted, serve-c confirmed clean and is left running —
-    # and the writer, its state unknown, has its own restart follow the roll.
+    # Only a build discarded before its swap is the config's refusal; any other failure is raised
+    # as it is, and in both nothing is persisted, broadcast or rolled.
     enable_bus(monkeypatch)
-    orch, seen = _orchestrate_spy(
-        RecycleReport(rows=[RecycleRow(name="serve-b", kind="serve", generation_before=1, status=RECYCLED)])
-    )
-    bus = FakeBus(origin="serve-writer", remotes=["serve-b", "serve-c"])
-    bus.remote_payloads.update(
-        {"serve-b": {"status": "ok", "awaiting_respawn": ["BACKEND_MANIFEST_KEY"]}, "serve-c": {"awaiting_respawn": []}}
-    )
     store = FakeConfigStore(manifest={"mcp": []})
-    admin = FakeReloadAdmin(raise_reload=RuntimeError("reload boom"))
-    service, _admin, _bus = _service(store, admin=admin, bus=bus, orchestrate=orch)
-
-    def add_server(document: dict[str, Any]) -> None:
-        document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
-
-    with pytest.raises(FleetBroadcastError, match="reload boom") as exc:
-        await service.apply_change(add_server)
-
-    roll = exc.value.roll
-    assert roll is not None
-    assert roll.decision.reported.keys() == {"serve-b"}
-    assert roll.decision.clean == {"serve-c"}
-    assert roll.decision.writer_reason == RecycleReason(unknown="its reload reported failed")
-    assert seen["applier_self_deferred"] is True
-    assert roll.self_exit_armed is True
-    assert roll.awaiting_respawn == []
-
-
-async def test_a_local_reload_refused_at_its_epoch_build_raises_and_leaves_the_writer_serving(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The writer's build was discarded before its swap and measured no drift after the discard: no
-    # restart of its own follows; the siblings' reports still decide the roll, and the refusal still
-    # raises.
-    enable_bus(monkeypatch)
-    orch, _seen = _orchestrate_spy(
-        RecycleReport(rows=[RecycleRow(name="serve-b", kind="serve", generation_before=1, status=RECYCLED)])
-    )
-    bus = FakeBus(origin="serve-writer", remotes=["serve-b", "serve-c"])
-    bus.remote_payloads.update(
-        {"serve-b": {"status": "ok", "awaiting_respawn": ["BACKEND_MANIFEST_KEY"]}, "serve-c": {"awaiting_respawn": []}}
-    )
-    refusal = await discarded_build_failure(RuntimeError("chain pending: run tai db migrate"))
-    store = FakeConfigStore(manifest={"mcp": []})
-    service, _admin, _bus = _service(store, admin=FakeReloadAdmin(raise_reload=refusal), bus=bus, orchestrate=orch)
-
-    def add_server(document: dict[str, Any]) -> None:
-        document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
-
-    with pytest.raises(FleetBroadcastError, match="chain pending") as exc:
-        await service.apply_change(add_server)
-
-    assert exc.value.__cause__ is refusal
-    _op, _targets, local = bus.publish_calls[0]
-    assert local is not None
-    assert local.outcome == OpOutcome.failed
-    assert local.payload == {"status": DISCARDED_BUILD_STATUS, "awaiting_respawn": []}
-    roll = exc.value.roll
-    assert roll is not None
-    assert roll.decision.writer_reason is None
-    assert roll.decision.reported.keys() == {"serve-b"}
-    assert roll.decision.clean == {"serve-c"}
-    assert roll.self_exit_armed is False
-
-
-@pytest.mark.parametrize(
-    "bus_fault",
-    [
-        pytest.param({"reachable": False, "error": "ConnectionError: bus down"}, id="a-returned-unreachable-report"),
-        pytest.param({"publish_error": RuntimeError("ResponseError: WRONGTYPE")}, id="a-raised-broadcast"),
-    ],
-)
-async def test_a_local_reload_refused_at_its_epoch_build_is_never_restarted_when_its_broadcast_misses_the_bus(
-    monkeypatch: pytest.MonkeyPatch, bus_fault: dict[str, Any]
-) -> None:
-    # The report the broadcast left holds no row for the writer, yet the writer's own reload stated
-    # its refused build: the roll that follows in the request (its orchestration a spy here) judges
-    # it from that statement, clean, and arms no exit. The raised report stays the bus-unreachable
-    # shape.
-    enable_bus(monkeypatch)
-    orch, seen = _orchestrate_spy(RecycleReport())
-    refusal = await discarded_build_failure(RuntimeError("chain pending: run tai db migrate"))
-    store = FakeConfigStore(manifest={"mcp": []})
-    service, _admin, _bus = _service(
-        store, admin=FakeReloadAdmin(raise_reload=refusal), bus=RecordingBus(**bus_fault), orchestrate=orch
+    orch, seen = _orchestrate_spy()
+    service, _admin, bus = _service(
+        store, admin=FakeReloadAdmin(raise_reload=RuntimeError("reload boom")), orchestrate=orch
     )
 
     def add_server(document: dict[str, Any]) -> None:
         document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
 
-    with pytest.raises(FleetBroadcastError) as exc:
+    with pytest.raises(RuntimeError, match=r"^reload boom$"):
         await service.apply_change(add_server)
 
-    assert exc.value.report.reachable is False
-    assert exc.value.report.results == []
-    roll = exc.value.roll
-    assert roll is not None
-    assert roll.decision.writer_reason is None
-    assert seen["applier_self_deferred"] is False
-    assert roll.self_exit_armed is False
+    assert store.persisted == []
+    assert bus.publish_calls == []
+    assert seen == {}
 
 
 async def test_broadcast_raise_after_persist_becomes_fleet_broadcast_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -231,8 +121,8 @@ async def test_broadcast_raise_after_persist_becomes_fleet_broadcast_error(monke
     # The raw broadcast error was wrapped as FleetBroadcastError, never propagated raw,
     # and rides as the cause.
     assert isinstance(exc.value.__cause__, RuntimeError)
-    # The persist DID land — the committed mutation is in the store — and the local
-    # reload ran before the broadcast raised.
+    # The persist DID land — the committed mutation is in the store — and the build
+    # ran before the broadcast raised.
     assert store.persisted == [{"mcp": [{"title": "srv", "config": {"url": "http://x"}}]}]
     assert admin.calls == 1
     # The error carries the honest bus-unreachable report (no origin list, only error).
@@ -443,23 +333,21 @@ async def test_a_roll_whose_hand_off_answer_is_unknown_is_stated_deferred_to_its
 
 
 @pytest.mark.usefixtures(clean_server.__name__)
-async def test_a_failed_reload_whose_roll_answer_is_unknown_says_so_on_the_backup_section_report(
+async def test_a_failed_broadcast_whose_roll_answer_is_unknown_says_so_on_the_backup_section_report(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # A bounded backup import restores the manifest section. The member's local reload fails on
-    # a plugin that cannot load, and the roll that reload still owes goes to the member's own
+    # A bounded backup import restores the manifest section. The broadcast raises, and the roll
+    # the unreachable report still owes goes to the member's own
     # app, whose answer names no carried roll. The section report is the door that carries the
-    # report's error: its errors keep the reload's failure, its fan-out error says the roll may
+    # report's error: its errors keep the broadcast's failure, its fan-out error says the roll may
     # have been sent and its answer is not known, next to the roll fields deferring it to the member.
     from tai42_skeleton.backup.sections import _import_manifest
     from tai42_skeleton.config.service import ConfigService
-    from tai42_skeleton.marketplace.compat import CorePluginBootError
 
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
-    bus = RecordingBus(remotes=["serve-b"], remote_payload={"awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"]})
-    admin = FakeReloadAdmin(raise_reload=CorePluginBootError("plugin 'acme-tools' cannot load"))
-    service, _admin, _bus = _service(store, admin=admin, bus=bus)
+    bus = RecordingBus(remotes=["serve-b"], publish_error=RuntimeError("ResponseError: WRONGTYPE"))
+    service, _admin, _bus = _service(store, bus=bus)
 
     async def answerless_carry_roll(op: Any) -> object:
         return {"status": "ok"}
@@ -477,16 +365,15 @@ async def test_a_failed_reload_whose_roll_answer_is_unknown_says_so_on_the_backu
     async with bounded_run(60):
         section = await _import_manifest({"mcp": [{"title": "srv", "config": {"url": "http://x"}}]})
 
-    assert section.errors == [
-        "reload_config: change persisted but fleet propagation failed — plugin 'acme-tools' cannot load"
-    ]
+    assert section.errors == ["reload_config: change persisted but fleet propagation failed — ResponseError: WRONGTYPE"]
     assert section.fanout is not None
     assert section.fanout.error == (
-        "the recycle roll the change owes may have been sent to its member, and its answer is not known: "
+        "RuntimeError: ResponseError: WRONGTYPE "
+        "(the recycle roll the change owes may have been sent to its member, and its answer is not known: "
         "RollHandOffUnknownError: fleet recycle: the roll for this config change may have been sent to "
         "'serve-test', the bus member the change acts for, but its answer is not known — its answer names no carried "
-        "roll: {'status': 'ok'}. Whether 'serve-test' started the roll is unknown; the reload broadcast reached "
-        "the bus. Read its log and the fleet census"
+        "roll: {'status': 'ok'}. Whether 'serve-test' started the roll is unknown; the reload broadcast did not reach "
+        "the bus. Read its log and the fleet census)"
     )
     assert (section.awaiting_respawn, section.recycle) == ([], None)
     assert (section.roll_deferred, section.roll_deferred_to) == (True, "serve-test")
@@ -549,35 +436,34 @@ async def test_apply_replace_broadcast_raise_after_persist_becomes_fleet_broadca
 # ---------------------------------------------------------------------------
 # Expected membership is pinned to op start, not to publish time
 #
-# publish censuses when it is called — after the local reload. A worker whose presence
-# fades across a reimporting reload would drop off that census and the report would read
-# converged without it, so the pipeline snapshots membership BEFORE the reload.
+# publish censuses when it is called — after the build. A worker whose presence
+# fades across a reimporting build would drop off that census and the report would read
+# converged without it, so the pipeline snapshots membership BEFORE the build.
 # ---------------------------------------------------------------------------
 
 
-async def test_expected_membership_is_censused_before_the_local_reload(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_expected_membership_is_censused_before_the_build(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-w1"])
-    # The sibling is live when the op begins and its presence fades DURING the reload.
+    # The sibling is live when the op begins and its presence fades DURING the build.
     admin = FakeReloadAdmin(during_reload=lambda: bus.live.discard("serve-w1"))
     service, _admin, _bus = _service(store, admin=admin, bus=bus)
 
     await service.apply_replace({"mcp": [{"title": "new", "config": {"url": "http://new"}}]})
 
     # Read first, so the sibling is still owed a confirmation; a snapshot taken after the
-    # reload would be empty and the op would converge without it.
+    # build would be empty and the op would converge without it.
     assert bus.live == set()
     assert bus.expected_at_start_calls == [{"serve-w1": 1}]
 
 
-async def test_op_start_census_failure_is_loud_but_never_aborts_the_reload(
+async def test_op_start_census_failure_is_loud_but_never_aborts_the_write(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # The snapshot rides on top of publish's own census, which degrades a dead bus to an
-    # honest unreachable report — so a census blip must not turn a survivable post-persist
-    # reload into a raise. Loud, because the op then runs on the membership the snapshot
-    # exists to correct.
+    # honest unreachable report — so a census blip must not refuse the write.
+    # Loud, because the op then runs on the membership the snapshot exists to correct.
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-w1"])
@@ -605,60 +491,6 @@ async def test_op_start_census_failure_is_loud_but_never_aborts_the_reload(
     assert "op-start census" in warnings[0].getMessage()
 
 
-async def test_broadcast_raise_with_local_reload_failure_is_single_fleet_broadcast_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    enable_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"mcp": []})
-    admin = FakeReloadAdmin(raise_reload=RuntimeError("reload boom"))
-    bus = RecordingBus(publish_error=RuntimeError("ResponseError: WRONGTYPE"))
-    service, _admin, _bus = _service(store, admin=admin, bus=bus)
-
-    def add_server(document: dict[str, Any]) -> None:
-        document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
-
-    with pytest.raises(FleetBroadcastError) as exc:
-        await service.apply_change(add_server)
-
-    # Both the local reload AND the broadcast failed after the persist landed — a SINGLE
-    # FleetBroadcastError surfaces, carrying the broadcast error as cause and an
-    # unreachable report whose error notes the local reload failure too.
-    assert store.persisted == [{"mcp": [{"title": "srv", "config": {"url": "http://x"}}]}]
-    assert isinstance(exc.value.__cause__, RuntimeError)
-    assert exc.value.report.reachable is False
-    assert "ResponseError" in (exc.value.report.error or "")
-    assert "local reload also failed" in (exc.value.report.error or "")
-
-
-async def test_a_non_member_that_cannot_read_the_stored_env_back_still_broadcasts_then_raises(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    enable_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"mcp": []})
-    bus = _ForkedChildBus(FleetResult(op="carry_roll"), remotes=["serve-test"])
-    service, _admin, _bus = _service(store, bus=bus)
-    read = service._read_stored_env
-
-    def unreadable_once_persisted() -> dict[str, str]:
-        if store.persisted:
-            raise OSError("stored env unreadable")
-        return read()
-
-    monkeypatch.setattr(service, "_read_stored_env", unreadable_once_persisted)
-
-    def add_server(document: dict[str, Any]) -> None:
-        document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
-
-    with pytest.raises(FleetBroadcastError, match="stored env unreadable") as exc:
-        await service.apply_change(add_server)
-
-    assert isinstance(exc.value.__cause__, OSError)
-    assert exc.value.local is None
-    assert store.persisted == [{"mcp": [{"title": "srv", "config": {"url": "http://x"}}]}]
-    op, targets, _local = bus.publish_calls[0]
-    assert (op["op"], targets) == ("reload_config", None)
-
-
 async def test_unconfirmed_origin_logs_error_but_returns_success(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -671,7 +503,7 @@ async def test_unconfirmed_origin_logs_error_but_returns_success(
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.operations._broadcast"):
         result = await service.apply_replace({"mcp": []})
 
-    # Persist + local reload landed, so the call SUCCEEDS; the unconfirmed origin is a
+    # Build + persist landed, so the call SUCCEEDS; the unconfirmed origin is a
     # loud ERROR log and an explicit non-applied entry in the report.
     assert result.fleet.ok is False
     assert {r.name: r.outcome for r in result.fleet.results}["serve-w1"] == OpOutcome.missing
@@ -692,7 +524,7 @@ async def test_bus_unreachable_returns_success_with_unreachable_shape(monkeypatc
 
     result = await service.apply_replace({"mcp": []})
 
-    # Persist + local reload landed, so the call SUCCEEDS even though the transport was
+    # Build + persist landed, so the call SUCCEEDS even though the transport was
     # down: the honest bus-unreachable shape (no origin list, only an error) rides through.
     assert admin.calls == 1
     assert result.fleet.reachable is False
@@ -970,7 +802,7 @@ async def test_env_change_removing_a_store_on_a_multi_worker_server_is_rejected(
     with pytest.raises(error, match=setting) as exc:
         await service.apply_env_change({setting: ""})
 
-    assert "2 workers" in str(exc.value)
+    assert "more than one worker" in str(exc.value)
     assert store.env_writes == []
     assert admin.calls == 0
     assert bus.publish_calls == []
@@ -1069,7 +901,7 @@ async def test_env_change_removing_a_store_on_a_single_worker_server_is_allowed(
 # worker would come up on its own local bus after the change applies.
 # ---------------------------------------------------------------------------
 
-_WORKERS_NEED_BUS = r"2 workers with no worker bus.*TAI_BUS_REDIS_URL"
+_WORKERS_NEED_BUS = r"more than one worker with no worker bus.*TAI_BUS_REDIS_URL"
 
 
 def _multi_worker_server_over_a_stored_bus(monkeypatch: pytest.MonkeyPatch) -> FakeConfigStore:
@@ -1398,20 +1230,15 @@ async def test_profile_replace_over_a_live_working_directory_env_file_is_allowed
         stored={},
         working_dir_env=_STORES_AND_BUS,
     )
-    service, _admin, _bus = _service(store)
-    swapped: list[dict[str, str]] = []
+    service, admin, _bus = _service(store)
 
     async def save_previous(env: dict[str, str]) -> None:
         return None
 
-    async def build_and_swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
-        swapped.append(env)
-        return Epoch(number=0)
-
-    await service.apply_replace_env({"SOME_KEY": "v"}, save_previous=save_previous, build_and_swap=build_and_swap)
+    await service.apply_replace_env({"SOME_KEY": "v"}, save_previous=save_previous)
 
     assert store.read_env() == {"SOME_KEY": "v"}
-    assert len(swapped) == 1
+    assert admin.calls == 1
 
 
 @_STORE_KINDS
@@ -1551,9 +1378,9 @@ async def test_env_change_raising_the_drain_past_the_apply_window_is_rejected(mo
         await service.apply_env_change({"TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS": "90"})
 
     message = str(exc.value)
-    assert "TAI_BUS_APPLY_TIMEOUT=90" in message
-    assert "TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS=90" in message
-    assert "270" in message
+    assert "TAI_BUS_APPLY_TIMEOUT" in message
+    assert "TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS" in message
+    assert "90" not in message
     assert store.env_writes == []
     assert admin.calls == 0
     assert bus.publish_calls == []
@@ -1610,7 +1437,7 @@ async def test_env_and_manifest_change_raising_the_drain_past_the_apply_window_i
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, admin, bus = _service(store)
 
-    with pytest.raises(ApplyWindowBelowDrainError, match="270"):
+    with pytest.raises(ApplyWindowBelowDrainError, match="TAI_BUS_APPLY_TIMEOUT"):
         await service.apply_env_and_change(_prepare_env_and_mutator({"TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS": "90"}))
 
     assert store.env_writes == []

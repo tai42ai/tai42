@@ -29,7 +29,7 @@ from tai42_contract.interactions import (
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext, UnitCommitResult
-from tai42_contract.tools import get_run_delivery_id
+from tai42_contract.tools import RetryLevel, get_run_delivery_id
 from tai42_kit.interactions import park_drivers
 from tai42_kit.interactions.park_index import ParkIndex
 from tai42_kit.llm import call_model
@@ -90,10 +90,12 @@ class HeldTool:
 
 
 class RigTools:
-    """The tools facet the model call reads: the registry, the client handles and which tools pause."""
+    """The tools facet the model call reads: the registry, the client handles, the retry level each binding of them
+    was asked for, and which tools pause."""
 
     def __init__(self) -> None:
         self.tools: dict[str, RigTool] = {}
+        self.bound_at: list[RetryLevel | None] = []
         self.registered: dict[str, Callable[..., Any]] = {}
 
     def add(self, tool: RigTool) -> RigTool:
@@ -106,7 +108,10 @@ class RigTools:
     async def has_tool(self, name: str) -> bool:
         return name in self.tools
 
-    async def get_client_tools(self, names: list[str] | None = None) -> list[RigTool]:
+    async def get_client_tools(
+        self, names: list[str] | None = None, *, retry: RetryLevel | None = None
+    ) -> list[RigTool]:
+        self.bound_at.append(retry)
         return [self.tools[name] for name in names or []]
 
     async def pauses(self, name: str) -> bool:

@@ -22,11 +22,11 @@ from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Image
 from pydantic import BaseModel
 from tai42_contract.connectors.models import ResolvedConnection
-from tai42_contract.errors import ErrorKind, FailedCallResultError
+from tai42_contract.errors import FailedCallResultError
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.monitoring import TokenUsage
 from tai42_contract.secrets import SecretText, SecretValue, unwrap_secrets
-from tai42_contract.tools import ClientToolError, ToolRetryPolicy, report_dispatch_usage
+from tai42_contract.tools import ClientToolError, RetryLevel, report_dispatch_usage
 from tai42_kit.monitoring import RunTraceRoot, open_run_trace
 from tai42_kit.time_testing import park_until_first_done, wait_reached
 
@@ -579,9 +579,8 @@ async def test_a_preset_whose_tool_s_secret_bearing_return_cannot_be_encoded_end
     platform: _Platform,
 ) -> None:
     runs_of_the_body: list[int] = []
-    retries_the_refusal = ToolRetryPolicy(max_attempts=2, idempotent=True, retryable=(ErrorKind.BAD_INPUT,))
 
-    @platform.app.tools.tool(force=True, retry=retries_the_refusal)
+    @platform.app.tools.tool(force=True)
     async def unencodable(payload: int = 0) -> Any:
         """Answer a secret beside an object JSON cannot take."""
         runs_of_the_body.append(payload)
@@ -599,7 +598,7 @@ async def test_a_preset_whose_tool_s_secret_bearing_return_cannot_be_encoded_end
         assert (entry["ok"], entry["error"], entry["attempts"]) == (False, refusal, [_ANSWERED])
         assert runs_of_the_body == [1]
 
-        [handle] = await platform.app.tools.get_client_tools([tool])
+        [handle] = await platform.app.tools.get_client_tools([tool], retry=RetryLevel.RETURNED_FAILURE)
         with pytest.raises(ClientToolError) as handed:
             await handle.invoke(arguments)
         assert str(handed.value) == refusal

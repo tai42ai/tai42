@@ -11,6 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, RootModel
 from tai42_contract.app.responses import FanoutSummary
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetInputMap, PresetOutputMap, PresetOwnership
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
@@ -25,7 +26,8 @@ class PresetRecordView(PresetOwnership):
     from it (``null`` when none did), a conflict a rename ends; ``uses`` / ``used_by`` are the sorted other
     presets in the caller's reach that this body composes and that compose it. ``input_map`` / ``output_map``
     are the stored jq programs (inline text or a stored-body reference) and ``state_binding`` the stored
-    states each run reads and writes, ``null`` when unset.
+    states each run reads and writes, ``null`` when unset. ``conversions`` are the pairs of formats the caller's
+    files are converted by, empty when none.
     """
 
     name: str
@@ -38,6 +40,7 @@ class PresetRecordView(PresetOwnership):
     input_map: PresetInputMap
     output_map: PresetOutputMap
     state_binding: StateBinding | None
+    conversions: list[ConversionLine]
     conflicted: bool
     conflicted_reason: str | None
     displaced_from: str | None

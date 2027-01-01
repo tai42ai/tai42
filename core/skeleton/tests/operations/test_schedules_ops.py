@@ -55,9 +55,10 @@ from tai42_contract.interactions.door_contract import DoorContractError
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplateBodyError
+from tai42_contract.tools import RetryLevel
 from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.utils.data import JqEvaluationError
-from tai42_kit.utils.schedule_subject import SCHEDULE_INPUT_ARG
+from tai42_kit.utils.schedule_subject import SCHEDULE_INPUT_ARG, SCHEDULE_RETRY_ARG
 
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
 from tai42_skeleton.interactions import visit as visit_module
@@ -115,6 +116,7 @@ class _FakeTools:
         offload_sync: bool = False,
         extras: object = None,
         raise_failed_result: bool = False,
+        retry: Any = None,
     ) -> object:
         if key == "backend_get_schedule":
             return {"status": "not_found", "name": arguments["name"]}
@@ -131,6 +133,7 @@ class _DispatchRecordingTools(_FakeTools):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.dispatched: list[dict] = []
+        self.retries: list[object] = []
 
     async def run_tool(
         self,
@@ -140,10 +143,12 @@ class _DispatchRecordingTools(_FakeTools):
         offload_sync: bool = False,
         extras: object = None,
         raise_failed_result: bool = False,
+        retry: Any = None,
     ):
         if key == "backend_get_schedule":
             return {"status": "not_found", "name": arguments["name"]}
         self.dispatched.append(dict(arguments))
+        self.retries.append(retry)
         return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
 
 
@@ -506,6 +511,7 @@ async def test_create_binds_the_platform_s_schedule_write_around_the_recurring_d
             offload_sync: bool = False,
             extras: object = None,
             raise_failed_result: bool = False,
+            retry: Any = None,
         ):
             seen["in_write"] = in_platform_schedule_write()
             return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
@@ -537,6 +543,7 @@ async def test_a_tool_schedule_written_over_one_with_a_stored_input_lets_that_on
             offload_sync: bool = False,
             extras: object = None,
             raise_failed_result: bool = False,
+            retry: Any = None,
         ):
             if key == "backend_get_schedule":
                 return {
@@ -770,6 +777,32 @@ async def test_create_stamps_the_top_level_subject_as_the_reserved_door_arg(inst
     assert "subject" not in arguments
 
 
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_recurring_create_stamps_its_retry_choice_on_the_stored_job(install, level) -> None:
+    tools = _DispatchRecordingTools(_MARKERS | {"send", "send_schedule_task"}, run_result="ok")
+    install(tools)
+    await schedules_ops.create_schedule("tool", "send", {"to": "x"}, cadence=_EVERY_MINUTE, retry=level)
+    (arguments,) = tools.dispatched
+    assert arguments[SCHEDULE_RETRY_ARG] == level.value
+
+
+async def test_the_retry_choice_is_no_part_of_a_derived_schedule_name(install) -> None:
+    tools = _DispatchRecordingTools(_MARKERS | {"send", "send_schedule_task"}, run_result="ok")
+    install(tools)
+    for level in (RetryLevel.NEVER, RetryLevel.NOT_KNOWN):
+        await schedules_ops.create_schedule("tool", "send", {"to": "x"}, cadence=_EVERY_MINUTE, retry=level)
+    first, second = tools.dispatched
+    assert first[SCHEDULE_NAME_KEY] == second[SCHEDULE_NAME_KEY]
+
+
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_run_once_create_fires_at_its_retry_choice(install, level) -> None:
+    tools = _DispatchRecordingTools(set(_MARKERS) | {"mytool"}, run_result="ran")
+    install(tools)
+    assert await schedules_ops.create_schedule("tool", "mytool", {}, retry=level) == "ran"
+    assert tools.retries == [level]
+
+
 async def test_malformed_subject_is_refused_by_the_model() -> None:
     # A malformed top-level ``subject`` fails the model's ``StateSubject`` validation; the router surfaces it as a 400.
     with pytest.raises(ValidationError):
@@ -796,6 +829,7 @@ async def test_run_once_schedule_applies_binding_around_start_without_injecting_
             offload_sync: bool = False,
             extras: object = None,
             raise_failed_result: bool = False,
+            retry: Any = None,
         ):
             inv = current_tool_invocation()
             seen["binding"] = inv.state_binding if inv is not None else None
@@ -928,6 +962,7 @@ async def test_a_run_once_create_with_access_control_on_fires_now_as_the_caller(
             offload_sync: bool = False,
             extras: object = None,
             raise_failed_result: bool = False,
+            retry: Any = None,
         ):
             bound = get_execution_identity()
             dispatched.append((dict(arguments), bound.principal if bound is not None else None))
@@ -1036,6 +1071,7 @@ class _RecordingTools(_FakeTools):
         offload_sync: bool = False,
         extras: object = None,
         raise_failed_result: bool = False,
+        retry: Any = None,
     ) -> object:
         if key == "backend_get_schedule":
             return {"status": "not_found", "name": arguments["name"]}

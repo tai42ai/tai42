@@ -13,6 +13,7 @@ import {
   isTimestamp,
   locationOf,
   mediaOf,
+  messageReactionOf,
   optionsOf,
   parseJson,
   sectionsOf,
@@ -49,6 +50,34 @@ describe('optionsOf', () => {
     expect(optionsOf(['a', 'b'])).toEqual(['a', 'b']);
     expect(optionsOf('a')).toBeUndefined();
     expect(optionsOf([1])).toBeUndefined();
+  });
+});
+
+describe('messageReactionOf', () => {
+  const PUT = { message_id: 'm1', direction: 'in', emoji: '👍', removed: false };
+
+  it('reads the message, the side, the emoji and whether it was taken off', () => {
+    expect(messageReactionOf(PUT)).toEqual({
+      messageId: 'm1',
+      direction: 'in',
+      emoji: '👍',
+      removed: false,
+    });
+    expect(messageReactionOf({ ...PUT, direction: 'out', removed: true })).toMatchObject({
+      direction: 'out',
+      removed: true,
+    });
+  });
+
+  it.each([
+    ['no message id', { message_id: undefined }],
+    ['a blank message id', { message_id: ' ' }],
+    ['an unknown side', { direction: 'sideways' }],
+    ['no emoji', { emoji: null }],
+    ['a blank emoji', { emoji: '' }],
+    ['a removal that is no boolean', { removed: 'no' }],
+  ])('refuses %s', (_label, off) => {
+    expect(messageReactionOf({ ...PUT, ...off })).toBeUndefined();
   });
 });
 

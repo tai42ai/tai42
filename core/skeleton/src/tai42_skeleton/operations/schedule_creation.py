@@ -12,6 +12,12 @@ from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.states import StateBinding, StateSubject
 from tai42_kit.backend.schedule_fire import ScheduleExpressionError
 from tai42_kit.utils.data import text_to_md5
+from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_CONTRACT_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    SCHEDULE_SUBJECT_ARG,
+)
 
 from tai42_skeleton.operations import BadRequestError, OperationFailedError
 from tai42_skeleton.operations._authority import assert_runs_as_bindable
@@ -35,10 +41,10 @@ def derived_schedule_name(
     """A deterministic name when the caller gives none: the target plus a fingerprint of the full schedule spec.
 
     The spec fingerprint covers ``members`` (the target and the arguments or input its fires carry), the
-    subject, the binding, the expressions of the contract and the cadence. The key it runs as is no part
-    of what it fires: a re-add under another key is an edit of the same schedule. An identical re-add
-    resolves to the same name and updates that schedule in place; any change of what it fires or of its
-    cadence yields a distinct name, so repeated adds never clobber a different schedule.
+    subject, the binding, the expressions of the contract and the cadence. The key it runs as and its
+    retry choice are no part of what it fires: a re-add with another is an edit of the same schedule. An
+    identical re-add resolves to the same name and updates that schedule in place; any change of what it
+    fires or of its cadence yields a distinct name, so repeated adds never clobber a different schedule.
     """
     spec = json.dumps(
         {
@@ -53,6 +59,25 @@ def derived_schedule_name(
         default=str,
     )
     return f"{target_name}_{text_to_md5(spec)[:12]}"
+
+
+def recurring_door_stamps(
+    *,
+    subject: StateSubject | None,
+    runs_as: str | None,
+    fingerprint: str | None,
+    contract: ParkableDoorMixin | None,
+) -> dict[str, Any]:
+    """The reserved stamps every recurring fire pops, whatever its target, from the door's validated fields."""
+    stamps: dict[str, Any] = {}
+    if subject is not None:
+        stamps[SCHEDULE_SUBJECT_ARG] = subject.model_dump(mode="json")
+    if runs_as is not None:
+        stamps[SCHEDULE_RUNS_AS_ARG] = runs_as
+        stamps[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] = fingerprint
+    if contract is not None:
+        stamps[SCHEDULE_CONTRACT_ARG] = contract.model_dump(mode="json")
+    return stamps
 
 
 async def dispatch_schedule_creation(dispatch_name: str, coro_factory: Callable[[], Awaitable[Any]]) -> Any:
@@ -89,4 +114,4 @@ async def creator_fingerprint(caller: Any, runs_as: str | None) -> str | None:
     return await assert_runs_as_bindable(caller, SCHEDULE_KIND.noun.one, runs_as, owner=owner)
 
 
-__all__ = ["creator_fingerprint", "derived_schedule_name", "dispatch_schedule_creation"]
+__all__ = ["creator_fingerprint", "derived_schedule_name", "dispatch_schedule_creation", "recurring_door_stamps"]

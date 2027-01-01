@@ -60,7 +60,9 @@ async def test_an_answer_is_claimed_in_process_and_appends_answered(web_env, stu
     assert _body(resp) == {"data": {"status": "answered"}}
     answered = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert stub_app.channels.claim_calls == [
-        SimpleNamespace(callback_url=CALLBACK, answer="staging", medium_message_id=answered["id"], params=None)
+        SimpleNamespace(
+            callback_url=CALLBACK, answer="staging", medium_message_id=answered["id"], params=None, locale=None
+        )
     ]
     assert answered["interaction_id"] == "int-1"
     assert answered["answer"] == "staging"
@@ -79,6 +81,15 @@ async def test_an_answer_is_claimed_with_the_session_link_params(web_env, stub_a
     assert resp.status_code == 200
     (claimed,) = stub_app.channels.claim_calls
     assert claimed.params == {"ref": "spring", "n": "3"}
+
+
+async def test_an_answer_is_claimed_with_the_browser_s_language(web_env, stub_app, registered_session: FakeRedis):
+    await _seed_question()
+    accept = [(b"accept-language", b"fr-ca,fr;q=0.9")]
+
+    await _handler(stub_app, _ANSWER)(_answer_request(answer="staging", extra_headers=accept))
+
+    assert [claimed.locale for claimed in stub_app.channels.claim_calls] == ["fr-CA"]
 
 
 async def test_answer_with_over_limit_session_params_is_a_422_and_keeps_the_record(
@@ -432,7 +443,11 @@ async def test_a_question_refused_past_its_re_answers_is_refused_before_any_clai
     spent = await handler(_answer_request(answer="nope"))
 
     assert spent.status_code == 400
-    assert _body(spent) == {"error": "that question can no longer be answered", "code": "answer_retries_spent"}
+    assert _body(spent) == {
+        "error": "that question can no longer be answered",
+        "code": "answer_retries_spent",
+        "reason": "no_reason_final",
+    }
     assert len(stub_app.channels.claim_calls) == 3
     # The record stands, so an end elsewhere still settles the card.
     assert "channel:web:question:int-1" in registered_session.store
@@ -686,6 +701,25 @@ async def test_a_chat_s_own_retries_are_the_ones_counted(web_env, stub_app, regi
     codes = [_body(await handler(_answer_request(answer="nope")))["code"] for _ in range(3)]
 
     assert codes == ["answer_refused", "answer_refused", "answer_retries_spent"]
+
+
+async def test_an_answer_past_its_retries_is_given_the_conversation_s_reason(
+    web_env, stub_app, registered_session: FakeRedis
+):
+    stub_app.conversations.routes[IDENTITY] = {"no_reason_final": {"fr": "Pas acceptée.", "de": "Nicht angenommen."}}
+    await _set_own(max_answer_retries=1)
+    await _seed_question()
+    handler = _handler(stub_app, _ANSWER)
+    stub_app.channels.claim_result = _refused("answer does not match a select question")
+    french = [(b"accept-language", b"fr")]
+    for _ in range(2):
+        await handler(_answer_request(answer="nope", extra_headers=french))
+
+    told = _body(await handler(_answer_request(answer="nope", extra_headers=french)))["reason"]
+    stub_app.conversations.languages[VISITOR_ID] = "de"
+    stated = _body(await handler(_answer_request(answer="nope", extra_headers=french)))["reason"]
+
+    assert (told, stated) == ("Pas acceptée.", "Nicht angenommen.")
 
 
 @pytest.mark.parametrize(

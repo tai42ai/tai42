@@ -9,7 +9,8 @@ missing file only once the branch answers.
 branch's head commit through the Git refs API and reads the raw host at that
 commit with a ``Range`` header, so a ranged read answers the branch's current
 bytes. Writes use the Contents API (base64) and are capped below the API limit,
-raising before the request rather than truncating.
+raising before the request rather than truncating. Every write and delete is a commit
+on the branch, made in turn.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from tai42_contract.storage import (
 )
 from tai42_kit.settings import NotConfiguredError
 
+from tai42_storage_github.branch_commits import commit_in_turn
 from tai42_storage_github.client import GithubHttpxClient
 from tai42_storage_github.settings import GithubStorageSettings, github_storage_settings
 
@@ -98,17 +100,22 @@ def _contents_url(settings: GithubStorageSettings, path: str) -> str:
     return _join(base, path)
 
 
+def _missing_settings(settings: GithubStorageSettings) -> tuple[str, ...]:
+    """The repository vars that are unset, ``STORAGE_GITHUB_USERNAME`` then ``STORAGE_GITHUB_REPO``."""
+    return tuple(
+        env
+        for env, value in (("STORAGE_GITHUB_USERNAME", settings.username), ("STORAGE_GITHUB_REPO", settings.repo))
+        if not value
+    )
+
+
 def _configured_settings() -> GithubStorageSettings:
     """The cached settings; raises a clear config error when owner/repo is unset.
 
     The error names the env vars.
     """
     settings = github_storage_settings()
-    missing = [
-        env
-        for env, value in (("STORAGE_GITHUB_USERNAME", settings.username), ("STORAGE_GITHUB_REPO", settings.repo))
-        if not value
-    ]
+    missing = _missing_settings(settings)
     if missing:
         raise NotConfiguredError(
             f"GitHub storage is not configured: set {' and '.join(missing)} to the target repository."
@@ -162,6 +169,10 @@ def _raise_unless_ok(resp: httpx.Response, expected: int, action: str, path: str
 @tai42_app.storage.register_storage
 class GithubStorage(Storage):
     """GitHub-backed storage: reads and writes via the Contents API at the branch, ranged reads via the raw host."""
+
+    def missing_settings(self) -> tuple[str, ...]:
+        """The repository vars that are unset."""
+        return _missing_settings(github_storage_settings())
 
     async def load(self, path: str) -> str:
         """Read ``path`` as UTF-8 text; a missing object raises ``FileNotFoundError``.
@@ -357,34 +368,40 @@ class GithubStorage(Storage):
                 f"{MAX_UPLOAD_BYTES}-byte GitHub Contents API upload cap. Store large objects elsewhere."
             )
         settings = _configured_settings()
+        async with tai42_app.clients.client_ctx(GithubHttpxClient) as client:
+            resp = await commit_in_turn(lambda: self._commit_file(client, settings, path, data))
+            # The 422 backstop: an oversize/invalid payload the API itself rejects.
+            _raise_for_status(resp, "uploading", path, _contents_url(settings, path))
+
+    async def _commit_file(
+        self, client: httpx.AsyncClient, settings: GithubStorageSettings, path: str, data: bytes
+    ) -> httpx.Response:
+        """GitHub's answer to one commit of ``data`` at ``path``, over the file that stands there now, if any."""
         url = _contents_url(settings, path)
         headers = _api_headers(settings)
-        encoded = base64.b64encode(data).decode("ascii")
-        async with tai42_app.clients.client_ctx(GithubHttpxClient) as client:
-            sha: str | None = None
-            # A 404 means the object doesn't exist yet (a create); any other
-            # failure must surface, not be mistaken for a new object.
-            get_resp = await client.get(url, headers=headers, params={"ref": settings.branch})
-            if get_resp.status_code == 200:
-                existing = get_resp.json()
-                if isinstance(existing, list):
-                    # The Contents API returns an array for a directory: the id names a
-                    # directory that holds objects and cannot also become a file.
-                    conflicts = sorted(item["path"] for item in existing if isinstance(item, dict) and "path" in item)
-                    raise StoragePathConflictError(path, conflicts)
-                if isinstance(existing, dict):
-                    sha = existing.get("sha")
-            elif get_resp.status_code == 404:
-                await self._refuse_beneath_a_file(client, settings, path)
-            else:
-                _raise_for_status(get_resp, "resolving for upload", path, url)
+        sha: str | None = None
+        # A 404 means the object doesn't exist yet (a create); any other
+        # failure must surface, not be mistaken for a new object.
+        get_resp = await client.get(url, headers=headers, params={"ref": settings.branch})
+        if get_resp.status_code == 200:
+            existing = get_resp.json()
+            if isinstance(existing, list):
+                # The Contents API returns an array for a directory: the id names a
+                # directory that holds objects and cannot also become a file.
+                conflicts = sorted(item["path"] for item in existing if isinstance(item, dict) and "path" in item)
+                raise StoragePathConflictError(path, conflicts)
+            if isinstance(existing, dict):
+                sha = existing.get("sha")
+        elif get_resp.status_code == 404:
+            await self._refuse_beneath_a_file(client, settings, path)
+        else:
+            _raise_for_status(get_resp, "resolving for upload", path, url)
 
-            payload: dict[str, str] = {"message": f"Update {path}", "content": encoded, "branch": settings.branch}
-            if sha:
-                payload["sha"] = sha
-            resp = await client.put(url, headers=headers, json=payload)
-            # The 422 backstop: an oversize/invalid payload the API itself rejects.
-            _raise_for_status(resp, "uploading", path, url)
+        encoded = base64.b64encode(data).decode("ascii")
+        payload: dict[str, str] = {"message": f"Update {path}", "content": encoded, "branch": settings.branch}
+        if sha:
+            payload["sha"] = sha
+        return await client.put(url, headers=headers, json=payload)
 
     @staticmethod
     async def _refuse_beneath_a_file(client: httpx.AsyncClient, settings: GithubStorageSettings, path: str) -> None:
@@ -406,41 +423,40 @@ class GithubStorage(Storage):
             return
 
     async def delete(self, path: str) -> None:
-        """Delete the file at ``path``; a missing object raises ``FileNotFoundError``."""
-        settings = _configured_settings()
-        url = _contents_url(settings, path)
-        async with tai42_app.clients.client_ctx(GithubHttpxClient) as client:
-            get_resp = await self._get_contents(client, settings, path, _JSON_FORM)
-            _raise_for_status(get_resp, "resolving for delete", path, url)
-
-            data = get_resp.json()
-            # The Contents API returns a list for a directory and an object for a
-            # file; only a file has a deletable blob sha.
-            if not isinstance(data, dict):
-                raise FileNotFoundError(f"Object not found: {path}")
-
-            sha = data.get("sha")
-            # The delete payload requires the blob sha; a file object without one
-            # is an unexpected response, raised on here.
-            if not sha:
-                raise RuntimeError(f"GitHub Contents API returned no blob sha for {path}; cannot delete it.")
-
-            await self._delete_blob(client, settings, path, sha)
-
-    async def _delete_blob(
-        self, client: httpx.AsyncClient, settings: GithubStorageSettings, path: str, sha: str
-    ) -> None:
-        """Delete the file at ``path`` holding blob ``sha``; a missing object raises ``FileNotFoundError``.
+        """Delete the file at ``path``; a missing object raises ``FileNotFoundError``.
 
         GitHub answers 404 to a token without the write right too, so a refused delete is
         taken as a missing file only where the file is gone.
         """
+        settings = _configured_settings()
+        async with tai42_app.clients.client_ctx(GithubHttpxClient) as client:
+            resp = await commit_in_turn(lambda: self._commit_delete(client, settings, path))
+            if resp.status_code == 404:
+                await self._get_contents(client, settings, path, _JSON_FORM)
+            _raise_for_status(resp, "deleting", path, _contents_url(settings, path))
+
+    async def _commit_delete(
+        self, client: httpx.AsyncClient, settings: GithubStorageSettings, path: str
+    ) -> httpx.Response:
+        """GitHub's answer to one commit that deletes the file standing at ``path`` now."""
         url = _contents_url(settings, path)
+        get_resp = await self._get_contents(client, settings, path, _JSON_FORM)
+        _raise_for_status(get_resp, "resolving for delete", path, url)
+
+        data = get_resp.json()
+        # The Contents API returns a list for a directory and an object for a
+        # file; only a file has a deletable blob sha.
+        if not isinstance(data, dict):
+            raise FileNotFoundError(f"Object not found: {path}")
+
+        sha = data.get("sha")
+        # The delete payload requires the blob sha; a file object without one
+        # is an unexpected response, raised on here.
+        if not sha:
+            raise RuntimeError(f"GitHub Contents API returned no blob sha for {path}; cannot delete it.")
+
         payload = {"message": f"Delete {path}", "sha": sha, "branch": settings.branch}
-        resp = await client.request("DELETE", url, headers=_api_headers(settings), json=payload)
-        if resp.status_code == 404:
-            await self._get_contents(client, settings, path, _JSON_FORM)
-        _raise_for_status(resp, "deleting", path, url)
+        return await client.request("DELETE", url, headers=_api_headers(settings), json=payload)
 
 
 __all__ = ["GithubStorage"]

@@ -39,7 +39,13 @@ from tai42_contract.interactions.models.form_reactions import (
     PageAdvancedEvent,
     SubmittedEvent,
 )
-from tai42_contract.interactions.models.form_shape_errors import SHAPE_KEYWORDS, FormShapeError, FormShapeKind
+from tai42_contract.interactions.models.form_shape_errors import (
+    SHAPE_KEYWORDS,
+    FormShapeError,
+    FormShapeKind,
+    ShapeReply,
+    shape_reply,
+)
 from tai42_contract.interactions.models.formats import CALLBACK_LINK_FORMATS, AnswerFormat, AnswerMismatchPolicy
 from tai42_contract.interactions.models.forms import (
     CHOICE_CONTROLS,
@@ -77,6 +83,7 @@ from tai42_contract.interactions.models.media import (
     MEDIA_ROUTE_PREFIX,
     MEDIA_TOTAL_URI_CHARS,
     MEDIA_URL_MAX_CHARS,
+    ConvertedMedia,
     IngestedMedia,
     MediaItem,
     MediaKind,
@@ -84,6 +91,7 @@ from tai42_contract.interactions.models.media import (
     PrincipalMediaOrigin,
     StoredMedia,
     check_media_list,
+    media_as_sent,
     served_media_id,
     validate_action_url,
 )
@@ -106,13 +114,11 @@ from tai42_contract.interactions.models.response import (
 )
 from tai42_contract.interactions.models.run_end import RunEnd, RunEndRecord
 from tai42_contract.interactions.models.wording import (
-    REJECTION_NOTICE_MAX_CHARS,
     AnswerPageWording,
     AnswerWording,
     ChoiceWording,
     CountdownWording,
     FieldWording,
-    FormPageWording,
     FormWording,
     LineWording,
     PageCopy,
@@ -144,7 +150,6 @@ __all__ = [
     "MEDIA_URL_MAX_CHARS",
     "QUESTION_MAX_CHARS",
     "RADIO_OPTION_THRESHOLD",
-    "REJECTION_NOTICE_MAX_CHARS",
     "SHAPE_KEYWORDS",
     "TIME_OF_KEY",
     "AnswerFormat",
@@ -153,6 +158,7 @@ __all__ = [
     "AnswerWording",
     "AskAnswer",
     "ChoiceWording",
+    "ConvertedMedia",
     "CountdownWording",
     "DeferredBinding",
     "DisplayBlock",
@@ -165,7 +171,6 @@ __all__ = [
     "FormOption",
     "FormPage",
     "FormPageElement",
-    "FormPageWording",
     "FormReactionEvent",
     "FormReactionEventBody",
     "FormReactionEventKind",
@@ -191,6 +196,7 @@ __all__ = [
     "RunEnd",
     "RunEndRecord",
     "RunFailed",
+    "ShapeReply",
     "StatusWording",
     "StoredMedia",
     "SubmittedEvent",
@@ -214,9 +220,11 @@ __all__ = [
     "days_from_today",
     "declared_choices",
     "has_choice_control",
+    "media_as_sent",
     "missing_choice_list",
     "named_choices",
     "served_media_id",
+    "shape_reply",
     "takes_choice_list",
     "validate_action_url",
 ]

@@ -566,8 +566,8 @@ def test_presets_referees_prints_one_row_per_holder(monkeypatch: pytest.MonkeyPa
     assert result.output.splitlines() == [
         "kind      tag        name     locator            summary                       owned_kind",
         "--------  ---------  -------  -----------------  ----------------------------  ----------",
-        "preset    presets    f        {}                 preset 'f' composes 'p'       presets   ",
-        "schedule  schedules  nightly  {\"id\": \"nightly\"}  schedule 'nightly' fires 'p'  schedules ",
+        "preset    presets    f        {}                 preset 'f' composes 'p'       presets",
+        "schedule  schedules  nightly  {\"id\": \"nightly\"}  schedule 'nightly' fires 'p'  schedules",
     ]
 
 
@@ -661,6 +661,18 @@ def test_presets_kwargs_help_names_the_reference_convention(monkeypatch: pytest.
         text = visible(result.output)
         assert "!ENV" in text, text
         assert "secret reference" in text, text
+
+
+def test_presets_input_map_help_names_the_variables(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - help never calls the API
+        return data_response({})
+
+    for command in ("create", "save-version", "validate", "validate-version"):
+        result = run_cli(monkeypatch, handler, ["presets", command, "--help"])
+        assert result.exit_code == 0, result.output
+        text = visible(result.output)
+        assert "$fixed" in text, text
+        assert "$converted" in text, text
 
 
 # -- body fields: schemas, state binding, input and output maps ---------------

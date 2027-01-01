@@ -186,6 +186,26 @@ async def test_the_restore_check_passes_the_binding_to_the_records_only_check(mo
     assert calls == {"save": [], "validate": [], "restore": [(_BINDING, preset_holder("p"))]}
 
 
+_TWO_LINES_OF_ONE_FORMAT = [
+    {"from_format": "application/pdf", "to_format": "text/plain"},
+    {"from_format": "application/pdf", "to_format": "text/csv"},
+]
+
+
+async def test_two_lines_of_one_from_format_are_refused_at_every_check(monkeypatch) -> None:
+    calls = _patch_seams(monkeypatch)
+    body = _body(conversions=_TWO_LINES_OF_ONE_FORMAT, state_binding=_BINDING.model_dump())
+    for refused in (
+        _save(body, name="p"),
+        check_preset_body(body, name="p"),
+        _restore(body.model_dump(mode="json")),
+    ):
+        with pytest.raises(PresetDefinitionError) as caught:
+            await refused
+        assert str(caught.value) == "application/pdf is converted by two lines: a place has one line per from-format"
+    assert calls == {"save": [], "validate": [], "restore": []}
+
+
 async def test_a_restored_map_composes_in_the_archived_owner_s_view(monkeypatch) -> None:
     _patch_seams(monkeypatch)
     asked = serve_owner_views(alice="def mine: .;")

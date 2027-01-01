@@ -19,6 +19,7 @@ from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.store_writes import HeldAlone
 
 from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 
 
@@ -103,6 +104,8 @@ def _manager(
         held_templates=held_templates,
         held_alone=held_alone,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
     return manager, store

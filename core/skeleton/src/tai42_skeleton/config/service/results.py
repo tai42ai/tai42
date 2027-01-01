@@ -13,7 +13,7 @@ from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.operations._broadcast import fleet_fanout
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
     from contextlib import AbstractContextManager
 
     from fastmcp.tools.base import Tool
@@ -21,10 +21,12 @@ if TYPE_CHECKING:
     from tai42_contract.manifest import ApiToolsConfig, ExtensionElement, TaiMCPConfig
     from tai42_kit.settings import EnvReader
 
-    from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, WorkerRow
+    from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, WorkerIdentity, WorkerKind, WorkerRow
     from tai42_skeleton.app.recycle import RecycleReport
+    from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.recycle_policy import RecycleDecision
     from tai42_skeleton.config.recycle_roll import RollOutcome
+    from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.manifest.curated_operation import CuratedOperation
 
 
@@ -57,11 +59,28 @@ class _ManifestStore(Protocol):
 
     def read_manifest_preserved(self) -> dict[str, Any]: ...
 
+    def read_defaults_manifest_preserved(self) -> dict[str, Any]: ...
+
 
 class _ReloadAdmin(Protocol):
-    """The reload seam the pipeline drives on the local worker after a persist."""
+    """The reload seam the pipeline drives on the local worker.
+
+    ``reload_from`` builds the config a write leaves, runs the write's store call ``persist`` over the
+    proven build, swaps the build in and awaits ``settled``; ``None`` is the answer of a process with no
+    generation to build. ``reload_config`` reloads from the store.
+    """
 
     async def reload_config(self) -> dict[str, Any]: ...
+
+    async def reload_from(
+        self,
+        env: Mapping[str, str],
+        read_manifest: Callable[[], Manifest],
+        *,
+        ownership: DeploymentOwnership,
+        persist: Callable[[], object] | None = None,
+        settled: Callable[[], Awaitable[None]] | None = None,
+    ) -> dict[str, Any] | None: ...
 
     async def served_mcp_names(self, config: TaiMCPConfig) -> list[str]: ...
 
@@ -115,14 +134,47 @@ class _FleetPublisher(Protocol):
 
 
 @dataclass(frozen=True)
-class PersistedChange:
-    """A manifest mutation the pipeline validated, sealed and persisted; nothing has converged on it yet.
+class BroadcastStart:
+    """What a write's broadcast is judged against, read before the build.
 
-    ``document`` is the persisted PRESERVED-view manifest; ``span_release_error`` the write
-    exclusion's releases that failed after the persist, each named, ``None`` when every one released.
+    ``writer`` is the bus member this process acts for. ``expected_at_start`` is the membership the
+    report is judged against and ``pinned`` the recycle targets, both of one census read: a
+    sibling's presence can fade while the build runs.
     """
 
-    document: dict[str, Any]
+    writer: WorkerIdentity
+    expected_at_start: dict[str, int] | None
+    pinned: Mapping[str, tuple[WorkerKind, int]]
+
+
+@dataclass(frozen=True)
+class BuiltGeneration:
+    """What building a write's config on this process answered, and what its broadcast is judged against.
+
+    ``result`` is the reload's own statement, ``None`` for a process with no generation to build and
+    where the reload failed. ``local`` is this worker's entry in the reload's report, ``None`` where it
+    swapped nothing. ``failure`` is what the reload raised once the write was stored (the retire of the
+    previous generation, a post-swap handler), ``None`` where it raised nothing.
+    ``start`` is ``None`` for a process that broadcasts nothing.
+    """
+
+    result: dict[str, Any] | None
+    local: LocalApplyResult | None
+    start: BroadcastStart | None
+    failure: Exception | None = None
+
+
+@dataclass(frozen=True)
+class PersistedChange:
+    """A change this process built and persisted, awaiting its broadcast.
+
+    ``document`` is the persisted PRESERVED-view manifest, ``None`` for a change of the env alone;
+    ``built`` what the build answered; ``span_release_error`` the write exclusion's releases that
+    failed after the persist, each named, ``None`` when every one released.
+    """
+
+    document: dict[str, Any] | None
+    built: BuiltGeneration
     span_release_error: str | None = None
 
 
@@ -133,11 +185,11 @@ class ApplyResult:
     ``document`` is the persisted PRESERVED-view manifest (``!ENV`` markers intact)
     for :meth:`ConfigService.apply_change` and :meth:`ConfigService.apply_replace`, and ``None``
     for :meth:`ConfigService.apply_env_change` (no manifest document changed).
-    ``local`` is this worker's local reload result. ``fleet`` is the awaited per-worker
+    ``local`` is what this process's build of the change answered. ``fleet`` is the awaited per-worker
     broadcast report, which carries the two honest failure shapes itself — a reachable
     bus with an unconfirmed worker named in ``fleet.results`` (``fleet.ok`` is then
     ``False``), or a bus-unreachable result (``fleet.reachable`` is ``False`` with only
-    ``fleet.error``). Both are returned successes: persist + local reload landed, and
+    ``fleet.error``). Both are returned successes: the build and the persist landed, and
     recovery is a fleet reload. ``decision`` is which workers the reload report says need a
     restart (:func:`~tai42_skeleton.config.recycle_policy.recycle_decision`) and ``recycle``
     the fleet recycle roll it ran (``None`` when the roll had no worker to visit: every worker's

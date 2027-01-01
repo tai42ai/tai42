@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatApiError } from '@/api';
-import { agentSentForm, app, CLIENT_MESSAGE_ID, streamState } from '@/app.test-support';
+import { accepted, agentSentForm, app, CLIENT_MESSAGE_ID, streamState } from '@/app.test-support';
 import type { ChatItem } from '@/transcript-model';
 
 const api = vi.hoisted(() => ({
@@ -52,7 +52,7 @@ function pick(files: File[]): void {
 
 beforeEach(() => {
   stream.state = streamState();
-  api.sendMessage.mockResolvedValue('msg-1');
+  api.sendMessage.mockResolvedValue(accepted('msg-1'));
   api.uploadAttachment.mockResolvedValue(uploaded());
 });
 

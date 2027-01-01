@@ -9,13 +9,10 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import ErrorKind
 from tests.tools._answer_cases import CASES, RUNS, EncodedRaw, Named, Raw, Spelled, nested, nested_lists
 
-from .conftest import retry_policy
 
-
-@tai42_app.tools.tool(retry=retry_policy(retryable=(ErrorKind.BAD_INPUT,)))
+@tai42_app.tools.tool
 def answer_probe(case: str):
     """Answer the case named ``case``."""
     RUNS.append(case)

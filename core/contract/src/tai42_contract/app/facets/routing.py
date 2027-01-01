@@ -63,9 +63,9 @@ class DeclaredRouteMetadata:
     #: them, each its percent-decoded text. The bound it answers is honoured as ``max_body_bytes`` is.
     #: A route declares one of the two, never both; ``None`` = the bound is not resolved per request.
     resolve_max_body_bytes: Callable[[Mapping[str, str]], Awaitable[int]] | None = None
-    #: The media types the route's request body is read as, each published with its ``request_model``.
-    #: ``None`` = ``application/json``.
-    request_media_types: tuple[str, ...] | None = None
+    #: The model of each request body the route reads as another media type than JSON, by that media
+    #: type; the JSON body is the route's ``request_model``.
+    request_models_by_media_type: Mapping[str, type[BaseModel]] = field(default_factory=dict[str, type[BaseModel]])
     #: The ``413`` text the app's request-body limit answers past this route's own bound.
     #: ``None`` = the limit's own text naming the bound.
     max_body_refusal: str | None = None
@@ -96,9 +96,10 @@ class DeclaredRouteMetadata:
 class HostedUiPaths:
     """The page addresses of the hosted UI, as the deployment declares them.
 
-    ``login_path``, ``oauth_callback_path`` and ``connectors_path`` are same-origin paths; a
-    claim link carries its token in the login page's ``#<claim_fragment_key>=`` fragment and an
-    invite link in its ``?<invite_query_key>=`` query.
+    ``login_path``, ``oauth_callback_path``, ``connectors_path`` and ``authorize_path`` are
+    same-origin paths; a claim link carries its token in the login page's
+    ``#<claim_fragment_key>=`` fragment and an invite link in its ``?<invite_query_key>=`` query.
+    ``authorize_path`` is the page where a person approves an application's request to sign in as them.
     """
 
     login_path: str
@@ -106,6 +107,7 @@ class HostedUiPaths:
     invite_query_key: str
     oauth_callback_path: str
     connectors_path: str
+    authorize_path: str
 
 
 @runtime_checkable
@@ -175,8 +177,10 @@ class AppHttp(Protocol):
           non-empty tuple. A method left out (or ``None``, the default) publishes
           ``application/json``. A key outside the route's methods, an empty tuple, or
           a non-JSON type on an ``enveloped=False`` route is a registration error.
-        * ``request_model`` — the pydantic model of the request body; required for
-          any route that reads a body, omitted (``None``) otherwise.
+        * ``request_model`` — the pydantic model of the JSON request body; ``None`` for a
+          route that reads none. A body of another media type is declared in ``declared``
+          (``request_models_by_media_type``); a route that reads a body declares its model
+          in one of the two, or in both.
         * ``query_model`` — the pydantic model whose fields are published as ``in:
           query`` parameters for ANY method, additive to ``request_model``. A read
           door's ``request_model`` already emits as query, so this is the only way a
@@ -222,7 +226,8 @@ class AppHttp(Protocol):
           ``None`` defers to the app cap), or ``resolve_max_body_bytes`` in its place (the
           cap resolved per request from the path parameters; declaring both is a
           registration error), and the ``max_body_refusal`` text answered past it, its
-          ``request_media_types`` (the types its body is read as; default ``None`` is JSON),
+          ``request_models_by_media_type`` (the model of each body it reads as another media
+          type than JSON; default none),
           its own ``rate_limit_family`` (the
           rate-limit family the door charges; default ``None`` defers to the
           path-derived family) and its family's ``rate_limit_budget`` (a

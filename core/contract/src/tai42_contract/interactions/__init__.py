@@ -2,8 +2,9 @@
 
 ``models`` holds the durable request/state and validated response pydantic
 models, the ``SuspendedInteraction`` sentinel an async ask returns, the
-``AnswerFormat`` enum, and the display-only ``MediaItem``/``MediaKind`` media
-models a question may carry; ``asker`` holds the ``Ask`` callable Protocol
+``AnswerFormat`` enum, the display-only ``MediaItem``/``MediaKind`` media
+models a question may carry, and ``ConvertedMedia``, a file's conversion as its item
+shows it; ``asker`` holds the ``Ask`` callable Protocol
 the engine-agnostic helper satisfies and the ``check_ask_timing`` guard;
 ``continuation`` holds the generic driver-continuation context an async ask reads, the
 :class:`DeliveryAddress` a run's deferred answer is delivered to, and the chained-park
@@ -106,7 +107,6 @@ from tai42_contract.interactions.models import (
     MEDIA_ROUTE_PREFIX,
     MEDIA_TOTAL_URI_CHARS,
     MEDIA_URL_MAX_CHARS,
-    REJECTION_NOTICE_MAX_CHARS,
     SHAPE_KEYWORDS,
     TIME_OF_KEY,
     AnswerFormat,
@@ -115,6 +115,7 @@ from tai42_contract.interactions.models import (
     AnswerWording,
     AskAnswer,
     ChoiceWording,
+    ConvertedMedia,
     CountdownWording,
     DeferredBinding,
     DisplayBlock,
@@ -127,7 +128,6 @@ from tai42_contract.interactions.models import (
     FormOption,
     FormPage,
     FormPageElement,
-    FormPageWording,
     FormReactionEvent,
     FormReactionEventBody,
     FormReactionEventKind,
@@ -153,6 +153,7 @@ from tai42_contract.interactions.models import (
     RunEnd,
     RunEndRecord,
     RunFailed,
+    ShapeReply,
     StatusWording,
     StoredMedia,
     SubmittedEvent,
@@ -164,7 +165,9 @@ from tai42_contract.interactions.models import (
     check_media_list,
     check_wording_for_ask,
     check_wording_for_notification,
+    media_as_sent,
     served_media_id,
+    shape_reply,
     validate_action_url,
 )
 from tai42_contract.interactions.models.media_errors import (
@@ -245,7 +248,6 @@ __all__ = [
     "PARK_COMPLETION_FAILED",
     "PARK_COMPLETION_SUCCEEDED",
     "PARK_COMPLETION_WITHDRAWN",
-    "REJECTION_NOTICE_MAX_CHARS",
     "REPLY_TEXT_MAX_CHARS",
     "RESUME_BUFFERED_MARKER_KEY",
     "RESUME_BUFFERED_MARKER_SCHEMA",
@@ -267,6 +269,7 @@ __all__ = [
     "CallerAskNoLanding",
     "ChainedResume",
     "ChoiceWording",
+    "ConvertedMedia",
     "CountdownWording",
     "DeferredBinding",
     "DeliveryAddress",
@@ -285,7 +288,6 @@ __all__ = [
     "FormOption",
     "FormPage",
     "FormPageElement",
-    "FormPageWording",
     "FormReactionClosedError",
     "FormReactionError",
     "FormReactionEvent",
@@ -345,6 +347,7 @@ __all__ = [
     "RunResultAnswer",
     "RunTerminalFailed",
     "SettleVisitClaim",
+    "ShapeReply",
     "StatusWording",
     "StoredMedia",
     "SubmittedEvent",
@@ -383,6 +386,7 @@ __all__ = [
     "get_chained_resume",
     "get_park_completion",
     "get_resume_continuation_tool",
+    "media_as_sent",
     "open_nested_run_face",
     "outer_run_face",
     "parse_cancel_result",
@@ -399,6 +403,7 @@ __all__ = [
     "set_park_completion",
     "set_resume_continuation_tool",
     "set_resumed_lineage",
+    "shape_reply",
     "take_deferred_binding",
     "validate_action_url",
     "validate_reply_text",

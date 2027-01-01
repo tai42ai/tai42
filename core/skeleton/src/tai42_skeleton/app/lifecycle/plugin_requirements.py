@@ -9,7 +9,7 @@ selects) before any manifest-named module imports: a required feature that is of
 that is no gated-feature kind, refuses the build with one :class:`CorePluginBootError`
 naming every unmet requirement. The config provider is the one plugin already imported by
 then, because the configuration the build reads is read through it. Each name resolves
-through the feature's own ``configured`` predicate, the one its status row reads, so "on"
+through the feature's own settings, the ones its status row reads, so "on"
 means the same thing at boot and in the kinds table. An unconfigured feature stays a legal
 OFF state for every plugin that does not require it.
 """
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 def refuse_unmet_plugin_requirements(specs: Iterable[PluginSpec]) -> None:
     """Raise :class:`CorePluginBootError` when any plugin in ``specs`` requires a feature that is off or unknown.
 
-    An off feature is named with the env var that turns it on; an unknown name is named with
+    An off feature is named with the env vars not configured; an unknown name is named with
     every known feature kind. One refusal lists every unmet requirement of every plugin. The
     marketplace import is function-local to keep the app import chain free of the marketplace
     package.
@@ -49,7 +49,7 @@ def refuse_unmet_plugin_requirements(specs: Iterable[PluginSpec]) -> None:
             elif not feature.configured():
                 unmet.append(
                     f"plugin {spec.ref!r} requires the {feature.label} feature ({kind!r}), "
-                    f"which is off: set {feature.enabling_var()}"
+                    f"which is off: set {', '.join(feature.missing())}"
                 )
     if unmet:
         raise CorePluginBootError(

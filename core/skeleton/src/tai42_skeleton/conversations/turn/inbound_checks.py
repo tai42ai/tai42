@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.conversations import validate_inbound_form
-from tai42_contract.interactions import LocationElement, MediaItem, check_media_list
+from tai42_contract.interactions import LocationElement, MediaItem, check_media_list, media_as_sent
 from tai42_contract.interactions.models import check_form_tag
 
 
@@ -64,14 +64,14 @@ def _checked_attachments(attachments: list[MediaItem] | None) -> list[MediaItem]
     """Run the shared list-level media caps defensively at the seam (the ``params`` pattern).
 
     ``None`` passes through; a present list is non-empty, within the item-count and summed-URI caps,
-    each item already a validated ``MediaItem``. The api door's ``ConversationMessage`` validated
-    its body; a channel adapter calling the facet directly is defended here just the same. A
-    violation raises ``ValueError`` BEFORE any state is written.
+    each item already a validated ``MediaItem``, taken as its sender gave it. The api door's
+    ``ConversationMessage`` validated its body; a channel adapter calling the facet directly is
+    defended here just the same. A violation raises ``ValueError`` BEFORE any state is written.
     """
     if attachments is None:
         return None
     check_media_list(attachments)
-    return attachments
+    return [media_as_sent(item) for item in attachments]
 
 
 def _checked_location(location: LocationElement | None) -> LocationElement | None:

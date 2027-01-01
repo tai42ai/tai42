@@ -53,7 +53,10 @@ class WebSettings(TaiBaseSettings):
     keepalive_seconds: int = Field(
         default=15,
         ge=1,
-        description="Seconds between keepalive frames on a live stream; also the longest one wait for new entries.",
+        description=(
+            "Seconds between keepalive frames on a live stream; also the longest one wait for new entries. "
+            "The page counts a stream silent for three of these as lost and reconnects."
+        ),
     )
     session_cookie_secure: bool = Field(
         default=True,

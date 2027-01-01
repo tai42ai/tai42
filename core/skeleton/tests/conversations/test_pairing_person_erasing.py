@@ -7,9 +7,8 @@ from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.persons import _address_key_of
-from tai42_skeleton.conversations.turn import outcome as outcome_module
-from tai42_skeleton.conversations.turn import pairing as pairing_module
 
 from .conftest import FakeChannel, FakeManager, _settle, _store
 from .pairing_harness import (
@@ -70,7 +69,7 @@ async def _answered(mid: str) -> str:
 
 @pytest.mark.parametrize(
     ("reply_texts", "expected"),
-    [({}, pairing_module._LINK_UNAVAILABLE_TEXT), ({"pairing_link_unavailable": "Not now."}, "Not now.")],
+    [({}, built_in_text("pairing_link_unavailable")), ({"pairing_link_unavailable": "Not now."}, "Not now.")],
 )
 async def test_a_redeem_of_a_code_minted_by_a_marked_person_answers_link_unavailable(
     reply_texts,
@@ -110,18 +109,18 @@ async def test_a_redeemer_marked_before_its_merge_answers_link_unavailable_and_t
 
     monkeypatch.setattr(persons_module.ConversationPersonStore, "merge", _marked_first)
 
-    assert await _answered(await _send(code, "PID-B")) == pairing_module._LINK_UNAVAILABLE_TEXT
+    assert await _answered(await _send(code, "PID-B")) == built_in_text("pairing_link_unavailable")
 
     monkeypatch.setattr(persons_module.ConversationPersonStore, "merge", real_merge)
     third = await _send(code, "PID-C", address="+3000")
-    assert await _answered(third) == pairing_module._INVALID_CODE_TEXT
+    assert await _answered(third) == built_in_text("pairing_code_invalid")
     assert await person_store().get_by_id(minter.person_id) == minter
     assert await _index_of(conversations_env, minter) == minter_index
 
 
 @pytest.mark.parametrize(
     ("reply_texts", "expected"),
-    [({}, outcome_module._ERROR_ANSWER_TEXT), ({"error": "Algo salió mal."}, "Algo salió mal.")],
+    [({}, built_in_text("error")), ({"error": "Algo salió mal."}, "Algo salió mal.")],
 )
 async def test_a_redeemer_erased_before_its_merge_answers_the_error_text_and_the_code_is_spent(
     reply_texts,
@@ -153,7 +152,7 @@ async def test_a_redeemer_erased_before_its_merge_answers_the_error_text_and_the
     assert record.answer == expected
 
     monkeypatch.setattr(persons_module.ConversationPersonStore, "merge", real_merge)
-    assert await _answered(await _send(code, "PID-B2")) == pairing_module._INVALID_CODE_TEXT
+    assert await _answered(await _send(code, "PID-B2")) == built_in_text("pairing_code_invalid")
     assert await person_store().get_by_id(minter.person_id) == minter
     assert await _index_of(conversations_env, minter) == minter_index
 
@@ -170,7 +169,7 @@ async def _linked(env, monkeypatch, route_a, route_b):
 
 @pytest.mark.parametrize(
     ("reply_texts", "expected"),
-    [({}, pairing_module._UNLINK_UNAVAILABLE_TEXT), ({"pairing_unlink_unavailable": "Not now."}, "Not now.")],
+    [({}, built_in_text("pairing_unlink_unavailable")), ({"pairing_unlink_unavailable": "Not now."}, "Not now.")],
 )
 async def test_an_unlink_whose_person_is_marked_before_its_detach_answers_unlink_unavailable(
     reply_texts,
@@ -198,7 +197,7 @@ async def test_an_unlink_whose_person_is_marked_before_its_detach_answers_unlink
 
 @pytest.mark.parametrize(
     ("reply_texts", "expected"),
-    [({}, outcome_module._ERROR_ANSWER_TEXT), ({"error": "Algo salió mal."}, "Algo salió mal.")],
+    [({}, built_in_text("error")), ({"error": "Algo salió mal."}, "Algo salió mal.")],
 )
 async def test_an_unlink_from_a_marked_persons_address_answers_the_error_text_and_keeps_the_address(
     reply_texts,
@@ -235,7 +234,7 @@ async def test_a_message_from_a_marked_persons_address_takes_the_error_outcome_a
 
     assert record is not None
     assert record.answer_status == "error"
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert record.answer == built_in_text("error")
     assert record.error is not None
     assert person.person_id in record.error
     assert tools.calls == []

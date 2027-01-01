@@ -39,6 +39,7 @@ from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.app.route_registry import _SpecApp
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels.notifications_sink import read_notifications, record_notification
+from tai42_skeleton.media_formats.referees import media_conversion_referee
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -52,6 +53,8 @@ from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.media_conversions import conversion, serve_conversions
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
 from .._http_requests import json_request
@@ -694,6 +697,91 @@ async def test_a_refused_delete_keeps_the_person_limits_row(
         await principals_ops.delete_principal(user_id="h")
     assert person_limits.removed == []
     assert person_limits.rows["h"] == PersonLimitsOverride(max_agents=3)
+
+
+def _add_conversions(pg: FakeAccessControlPg) -> list[dict]:
+    """One conversion for everyone, one of ``h``'s own and one of ``co``'s; returns the rows."""
+    for owner, tool in ((None, "reader"), ("h", "scan"), ("co", "scan")):
+        pg.add_conversion(owner, tool)
+    return list(pg.conversions)
+
+
+def _add_two_administrators(pg: FakeAccessControlPg) -> None:
+    for user_id in ("h", "co"):
+        pg.add_principal(user_id, kind="human")
+        pg.add_policy(user_id, scopes=["*"])
+
+
+async def test_a_removed_principal_s_own_conversions_go_and_every_other_stands(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
+) -> None:
+    _add_two_administrators(pg)
+    everyones, _own, anothers = _add_conversions(pg)
+    await principals_ops.delete_principal(user_id="h")
+    assert pg.principal("h") is None
+    assert pg.conversions == [everyones, anothers]
+
+
+async def test_an_accounts_provider_s_removal_takes_the_principal_s_own_conversions(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
+) -> None:
+    _add_two_administrators(pg)
+    everyones, _own, anothers = _add_conversions(pg)
+    await principal_lifecycle.SkeletonAccountsAdminServices().remove_policy("h", None)
+    assert pg.principal("h") is None
+    assert pg.conversions == [everyones, anothers]
+
+
+async def test_a_failed_removal_of_the_own_conversions_keeps_the_principal(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
+) -> None:
+    _add_two_administrators(pg)
+    standing = _add_conversions(pg)
+    pg.fault = ("DELETE FROM media_conversions", ConnectionError("connection lost"))
+    with pytest.raises(ConnectionError):
+        await principals_ops.delete_principal(user_id="h")
+    assert pg.principal("h") is not None
+    assert pg.policy("h") is not None
+    assert pg.conversions == standing
+
+
+async def test_a_refused_removal_keeps_the_own_conversions(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
+) -> None:
+    pg.add_principal("h", kind="human")
+    pg.add_policy("h", scopes=["*"])
+    standing = _add_conversions(pg)
+    with pytest.raises(ConflictError, match=_LAST_ADMIN_TEXT):
+        await principals_ops.delete_principal(user_id="h")
+    assert pg.conversions == standing
+
+
+async def test_a_disabled_principal_keeps_its_own_conversions(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
+) -> None:
+    _add_two_administrators(pg)
+    standing = _add_conversions(pg)
+    assert (await principals_ops.update_principal(user_id="h", disabled=True)).disabled is True
+    assert pg.conversions == standing
+
+
+async def test_a_disabled_principal_s_own_conversions_hold_no_tool_until_it_is_enabled_again(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, monkeypatch
+) -> None:
+    _add_two_administrators(pg)
+    serve_conversions(monkeypatch, conversion("h", "scan"))
+
+    async def told_to_the_other() -> list[str]:
+        with bound_caller_identity("co"):
+            answer = await media_conversion_referee(frozenset({"scan"}))
+        return [holder.summary for holder in answer.get("scan", [])]
+
+    held = ["1 conversion of others uses 'scan'; only they can remove it"]
+    assert await told_to_the_other() == held
+    await principals_ops.update_principal(user_id="h", disabled=True)
+    assert await told_to_the_other() == []
+    await principals_ops.update_principal(user_id="h", disabled=False)
+    assert await told_to_the_other() == held
 
 
 async def test_delete_service_principal_revokes_owned_keys(

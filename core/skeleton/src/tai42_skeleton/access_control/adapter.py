@@ -148,9 +148,9 @@ class AuthAdapter(TokenVerifier):
             return []
 
         return [
-            # 1. MCP sign-in pointer (outermost, so every 401 beneath it — this stack's and the
-            #    MCP library's inner gate's — passes through it): a 401 from an MCP endpoint
-            #    gains the WWW-Authenticate pointer to its protected-resource metadata.
+            # 1. MCP sign-in pointer (outermost, so every 401 beneath it passes through it): a
+            #    401 from an MCP endpoint gains the WWW-Authenticate pointer to its
+            #    protected-resource metadata.
             Middleware(McpChallengeMiddleware),
             # 2. One policy-version read for the whole access-control decision below; the
             #    resource guard closes it as it hands the request to the app.

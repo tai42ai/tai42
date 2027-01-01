@@ -78,8 +78,6 @@ async def _assert_web_routes_served(api: ApiClient, uniq: Callable[[str], str]) 
     identity = slug(uniq, "doors-site")
     gate = await api.get(f"/api/channels/web/gates/{identity}")
     assert gate == {"enabled": False, "codes": []}, gate
-    words = await api.request_raw("GET", f"/api/channels/web/words/{identity}")
-    assert (words.status_code, words.json()) == (404, {"error": "no words are set for this web route"}), words.text
     settings = await api.request_raw("GET", f"/api/channels/web/settings/{identity}")
     assert (settings.status_code, settings.json()) == (404, {"error": "no settings are set for this web route"}), (
         settings.text

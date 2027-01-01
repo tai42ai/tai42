@@ -17,7 +17,7 @@ listeners.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
@@ -151,15 +151,25 @@ def declare_env_reader(cls: type[BaseSettings]) -> None:
                 pending.append(member)
 
 
+def _declarations() -> dict[str, SettingsClassInfo]:
+    """The declared env readers as they stand now, by qualified name."""
+    return dict(_DECLARED)
+
+
+def _restore_declarations(before: Mapping[str, SettingsClassInfo]) -> None:
+    """Make the declared env readers those of ``before``, no listener called."""
+    _DECLARED.clear()
+    _DECLARED.update(before)
+
+
 @contextmanager
 def declarations_kept() -> Iterator[None]:
     """Run the block; on exit the declared env readers are again those of entry — for tests only."""
-    saved = dict(_DECLARED)
+    saved = _declarations()
     try:
         yield
     finally:
-        _DECLARED.clear()
-        _DECLARED.update(saved)
+        _restore_declarations(saved)
 
 
 def on_env_reader_described(listener: Callable[[EnvReader], None]) -> Callable[[EnvReader], None]:

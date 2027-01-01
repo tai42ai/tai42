@@ -13,6 +13,7 @@ from tai42_contract.conversations import (
     ConversationMode,
     ConversationTargetKind,
     PersonAddress,
+    ReplyTextDeclaration,
     TargetConversationConfig,
     route_door_tag,
 )
@@ -98,6 +99,13 @@ class ConversationRouteCreateResult(BaseModel):
     route_name: str
     route: ConversationRouteView
     callback_secret: str | None
+
+
+class ConversationReplyCodes(BaseModel):
+    """The replies a route's door admits in ``reply_texts``: the platform's, and those its channel declares."""
+
+    platform: list[ReplyTextDeclaration]
+    channel: list[ReplyTextDeclaration]
 
 
 class ConversationRecordView(ConversationRecord):
@@ -264,6 +272,12 @@ class ThreadMessageAck(BaseModel):
 
     message_id: str
     thread_id: str
+
+
+class MessageReactionAck(BaseModel):
+    """An emoji the channel put on a participant's message."""
+
+    reacted: bool
 
 
 class ThreadModeView(BaseModel):

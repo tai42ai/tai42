@@ -795,6 +795,8 @@ def test_app_interactions_exposes_ask_typed_by_the_contract_protocol():
         "current_fire_identity",
         "current_record_frames",
         "record_frames_bound",
+        "note_waited_under",
+        "waited_under",
         "run_record_frames",
         "bound_execution_identity_for_fire",
         "continuation_job_frame",
@@ -927,6 +929,12 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
         def record_frames_bound(self, frames: Sequence[RecordFrame]) -> AbstractContextManager[None]:
             raise AssertionError("not exercised")
 
+        async def note_waited_under(self, key: str, *, for_seconds: int) -> None:
+            raise AssertionError("not exercised")
+
+        async def waited_under(self, key: str) -> bool:
+            raise AssertionError("not exercised")
+
         def current_fire_identity(self) -> tuple[str, str] | None:
             return None
 
@@ -1004,13 +1012,11 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
     assert isinstance(facet.ask, Ask)
 
     answer = asyncio.run(
-        facet.ask(
-            "confirm?", on_mismatch=AnswerMismatchPolicy.BRIDGE, wording={"answer": {"rejected": "try again: {reason}"}}
-        )
+        facet.ask("confirm?", on_mismatch=AnswerMismatchPolicy.BRIDGE, wording={"answer": {"confirm": "Go ahead"}})
     )
     assert answer == AskAnswer(answer="ok", reply_to=None, params=None)
     assert captured["on_mismatch"] is AnswerMismatchPolicy.BRIDGE
-    assert captured["wording"] == {"answer": {"rejected": "try again: {reason}"}}
+    assert captured["wording"] == {"answer": {"confirm": "Go ahead"}}
 
 
 # -- Manifest wiring: kind, binding, sandbox_module ----------------------------
@@ -1033,3 +1039,21 @@ def test_manifest_sandbox_module_field():
     assert "sandbox_module" in Manifest.model_fields
     assert Manifest().sandbox_module is None
     assert Manifest(sandbox_module="tai42_sandbox_docker").sandbox_module == "tai42_sandbox_docker"
+
+
+def _sandbox(**overrides: object):
+    """A provider whose verbs are never called."""
+    from tai42_contract.sandbox import Sandbox
+
+    return type("_Sandbox", (Sandbox,), {**dict.fromkeys(Sandbox.__abstractmethods__), **overrides})()
+
+
+def test_a_provider_that_needs_no_setting_names_none_missing():
+    assert _sandbox().missing_settings() == ()
+
+
+def test_a_provider_names_the_settings_it_lacks():
+    def missing_settings(_: object) -> tuple[str, ...]:
+        return ("A_VAR",)
+
+    assert _sandbox(missing_settings=missing_settings).missing_settings() == ("A_VAR",)

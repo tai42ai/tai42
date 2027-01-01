@@ -1,4 +1,6 @@
-"""A turn's stop: its bridge calls in flight ended, then ``kind.interrupt``; its asks are withdrawn at its end.
+"""A turn's stop: its calls in flight ended, its files' conversion among them, then ``kind.interrupt``.
+
+The turn's asks are withdrawn at its end.
 
 The first stop names a turn's causes: ``stop_turn`` writes its causes over a stop's before it, so each door stops a
 turn only where it finds it not stopped. A stop that reaches a turn whose events have ended does nothing.
@@ -24,7 +26,7 @@ ENGINE_GONE_CAUSE: WithdrawCause = "engine gone"
 async def stop_turn(
     holder: Holder, turn: RunningTurn, cause: WithdrawCause = "stopped", *, ended_cause: str | None = None
 ) -> None:
-    """Stop ``turn`` as ``stop`` does: its bridge calls in flight ended, their ends written, then ``kind.interrupt``.
+    """Stop ``turn`` as ``stop`` does: its calls in flight ended, a bridge call's end written, then ``kind.interrupt``.
 
     ``cause`` is why the turn's end withdraws its pending asks, ``ended_cause`` the cause its ``turn.ended`` names,
     where one does. A turn whose events have ended is left to end as it went.
@@ -69,7 +71,7 @@ async def stop_turn_at_engine_end(holder: Holder, turn: RunningTurn) -> None:
 
 
 async def _end_calls_and_interrupt(holder: Holder, turn: RunningTurn) -> None:
-    """End ``turn``'s bridge calls in flight, their ends written, then call ``kind.interrupt``.
+    """End ``turn``'s calls in flight, a bridge call's end written, then call ``kind.interrupt``.
 
     A call's end the hold could not write raises here once every call has ended, as it reached the hold through the
     hold's child door. The wait is shielded from the holder's own cancel: that cancel ends the stop, never a call's

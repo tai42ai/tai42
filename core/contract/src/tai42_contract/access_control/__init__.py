@@ -25,6 +25,7 @@ from tai42_contract.access_control.identity import (
     OWNER_USER_ID_CLAIM,
     ApiKeyIdentityProvider,
     AuthIdentity,
+    AuthorizationServerMetadata,
     IdentityProvider,
     IdentityProviderSettings,
 )
@@ -55,6 +56,7 @@ __all__ = [
     "AddedPrincipalKind",
     "ApiKeyIdentityProvider",
     "AuthIdentity",
+    "AuthorizationServerMetadata",
     "IdentityProvider",
     "IdentityProviderSettings",
     "IdentityRecord",

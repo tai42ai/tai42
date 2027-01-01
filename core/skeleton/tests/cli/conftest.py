@@ -72,11 +72,6 @@ def record_handler(handlers: dict[str, object], func: Callable[..., Any]) -> Cal
 
 
 @pytest.fixture(autouse=True)
-def _fastmcp_followed_by_no_later_reset(fastmcp_followed_by_no_later_reset: None) -> None:
-    """The CLI doors register the CLI process's state on the test process."""
-
-
-@pytest.fixture(autouse=True)
 def _restore_environ() -> Iterator[None]:
     saved = os.environ.copy()
     try:

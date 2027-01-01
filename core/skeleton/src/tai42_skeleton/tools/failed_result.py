@@ -9,7 +9,7 @@ from mcp.types import CallToolResult
 from tai42_contract.errors import ErrorKind
 from tai42_kit.utils.data.mcp_output_util import extract_tool_error
 
-from tai42_skeleton.connectors.token_injection import connector_error_payload
+from tai42_skeleton.connectors.structured_errors import connector_error_payload
 
 
 class ResultFailure(NamedTuple):

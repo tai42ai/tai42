@@ -8,6 +8,9 @@ filename, writes the metadata record FIRST and then the blob (record-first,
 so a crash leaves a reaper-reachable record, never an untracked orphan), and mints a served
 reference. Every failure raises one of the typed :class:`MediaError` subclasses — never a
 silent skip.
+
+A media a tool of the deployment made was sent by nobody: ``store_made_media`` keeps it by the same store step,
+without the cap, the sniff and the allowlist.
 """
 
 from __future__ import annotations
@@ -44,11 +47,18 @@ from tai42_contract.interactions.models.media_errors import (
 from tai42_kit.interactions import MediaIngestOwn, MediaIngestSettings, media_ingest_over, media_ingest_settings
 from tai42_kit.interactions.media_ingest_settings import ISOBMFF_BRAND_MIMES, ISOBMFF_EXACT_BRAND_MIMES
 from tai42_kit.net.media_faults import media_rejection_reason
+from tai42_kit.utils.state_context import current_state_context
 
 from tai42_skeleton.channels.inbound_events import emit_inbound_media_ingested, emit_inbound_media_rejected
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import inbound_media_blob_path
-from tai42_skeleton.interactions.media_claims import REFUSED, run_resolving_claims
+from tai42_skeleton.interactions.media_claims import (
+    REFUSED,
+    media_refusal,
+    read_settled_media,
+    run_resolving_claims,
+)
+from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.settings.media_ingest import media_retention_settings
 
 # The signature window ``filetype`` reads (``filetype/utils.py:10`` ``_NUM_SIGNATURE_BYTES``); the
@@ -165,8 +175,8 @@ def _bare_mime(declared_mime: str | None) -> str | None:
     return declared_mime.split(";", 1)[0].strip().lower() or None
 
 
-def _kind_from_mime(mime: str) -> MediaKind:
-    # The media kind an effective MIME derives to (``MediaKind`` has no ``FILE`` member).
+def kind_from_mime(mime: str) -> MediaKind:
+    """The media kind an effective MIME derives to (``MediaKind`` has no ``FILE`` member)."""
     top = mime.split("/", 1)[0]
     if top == "image":
         return MediaKind.IMAGE
@@ -255,7 +265,7 @@ def _classify(
     if sniffed_mime is not None:
         if declared is not None and declared.split("/", 1)[0] != sniffed_mime.split("/", 1)[0]:
             raise MediaTypeDisagreesError(declared=declared, mime=sniffed_mime)
-        kind = _kind_from_mime(sniffed_mime)
+        kind = kind_from_mime(sniffed_mime)
         effective_mime = sniffed_mime
     else:
         # No positive sniff: only a text-like document declared on the None-sniff allowlist is admitted.
@@ -358,13 +368,22 @@ async def _ingest(
         raise MediaOverCapError(f"declared media size {declared_size} exceeds the {cap}-byte cap", cap=cap)
 
     buffer, media_kind, effective_mime, sha256_hex = await _read_capped(source, kind_hint, declared_mime, settings)
-    sanitized = _sanitize_filename(filename, kind=media_kind, mime=effective_mime)
+    return await _store(
+        bytes(buffer), sha256_hex=sha256_hex, mime=effective_mime, kind=media_kind, filename=filename, owner=owner
+    )
+
+
+async def _store(
+    content: bytes, *, sha256_hex: str, mime: str, kind: MediaKind, filename: str | None, owner: _MediaOwner
+) -> IngestedMedia:
+    """Persist ``content`` record-first as a media of ``owner`` and mint its served reference; checks nothing of it."""
+    sanitized = _sanitize_filename(filename, kind=kind, mime=mime)
 
     from tai42_skeleton.app import instance
 
     provider = instance.app.storage.provider
     if provider is None:
-        raise MediaStoreUnavailableError("no blob provider is registered — inbound media cannot be stored")
+        raise MediaStoreUnavailableError("no blob provider is registered — media cannot be stored")
 
     media_id = secrets.token_urlsafe(32)
     storage_path = inbound_media_blob_path(media_id)
@@ -378,11 +397,11 @@ async def _ingest(
 
     await meta_store.put(
         media_id,
-        mime=effective_mime,
-        size=len(buffer),
+        mime=mime,
+        size=len(content),
         sha256=sha256_hex,
         filename=sanitized,
-        kind=media_kind,
+        kind=kind,
         storage_path=storage_path,
         pending=pending,
         owner_channel_id=owner.channel_id,
@@ -392,21 +411,19 @@ async def _ingest(
         owner_principal=owner.principal,
     )
     try:
-        await provider.upload_bytes(storage_path, bytes(buffer), content_type=effective_mime)
+        await provider.upload_bytes(storage_path, content, content_type=mime)
     except Exception as exc:
         # The metadata record is LEFT for the reaper to reclaim at its expiry — the seam does no
         # best-effort cleanup (that would make it a second deleter; the reaper is the sole one).
         raise MediaStoreUnavailableError(f"blob store write failed: {type(exc).__name__}") from exc
 
     item = MediaItem(
-        kind=media_kind,
+        kind=kind,
         url=f"{MEDIA_ROUTE_PREFIX}{media_id}",
         caption=None,
-        filename=sanitized if media_kind is MediaKind.DOCUMENT else None,
+        filename=sanitized if kind is MediaKind.DOCUMENT else None,
     )
-    return IngestedMedia(
-        item=item, media_id=media_id, size=len(buffer), sha256=sha256_hex, mime=effective_mime, pending=pending
-    )
+    return IngestedMedia(item=item, media_id=media_id, size=len(content), sha256=sha256_hex, mime=mime, pending=pending)
 
 
 async def ingest_media(
@@ -482,6 +499,21 @@ async def ingest_principal_media(
     )
 
 
+async def store_made_media(content: bytes, *, mime: str, principal: str) -> IngestedMedia:
+    """Store what a tool of the deployment made as a PENDING media of the type ``mime`` that ``principal`` owns.
+
+    Its content is neither sniffed nor held against a cap or an allowlist, and no event is announced.
+    """
+    return await _store(
+        content,
+        sha256_hex=hashlib.sha256(content).hexdigest(),
+        mime=mime,
+        kind=kind_from_mime(mime),
+        filename=None,
+        owner=_MediaOwner(channel_id="", participant_identity="", record_id=None, principal=principal),
+    )
+
+
 async def bind_media(media_id: str, *, origin: MediaOrigin | PrincipalMediaOrigin) -> IngestedMedia:
     """Bind a media to the record ``origin`` names, a visitor's message or a principal's record (the two-phase attach).
 
@@ -526,3 +558,26 @@ async def bind_media(media_id: str, *, origin: MediaOrigin | PrincipalMediaOrigi
     return IngestedMedia(
         item=item, media_id=media_id, size=meta.size, sha256=meta.sha256, mime=meta.mime, pending=False
     )
+
+
+def run_upload_origin(principal: str) -> PrincipalMediaOrigin:
+    """The origin that gives an upload of ``principal``'s to the run's row, the one the dispatch scope deposited."""
+    context = current_state_context()
+    run = context.run if context is not None else None
+    if run is None:
+        raise OperationFailedError("a pending media is bound to the run's row, and this run has none")
+    return PrincipalMediaOrigin(principal=principal, record_id=run)
+
+
+async def bind_run_upload(media_id: str, *, origin: PrincipalMediaOrigin) -> None:
+    """Bind a principal's own pending upload to the run ``origin`` names (:func:`run_upload_origin`).
+
+    One a record took meanwhile stays that record's. Any other id is refused
+    (:func:`~tai42_skeleton.interactions.media_claims.media_refusal`).
+    """
+    try:
+        await bind_media(media_id, origin=origin)
+    except MediaNotFoundError as exc:
+        again = await read_settled_media(media_id)
+        if again is None or again.pending or again.retiring:
+            raise media_refusal(media_id) from exc

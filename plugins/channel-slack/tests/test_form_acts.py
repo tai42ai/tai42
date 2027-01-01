@@ -323,27 +323,16 @@ async def test_an_act_whose_turn_lapsed_does_not_run_and_says_so(slack, interact
 
 
 @pytest.mark.parametrize(
-    ("raised", "wording", "line"),
-    [
-        (RuntimeError("boom"), None, _FAILED),
-        (FormReactionError("the handler is away"), None, _FAILED),
-        (
-            FormReactionError("the handler is away"),
-            {"form": {"update_failed": "Not now: {reason}"}},
-            "Not now: the handler is away",
-        ),
-        (RuntimeError("boom"), {"form": {"update_failed": "Not now: {reason}"}}, "Not now: "),
-    ],
-    ids=["any failure", "a reason, no words", "a reason in the words", "no reason in the words"],
+    "raised", [RuntimeError("boom"), FormReactionError("the handler is away")], ids=["any failure", "a reason"]
 )
-async def test_a_reaction_that_fails_is_told_over_the_form(slack, interactions, caplog, raised, wording, line):
-    modal = await _opened(slack, wording=wording)
+async def test_a_reaction_that_fails_is_told_over_the_form(slack, interactions, caplog, raised):
+    modal = await _opened(slack)
     interactions.react_error = raised
 
     with caplog.at_level(logging.ERROR):
         await change(modal, "code", "7")
 
-    assert any(line.strip() in text for text in modal.texts)
+    assert any(_FAILED in text for text in modal.texts)
     assert modal.entry("code") == "7"
     assert "the reaction of form int-77 to field 'code' failed" in caplog.text
 
@@ -426,14 +415,13 @@ async def test_a_block_a_failed_paint_left_on_screen_is_still_read(slack, reacti
 # -- a question that is over ------------------------------------------------------------
 
 
-@pytest.mark.parametrize("wording", [None, {"status": {"unavailable": "All done here."}}], ids=["platform", "caller"])
 @pytest.mark.parametrize("act", ["change", "back"])
-async def test_an_act_on_a_question_that_is_over_draws_so(slack, interactions, act, wording):
+async def test_an_act_on_a_question_that_is_over_draws_so(slack, interactions, act):
     pages = [
         {"title": "One", "elements": [{"kind": "field", "name": "code"}]},
         {"title": "Check", "kind": "review", "elements": []},
     ]
-    question = make_question({"code": {"type": "string"}}, pages=pages, reactions=_REACTIONS, wording=wording)
+    question = make_question({"code": {"type": "string"}}, pages=pages, reactions=_REACTIONS)
     await post_question(question)
     modal = await OpenModal.open(slack, question)
     if act == "back":
@@ -444,7 +432,7 @@ async def test_an_act_on_a_question_that_is_over_draws_so(slack, interactions, a
 
     assert interactions.react_calls == []
     assert modal.fields == []
-    assert modal.texts == ["All done here." if wording else "This question is no longer available."]
+    assert modal.texts == ["This question is no longer available."]
 
 
 async def test_a_question_that_ends_while_its_reaction_runs_draws_so(slack, reaction):

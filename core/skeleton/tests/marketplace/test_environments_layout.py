@@ -35,7 +35,7 @@ from tai42_skeleton.marketplace.environments.swap import (
     point_current,
     prune,
     remove_environment,
-    swap_back,
+    restore_current,
 )
 from tai42_skeleton.marketplace.errors import PluginsDirError
 
@@ -199,27 +199,27 @@ def test_a_current_pointing_outside_builds_raises(tmp_path: Path) -> None:
         current_build(environment)
 
 
-def test_swap_back_restores_the_previous_build_and_deletes_the_failed_one(tmp_path: Path) -> None:
+def test_restoring_current_points_it_at_the_previous_build(tmp_path: Path) -> None:
     environment = layer_dir(tmp_path)
     _build(environment, "old")
     _build(environment, "new")
     point_current(environment, "new")
 
-    swap_back(environment, "old", "new")
+    restore_current(environment, "old")
 
     assert current_build(environment) == "old"
-    assert not environment.build("new").exists()
+    assert environment.build("new").exists()
 
 
-def test_swap_back_with_no_previous_build_removes_current(tmp_path: Path) -> None:
+def test_restoring_current_with_no_previous_build_removes_it(tmp_path: Path) -> None:
     environment = layer_dir(tmp_path)
     _build(environment, "new")
     point_current(environment, "new")
 
-    swap_back(environment, None, "new")
+    restore_current(environment, None)
 
     assert not environment.current.is_symlink()
-    assert not environment.build("new").exists()
+    assert environment.build("new").exists()
 
 
 def test_prune_keeps_only_the_current_build(tmp_path: Path) -> None:

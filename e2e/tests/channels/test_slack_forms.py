@@ -36,6 +36,7 @@ from tai42_e2e.manifests import SLACK_ALLOWED_RECIPIENTS, SLACK_DEFAULT_RECIPIEN
 from tai42_e2e.pending_asks import find_pending, is_pending
 from tai42_e2e.probe_records import decoded_records, first_record, wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.route_reply_texts import QUESTION_UNAVAILABLE_TEXT, answer_rejected_text
 from tai42_e2e.stack import TaiStack
 from tai42_e2e_fixtures.form_reaction_script import SCRIPTED_FORM_REACTION
 
@@ -51,6 +52,7 @@ from ._slack_support import (
     signing_secret,
     tap,
     wait_ephemeral,
+    worded_slack_route,
 )
 from ._support import await_true
 
@@ -81,7 +83,6 @@ _REACTING = {
     },
     "required": ["label", "tier"],
 }
-_REACTION_RAISED = "reaction handler 'e2e_form_reaction' failed"
 _TIER_REFUSED = "The e2e reaction refuses this tier"
 
 # A form whose ``tier`` the scripted reaction reads: ``note`` stands on it only for a silver one.
@@ -105,12 +106,11 @@ _SHAPED = {
     },
     "required": ["label", "tier"],
 }
-_MISSHAPEN = ":warning: This value is not in the expected form"
+_MISSHAPEN = "This value is not in the expected form"
 
 # How the caller asks a question that ends at each door.
 _CALL_ENDED_AT = {"answer": ask_over, "cancel": withdrawn_ask_over}
 
-_OVER = "This question is no longer available."
 _SENDING = "Sending your answer…"
 _SENT = "Your answer was sent."
 _UPDATE_FAILED = "Sorry, this form could not be updated right now. Please try again."
@@ -191,14 +191,11 @@ async def test_each_person_fills_a_form_of_their_own_and_one_answer_ends_them_al
     media_bridge_stack: tuple[TaiStack, str], fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack, _root = media_bridge_stack
-    over = "Someone has answered this."
-    async with _asked_form(
-        media_bridge_stack,
-        fake_slack,
-        uniq("slack_people_q"),
-        schema=_CONDITIONAL,
-        wording={"status": {"unavailable": over}},
-    ) as (task, post):
+    closed = {"question_unavailable": {"en": "Answered by R&D."}}
+    async with (
+        worded_slack_route(stack, uniq, closed),
+        _asked_form(media_bridge_stack, fake_slack, uniq("slack_people_q"), schema=_CONDITIONAL) as (task, post),
+    ):
         alice = await SlackModal.open(stack, fake_slack, post, user="U0ALICE")
         bob = await SlackModal.open(stack, fake_slack, post, user="U0BOB")
         await alice.change("kind", "long")
@@ -221,11 +218,11 @@ async def test_each_person_fills_a_form_of_their_own_and_one_answer_ends_them_al
         # The question is over: a form still open says so at its next act, and the button to whoever taps it.
         await bob.change("kind", "long")
         await bob.painted()
-        assert bob.drawn == [over]
+        assert bob.drawn == ["Answered by R&amp;D."]
         assert "submit" not in bob.view
         assert await tap(stack, fake_slack, post, open_button(post), user="U0CAROL") == {"status": "unavailable"}
         told = await wait_ephemeral(fake_slack, channel=SLACK_DEFAULT_RECIPIENT, user="U0CAROL")
-        assert told["text"] == over
+        assert told["text"] == "Answered by R&amp;D."
 
 
 async def test_a_form_opens_filled_and_with_the_choices_the_ask_sent(
@@ -382,7 +379,8 @@ async def test_a_refusal_that_names_no_field_stands_under_the_first(
         modal = await SlackModal.open(stack, fake_slack, post)
         await modal.submit()
         assert modal.fields == ["label/0", "code/0"]
-        assert (modal.under("label") or "").startswith(":warning: answer does not match schema")
+        refused, _, _ = answer_rejected_text("answer does not match schema").partition(" Please")
+        assert (modal.under("label") or "").startswith(f":warning: {refused}")
 
         modal.enter("code", "007")
         await modal.submit()
@@ -431,7 +429,7 @@ async def test_the_review_page_reads_the_answer_back_and_leads_back_to_the_field
         # An answer refused from the review page brings the fields back, the refused one named.
         await modal.submit()
         await modal.submit()
-        assert modal.under("amount") == ":warning: Enter a whole number"
+        assert modal.under("amount") == f":warning: {answer_rejected_text('Enter a whole number')}"
         assert await is_pending(stack, stack.port_b, root_token, question)
 
         modal.enter("amount", "10")
@@ -524,24 +522,19 @@ async def test_a_value_the_form_writes_stands_over_an_entry_made_in_the_block_it
     media_bridge_stack: tuple[TaiStack, str], fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack, _root = media_bridge_stack
-    interaction_id, modal = await _reacting(
-        stack,
-        fake_slack,
-        uniq,
-        {"field_changed": ["tier"]},
-        {"form": {"update_failed": "No update ({reason})"}},
-    )
-    modal.enter("label", "typed")
-    # Both picks are made on the screen as it opened, so the second still carries what was typed in the first
-    # block of ``label``; the form's own value is written between them.
-    await modal.change("tier", "gold")
-    await modal.change("tier", "silver")
-    await modal.painted()
+    async with worded_slack_route(stack, uniq, {"form_update_failed": {"en": "No update. {reason}"}}):
+        interaction_id, modal = await _reacting(stack, fake_slack, uniq, {"field_changed": ["tier"]})
+        modal.enter("label", "typed")
+        # Both picks are made on the screen as it opened, so the second still carries what was typed in the first
+        # block of ``label``; the form's own value is written between them.
+        await modal.change("tier", "gold")
+        await modal.change("tier", "silver")
+        await modal.painted()
 
     assert modal.fields == ["label/1", "tier/0"]
     assert (modal.entry("label"), modal.entry("tier")) == ("picked gold", "silver")
-    # The second pick's reaction raised: the caller's line stands right under the question.
-    banner = {"type": "mrkdwn", "text": f"No update ({_REACTION_RAISED})", "verbatim": True}
+    # The second pick's reaction raised: the route's text stands right under the question.
+    banner = {"type": "mrkdwn", "text": "No update.", "verbatim": True}
     assert modal.view["blocks"][1] == {"type": "section", "text": banner}
     assert _reactions(stack, interaction_id) == [
         ({"kind": "field_changed", "field": "tier"}, {"label": "typed", "tier": "gold"}),
@@ -851,7 +844,7 @@ async def test_an_answer_the_door_refuses_after_its_check_passed_brings_the_fiel
     modal.enter("tier", "gold")
     await modal.submit()
     await modal.painted()
-    assert modal.under("label") == _MISSHAPEN
+    assert modal.under("label") == f":warning: {answer_rejected_text(_MISSHAPEN)}"
     assert (modal.entry("label"), modal.entry("tier")) == ("now!", "gold")
     assert len(_reactions(stack, interaction_id)) == 1
     assert _unanswered(stack, interaction_id)
@@ -902,7 +895,7 @@ async def test_an_answer_the_form_wrote_is_refused_field_by_field_and_goes_nowhe
         await modal.change("tier", "gold")
         await modal.settled()
         await modal.submit()
-    assert modal.drawn[1:] == ["label/1", _MISSHAPEN, "tier/0", "code/1", _MISSHAPEN]
+    assert modal.drawn[1:] == ["label/1", f":warning: {_MISSHAPEN}", "tier/0", "code/1", f":warning: {_MISSHAPEN}"]
     assert (modal.entry("label"), modal.entry("code")) == ("now!", "no!")
     assert len(_reactions(stack, interaction_id)) == 1
     assert _unanswered(stack, interaction_id)
@@ -1010,15 +1003,16 @@ async def _told_once(slack: FakeSlack, user: str, line: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("door", "wording", "line"),
+    ("door", "wording", "texts", "line"),
     [
         pytest.param(
             "answer",
-            {"status": {"unavailable": "It is settled."}, "form": {"title": "Details", "cancel": "Leave"}},
+            {"form": {"title": "Details", "cancel": "Leave"}},
+            {"question_unavailable": {"en": "It is settled."}},
             "It is settled.",
             id="answered",
         ),
-        pytest.param("cancel", None, _OVER, id="cancelled"),
+        pytest.param("cancel", None, None, QUESTION_UNAVAILABLE_TEXT, id="cancelled"),
     ],
 )
 async def test_a_form_ended_outside_slack_is_let_go_and_tells_whoever_comes_late(
@@ -1027,13 +1021,17 @@ async def test_a_form_ended_outside_slack_is_let_go_and_tells_whoever_comes_late
     uniq: Callable[[str], str],
     door: str,
     wording: dict[str, Any] | None,
+    texts: dict[str, dict[str, str]] | None,
     line: str,
 ) -> None:
     stack, _root = media_bridge_stack
     question = uniq("slack_form_ended_q")
     answer = {"kind": "short", "label": uniq("slack_form_ended_label")}
     form = {"schema": _CONDITIONAL, "wording": wording, "call": _CALL_ENDED_AT[door]}
-    async with _asked_form(media_bridge_stack, fake_slack, question, **form) as (task, post):
+    async with (
+        nullcontext() if texts is None else worded_slack_route(stack, uniq, texts),
+        _asked_form(media_bridge_stack, fake_slack, question, **form) as (task, post),
+    ):
         modal = await SlackModal.open(stack, fake_slack, post, user="U0ALICE")
         asked_as = asked_id(post)
         words = (modal.view["title"], modal.view["close"])
@@ -1069,7 +1067,7 @@ async def test_back_on_a_form_ended_outside_slack_says_so(
         await _end_outside_slack(stack, "cancel", asked_id(post), None, *_kept_for(asked_id(post), modal))
         await told_withdrawn(task, asked_id(post))
         await modal.back()
-        assert await modal.painted() == [[_OVER]]
+        assert await modal.painted() == [[QUESTION_UNAVAILABLE_TEXT]]
         assert "submit" not in modal.view
 
 
@@ -1089,7 +1087,7 @@ async def test_a_form_ended_while_its_submit_is_checked_says_so(
     await wait_decoded_records(stack, f"form_reaction:{interaction_id}", count=passed + 1)
     await _end_outside_slack(stack, "cancel", interaction_id, None, *_kept_for(interaction_id, modal))
     answer_reactions(stack, interaction_id, {})
-    assert await modal.painted() == [[_OVER]]
+    assert await modal.painted() == [[QUESTION_UNAVAILABLE_TEXT]]
     assert "submit" not in modal.view
     assert _unanswered(stack, interaction_id)
 
@@ -1109,5 +1107,5 @@ async def test_an_options_question_ended_outside_slack_is_let_go_and_tells_whoev
 
         _red, blue = post["blocks"][-1]["elements"]
         assert await tap(stack, fake_slack, post, blue, user="U0CAROL") == {"status": "unavailable"}
-        await _told_once(fake_slack, "U0CAROL", _OVER)
+        await _told_once(fake_slack, "U0CAROL", QUESTION_UNAVAILABLE_TEXT)
         assert fake_slack.sends_matching(question) == [post]

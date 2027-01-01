@@ -59,7 +59,7 @@ class _Tools(DeclaresNoRunKind):
     def __init__(self) -> None:
         self.dispatched: list[tuple[str, dict]] = []
 
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
+    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None, retry=None):
         self.dispatched.append((key, arguments))
         return f"echo: {arguments['message']}"
 

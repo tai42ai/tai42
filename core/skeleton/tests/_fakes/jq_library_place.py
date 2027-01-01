@@ -39,6 +39,7 @@ from ..template._manager_fixtures import _InMemoryStorage
 from .bus import FakeBus
 from .jq_library_rows import LibraryRows, copy_of, install_library_rows
 from .live_principals import every_owner_live
+from .served_references import no_media_of_this_deployment, unread_served_media
 from .stored_use import EveryStoredIdUsable
 
 
@@ -150,6 +151,8 @@ def install_library_place(
         held_templates=place.held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)

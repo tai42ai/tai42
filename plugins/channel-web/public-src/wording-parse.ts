@@ -50,8 +50,6 @@ const FORM_WORDING_KEYS: ReadonlySet<string> = new Set([
   'back',
   'submit',
   'review_empty',
-  'error_line',
-  'update_failed',
   'step_progress',
   'fields',
 ]);
@@ -62,8 +60,6 @@ const FORM_WORDING_STRING_KEYS: readonly string[] = [
   'back',
   'submit',
   'review_empty',
-  'error_line',
-  'update_failed',
   'step_progress',
 ];
 
@@ -115,9 +111,8 @@ function fieldsWordingOf(raw: unknown): Readonly<Record<string, FieldWording>> |
 }
 
 /** The `form` chapter: every string member validated (non-blank), the per-field map
- * parsed; the web draws `submit`, `back`, `update_failed`, `step_progress` and the field
- * words, so only those are carried (the inline web form draws no `title`/`open`/`cancel`/
- * `review_empty`, and no `error_line` summary: each field's sentence shows under it). */
+ * parsed; the web draws `submit`, `back`, `step_progress` and the field words, so only
+ * those are carried. */
 function formWordingOf(raw: unknown): FormWording | undefined {
   if (!isRecord(raw) || !onlyKnownKeys(raw, FORM_WORDING_KEYS)) return undefined;
   if (!stringMembersValid(raw, FORM_WORDING_STRING_KEYS)) return undefined;
@@ -126,7 +121,6 @@ function formWordingOf(raw: unknown): FormWording | undefined {
   return {
     submit: wordingMemberOf(raw, 'submit') as string | null,
     back: wordingMemberOf(raw, 'back') as string | null,
-    updateFailed: wordingMemberOf(raw, 'update_failed') as string | null,
     stepProgress: wordingMemberOf(raw, 'step_progress') as string | null,
     fields,
   };
@@ -149,12 +143,10 @@ const ANSWER_WORDING_KEYS: ReadonlySet<string> = new Set([
   'decline',
   'submit',
   'reply_hint',
-  'rejected',
-  'rejected_final',
 ]);
 const ANSWER_STRING_KEYS: readonly string[] = [...ANSWER_WORDING_KEYS];
 
-/** The `answer` chapter: every string member validated, and every one drawn. */
+/** The `answer` chapter: every string member validated; the web draws the controls' words. */
 function answerWordingOf(raw: unknown): AnswerWording | undefined {
   if (!isRecord(raw) || !onlyKnownKeys(raw, ANSWER_WORDING_KEYS)) return undefined;
   if (!stringMembersValid(raw, ANSWER_STRING_KEYS)) return undefined;
@@ -164,8 +156,6 @@ function answerWordingOf(raw: unknown): AnswerWording | undefined {
     decline: wordingMemberOf(raw, 'decline') as string | null,
     submit: wordingMemberOf(raw, 'submit') as string | null,
     replyHint: wordingMemberOf(raw, 'reply_hint') as string | null,
-    rejected: wordingMemberOf(raw, 'rejected') as string | null,
-    rejectedFinal: wordingMemberOf(raw, 'rejected_final') as string | null,
   };
 }
 
@@ -206,20 +196,12 @@ const STATUS_WORDING_KEYS: ReadonlySet<string> = new Set([
   'expired',
   'closed',
   'sent',
-  'unavailable',
   'countdown',
 ]);
-const STATUS_STRING_KEYS: readonly string[] = [
-  'sending',
-  'answered',
-  'expired',
-  'closed',
-  'sent',
-  'unavailable',
-];
+const STATUS_STRING_KEYS: readonly string[] = ['sending', 'answered', 'expired', 'closed', 'sent'];
 
 /** The `status` chapter: the in-flight label, the settled badges, the ask-less form's
- * sent/unavailable lines, and the live-countdown words. */
+ * sent badge, and the live-countdown words. */
 function statusWordingOf(raw: unknown): StatusWording | undefined {
   if (!isRecord(raw) || !onlyKnownKeys(raw, STATUS_WORDING_KEYS)) return undefined;
   if (!stringMembersValid(raw, STATUS_STRING_KEYS)) return undefined;
@@ -231,7 +213,6 @@ function statusWordingOf(raw: unknown): StatusWording | undefined {
     expired: wordingMemberOf(raw, 'expired') as string | null,
     closed: wordingMemberOf(raw, 'closed') as string | null,
     sent: wordingMemberOf(raw, 'sent') as string | null,
-    unavailable: wordingMemberOf(raw, 'unavailable') as string | null,
     countdown,
   };
 }

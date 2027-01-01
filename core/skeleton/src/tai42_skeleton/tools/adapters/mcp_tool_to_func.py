@@ -1,12 +1,14 @@
 """Adapt an MCP tool descriptor into a callable that dispatches through the connector-aware auth path."""
 
 import contextlib
+import copy
 import functools
 import keyword
 import logging
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from inspect import Parameter, Signature
-from typing import Annotated, Any, NamedTuple, cast
+from typing import Annotated, Any, Final, NamedTuple, cast
 
 import mcp
 from fastmcp.tools.base import ToolResult
@@ -18,6 +20,7 @@ from tai42_contract.errors import ClientDisconnectedError, ClientRequestNotRunEr
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 from tai42_contract.secrets import SecretValue, contains_secrets
+from tai42_contract.tools import FailureState, current_extras, failure_state, note_failure_state
 from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.data.argument_schema import ArgumentSchema
@@ -37,19 +40,20 @@ from tai42_skeleton.connectors.command_entry import CommandServerEntry, entry_tr
 from tai42_skeleton.connectors.command_requests import call_command_entry
 from tai42_skeleton.connectors.command_server.refusals import CommandServerRefusedError
 from tai42_skeleton.connectors.entry_settings import entry_settings
-from tai42_skeleton.connectors.runtime.connect_wait import ConnectWait
 from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorAuthExpiredError,
     ConnectorConnectionError,
     ConnectorInsufficientScopeError,
 )
+from tai42_skeleton.connectors.structured_errors import (
+    managed_auth_error_result,
+    mcp_dispatch_failed_result,
+    upstream_mcp_unavailable_result,
+)
 from tai42_skeleton.connectors.token_injection import (
     McpDispatchError,
     call_with_auth,
     check_managed_transport,
-    managed_auth_error_result,
-    mcp_dispatch_failed_result,
-    upstream_mcp_unavailable_result,
 )
 from tai42_skeleton.exceptions.exceptions import TaiValidationError, ToolInputRefusedError
 from tai42_skeleton.monitoring import get_monitoring
@@ -142,7 +146,7 @@ def _wraps_result_envelope(output_schema_dict: dict[str, Any]) -> bool:
     structurally (an object schema that merely has a ``result`` property) would
     false-fire on a genuine object-returning tool with a ``result`` field and
     wrongly strip its sibling fields / unwrap its value. The mount strips the
-    wrapper from BOTH the forwarded schema (:func:`_build_output_schema`) and —
+    wrapper from BOTH the forwarded schema (:func:`build_output_schema`) and —
     symmetrically — the forwarded value (:func:`_unwrap_result_envelope`), so
     this server's own FastMCP re-wrap produces a single, schema-matching envelope
     instead of a double ``{"result": {"result": ...}}`` the strict-client
@@ -168,7 +172,8 @@ def _unwrap_result_envelope(output: Any) -> Any:
     return output
 
 
-def _build_output_schema(tool):
+def build_output_schema(tool):
+    """The output schema the MCP ``tool`` states, out of the ``result`` envelope; empty where it states none."""
     output_schema_dict = tool.outputSchema or {}
     if _wraps_result_envelope(output_schema_dict):
         # Copy the nested schema before annotating it — writing ``$defs`` onto the
@@ -242,79 +247,75 @@ def _remark(sent: Any, given: Any) -> Any:
     return sent
 
 
+# -- The answer as it was sent ------------------------------------------------
+
+SENT_ANSWER: Final = "tai42/sent_answer"
+"""The key of a call's ``extras`` a :class:`SentAnswer` travels under."""
+
+
+@dataclass
+class SentAnswer:
+    """A mounted tool's answer as its server sent it, held for a caller that hands an empty one in the call's extras.
+
+    ``content`` is ``None`` while no mounted tool has answered. ``value`` is what the adapter returned for that
+    content, as it was then: a copy, so whoever changes the returned value in place leaves this one.
+    A failed call's error result is held the same way, the platform's own for a server it did not reach among them.
+    """
+
+    content: list[mcp.types.ContentBlock] | None = None
+    value: Any = None
+
+
+def _hold_sent_answer(response: mcp.types.CallToolResult, value: Any) -> None:
+    """Put the answer and the ``value`` returned for it into the holder the call brought, where it brought one."""
+    holder: SentAnswer | None = current_extras().get(SENT_ANSWER)
+    if holder is not None:
+        holder.content = response.content
+        holder.value = copy.deepcopy(value)
+
+
 # -- Call wrapper -------------------------------------------------------------
 
 
-async def _dispatch_once(
+async def _dispatch(
     config: TaiMCPConfig,
     transport: str,
     tool_name: str,
     arguments: dict[str, Any],
     mcp_client: FastMCPClient,
     connection: str | None,
-    connects: ConnectWait,
 ):
-    """Dispatch the call through the managed-credential seam, which drives the token-expired retry inside it.
+    """Send the call once through the managed-credential seam, which handles an expired token inside it.
 
-    Re-runnable end to end: a re-run opens a fresh pooled session, or starts a command
-    server's process anew (the prior one was already evicted on disconnect). An auth
-    failure is classified inside the seam, so it never reaches the reconnect retry as a
-    disconnect.
+    A call after one that lost its session opens a fresh pooled one, or starts a command
+    server's process anew (the lost one was evicted on disconnect).
     """
     if isinstance(config, CommandServerEntry):
         return await call_command_entry(config, tool_name, arguments, connection=connection)
-    return await call_with_auth(
-        config, transport, tool_name, arguments, mcp_client, connection=connection, connects=connects
-    )
+    return await call_with_auth(config, transport, tool_name, arguments, mcp_client, connection=connection)
 
 
-async def _dispatch_with_reconnect(
-    config: TaiMCPConfig,
-    transport: str,
-    tool_name: str,
-    arguments: dict[str, Any],
-    mcp_client: FastMCPClient,
-    connection: str | None,
-):
-    """Dispatch through :func:`_dispatch_once`, sent again once where the first was not run.
+# A failure of one of these, or caused by one, never reached the tool.
+_NEVER_REACHED: Final = (
+    ClientRequestNotRunError,
+    McpStartPending,
+    CommandServerRefusedError,
+    ConnectionRefusedByResolverError,
+    ConnectorConnectionError,
+)
 
-    Records the health outcome.
 
-    A call the server cannot have run (:class:`ClientRequestNotRunError`: its session was gone, or none
-    could be built) gets exactly ONE fresh-session retry, while the call has time left to connect. A
-    call that went out and lost its answer may have been run and is never repeated. A call that ends
-    without its session converts to a structured unavailable result so the raw fastmcp text never
-    reaches the consumer. Any other dispatch failure propagates to :func:`_dispatch_to_result`.
-    """
-    connects = ConnectWait()
-    dispatch = functools.partial(
-        _dispatch_once, config, transport, tool_name, arguments, mcp_client, connection, connects
-    )
-    try:
-        try:
-            response = await dispatch()
-        except ClientRequestNotRunError:
-            if connects.spent:
-                raise
-            logger.warning(
-                "MCP dispatch lost its session or could not connect — retrying once (mcp='%s' tool='%s')",
-                config.title,
-                _log_safe(tool_name),
-            )
-            response = await dispatch()
-    except ClientDisconnectedError as exc:
-        # The raw fastmcp disconnect/connect text lands in this log line and the health
-        # store's last_error, both operator surfaces.
-        logger.error(
-            "MCP call lost its connection — upstream unavailable (mcp='%s' tool='%s')",
-            config.title,
-            _log_safe(tool_name),
-            exc_info=True,
-        )
-        mcp_health.record_failure(config.title, exc)
-        return upstream_mcp_unavailable_result(config)
-    mcp_health.record_success(config.title)
-    return response
+def _note_what_is_known(exc: Exception) -> None:
+    """Note whether the failed remote call ``exc`` reached its tool, unless the failure's owner has noted it."""
+    if failure_state() is not None:
+        return
+    current: BaseException | None = exc
+    while current is not None:
+        if isinstance(current, _NEVER_REACHED):
+            note_failure_state(FailureState.NEVER_REACHED)
+            return
+        current = current.__cause__
+    note_failure_state(FailureState.NOT_KNOWN)
 
 
 async def mcp_tool_call_wrapper(
@@ -325,8 +326,9 @@ async def mcp_tool_call_wrapper(
     *,
     advertised_schema: ArgumentSchema,
     connection: str | None = None,
+    wraps_result: bool = False,
 ):
-    """Pre-flight, dispatch, token-expired retry, and the call's span holding the wire arguments.
+    """Pre-flight, dispatch, and the call's span holding the wire arguments.
 
     ``tool_input_model`` is the kit's pydantic type for the tool's input schema
     (:func:`_build_input_model`). The span records the arguments with the caller's secret
@@ -337,11 +339,15 @@ async def mcp_tool_call_wrapper(
 
     The ``FastMCPClient`` pool object is built here and handed to the callees;
     each ``call_with_auth`` opens its own per-config connection through it
-    (``mcp_client.current(config=...)``), pooled per event-loop. The retry path
+    (``mcp_client.current(config=...)``), pooled per event-loop. A call with a refreshed token
     rotates the config (rotated Authorization) and so opens a distinct
     connection — there is no single stable config to pin at this level.
 
     ``connection`` is the id of the connection the call names, which the managed request acts as.
+
+    ``wraps_result`` says the server advertised its output under the ``result`` wrapper
+    (:func:`_wraps_result_envelope`): the returned value is then without it, the span's output as it came.
+    A :class:`SentAnswer` among the call's extras is filled.
     """
     mcp_client = FastMCPClient()
     arguments, recorded = _build_input_value(tool_input_model, tool_name, tool_arguments)
@@ -364,7 +370,9 @@ async def mcp_tool_call_wrapper(
     if reported is not None:
         get_monitoring().writer.update_current_span(level=MonitoringLevel.ERROR, status_message=reported)
 
-    return output
+    value = _unwrap_result_envelope(output) if wraps_result else output
+    _hold_sent_answer(response, value)
+    return value
 
 
 @contextlib.contextmanager
@@ -400,10 +408,12 @@ async def _dispatch_to_result(
 ):
     """Dispatch the call, typing every remote-call failure into a structured tool-error result.
 
-    A failure that is not the remote call's is re-raised.
+    Whether a failed remote call reached its tool is noted for the attempt (:func:`_note_what_is_known`), and the
+    health outcome recorded. A failure that is not the remote call's is re-raised.
     """
     try:
-        response = await _dispatch_with_reconnect(config, transport, tool_name, arguments, mcp_client, connection)
+        response = await _dispatch(config, transport, tool_name, arguments, mcp_client, connection)
+        mcp_health.record_success(config.title)
     except (
         ConnectorConnectionError,
         ConnectorAuthExpiredError,
@@ -411,16 +421,30 @@ async def _dispatch_to_result(
         ConnectionRefusedByResolverError,
     ) as exc:
         # A managed call blocked on user action — invalid_grant (reconnect),
-        # refresh budget exhausted, auth still expired after a forced refresh, an
+        # refresh budget exhausted, a sign-in that had expired, an
         # entry refused its credential, or the server's scope challenge —
         # is surfaced as a structured connector-error result, not a raw exception,
         # so a client can offer a reconnect instead of showing generic error text.
         # It then flows through the caller's span-annotation + output path as any
         # tool error.
+        _note_what_is_known(exc)
         response = managed_auth_error_result(exc)
-    except (CommandServerRefusedError, McpStartPending):
+    except (CommandServerRefusedError, McpStartPending) as exc:
         # The text is the caller's, and neither says the server is unhealthy.
+        _note_what_is_known(exc)
         raise
+    except ClientDisconnectedError as exc:
+        # The raw fastmcp disconnect/connect text lands in this log line and the health
+        # store's last_error, both operator surfaces, and never reaches the consumer.
+        _note_what_is_known(exc)
+        logger.error(
+            "MCP call lost its connection — upstream unavailable (mcp='%s' tool='%s')",
+            config.title,
+            _log_safe(tool_name),
+            exc_info=True,
+        )
+        mcp_health.record_failure(config.title, exc)
+        response = upstream_mcp_unavailable_result(config)
     except McpDispatchError as exc:
         # The upstream was reached but the remote tool call did not yield a usable result
         # (classified at the single remote-call seam, :func:`with_managed_auth`). Record the
@@ -428,6 +452,7 @@ async def _dispatch_to_result(
         # result the auth/unavailable paths produce, so no door sees a raw exception; the raw
         # text lands in this log line and the health store's last_error, both operator surfaces.
         # It then flows through the caller's span-annotation + output path as any tool error.
+        _note_what_is_known(exc)
         cause = exc.__cause__ or exc
         logger.exception(
             "MCP dispatch failed — upstream error or invalid response (mcp='%s' tool='%s')",
@@ -475,7 +500,7 @@ def mcp_tool_to_func(
     tool_name = tool.name
     tool_input_model = _build_input_model(tool, depth)
     advertised_schema = ArgumentSchema(tool.inputSchema)
-    inner_output_schema = _build_output_schema(tool)
+    inner_output_schema = build_output_schema(tool)
     sig = _build_signature(
         input_root(tool_input_model, tool_name), inner_output_schema, depth, connection_parameter=connection_parameter
     )
@@ -487,15 +512,15 @@ def mcp_tool_to_func(
 
     async def func_impl(**kwargs):
         connection = None if connection_parameter is None else kwargs.pop(connection_parameter.name, None)
-        output = await mcp_tool_call_wrapper(
+        return await mcp_tool_call_wrapper(
             config,
             tool_name,
             tool_input_model,
             without_unset(kwargs),
             advertised_schema=advertised_schema,
             connection=connection,
+            wraps_result=wraps_result,
         )
-        return _unwrap_result_envelope(output) if wraps_result else output
 
     safe_name = makefun_func_name(name)
     return create_function(

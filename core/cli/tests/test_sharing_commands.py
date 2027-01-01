@@ -33,6 +33,7 @@ _VERBS = [
         ["sandbox", "profiles", "unshare", "small"],
         "/api/sandbox/profiles/small",
     ),
+    (["publications", "share", "docs"], ["publications", "unshare", "docs"], "/api/publications/docs"),
     (["variables", "share", "REPORT_TOKEN"], ["variables", "unshare", "REPORT_TOKEN"], "/api/variables/REPORT_TOKEN"),
     (["states", "share", "status"], ["states", "unshare", "status"], "/api/states/status"),
     (
@@ -83,6 +84,7 @@ def test_share_takes_named_principals_alone(monkeypatch: pytest.MonkeyPatch, ext
         ("conversations", "share", "unshare", "a conversation route"),
         ("presets", "share", "unshare", "a preset"),
         ("storage", "share", "unshare", "a stored file"),
+        ("publications", "share", "unshare", "a publication"),
         ("sandbox profiles", "share", "unshare", "a sandbox profile"),
         ("variables", "share", "unshare", "a variable"),
         ("states", "share", "unshare", "a state"),

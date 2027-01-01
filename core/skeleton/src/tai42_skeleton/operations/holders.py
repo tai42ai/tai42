@@ -22,14 +22,16 @@ schedules that use them alone (:func:`dropped_branch_holders`).
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from tai42_contract.connectors.types import CUSTOM_CONNECTOR_KIND
+from tai42_contract.manifest import ExtensionElement
 from tai42_contract.presets import PRESET_KIND
 from tai42_contract.tools import ReferenceHolder, ToolDeleteReferee, ToolRenameReferee
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.manifest import union_tool_extensions
 from tai42_skeleton.operations import reference_graph
 from tai42_skeleton.operations.caller_view import CallerView, NamedRecord, WithheldRecords, caller_view, caller_views
 from tai42_skeleton.operations.errors import ConflictError
@@ -39,6 +41,7 @@ from tai42_skeleton.ownership.end_rows import RemovedNames
 from tai42_skeleton.template.referee_answers import checked_holders, is_holder_list, referee_name
 from tai42_skeleton.template.stored_refs import StoredRefSetting
 from tai42_skeleton.tools import holder_kinds
+from tai42_skeleton.tools.binding.branch import branch_names
 
 _ByNameReferee = ToolRenameReferee | ToolDeleteReferee
 
@@ -82,18 +85,34 @@ class JudgedConfig:
     A rename, a delete and their previews judge the live one (:meth:`live`); the unpick check of a
     config write judges the write's candidate. Each walks the settings once; a settings value the
     platform cannot read raises there: a ``ValueError`` of :meth:`build`, the caller's 500 of :meth:`live`.
+
+    ``stored_extensions`` is every combo by served tool name of the configuration an unpick starts from,
+    which the judged one may no longer hold.
     """
 
     presets: StoredPresets
     settings_references: Sequence[tuple[StoredRefSetting, Sequence[RegistryReference]]]
     tool_extensions: Mapping[str, Sequence[Any]]
+    stored_extensions: Mapping[str, Sequence[Any]] = field(default_factory=dict)
+
+    def stored_branches_of(self, tool: str) -> list[str]:
+        """The extension branches ``tool`` has in the configuration the unpick starts from, bound here or not."""
+        return sorted(branch_names(tool, self.stored_extensions.get(tool, ())))
 
     @classmethod
     async def build(
-        cls, presets: StoredPresets, env: Mapping[str, str], tool_extensions: Mapping[str, Sequence[Any]]
+        cls,
+        presets: StoredPresets,
+        env: Mapping[str, str],
+        tool_extensions: Mapping[str, Sequence[Any]],
+        stored_extensions: Mapping[str, Sequence[Any]] | None = None,
     ) -> JudgedConfig:
-        """Over ``presets``, the settings ``env`` gives walked now, and ``tool_extensions``."""
-        return cls._over(presets, await reference_graph.settings_references(env), tool_extensions)
+        """Over ``presets``, the settings ``env`` gives walked now, and ``tool_extensions``.
+
+        An unpick starts from ``stored_extensions``; not given, from ``tool_extensions``.
+        """
+        started = tool_extensions if stored_extensions is None else stored_extensions
+        return cls._over(presets, await reference_graph.settings_references(env), tool_extensions, started)
 
     @classmethod
     def _over(
@@ -101,22 +120,31 @@ class JudgedConfig:
         presets: StoredPresets,
         walked: Sequence[tuple[StoredRefSetting, Sequence[RegistryReference]]],
         tool_extensions: Mapping[str, Sequence[Any]],
+        stored_extensions: Mapping[str, Sequence[Any]],
     ) -> JudgedConfig:
         return cls(
             presets=presets,
             settings_references=tuple((setting, tuple(refs)) for setting, refs in walked),
             tool_extensions=tool_extensions,
+            stored_extensions=stored_extensions,
         )
 
     @classmethod
-    async def live(cls, op_name: str) -> JudgedConfig:
-        """The stored presets, the deployment's settings judged for ``op_name`` and the live manifest's map."""
+    async def live(
+        cls, op_name: str, mounted_extensions: Mapping[str, Sequence[Sequence[ExtensionElement]]] | None = None
+    ) -> JudgedConfig:
+        """The stored presets, the deployment's settings judged for ``op_name`` and the live manifest's map.
+
+        An unpick starts from that map and ``mounted_extensions``, the combos by served name that the stored
+        settings of the mounted server it is of hold.
+        """
         from tai42_skeleton.config.service import ConfigService
 
         presets = await StoredPresets.read()
         env = await ConfigService.from_app().read_deployment_settings(op_name)
         walked = await reference_graph.deployment_settings_references(env)
-        return cls._over(presets, walked, instance.app.admin.live_manifest_typed.tool_extensions)
+        extensions = instance.app.admin.live_manifest_typed.tool_extensions
+        return cls._over(presets, walked, extensions, union_tool_extensions([extensions, mounted_extensions or {}], {}))
 
     def setting_holders(self, names: Collection[str]) -> dict[str, list[ReferenceHolder]]:
         """One setting holder per distinct ``(setting, held name, site)`` whose value calls a tool in ``names``."""
@@ -208,7 +236,7 @@ async def _holders_by_tool(
 ) -> dict[str, list[ReferenceHolder]]:
     """Every live holder in ``config`` of each tool in ``tools`` or one of its branches, keyed by that tool.
 
-    ``tools`` maps each tool to the extension branches bound off it. A tool's holders are the
+    ``tools`` maps each tool to its extension branches. A tool's holders are the
     OTHER presets in ``config`` whose active body composes the tool or one of its branches (with
     ``readable_composers_only``, among the bodies the walk can read), then the
     :func:`configuration_holders` of the tool and its branches over ``referees``, which are asked
@@ -218,7 +246,9 @@ async def _holders_by_tool(
     answers = await configuration_holders(names, config, referees)
     return {
         tool: [
-            *_composer_holders(await config.presets.compositions_of(tool, readable_only=readable_composers_only)),
+            *_composer_holders(
+                await config.presets.compositions_of(tool, branches, readable_only=readable_composers_only)
+            ),
             *_in_order(answers, [tool, *branches]),
         ]
         for tool, branches in tools.items()
@@ -230,7 +260,7 @@ async def rename_holders_by_tool(
 ) -> dict[str, list[ReferenceHolder]]:
     """Every live holder a rename of each tool in ``tools`` would strand in ``config``, keyed by that tool.
 
-    ``tools`` maps each tool to the extension branches bound off it; the gather is
+    ``tools`` maps each tool to its extension branches; the gather is
     :func:`_holders_by_tool` over the rename referees.
     """
     return await _holders_by_tool(tools, config, instance.app.tools.rename_referees())
@@ -268,7 +298,7 @@ async def dropped_branch_holders(name: str, dropped: Sequence[str]) -> list[Refe
     presets = await StoredPresets.read()
     composed_by = {
         composer: held
-        for composer, composed in (await presets.compositions_of(name)).items()
+        for composer, composed in (await presets.compositions_of(name, dropped)).items()
         if (held := [branch for branch in composed if branch in dropped])
     }
     answers = await _asked_once(AUTOMATION_TOOL_REFEREES, dropped)

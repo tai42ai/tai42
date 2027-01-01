@@ -24,11 +24,12 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.instance import build_app
-from tai42_skeleton.connectors.command_server import call_meta, session_spec
+from tai42_skeleton.connectors.command_server import call_meta
 from tai42_skeleton.operations.limits import effective
 from tai42_skeleton.operations.limits.person import Person
 from tai42_skeleton.ownership import check
 from tai42_skeleton.sandbox_profiles import resolve
+from tai42_skeleton.sessions import network_tier
 
 from ..._fakes.ownership_check import set_ownership_gate
 from ..._fakes.person_limits import MemoryPersonLimits, install_person_limits
@@ -259,7 +260,7 @@ async def deployment(
     monkeypatch.setattr(resolve, "read_profile", read_profile)
     monkeypatch.setattr(check, "principal_readable_feature_tags", readable)
     monkeypatch.setattr(effective, "person_of_principal", person_of)
-    for module in (session_spec, call_meta):
+    for module in (network_tier, call_meta):
         monkeypatch.setattr(module, "principal_display_name", display_name)
     yield standing
     await release_loop_bound_resources()

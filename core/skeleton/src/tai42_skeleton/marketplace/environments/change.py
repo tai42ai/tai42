@@ -1,4 +1,4 @@
-"""One marketplace operation's environment changes: build, swap, swap back or finish.
+"""One marketplace operation's environment changes: build, swap, undo or finish.
 
 An install, update or uninstall of a packaged plugin changes the environments its old and
 new pins live in, and the server directories the install store does not name: the plugin
@@ -8,8 +8,10 @@ pin lives in after the operation (the old pin's, when the new pin no longer live
 any an earlier operation left), removed. :func:`prepare_change` builds them beside the ones in
 use; :meth:`OperationChange.swap` makes the builds current and withdraws the ``current`` of
 each server directory being removed, so its commands are no longer exposed, or, failing part-way,
-leaves every environment as it was; a later failure calls :meth:`OperationChange.swap_back`,
-which restores the previous builds with no pip call;
+leaves every environment as it was. The undo of a later failure calls :meth:`OperationChange.point_back`,
+which makes the previous builds current with no pip call and keeps the new ones, then
+:meth:`OperationChange.delete_new` once every worker is known to serve from the previous builds again,
+or :meth:`OperationChange.point_forward` where the write that puts the config back is refused;
 once the operation's install store write is done, :meth:`OperationChange.finish` deletes every
 other build and every removed server's whole directory.
 """
@@ -32,10 +34,10 @@ from tai42_skeleton.marketplace.environments.swap import (
     point_current,
     prune,
     remove_environment,
-    swap_back,
+    restore_current,
 )
 from tai42_skeleton.marketplace.environments.targets import PlacedPin, Targets, unnamed_server_dirs
-from tai42_skeleton.marketplace.errors import InstallUnwindError
+from tai42_skeleton.marketplace.errors import ENVIRONMENT_PARTIALLY_CHANGED, InstallUnwindError
 from tai42_skeleton.marketplace.pip import PipRunner
 
 logger = logging.getLogger(__name__)
@@ -73,21 +75,21 @@ class EnvironmentChange:
                 logger.warning("marketplace: %s", note)
         point_current(self.environment, self.build.build_id)
 
+    def point_back(self) -> None:
+        """Make the build that was current before :meth:`swap` current again, or none where there was none."""
+        restore_current(self.environment, self.previous)
+
+    def point_forward(self) -> None:
+        """Make what :meth:`swap` made current so again after :meth:`point_back`: the new build, or none."""
+        restore_current(self.environment, None if self.build is None else self.build.build_id)
+
     def swap_back(self) -> None:
-        """Restore the build that was current before :meth:`swap` and delete the new one.
+        """Restore the build that was current before :meth:`swap` and delete the new one."""
+        self.point_back()
+        self.delete_new()
 
-        A new build that created its environment's directory takes the whole directory with it.
-        """
-        if self.build is None:
-            if self.previous is not None:
-                point_current(self.environment, self.previous)
-        elif self.build.created_environment:
-            remove_environment(self.environment)
-        else:
-            swap_back(self.environment, self.previous, self.build.build_id)
-
-    def discard(self) -> None:
-        """Delete the new build that was never made current, with its directory when the build created it."""
+    def delete_new(self) -> None:
+        """Delete the new build, which ``current`` does not name, with its directory when the build created it."""
         if self.build is None:
             return
         if self.build.created_environment:
@@ -117,7 +119,7 @@ class EnvironmentChange:
 
 @dataclass
 class OperationChange:
-    """Every environment one operation changes, swapped, swapped back and finished together."""
+    """Every environment one operation changes, swapped, undone and finished together."""
 
     changes: list[EnvironmentChange]
 
@@ -142,22 +144,37 @@ class OperationChange:
         except Exception as swap_error:
             try:
                 for change in self.changes[len(swapped) :]:
-                    change.discard()
+                    change.delete_new()
                 for change in reversed(swapped):
                     change.swap_back()
             except Exception as unwind_error:
-                raise InstallUnwindError(swap_error, unwind_error) from swap_error
+                raise InstallUnwindError(swap_error, unwind_error, left=ENVIRONMENT_PARTIALLY_CHANGED) from swap_error
             raise
 
-    def swap_back(self) -> None:
-        """Restore every environment's previous build, in reverse order."""
+    def point_back(self) -> None:
+        """Make every environment's previous build current again, in reverse order, the new builds kept."""
         for change in reversed(self.changes):
-            change.swap_back()
+            change.point_back()
+
+    def point_forward(self) -> None:
+        """Make every new build current again after :meth:`point_back`, in reverse order."""
+        for change in reversed(self.changes):
+            change.point_forward()
+
+    def delete_new(self) -> None:
+        """Delete every new build, in reverse order, once no ``current`` names one."""
+        for change in reversed(self.changes):
+            change.delete_new()
+
+    @property
+    def made_builds(self) -> bool:
+        """Whether the operation made a build, which an undo deletes or keeps."""
+        return any(change.build is not None for change in self.changes)
 
     @property
     def restores_builds(self) -> bool:
-        """Whether a swap back changes an environment: drops a new build or puts a withdrawn ``current`` back."""
-        return any(change.build is not None or change.previous is not None for change in self.changes)
+        """Whether an undo changes an environment: drops a new build or puts a withdrawn ``current`` back."""
+        return self.made_builds or any(change.previous is not None for change in self.changes)
 
     def finish(self) -> list[str]:
         """Finish every change (:meth:`EnvironmentChange.finish`) and return their notes."""
@@ -205,7 +222,7 @@ async def prepare_change(
             changes.append(EnvironmentChange(environment=build.environment, build=build, is_layer=False))
     except BaseException:
         for change in changes:
-            change.discard()
+            change.delete_new()
         raise
     return OperationChange(changes)
 

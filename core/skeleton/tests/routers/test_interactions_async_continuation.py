@@ -14,6 +14,7 @@ import pytest
 from tai42_contract.channels import AnswerClaimOutcome
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
+from tai42_skeleton.conversations.drawn_replies import DrawnReplies
 from tai42_skeleton.interactions import InteractionStore, callback_claim, continuation_due
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
@@ -85,6 +86,7 @@ async def test_callback_door_fires_continuation_under_stored_identity(wired, cap
         params=None,
         medium_message_id=None,
         reply_to_medium_message_id=None,
+        replies=DrawnReplies(),
     )
     assert claim.outcome is AnswerClaimOutcome.ANSWERED
     await asyncio.sleep(0)

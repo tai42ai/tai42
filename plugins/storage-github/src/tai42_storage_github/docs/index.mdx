@@ -14,8 +14,8 @@ storage_module: tai42_storage_github
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `STORAGE_GITHUB_USERNAME` | unset | Repository owner — a user or an organisation. Required. |
-| `STORAGE_GITHUB_REPO` | unset | Repository name. Required. |
+| `STORAGE_GITHUB_USERNAME` | unset | Repository owner — a user or an organisation. Required: unset, the kinds summary reports `storage` **off** naming it and the first operation raises. |
+| `STORAGE_GITHUB_REPO` | unset | Repository name. Required: unset, the kinds summary reports `storage` **off** naming it and the first operation raises. |
 | `STORAGE_GITHUB_BRANCH` | `main` | Branch read and written. |
 | `STORAGE_GITHUB_TOKEN` | unset | Access token. Omit only for a public repository, which is then read-only in practice. |
 | `STORAGE_GITHUB_TIMEOUT_TOTAL` | `15.0` | Total HTTP timeout in seconds. |
@@ -44,6 +44,11 @@ resolved before the file is reported missing. A ranged read resolves the
 branch's head commit (one REST call) and then reads the raw content host at that
 commit with a `Range` header; reading at the commit, never at the branch name,
 means it never serves a cached copy of an older version.
+
+Every write and delete is a commit on the branch, and GitHub refuses commits made side
+by side, so the provider makes them one after another: writing many files takes the sum
+of their times. A commit that meets one made elsewhere, such as a person's push, is made
+again a few times before GitHub's error is raised.
 
 Listing uses the recursive tree API and raises on a truncated response rather than
 acting on a partial listing. The API host is fixed, so GitHub Enterprise Server is

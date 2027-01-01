@@ -2,10 +2,10 @@
 
 A process imports from ``sys.path`` and, once
 :func:`~tai42_skeleton.marketplace.environments.activate.activate_plugins_dir` ran, the layer's
-current build after it: :func:`process_search_path` is that path, for a reader in a process that
-never activates the plugins directory (a CLI command). A server package runs from its own virtual
-environment, so its distribution is read from there: :func:`current_server_distributions`. Where a
-package runs is :func:`installed_distribution`'s to find.
+current build after it: :func:`process_search_path` is that path, whether or not the process has
+activated the plugins directory. A server package runs from its own virtual environment, so its
+distribution is read from there: :func:`current_server_distributions`. Where a package runs is
+:func:`installed_distribution`'s to find.
 """
 
 from __future__ import annotations

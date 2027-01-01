@@ -3,10 +3,10 @@
 A chain-declaring plugin distribution sits on the serving processes' ``sys.path``
 (installed, not loaded by the manifest), with its chain's database binding declared
 and the chain never applied. Replacing the manifest with one that loads the plugin's
-tools module is refused by the reload's schema check, naming the pending chain and
-``tai db migrate``, while the running epoch keeps serving. ``tai db migrate`` then
-discovers the installed chain and applies it, and the next
-reload serves the plugin's tool.
+tools module is refused by the schema check of the build that precedes the write, naming
+the pending chain and ``tai db migrate``: the stored manifest is unchanged and the running
+epoch keeps serving. ``tai db migrate`` then discovers the installed chain and applies it,
+and the same replace is stored and serves the plugin's tool.
 """
 
 from __future__ import annotations
@@ -121,24 +121,27 @@ async def _tool_names(stack: TaiStack) -> set[str]:
         return {tool.name for tool in await mcp.list_tools()}
 
 
-async def test_pending_plugin_chain_refuses_the_reload_until_migrated(
+async def test_pending_plugin_chain_refuses_the_replaced_manifest_until_migrated(
     gateprobe_stack: TaiStack, tmp_path: Path
 ) -> None:
     stack = gateprobe_stack
     api = stack.api()
     assert "gateprobe_ping" not in await _tool_names(stack)
 
-    document = yaml.safe_load(_manifest_path(stack).read_text(encoding="utf-8")) or {}
+    stored = _manifest_path(stack).read_text(encoding="utf-8")
+    document = yaml.safe_load(stored) or {}
     document["tools"] = [*document.get("tools", []), {"title": _TOOLS_MODULE, "module": _TOOLS_MODULE}]
-    resp = await api.request_raw(
-        "POST", "/api/manifest/replace", json={"manifest_text": yaml.safe_dump(document)}, timeout=60.0
-    )
+    replace_body = {"manifest_text": yaml.safe_dump(document)}
+    resp = await api.request_raw("POST", "/api/manifest/replace", json=replace_body, timeout=60.0)
 
-    # The reload's schema check refuses the build: the pending plugin chain and the fix
-    # are named, the plugin's table was never created, and the running epoch still serves
-    # without the plugin's tool.
+    # The schema check refuses the build: the pending plugin chain and the fix are named,
+    # nothing is stored, the plugin's table was never created, and the running epoch still
+    # serves without the plugin's tool.
+    assert resp.status_code == 400, f"{resp.status_code} {resp.text}"
+    assert "the server cannot start with this config: " in resp.text, resp.text
     assert f"{_COMPONENT}: 1 pending ({_CHAIN_FILE})" in resp.text, f"{resp.status_code} {resp.text}"
     assert "tai db migrate" in resp.text, resp.text
+    assert _manifest_path(stack).read_text(encoding="utf-8") == stored
     assert not _table_exists(stack)
     names = await _tool_names(stack)
     assert "gateprobe_ping" not in names
@@ -158,11 +161,11 @@ async def test_pending_plugin_chain_refuses_the_reload_until_migrated(
     assert _COMPONENT in migrate.stdout, migrate.stdout
     assert _table_exists(stack)
 
-    # The next reload passes the schema check and the plugin's tool answers.
-    report = await api.post("/api/config/reload", json={}, timeout=60.0)
-    outcomes = {r["name"]: r["outcome"] for r in report["results"]}
-    assert outcomes, report
-    assert all(outcome == "applied" for outcome in outcomes.values()), report
+    # The same replace now passes the schema check, is stored, and the plugin's tool answers.
+    report = await api.post("/api/manifest/replace", json=replace_body, timeout=60.0)
+    assert report["status"] == "ok", report
+    stored_tools = yaml.safe_load(_manifest_path(stack).read_text(encoding="utf-8"))["tools"]
+    assert _TOOLS_MODULE in [entry["module"] for entry in stored_tools]
     async with stack.mcp() as mcp:
         result = await mcp.call_tool("gateprobe_ping", {})
     assert result.data == "gateprobe-pong", result

@@ -1,5 +1,6 @@
 import { vi } from 'vitest';
 
+import { mountPageRoot } from '@/page-root.test-support';
 import type { FormReactions } from '@/transcript-model';
 
 // The reaction-door URL template the page door writes onto `#root` — the per-interaction
@@ -9,11 +10,7 @@ const REACTION_ENDPOINT = '/api/channels/web/questions/{interaction_id}/react';
 /** A mount carrying the reaction-endpoint template, so `reactToForm` finds its door, and the
  * path the deployment is mounted at, so a served picture finds its address. */
 export function mountRoot(deploymentRoot = ''): void {
-  const root = document.createElement('div');
-  root.id = 'root';
-  root.dataset.reactionEndpoint = REACTION_ENDPOINT;
-  root.dataset.deploymentRoot = deploymentRoot;
-  document.body.appendChild(root);
+  mountPageRoot({ reactionEndpoint: REACTION_ENDPOINT, deploymentRoot });
 }
 
 /** A reaction door 2xx carrying a form update under the platform `{data}` envelope. */

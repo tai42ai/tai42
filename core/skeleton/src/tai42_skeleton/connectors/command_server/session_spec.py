@@ -6,16 +6,13 @@ from typing import Final
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import Sandbox, SandboxIsolation, SandboxRefusedError, SandboxSessionSpec
-from tai42_contract.sandbox.models import SandboxNetwork
 
-from tai42_skeleton.access_control.management import principal_display_name
 from tai42_skeleton.connectors.command_server.asking import CommandServer
 from tai42_skeleton.connectors.command_server.offer import NO_COMMAND_IMAGE, sandbox_isolates
 from tai42_skeleton.connectors.command_server.session_identity import command_session_labels, command_workspace_key
 from tai42_skeleton.connectors.command_server.settings import command_server_settings
-from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.sandbox_profiles.resolve import resolve_sandbox_profile
-from tai42_skeleton.sessions.network_tier import network_refusal, opened_network
+from tai42_skeleton.sessions.network_tier import network_for_person
 
 #: The home of the command image's user, where the session's home disk is mounted.
 _HOME: Final = "/home/sandbox"
@@ -37,7 +34,7 @@ async def command_session_spec(person: str, server: CommandServer) -> SandboxSes
         workspace_key=command_workspace_key(person, profile.name),
         durability="persistent",
         disk_class=profile.disk_class,
-        network=await _network(profile.network, person, server),
+        network=await network_for_person(profile.network, person, asker=f"connector {server.display_name}"),
         cpu=profile.cpu,
         memory_mb=profile.memory_mb,
         isolation=_isolation(isolates=isolates),
@@ -60,15 +57,3 @@ def _isolation(*, isolates: bool) -> SandboxIsolation:
     if not isolates:
         return "none"
     return "vm" if tai42_app.sandboxes.sandbox_policy().isolation == "vm" else "container"
-
-
-async def _network(asked: SandboxNetwork | None, person: str, server: CommandServer) -> SandboxNetwork:
-    reach = (await effective_limits(person)).values.network_reach
-    if asked is None:
-        return opened_network(None, reach)
-    refusal = network_refusal(
-        asked, reach, asker=f"connector {server.display_name}", person=f"{await principal_display_name(person)}'s"
-    )
-    if refusal is not None:
-        raise SandboxRefusedError(refusal)
-    return asked

@@ -1,16 +1,20 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { UNAVAILABLE_TEXT, UnavailableNotice } from '@/unavailable-notice';
+import { mountPageRoot } from '@/page-root.test-support';
+import { UnavailableNotice } from '@/unavailable-notice';
 
 afterEach(cleanup);
 
 describe('UnavailableNotice', () => {
-  it('renders the fixed copy', () => {
+  it.each([
+    [{}, 'This message is unavailable.'],
+    [{ message_unavailable: 'Nicht mehr da.' }, 'Nicht mehr da.'],
+  ])("draws the page's text, with the route %j", (own, said) => {
+    mountPageRoot({}, own, 'de');
     render(<UnavailableNotice />);
 
-    expect(screen.getByText(UNAVAILABLE_TEXT)).toBeInTheDocument();
-    expect(UNAVAILABLE_TEXT).toBe('This message is unavailable.');
+    expect(screen.getByText(said)).toBeInTheDocument();
   });
 
   it('is a static note, not a bubble, and carries the screenshot hook', () => {

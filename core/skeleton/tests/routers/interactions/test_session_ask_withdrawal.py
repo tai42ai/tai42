@@ -88,7 +88,7 @@ async def test_a_callback_reply_after_the_cancel_meets_the_withdrawal(wired: Any
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "x"}'))
 
     assert resp.status_code == 409
-    assert response_error(resp) == "ask sa1 was withdrawn (cancelled)"
+    assert response_error(resp) == "This question is no longer available."
 
 
 async def test_every_act_on_a_session_ask_withdrawn_before_its_persist_meets_the_withdrawal(wired: Any) -> None:

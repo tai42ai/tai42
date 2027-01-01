@@ -25,7 +25,7 @@ from tai42_skeleton.app.boot_rules import (
     require_hooks_store_for_workers,
     require_sub_mcp_store_for_workers,
 )
-from tai42_skeleton.app.kind_status import warn_if_noop_monitoring
+from tai42_skeleton.app.kind_status import summary_line, warn_if_noop_monitoring
 from tai42_skeleton.app.lifecycle.manifest_imports import prepare_manifest_imports
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.connectors import connect_ask_steps, connection_steps
@@ -34,6 +34,7 @@ from tai42_skeleton.extensions import ExtensionRegistry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.middleware.rate_limit import warn_if_rate_limiting_off
 from tai42_skeleton.operations.registry import operation_registry
+from tai42_skeleton.publications.kinds import reset_page_kind_registry
 from tai42_skeleton.sessions.kind_registry import reset_kind_registry
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_applied_env
 from tai42_skeleton.tools import ToolRegistry
@@ -93,6 +94,10 @@ class BootMixin(LifecycleState):
         # Clear the agent-kind registry's write-target generation: each agents-module import of
         # this pass registers its item's kind again.
         reset_kind_registry()
+
+        # Clear the page-kind registry's write-target generation: each module that registers a page
+        # kind registers it again on this pass's import.
+        reset_page_kind_registry()
 
         # Clear the identity-provider registry's write-target generation before
         # _initialize_components() re-imports the manifest's identity-plugin modules,
@@ -173,8 +178,7 @@ class BootMixin(LifecycleState):
         kind_rows = _lifecycle.collect_kind_status()
         logger.info("[kinds]")
         for row in kind_rows:
-            suffix = f" ({row.plugin})" if row.plugin else ""
-            logger.info(f"\t. {row.kind}: {row.state}{suffix} — {row.detail}")
+            logger.info(f"\t. {row.kind}: {summary_line(row)}")
         warn_if_noop_monitoring(kind_rows, logger)
         # The public routes run unthrottled when no Redis backs the rate limiter —
         # one loud once-per-process WARNING here (never a boot refusal).
@@ -224,11 +228,6 @@ class BootMixin(LifecycleState):
         # @app.tools.tool(tool_refs=..., template_refs=...) decorator each start().
         self._tool_refs_registry.reset()
         self._template_refs_registry.reset()
-
-        # Reset the per-tool retry-policy declarations for the same reload reason —
-        # a dropped @app.tools.tool(retry=...) declaration must not keep retrying a
-        # tool that no longer claims idempotency.
-        self._tool_retry_registry.reset()
 
         # Reset the per-tool door-extras declarations for the same reload reason — a
         # dropped @app.tools.tool(extras_keys=...) declaration must not keep admitting an

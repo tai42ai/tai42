@@ -8,6 +8,7 @@ descriptors the stickiness tests drive."""
 from __future__ import annotations
 
 import copy
+import os
 import threading
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
@@ -28,11 +29,13 @@ from tai42_skeleton.app.recycle import RECYCLED, FreshLife, RecycleError, Recycl
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.resolution import _environ
 from tai42_skeleton.manifest.curated_operation import CuratedOperation
 from tai42_skeleton.operations.projection import refuse_curation_naming_no_face
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 
 from .._fakes.bus import FakeBus, GracefulExit, _row
+from .._fakes.rebuild import empty_manifest
 from .._writer_exit_edge import admit_change
 
 if TYPE_CHECKING:
@@ -41,8 +44,10 @@ if TYPE_CHECKING:
     from tai42_contract.manifest import ApiToolsConfig, ExtensionElement
     from tai42_kit.settings import EnvReader
 
+    from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.file_manager import FileConfigManager
     from tai42_skeleton.config.service.results import _LiveSurfaceChecks
+    from tai42_skeleton.manifest import Manifest
 
 
 class FakeLiveSurfaceChecks:
@@ -97,10 +102,12 @@ class FakeConfigStore:
     document and persists it only if the mutator returns without raising — so an
     aborting mutator leaves the store untouched, exactly like the real transaction.
 
+    ``defaults`` is the template defaults manifest, handed out as it is held.
+
     ``exclusive_write`` is a conforming span: it holds ``span_lock`` from entry through exit,
     so no two spans over the store are held at once, whichever thread enters or exits; a test
     holds ``span_lock`` itself to stand for another process holding the span. ``events``
-    records, in order, each read, each persist, and each entry to and exit from the span. With
+    records, in order, each read of the stored config, each persist, and each entry to and exit from the span. With
     ``refuse_exclusive`` set, entering the span raises it. With ``fail_exit`` set, the span's
     release raises it after ``span_lock`` is released, whether the body completed or raised, as
     a provider whose release cannot complete raises from the exit.
@@ -113,7 +120,9 @@ class FakeConfigStore:
         env: dict[str, str] | None = None,
         refuse_exclusive: Exception | None = None,
         fail_exit: Exception | None = None,
+        defaults: dict[str, Any] | None = None,
     ) -> None:
+        self.defaults: dict[str, Any] = defaults if defaults is not None else {}
         self.manifest: dict[str, Any] = manifest if manifest is not None else {}
         self.env: dict[str, str] = env if env is not None else {}
         self.persisted: list[dict[str, Any]] = []
@@ -171,6 +180,9 @@ class FakeConfigStore:
         self.events.append("read_manifest_preserved")
         return copy.deepcopy(self.manifest)
 
+    def read_defaults_manifest_preserved(self) -> dict[str, Any]:
+        return self.defaults
+
 
 class RetryingConfigStore(FakeConfigStore):
     """A store that re-runs the mutator (as an external store's optimistic-concurrency retry does)
@@ -182,10 +194,36 @@ class RetryingConfigStore(FakeConfigStore):
         return super().mutate_manifest(mutator)
 
 
+async def run_store_steps(
+    persist: Callable[[], object] | None,
+    settled: Callable[[], Awaitable[None]] | None,
+    steps: list[str] | None = None,
+) -> None:
+    """What a reload runs of a write over its proven build: the store call, the swap, then ``settled``."""
+    steps = [] if steps is None else steps
+    if persist is not None:
+        steps.append("persist")
+        try:
+            persist()
+        except BaseException:
+            steps.append("discard")
+            raise
+    steps.append("swap")
+    if settled is not None:
+        await settled()
+        steps.append("release")
+
+
 class FakeReloadAdmin:
-    """``during_reload`` runs inside the local reload, so a test can age the fleet the
-    way a slow reimporting reload does — the window the op-start membership snapshot
-    exists to cover."""
+    """Reloads nothing: ``reload_config`` is the reload from the store, ``reload_from`` the build of a write.
+
+    ``during_reload`` runs inside either, so a test can age the fleet the way a slow reimporting
+    reload does — the window the op-start membership snapshot exists to cover — or read what is
+    stored at build time. ``raise_reload`` fails either; ``calls`` counts both. ``build`` stands in
+    for the build and is awaited with what ``reload_from`` was handed. ``last_env`` and
+    ``last_manifest`` are the last build's env and the manifest it read under that env. ``steps``
+    records what ``reload_from`` ran, in order; ``raise_retire`` fails its last one, once the write is
+    stored, and ``during_retire`` is awaited in it."""
 
     def __init__(
         self,
@@ -195,7 +233,16 @@ class FakeReloadAdmin:
         during_reload: Callable[[], None] | None = None,
         served: dict[str, list[str]] | None = None,
         raise_listing: Exception | None = None,
+        build: Callable[..., Awaitable[object]] | None = None,
+        raise_retire: Exception | None = None,
+        during_retire: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
+        self.build = build
+        self.steps: list[str] = []
+        self._raise_retire = raise_retire
+        self._during_retire = during_retire
+        self.last_env: dict[str, str] | None = None
+        self.last_manifest: Manifest | None = None
         self._result = result if result is not None else {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
         self._raise = raise_reload
         self._during_reload = during_reload
@@ -203,6 +250,30 @@ class FakeReloadAdmin:
         self._raise_listing = raise_listing
         self.calls = 0
         self.listed: list[str] = []
+
+    async def reload_from(
+        self,
+        env: Mapping[str, str],
+        read_manifest: Callable[[], Manifest],
+        *,
+        ownership: DeploymentOwnership,
+        persist: Callable[[], object] | None = None,
+        settled: Callable[[], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
+        self.last_env = dict(env)
+        with _environ({**os.environ, **env}, stored_env_file=None):
+            self.last_manifest = read_manifest()
+        if self.build is not None:
+            await self.build(dict(env), ownership=ownership, read_manifest=read_manifest)
+        result = await self.reload_config()
+        self.steps.append("build")
+        await run_store_steps(persist, settled, self.steps)
+        self.steps.append("retire")
+        if self._during_retire is not None:
+            await self._during_retire()
+        if self._raise_retire is not None:
+            raise self._raise_retire
+        return result
 
     async def reload_config(self) -> dict[str, Any]:
         self.calls += 1
@@ -382,7 +453,7 @@ async def discarded_build_failure(error: Exception) -> Exception:
     from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-    async def _rebuild(_epoch: Any) -> None:
+    async def _rebuild(_epoch: Any, _manifest: Any) -> None:
         raise error
 
     async def _no_serving_app(_epoch: Any) -> Any:
@@ -390,7 +461,11 @@ async def discarded_build_failure(error: Exception) -> Exception:
 
     with pytest.raises(type(error)) as raised:
         await build_and_discard_epoch(
-            {}, ownership=DeploymentOwnership(), rebuild=_rebuild, build_serving_app=_no_serving_app
+            {},
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
+            rebuild=_rebuild,
+            build_serving_app=_no_serving_app,
         )
     state_discarded_build(raised.value, awaiting_respawn())
     return raised.value

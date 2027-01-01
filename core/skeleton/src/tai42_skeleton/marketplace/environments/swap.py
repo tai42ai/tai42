@@ -1,4 +1,4 @@
-"""Which build of an environment is in use: the ``current`` swap, the swap back, and pruning.
+"""Which build of an environment is in use: the ``current`` swap, its return to the previous build, and pruning.
 
 ``current`` is a relative symlink, ``builds/<build id>``, replaced atomically
 (``os.symlink`` to ``current.new``, then ``os.replace``), so a reader resolving it sees the
@@ -42,13 +42,12 @@ def point_current(environment: EnvironmentDir, build_id: str) -> None:
     os.replace(staged, environment.current)
 
 
-def swap_back(environment: EnvironmentDir, previous: str | None, failed: str) -> None:
-    """Put ``current`` back on build ``previous`` (or remove it when there was none), then delete build ``failed``."""
+def restore_current(environment: EnvironmentDir, previous: str | None) -> None:
+    """Put ``current`` back on build ``previous``, or remove it when there was none."""
     if previous is None:
         environment.current.unlink(missing_ok=True)
     else:
         point_current(environment, previous)
-    delete_build(environment, failed)
 
 
 def delete_build(environment: EnvironmentDir, build_id: str) -> None:

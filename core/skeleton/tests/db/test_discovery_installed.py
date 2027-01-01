@@ -198,17 +198,6 @@ def test_migrate_discovery_names_a_distribution_recording_no_name(
         discover_plugin_chains()
 
 
-def test_installer_entry_names_a_distribution_recording_no_name(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    from tai42_skeleton.db import installed_plugin_entry
-
-    dist_info = _put_nameless_dist_info_on_path(monkeypatch, tmp_path / "site")
-
-    with pytest.raises(MigrationDiscoveryError, match=f"{dist_info} records no Name"):
-        installed_plugin_entry("stray")
-
-
 _SERVER_BUILD = "20260101T000000Z-000000"
 
 
@@ -259,7 +248,7 @@ def test_a_server_package_s_chain_is_discovered_from_its_own_environment(plugins
 
 
 def test_a_server_package_built_by_an_older_python_is_discovered_from_its_own_site_dir(plugins_dir: Path) -> None:
-    from tai42_skeleton.db import discover_all_migration_chains, installed_plugin_entry
+    from tai42_skeleton.db import discover_all_migration_chains
 
     older = "3.11" if sys.version_info[:2] == (3, 12) else "3.12"
     package = _lay_out_server_package(plugins_dir, older)
@@ -267,20 +256,6 @@ def test_a_server_package_built_by_an_older_python_is_discovered_from_its_own_si
     assert f"python{older}" in str(package)
     by_component = {entry.component: entry for entry in discover_all_migration_chains().entries}
     assert Path(str(by_component[_chain_plugin.DIST].migrations_dir)) == package / "migrations"
-    entry = installed_plugin_entry(_chain_plugin.DIST)
-    assert entry is not None
-    assert Path(str(entry.migrations_dir)) == package / "migrations"
-
-
-def test_installer_entry_reads_a_server_package_from_its_environment(plugins_dir: Path) -> None:
-    from tai42_skeleton.db import installed_plugin_entry
-
-    package = _lay_out_server_package(plugins_dir)
-
-    entry = installed_plugin_entry(_chain_plugin.DIST)
-    assert entry is not None
-    assert entry.component == _chain_plugin.DIST
-    assert Path(str(entry.migrations_dir)) == package / "migrations"
 
 
 def test_a_server_package_also_on_the_search_path_is_read_from_its_environment(
@@ -288,7 +263,7 @@ def test_a_server_package_also_on_the_search_path_is_read_from_its_environment(
 ) -> None:
     # The image holds the package at one version (one chain file); its server environment, which
     # runs it, holds another (two files): the chain discovered is the one that runs.
-    from tai42_skeleton.db import discover_all_migration_chains, installed_plugin_entry
+    from tai42_skeleton.db import discover_all_migration_chains
 
     _lay_out_on_path(monkeypatch, tmp_path / "site", spec_text=_chain_plugin.server_spec_yaml())
     package = _lay_out_server_package(plugins_dir)
@@ -296,9 +271,6 @@ def test_a_server_package_also_on_the_search_path_is_read_from_its_environment(
 
     by_component = {entry.component: entry for entry in discover_all_migration_chains().entries}
     assert Path(str(by_component[_chain_plugin.DIST].migrations_dir)) == package / "migrations"
-    entry = installed_plugin_entry(_chain_plugin.DIST)
-    assert entry is not None
-    assert Path(str(entry.migrations_dir)) == package / "migrations"
 
 
 def test_a_server_environment_without_its_package_fails_migrate_discovery(plugins_dir: Path) -> None:

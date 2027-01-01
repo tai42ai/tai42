@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetOwnership, PresetSpec, PresetStore
 from tai42_contract.presets.errors import (
     PresetActiveVersionMovedError,
@@ -98,6 +99,7 @@ class PresetStoreView(PresetStore):
         input_map: TemplatedText | str | None = None,
         output_map: TemplatedText | str | None = None,
         state_binding: StateBinding | None = None,
+        conversions: Sequence[ConversionLine] | None = None,
         tags: list[str] | None = None,
         ownership: PresetOwnership,
         tx: VersionedStoreTransaction | None = None,
@@ -118,6 +120,7 @@ class PresetStoreView(PresetStore):
             input_map=input_map,
             output_map=output_map,
             state_binding=state_binding,
+            conversions=list(conversions or ()),
         )
         # ``tags`` labels version 1 in the SAME commit — a caller that must tag the
         # first version (the seed applier) leaves no untagged window; ``None`` is the
@@ -141,6 +144,7 @@ class PresetStoreView(PresetStore):
         input_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
         output_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
         state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
+        conversions: Sequence[ConversionLine] | None = None,
         tags: list[str] | None = None,
         checked: ActiveVersion[PresetBody] | None = None,
         tx: VersionedStoreTransaction | None = None,
@@ -160,6 +164,7 @@ class PresetStoreView(PresetStore):
             input_map=input_map,
             output_map=output_map,
             state_binding=state_binding,
+            conversions=None if conversions is None else list(conversions),
         )
         new_body = PresetBody.model_validate(draft.fields_over(filled_from.body))
         # ``tags`` labels the new version in the SAME save commit — a caller that must

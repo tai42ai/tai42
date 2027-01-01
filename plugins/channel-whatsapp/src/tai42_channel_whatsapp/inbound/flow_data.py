@@ -10,7 +10,7 @@ field) fires a ``data_exchange`` that Meta sends here, encrypted. This route own
   the entry screen through its navigate payload);
 * ``data_exchange`` → the form's step
   (:func:`~tai42_channel_whatsapp.inbound.data_exchange.handle_data_exchange`); a ``flow_token``
-  naming no open form is HTTP 427;
+  naming no open form is HTTP 427, whose ``error_msg`` WhatsApp shows the person;
 * encrypt the response under the same AES key with the bit-flipped IV.
 """
 
@@ -21,7 +21,7 @@ import logging
 from typing import Any
 
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 from tai42_kit.settings import NotConfiguredError, require_secret
@@ -37,6 +37,7 @@ from tai42_channel_whatsapp.flows import FORM_ENTRY_SCREEN
 from tai42_channel_whatsapp.flows_endpoint import ENDPOINT_BODY_MAX_BYTES
 from tai42_channel_whatsapp.inbound.auth import SIGNATURE_HEADER, SignatureRejectedError, validate_signature
 from tai42_channel_whatsapp.inbound.data_exchange import FlowTokenInvalidError, handle_data_exchange
+from tai42_channel_whatsapp.inbound.form_lines import form_texts
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
@@ -59,10 +60,11 @@ async def whatsapp_flow_data(request: Request) -> Response:
 
     The order is load-bearing: bounded body read (413) → ``X-Hub-Signature-256`` (432 on
     mismatch; nothing trusted before it) → decrypt (421) → dispatch → encrypt. An unset app
-    secret or private key is a loud misconfiguration (500), never a skipped check. A
-    no-longer-valid flow token is 427; anything the shape check or the react facet raises — or a
-    reaction update this channel cannot render — becomes the vendor's encrypted error surface, never
-    a 5xx that would have Meta retry a poison request forever.
+    secret or private key is a loud misconfiguration (500), never a skipped check. A flow
+    token whose form is not open is 427 with the conversation's text for a question that is gone; anything
+    the shape check or the react facet raises — or a reaction update this channel cannot render —
+    becomes the vendor's encrypted error surface, never a 5xx that would have Meta retry a poison
+    request forever.
     """
     try:
         raw = await read_bounded_body(request, ENDPOINT_BODY_MAX_BYTES)
@@ -107,8 +109,9 @@ async def whatsapp_flow_data(request: Request) -> Response:
 
     try:
         response_obj = await _dispatch(payload)
-    except FlowTokenInvalidError:
-        return PlainTextResponse("flow token no longer valid", status_code=427)
+    except FlowTokenInvalidError as exc:
+        texts = await form_texts(exc.token)
+        return JSONResponse({"error_msg": texts.text("question_unavailable")}, status_code=427)
     return PlainTextResponse(encrypt_response(response_obj, aes_key, iv))
 
 

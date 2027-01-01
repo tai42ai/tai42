@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -17,10 +18,17 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
+from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
+from tai42_skeleton.conversations.media_meta import (
+    CONVERSION_MEDIA_KIND,
+    ConversionOutcome,
+    InboundMediaMetaStore,
+    OutcomeWrite,
+)
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.interactions import served_media
+from tai42_skeleton.interactions import media_claims, served_media
 from tai42_skeleton.interactions.media import store_data_image
+from tai42_skeleton.interactions.media_claims import claim_media, settle_media_claim
 from tai42_skeleton.interactions.served_media import held_media_ids, load_own_pending_upload, load_served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
@@ -150,6 +158,27 @@ async def test_a_principals_own_pending_upload_is_read_for_its_bind_and_stays_pe
     assert (record.mime, record.data) == ("image/png", _PNG)
     with pytest.raises(MediaNotFoundError):
         await load_served_media(own_upload, max_bytes=None)
+
+
+async def test_a_conversions_result_is_served_once_its_file_owns_it_and_not_before(inbound, own_upload):
+    inbound.monkeypatch.setattr(media_claims, "_KINDS", {})
+    register_platform_claiming_kinds()
+    file_id = "f" * 43
+    await _seed_inbound(inbound, file_id)
+    await claim_media(own_upload, kind=CONVERSION_MEDIA_KIND, record_id=file_id, principal="alice")
+
+    with pytest.raises(MediaNotFoundError):
+        await load_served_media(own_upload, max_bytes=None)
+    assert inbound.provider.calls == []
+
+    outcome = ConversionOutcome(tool="reader", at=datetime(2026, 5, 1, tzinfo=UTC), media_id=own_upload)
+    written = await inbound.store.write_outcome(file_id, to_format="image/png", outcome=outcome)
+    assert written is OutcomeWrite.WRITTEN
+    await settle_media_claim(own_upload, kind=CONVERSION_MEDIA_KIND, record_id=file_id)
+
+    result = await inbound.store.get(own_upload)
+    assert (result.pending, result.bound_record_kind, result.bound_record_id) == (False, CONVERSION_MEDIA_KIND, file_id)
+    assert (await load_served_media(own_upload, max_bytes=None)).data == _PNG
 
 
 @pytest.mark.parametrize("case", ["another principal", "no principal", "expired", "bound", "unknown", "no store"])

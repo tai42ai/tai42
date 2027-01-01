@@ -36,6 +36,7 @@ from tai42_kit.interactions.park_index import (
     DriveLease,
     LeaseLostError,
     ResolutionRecord,
+    StepAlreadyResolvedError,
 )
 from tai42_kit.interactions.park_nesting import nested_in_step
 from tai42_kit.interactions.park_wait import buffer_answer, deliver_end, held_landing, raised_failure
@@ -79,19 +80,20 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
     """Buffer ``answer`` into its step and, at the last of the step's answers, drive it once; return the outcome.
 
     The run waiting under the chain routing bound now is written as a waiter of the step with the answer. A step
-    resolved before delivers what is left of its recorded end; a detached tombstone is ``None``; a step still waiting
-    for an answer is :class:`ResumeBuffered`, with the open questions behind the step, its own and those of the
-    runs it waits for, and their latest deadline; a failed end is a :class:`RunFailed`.
+    resolved before, or by another drive meanwhile, delivers what is left of its recorded end; a detached tombstone is
+    ``None``; a step still waiting for an answer is :class:`ResumeBuffered`, with the open questions behind the step,
+    its own and those of the runs it waits for, and their latest deadline; a failed end is a :class:`RunFailed`.
 
-    A failed fire raises as it is, and so does an end that could not be settled or recorded: the end is then not
-    recorded. So does the write of a pause over the step, or the growth of its waiters after it. The platform then
-    delivers the answer again, which drives the step again where it stands and else goes on from what is recorded.
+    A failed fire raises as it is, and so do an end that could not be settled or recorded, the write of a pause over
+    the step, the growth of its waiters after it, and a thread hold lost or a cancel before the run began where the
+    platform delivers the answer again. The platform then delivers the answer again, which tells the end recorded,
+    drives the step where no drive of it began, and ends the run failed where one did. Any other failure is the run's
+    failed end at once, with its text.
 
     Raises:
         PauseEntryNotFoundError: No pause holds the question, or another question of its step.
         PauseInterruptNotPendingError: The step does not wait for the question.
-        PauseBarrierNotFoundError: The step's barrier is gone.
-        StepAlreadyResolvedError: The step ended between the read of the question and the write of its answer.
+        PauseBarrierNotFoundError: The step's barrier is gone, and no end of the step is recorded.
         WaiterNotParkedError: A run waiting for the step's end has not parked yet.
         ResolutionMissingError: The step ended and its recorded end is gone.
         ParkIndexCorruptError: What the index stores of the step does not read.
@@ -100,7 +102,8 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
         LeaseLostError: Another worker took the step while it was driven.
         BarrierFieldsUnreadError: A field was written onto the step's barrier while it was driven.
         ThreadBusyError: The call's thread stayed busy past the bound; the step stands.
-        ThreadDriveLostError: The drive lost its thread, and the platform redelivers the answer.
+        ThreadDriveLostError: The drive lost its thread before the run began, and the platform redelivers the answer,
+            or as its pause was written.
         ParkRunTakenDownError: The run was taken down while it was driven.
         WaitCycleError: The run waiting under the chain routing is nested in a call the step waits for; its answer is
             not written.
@@ -110,18 +113,39 @@ async def resume_model_call(interaction_id: str, answer: Any) -> Any:
     if entry is None:
         raise PauseEntryNotFoundError(interaction_id)
     if index.tombstone_kind(entry) != "live":
-        record = await index.read_tombstone_resolution(entry)
-        return None if record is None else await deliver_end(index, record)
+        return await _deliver_recorded(await index.read_tombstone_resolution(entry))
     thread_key, step = entry["thread_key"], entry["superstep_id"]
     try:
         progress = await buffer_answer(index, thread_key, step, interaction_id, answer)
     except KeyError as exc:
         raise PauseInterruptNotPendingError(interaction_id, entry["interrupt_id"]) from exc
-    except BarrierNotFoundError as exc:
-        raise PauseBarrierNotFoundError(thread_key, step) from exc
+    except (BarrierNotFoundError, StepAlreadyResolvedError):
+        progress = None
+    if progress is None:
+        return await _deliver_recorded(await _recorded_meanwhile(interaction_id, thread_key, step))
     if progress.remaining:
         return await _still_waiting(thread_key, step, progress)
-    return await _drive_step(entry)
+    return await _drive_step(interaction_id, entry)
+
+
+async def _recorded_meanwhile(interaction_id: str, thread_key: str, step: str) -> ResolutionRecord | None:
+    """The end another drive recorded for the step of ``interaction_id``, whose barrier went since its entry was read.
+
+    ``None`` where the question's entry is a detached tombstone.
+
+    Raises:
+        PauseBarrierNotFoundError: No drive ended the step.
+    """
+    index = pause_index()
+    entry = await index.read_entry(interaction_id)
+    if entry is None or index.tombstone_kind(entry) == "live":
+        raise PauseBarrierNotFoundError(thread_key, step)
+    return await index.read_tombstone_resolution(entry)
+
+
+async def _deliver_recorded(record: ResolutionRecord | None) -> Any:
+    """Deliver what is left of the end ``record`` holds; ``None`` for no record, which a detached tombstone has."""
+    return None if record is None else await deliver_end(pause_index(), record)
 
 
 async def _still_waiting(thread_key: str, step: str, progress: BufferResult) -> ResumeBuffered:
@@ -174,15 +198,17 @@ def _raised_end(exc: Exception) -> RunFailed:
 
 
 async def _run_resumed(
-    entry: Mapping[str, Any], barrier: Barrier, resume_map: dict[str, Any], pause: DrivePause
+    entry: Mapping[str, Any], lease: DriveLease, barrier: Barrier, resume_map: dict[str, Any]
 ) -> _Resumed:
-    """Drive the step of ``barrier`` once, under its holder's caller-ask landing.
+    """Drive the step of ``barrier``, held by ``lease``, once, under its holder's caller-ask landing.
 
     A pause of the drive is written over the step resumed.
 
-    A raise of the resumed run is its failed end, but those that leave the step standing, the write of its next pause
-    over it among them, and a cancel where the platform delivers the answer again.
+    A raise of the resumed run is its failed end, but those that leave the step standing
+    (``_LEFT_STANDING_FOR_ANOTHER``), the write of its next pause over it, and a thread hold lost or a cancel before
+    the run began where the platform delivers the answer again.
     """
+    pause = DrivePause(resumed=(lease, barrier))
     questions: Iterable[str] = ()
     try:
         fields = LoopFields.model_validate(put_back_secrets(entry["call"], entry["secrets"]))
@@ -208,12 +234,12 @@ async def _run_resumed(
     except _LEFT_STANDING_FOR_ANOTHER:
         raise
     except ThreadDriveLostError as exc:
-        # A later drive of the step makes the lost hold good; where the platform makes none, the run has failed.
-        if pause.replacing or drive_is_redelivered():
+        # A later drive of the step makes the lost hold good; where none is made, the run has failed.
+        if pause.replacing or (drive_is_redelivered() and not lease.begun):
             raise
         return _Resumed(_raised_end(exc), pause, questions)
     except asyncio.CancelledError as exc:
-        if pause.replacing or drive_is_redelivered():
+        if pause.replacing or (drive_is_redelivered() and not lease.begun):
             raise
         return _Resumed(aborted_outcome(type(exc).__name__), pause, questions, aborted=True, cancelled=exc)
     except TurnSupersededError as exc:
@@ -257,25 +283,29 @@ async def _record_end(
     return record
 
 
-async def _drive_step(entry: Mapping[str, Any]) -> Any:
-    """Drive the step of ``entry`` under its lease, record its end, then deliver it to every run waiting for it."""
+async def _drive_step(interaction_id: str, entry: Mapping[str, Any]) -> Any:
+    """Drive the step of ``entry`` under its lease, record its end, then deliver it to every run waiting for it.
+
+    A step another drive ended before the lease was won is not driven: the end recorded is delivered.
+    """
     index = pause_index()
     thread_key, step = entry["thread_key"], entry["superstep_id"]
     async with index.claim(thread_key, step) as lease:
         barrier = await index.read_barrier(thread_key, step)
         if barrier is None:
-            raise PauseBarrierNotFoundError(thread_key, step)
-        resume_map = await _resume_map(barrier)
-        async with nested_in_step(index, thread_key, step):
-            resumed = await _run_resumed(entry, barrier, resume_map, DrivePause(resumed=(lease, barrier)))
-        if resumed.pause.replacing:
-            return resumed.end
-        record = await finish_through_cancellation(
-            _record_end(lease, barrier, entry, resumed), what="recording the resumed run's end"
-        )
-        if resumed.cancelled is not None:
-            raise resumed.cancelled
-    return await deliver_end(index, record)
+            record = await _recorded_meanwhile(interaction_id, thread_key, step)
+        else:
+            resume_map = await _resume_map(barrier)
+            async with nested_in_step(index, thread_key, step):
+                resumed = await _run_resumed(entry, lease, barrier, resume_map)
+            if resumed.pause.replacing:
+                return resumed.end
+            record = await finish_through_cancellation(
+                _record_end(lease, barrier, entry, resumed), what="recording the resumed run's end"
+            )
+            if resumed.cancelled is not None:
+                raise resumed.cancelled
+    return await _deliver_recorded(record)
 
 
 __all__ = ["raise_failed_end", "resume_model_call"]

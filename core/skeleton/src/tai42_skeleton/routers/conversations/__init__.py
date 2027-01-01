@@ -21,6 +21,9 @@ The authed CRUD doors the operator and Studio drive over the routing table.
 - ``GET /api/conversations/{route_name}/messages/search?q=`` (AUTHED, the route's readers) —
   every record on the route whose inbound text or answer contains ``q``, across all its
   threads, paged the same way. A bounded scan, so the envelope carries ``truncated``.
+- ``POST /api/conversations/{route_name}/messages/{message_id}/reaction`` (AUTHED) — put an
+  emoji on the participant's message the record holds, from an ``{emoji}`` body; returns
+  ``{reacted}``. Nothing of it is recorded.
 - ``GET /api/conversations/{route_name}/transcript?thread_id=`` (AUTHED, the route's readers
   and an api thread's own principal; of a person thread on an api route, the own records of a
   principal the person's addresses name) — one thread's transcript, paged the same way, ordered
@@ -50,9 +53,9 @@ The authed CRUD doors the operator and Studio drive over the routing table.
   from a ``{thread_id, mode}`` body.
 
 The write doors (route create, route delete, thread delete, person delete, operator send,
-mode set) share ONE authority: the grantable ``write`` action. The same write grant that
-creates a route deletes routes, forgets threads, erases persons, sends operator messages and
-sets a thread's mode — no per-thread owner check.
+message reaction, mode set) share ONE authority: the grantable ``write`` action. The same write grant that
+creates a route deletes routes, forgets threads, erases persons, sends operator messages, puts
+reactions and sets a thread's mode — no per-thread owner check.
 
 - ``GET /api/conversation-configs`` (AUTHED) — list the per-target conversation configs
   (the ``multichannel`` opt-in + first-contact greeting), keyed ``(target_kind,
@@ -63,9 +66,11 @@ sets a thread's mode — no per-thread owner check.
   one from a ``TargetConversationConfig`` body; the target must exist.
 - ``DELETE /api/conversation-configs/{target_kind}/{target_name}`` (AUTHED) — delete one; an
   unknown key is a loud 404.
+- ``GET /api/conversation-reply-codes?door=`` (AUTHED) — the replies a route on ``door`` may
+  word in its ``reply_texts``, each with its built-in text.
 
-The config doors carry their own ``/api/conversation-configs`` prefix rather than nesting
-under ``/api/conversations/{route_name}``, where a ``config`` first segment would collide
+The config doors and the reply-codes door carry their own prefixes rather than nesting
+under ``/api/conversations/{route_name}``, where a literal first segment would collide
 with the read-one route door.
 
 Also here: the two authed turn-submission doors (message + event). Importing this package
@@ -80,6 +85,7 @@ from __future__ import annotations
 from tai42_contract.access_control import acting_principal
 
 from .extractors import (
+    _extract_message_reaction,
     _extract_person_locale_body,
     _extract_route_create,
     _extract_target_config,
@@ -102,9 +108,11 @@ from .routes import (
     get_conversation_thread,
     get_conversation_thread_mode,
     list_conversation_configs,
+    list_conversation_reply_codes,
     list_conversation_routes,
     list_conversation_threads,
     list_failed_conversations,
+    react_to_message,
     search_conversation_messages,
     send_conversation_thread_message,
     set_conversation_config,
@@ -119,6 +127,7 @@ __all__ = [
     "ConversationTurnAck",
     "_delete_conversation_person_op",
     "_delete_conversation_thread_op",
+    "_extract_message_reaction",
     "_extract_person_locale_body",
     "_extract_route_create",
     "_extract_target_config",
@@ -138,9 +147,11 @@ __all__ = [
     "get_conversation_thread",
     "get_conversation_thread_mode",
     "list_conversation_configs",
+    "list_conversation_reply_codes",
     "list_conversation_routes",
     "list_conversation_threads",
     "list_failed_conversations",
+    "react_to_message",
     "search_conversation_messages",
     "send_conversation_event",
     "send_conversation_message",

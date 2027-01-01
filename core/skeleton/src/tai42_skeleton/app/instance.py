@@ -414,6 +414,11 @@ def _register_platform_registry_entries(app: TaiMCP) -> None:
 
     app.lifecycle.on_startup(register_platform_claiming_kinds)
     app.lifecycle.on_reload(register_platform_claiming_kinds)
+    # The platform's own kinds of place register the same way, keyed by kind, for the reads and saves of their lines.
+    from tai42_skeleton.app.conversion_place_kinds import register_platform_conversion_place_kinds
+
+    app.lifecycle.on_startup(register_platform_conversion_place_kinds)
+    app.lifecycle.on_reload(register_platform_conversion_place_kinds)
     _register_route_connection_seams(app)
     _register_platform_state_seams(app)
 

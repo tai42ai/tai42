@@ -28,7 +28,7 @@ import tai42_skeleton.connectors.token_injection as ti
 from tai42_skeleton.connectors.command_entry import CommandServerEntry
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime.own_server import own_server_refusal
-from tai42_skeleton.connectors.runtime.refresh import ConnectorConnectionError, ConnectorRefreshFailingError
+from tai42_skeleton.connectors.runtime.refresh import ConnectorConnectionError
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
 from tai42_skeleton.connectors.token_injection import ManagedAuth
@@ -558,14 +558,6 @@ def test_the_check_refuses_to_judge_an_entry_that_is_not_managed():
 
 
 # -- the call seam's bookkeeping -------------------------------------------------------------------
-
-
-def test_a_failing_refresh_becomes_the_refresh_failing_result():
-    result = ti.managed_auth_error_result(ConnectorRefreshFailingError("budget spent", connection_id=CID))
-    payload = ti.extract_connector_error_payload(result)
-    assert payload is not None
-    assert payload["code"] == "refresh_failing"
-    assert payload["connection_id"] == CID
 
 
 async def test_a_failing_close_of_a_session_is_logged_and_never_replaces_the_calls_outcome(caplog):

@@ -91,10 +91,11 @@ async def _base_calls(
     """The arguments of each call a dispatch of ``name`` with ``arguments`` makes of the tool it stands on.
 
     A preset hands on the arguments its live tool makes of its own (``base_arguments``); where they cannot be made,
-    what was given with its fixed values over it. ``deferred`` answers no call for a preset straight over a tool: its
-    body decides the arguments it makes there. A branch whose declared references hold calls of the tool it extends,
-    each with its arguments, stands for those calls; any other branch, one whose arguments hold no such call
-    included, hands on those of its arguments the tool it extends presents.
+    what was given with its fixed values over it. A decision converts no file, so an input map reads every file as null
+    here, and the preset's run decides again on the arguments it makes. ``deferred`` answers no call for a preset
+    straight over a tool: its body decides the arguments it makes there. A branch whose declared references hold calls
+    of the tool it extends, each with its arguments, stands for those calls; any other branch, one whose arguments hold
+    no such call included, hands on those of its arguments the tool it extends presents.
 
     Raises :class:`BadRequestError` for arguments off the shape a branch's declaration reads.
     """
@@ -106,7 +107,7 @@ async def _base_calls(
             return []
         preset = await tools.get_tool(name)
         try:
-            given = await preset.base_arguments(dict(arguments))
+            given = await preset.base_arguments(dict(arguments), converted={})
         except FastMCPError:
             given = {**arguments, **spec.fixed_kwargs}
         calls = [(spec.base_tool, given)]

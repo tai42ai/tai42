@@ -16,7 +16,9 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.manifest import ApiToolsConfig
+from tai42_kit.settings import UnknownOwnedSettingError
 from tests._fakes.served_routes import routes_serving_every_operation_of
+from tests.config.fake_pipeline import run_store_steps
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import OpOutcome
@@ -33,7 +35,7 @@ from .._fakes.mcp_listing import no_mcp_listing
 from .._fakes.projected_tools import ProjectedToolsRecorder, projected_operation_tools
 from .._fakes.write_span import ExclusiveWriteStore
 from .._writer_exit_edge import admit_change
-from ..config.fake_pipeline import FakeLiveSurfaceChecks
+from ..config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, discarded_build_failure
 
 
 class _Admin:
@@ -47,6 +49,11 @@ class _Admin:
         if self._raise_reload is not None:
             raise self._raise_reload
         return self._result
+
+    async def reload_from(self, *_args: object, persist: Any = None, settled: Any = None, **_kwargs: object) -> object:
+        result = await self.reload_config()
+        await run_store_steps(persist, settled)
+        return result
 
     served_mcp_names = staticmethod(no_mcp_listing)
 
@@ -155,6 +162,24 @@ async def test_write_env_maps_manager_value_error_to_400(monkeypatch: pytest.Mon
 
     with pytest.raises(BadRequestError, match="cannot be round-tripped"):
         await config_ops.write_env({"GREETING": "v"})
+
+
+async def test_an_env_the_server_cannot_start_with_is_a_bad_request_with_nothing_persisted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failure = await discarded_build_failure(
+        UnknownOwnedSettingError("stored env: unknown setting(s) under an owned env prefix")
+    )
+    store = FakeConfigStore(manifest={"mcp": []}, env={"KEPT": "1"})
+    bus = _install(monkeypatch, admin=_Admin(None, raise_reload=failure), manager=store)
+
+    with pytest.raises(
+        BadRequestError, match=r"^the server cannot start with this config: stored env: unknown setting\(s\)"
+    ):
+        await config_ops.write_env({"NEW": "v"})
+
+    assert store.env == {"KEPT": "1"}
+    assert bus.publish_calls == []
 
 
 async def test_write_env_local_only_fanout(monkeypatch: pytest.MonkeyPatch) -> None:

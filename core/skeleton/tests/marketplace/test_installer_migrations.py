@@ -1,277 +1,211 @@
-"""The installer's plugin-migration step: run the plugin's declared schema
-chain AFTER the package lands and BEFORE the manifest patch activates it.
+"""The installer's plugin-migration step: ``tai db migrate`` in a process of its own, run
+AFTER the package lands and BEFORE the manifest patch activates it.
 
-Fully faked seams (reusing the installer harness): the kit runner
-(``apply_migrations``) and the entry resolver (``installed_plugin_entry``) are
-patched so the tests pin the WIRING — the migrate call's ordering relative to the
-manifest write, the opt-in skip for a plugin with no chain, and the fail-loud /
-no-partial-state guarantee when a migration fails. An ``mcp-server`` package's chain
-is resolved for real, from the server environment the harness pip lays it into.
+The collaborators are the installer harness's fakes and the child is real: a script named
+``tai`` stands beside the interpreter the installer reads, in place of the console script, so
+the tests pin what the child is started with, when it runs, what becomes of its output, and
+the no-partial-state guarantee when it fails or the operation is cancelled.
 """
 
 from __future__ import annotations
 
+import asyncio
 import importlib.metadata
 import logging
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
-from psycopg.errors import InsufficientPrivilege
-from tai42_contract.plugins import PluginSpec
-from tai42_kit.db import AppliedMigration, ChecksumMismatchError, MigrationEntry
+from tai42_kit.process_existence import process_group_exists
+from tai42_kit.time_testing import poll_until
+from tests._deployment_env import recapture_deployment_env
 
 from tai42_skeleton.marketplace import installer_base as installer_base_module
+from tai42_skeleton.marketplace import unwind
+from tai42_skeleton.marketplace.environments.layout import layer_dir
 from tai42_skeleton.marketplace.errors import PluginMigrationError
 from tai42_skeleton.operations._marketplace_errors import to_operation_error
 
-from .._fakes.migration_connection import install_migration_connections
 from ._installer_fakes import Harness, layer_inputs
 from ._specs import make_resolved, make_spec, mcp_server_item, spec_with_migrations
 
-# A server package name no environment of the test process holds.
-_SERVER_PACKAGE = "tai42-srvchain"
 
-
-def _server_spec_with_migrations(*, version: str = "1.0.0") -> PluginSpec:
-    """An ``mcp-server`` package declaring a chain: its one item launches ``srv-mcp``, it declares no contract."""
-    return make_spec(
-        name="srvchain", package=_SERVER_PACKAGE, version=version, provides=[mcp_server_item()], contract=None
-    ).model_copy(update={"migrations": "migrations"})
-
-
-_SERVER_CHAIN = "CREATE TABLE srvchain_marks (id integer PRIMARY KEY);\n"
-
-
-def _lay_server_spec_and_chain(h: Harness, spec: PluginSpec, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make the harness pip lay ``spec`` and a one-file chain into the server venv, and name the plugins dir."""
-    assert spec.package is not None
-    h.pip.console_scripts[spec.package] = ["srv-mcp"]
-    h.pip.server_files[spec.package] = {
-        "tai42_srvchain/tai-plugin.yml": yaml.safe_dump(spec.model_dump(mode="json", exclude_none=True)),
-        "tai42_srvchain/migrations/0001_baseline.sql": _SERVER_CHAIN,
-    }
-    monkeypatch.setattr(
-        "tai42_skeleton.marketplace.environments.current_builds.configured_plugins_dir", lambda: h.plugins_dir
-    )
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-
-
-def _patch_version(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=True)
+def _versions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
 
 
-async def test_install_runs_migrations_before_manifest_patch(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_version(monkeypatch)
-    h = Harness()
-    spec = spec_with_migrations()
-    h.registry.resolved = make_resolved(spec, version="1.0.0")
+def _put_tai(monkeypatch: pytest.MonkeyPatch, h: Harness, bin_dir: Path, body: str) -> None:
+    """Put a ``tai`` running the shell text ``body`` beside the interpreter; its start is the event ``migrate``."""
+    bin_dir.mkdir(exist_ok=True)
+    script = bin_dir / "tai"
+    script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    script.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
+    run_process = installer_base_module.run_process
 
-    entries_seen: list[Any] = []
-
-    async def _fake_apply(entries: Any) -> list[AppliedMigration]:
+    async def recorded(argv: Sequence[str], *, env: Mapping[str, str] | None = None) -> tuple[int | None, str]:
         h.events.append("migrate")
-        entries_seen.append(entries)
-        return [AppliedMigration("tai42-acct", 1, "baseline", "abc")]
+        return await run_process(argv, env=env)
 
-    monkeypatch.setattr(installer_base_module, "apply_migrations", _fake_apply)
-    monkeypatch.setattr(installer_base_module, "installed_plugin_entry", lambda distribution: object())
+    monkeypatch.setattr(installer_base_module, "run_process", recorded)
+
+
+def _steps(h: Harness) -> list[str]:
+    return [event for event in h.events if event in ("pip", "migrate", "store:record", "cm:write")]
+
+
+async def test_install_runs_the_migrate_after_the_swap_and_before_the_manifest_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = Harness()
+    h.registry.resolved = make_resolved(spec_with_migrations(), version="1.0.0")
+    assert h.plugins_dir is not None
+    current = layer_dir(h.plugins_dir).current
+    ran = tmp_path / "ran"
+    _put_tai(monkeypatch, h, tmp_path / "bin", f'{{ echo "$0 $*"; readlink "{current}"; }} > "{ran}"')
 
     await h.installer().install("tai42/acct")
 
-    order = [e for e in h.events if e in ("pip", "migrate", "cm:write", "store:record")]
-    assert order == ["pip", "migrate", "store:record", "cm:write"]
-    assert len(entries_seen) == 1
+    # The child saw the new build as the layer's current one.
+    assert ran.read_text().splitlines() == [f"{tmp_path / 'bin' / 'tai'} db migrate", str(current.readlink())]
+    assert _steps(h) == ["pip", "migrate", "store:record", "cm:write"]
 
 
-async def test_plugin_without_migrations_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_version(monkeypatch)
+async def test_the_migrate_starts_with_the_deployment_env_and_not_the_process_s(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("MIGRATE_CHILD_TEST_DEPLOYED", "deployed")
+    recapture_deployment_env()
+    # What an applied stored setting does to the serving process.
+    monkeypatch.setenv("MIGRATE_CHILD_TEST_DEPLOYED", "changed since")
+    monkeypatch.setenv("MIGRATE_CHILD_TEST_STORED", "stored")
     h = Harness()
-    spec = make_spec()  # no ``migrations`` field
-    h.registry.resolved = make_resolved(spec, version="1.0.0")
+    h.registry.resolved = make_resolved(spec_with_migrations(), version="1.0.0")
+    seen = tmp_path / "env"
+    _put_tai(monkeypatch, h, tmp_path / "bin", f'env > "{seen}"')
 
-    called: list[Any] = []
+    await h.installer().install("tai42/acct")
 
-    async def _fake_apply(entries: Any) -> list:
-        called.append(entries)
-        return []
+    lines = [line for line in seen.read_text().splitlines() if line.startswith("MIGRATE_CHILD_TEST_")]
+    assert lines == ["MIGRATE_CHILD_TEST_DEPLOYED=deployed"]
 
-    monkeypatch.setattr(installer_base_module, "apply_migrations", _fake_apply)
+
+async def test_the_migrate_s_output_is_logged_and_the_plugin_is_not_imported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    h = Harness()
+    h.registry.resolved = make_resolved(spec_with_migrations(), version="1.0.0")
+    h.pip.layer_files = {"tai42-acct": {"1.0.0": {"tai42_acct/__init__.py": "raise RuntimeError('imported')\n"}}}
+    output = "converted 3 rows\nApplied tai42-acct 0001_baseline.\nApplied 1 migration(s)."
+    _put_tai(monkeypatch, h, tmp_path / "bin", f"cat <<'END'\n{output}\nEND")
+
+    with caplog.at_level(logging.INFO, logger=installer_base_module.__name__):
+        await h.installer().install("tai42/acct")
+
+    assert output in caplog.text
+    assert "tai42_acct" not in sys.modules
+
+
+async def test_plugin_without_migrations_starts_no_child(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    h = Harness()
+    h.registry.resolved = make_resolved(make_spec(), version="1.0.0")
+    _put_tai(monkeypatch, h, tmp_path / "bin", "exit 1")
 
     await h.installer().install("tai42/toolbox")
 
-    assert called == [], "a plugin declaring no chain must not invoke the runner"
-    assert "cm:write" in h.events  # the install still completes
+    assert _steps(h) == ["pip", "store:record", "cm:write"]
 
 
-async def test_migration_failure_aborts_without_manifest_patch(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_version(monkeypatch)
-    h = Harness()
-    spec = spec_with_migrations()
-    h.registry.resolved = make_resolved(spec, version="1.0.0")
-
-    async def _boom(entries: Any) -> list:
-        h.events.append("migrate")
-        raise RuntimeError("migration boom")
-
-    monkeypatch.setattr(installer_base_module, "apply_migrations", _boom)
-    monkeypatch.setattr(installer_base_module, "installed_plugin_entry", lambda distribution: object())
-
-    with pytest.raises(RuntimeError, match="migration boom"):
-        await h.installer().install("tai42/acct")
-
-    # The manifest was NEVER patched and no attribution row was written — no
-    # half-active plugin.
-    assert "cm:write" not in h.events
-    assert h.svc.calls == 0
-    assert h.store.rows == {}
-    # The layer build was the only pip call: the unwind swapped the previous layer (none)
-    # back with no pip call.
-    assert h.events.count("pip") == 1
-    assert layer_inputs(h) is None
-
-
-_TAMPERED = (
-    "component 'tai42-acct' version 1 ('baseline') was applied with checksum abc but is now def; "
+_REFUSAL = (
+    "Error: component 'tai42-acct' version 1 ('baseline') was applied with checksum abc but is now def; "
     "the chain has been rewritten"
 )
 
 
-async def test_a_migration_refusal_reaches_the_operator_with_its_text_and_the_restored_notice(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_failed_migrate_swaps_the_build_back_and_reaches_the_operator_with_its_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    _patch_version(monkeypatch)
     h = Harness()
     h.registry.resolved = make_resolved(make_spec(), version="1.0.0")
     await h.installer().install("tai42/toolbox")
     before = layer_inputs(h)
     h.registry.resolved = make_resolved(spec_with_migrations(), version="1.0.0")
-
-    async def _tampered(entries: Any) -> list:
-        raise ChecksumMismatchError(_TAMPERED)
-
-    monkeypatch.setattr(installer_base_module, "apply_migrations", _tampered)
-    monkeypatch.setattr(installer_base_module, "installed_plugin_entry", lambda distribution: object())
+    _put_tai(monkeypatch, h, tmp_path / "bin", f"cat >&2 <<'END'\n{_REFUSAL}\nEND\nexit 1")
+    h.events.clear()
 
     with pytest.raises(PluginMigrationError) as caught:
         await h.installer().install("tai42/acct")
 
+    # No half-active plugin: no manifest write, no row, the previous build current with no second pip call.
+    assert _steps(h) == ["pip", "migrate"]
+    assert list(h.store.rows) == ["tai42/toolbox"]
     assert layer_inputs(h) == before
-    assert isinstance(caught.value.__cause__, ChecksumMismatchError)
+    assert caught.value.__cause__ is None
     assert to_operation_error(caught.value).message == (
-        f"tai42/acct: its schema migrations could not be applied: {_TAMPERED}\n"
+        f"tai42/acct: its schema migrations could not be applied: {_REFUSAL}\n"
         "the previous plugin environment was restored"
     )
 
 
-async def test_update_runs_new_version_migrations_before_manifest_patch(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_version(monkeypatch)
+async def test_a_cancelled_install_kills_the_migrate_before_it_swaps_the_build_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     h = Harness()
-    old_spec = make_spec(name="acct", package="tai42-acct", version="1.0.0")
-    h.store.preload(old_spec, version="1.0.0")
-    new_spec = spec_with_migrations(version="2.0.0")
-    h.registry.resolved = make_resolved(new_spec, version="2.0.0")
+    h.registry.resolved = make_resolved(spec_with_migrations(), version="1.0.0")
+    started = tmp_path / "started"
+    # The child leads its process group, so its pid is the group's; ``mv`` shows the file only once written.
+    _put_tai(
+        monkeypatch,
+        h,
+        tmp_path / "bin",
+        f'echo $$ > "{started}.tmp"; mv "{started}.tmp" "{started}"; exec sleep 3600',
+    )
+    at_the_unwind: list[tuple[bool, list[str] | None]] = []
+    unwind_operation = unwind.unwind_operation
 
-    async def _fake_apply(entries: Any) -> list:
-        h.events.append("migrate")
-        return []
+    async def recorded(*args: Any, **kwargs: Any) -> str | None:
+        at_the_unwind.append((process_group_exists(int(started.read_text())), layer_inputs(h)))
+        return await unwind_operation(*args, **kwargs)
 
-    monkeypatch.setattr(installer_base_module, "apply_migrations", _fake_apply)
-    monkeypatch.setattr(installer_base_module, "installed_plugin_entry", lambda distribution: object())
+    monkeypatch.setattr(unwind, "unwind_operation", recorded)
+
+    task = asyncio.ensure_future(h.installer().install("tai42/acct"))
+    await poll_until(started.exists)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    # The child was gone while the new build was still current; then the build was swapped back.
+    assert at_the_unwind == [(False, ["tai42/acct 1.0.0"])]
+    assert layer_inputs(h) is None
+    assert _steps(h) == ["pip", "migrate"]
+
+
+async def test_update_runs_the_migrate_before_the_manifest_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    h = Harness()
+    h.store.preload(make_spec(name="acct", package="tai42-acct", version="1.0.0"), version="1.0.0")
+    h.registry.resolved = make_resolved(spec_with_migrations(version="2.0.0"), version="2.0.0")
+    _put_tai(monkeypatch, h, tmp_path / "bin", "exit 0")
 
     await h.installer().update("tai42/acct")
 
-    order = [e for e in h.events if e in ("pip", "migrate", "cm:write")]
-    assert order == ["pip", "migrate", "cm:write"]
+    assert [step for step in _steps(h) if step != "store:record"] == ["pip", "migrate", "cm:write"]
 
 
-def _recording_apply(h: Harness, applied: list[list[MigrationEntry]]) -> Any:
-    async def _apply(entries: list[MigrationEntry]) -> list[AppliedMigration]:
-        h.events.append("migrate")
-        applied.append(list(entries))
-        return []
-
-    return _apply
-
-
-async def test_a_server_package_install_applies_its_chain_from_its_environment(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _patch_version(monkeypatch)
+async def test_a_server_package_install_runs_the_migrate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     h = Harness()
-    spec = _server_spec_with_migrations()
+    spec = make_spec(name="srvchain", package="tai42-srvchain", provides=[mcp_server_item()], contract=None).model_copy(
+        update={"migrations": "migrations"}
+    )
     h.registry.resolved = make_resolved(spec, version="1.0.0", contract_range=None)
-    _lay_server_spec_and_chain(h, spec, monkeypatch)
-    applied: list[list[MigrationEntry]] = []
-    monkeypatch.setattr(installer_base_module, "apply_migrations", _recording_apply(h, applied))
+    h.pip.console_scripts["tai42-srvchain"] = ["srv-mcp"]
+    _put_tai(monkeypatch, h, tmp_path / "bin", "exit 0")
 
     await h.installer().install("tai42/srvchain")
 
-    assert [[entry.component for entry in entries] for entries in applied] == [[_SERVER_PACKAGE]]
-    order = [e for e in h.events if e in ("pip", "migrate", "cm:write", "store:record")]
-    assert order == ["pip", "migrate", "store:record", "cm:write"]
-
-
-async def test_a_chain_whose_database_is_not_configured_is_named_and_the_plugin_installs(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    _patch_version(monkeypatch)
-    h = Harness()
-    spec = _server_spec_with_migrations()
-    h.registry.resolved = make_resolved(spec, version="1.0.0", contract_range=None)
-    _lay_server_spec_and_chain(h, spec, monkeypatch)
-    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD")
-    applied: list[list[MigrationEntry]] = []
-    monkeypatch.setattr(installer_base_module, "apply_migrations", _recording_apply(h, applied))
-
-    with caplog.at_level(logging.INFO, logger="tai42_skeleton.db.discovery"):
-        await h.installer().install("tai42/srvchain")
-
-    assert applied == []
-    assert "store:record" in h.events
-    assert f"the {_SERVER_PACKAGE!r} component is off — its database 'default' is not configured" in caplog.text
-
-
-async def test_a_database_error_of_a_chain_reaches_the_operator_with_its_script_and_reason(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _patch_version(monkeypatch)
-    h = Harness()
-    spec = _server_spec_with_migrations()
-    h.registry.resolved = make_resolved(spec, version="1.0.0", contract_range=None)
-    _lay_server_spec_and_chain(h, spec, monkeypatch)
-    install_migration_connections(
-        monkeypatch,
-        refused_script=_SERVER_CHAIN,
-        reason=InsufficientPrivilege("permission denied for schema public"),
-    )
-
-    with pytest.raises(PluginMigrationError) as caught:
-        await h.installer().install("tai42/srvchain")
-
-    assert to_operation_error(caught.value).message.startswith(
-        f"tai42/srvchain: its schema migrations could not be applied: component {_SERVER_PACKAGE!r} migration "
-        "0001_baseline.sql failed: permission denied for schema public"
-    )
-
-
-async def test_a_server_package_update_applies_the_new_version_s_chain(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_version(monkeypatch)
-    h = Harness()
-    old = _server_spec_with_migrations(version="1.0.0")
-    h.registry.resolved = make_resolved(old, version="1.0.0", contract_range=None)
-    _lay_server_spec_and_chain(h, old, monkeypatch)
-    applied: list[list[MigrationEntry]] = []
-    monkeypatch.setattr(installer_base_module, "apply_migrations", _recording_apply(h, applied))
-    await h.installer().install("tai42/srvchain")
-    new = _server_spec_with_migrations(version="2.0.0")
-    h.registry.resolved = make_resolved(new, version="2.0.0", contract_range=None)
-    _lay_server_spec_and_chain(h, new, monkeypatch)
-    h.events.clear()
-
-    await h.installer().update("tai42/srvchain")
-
-    assert [entry.component for entry in applied[-1]] == [_SERVER_PACKAGE]
-    assert f"/servers/{_SERVER_PACKAGE}/current/" in str(applied[-1][0].migrations_dir)
-    order = [e for e in h.events if e in ("pip", "migrate", "cm:write")]
-    assert order == ["pip", "migrate", "cm:write"]
+    assert _steps(h) == ["pip", "migrate", "store:record", "cm:write"]

@@ -1,11 +1,11 @@
 """The ``WWW-Authenticate`` pointer on a 401 from an MCP endpoint, over the real access-control stack.
 
-The served app is the real streamable-HTTP app with the real adapter stack (the credential
-backend, the resource guard, the MCP library's inner gate) over in-memory stores, an
-identity provider that declares an authorization server, and an admin, editor and viewer
-key. One case per identity kind the core decides; then the header rewrite itself, driven
-directly: an existing challenge gains the pointer, one that carries it is untouched, and
-nothing but the 401 of an MCP endpoint is ever touched.
+The served app is the real streamable-HTTP or SSE app with the real adapter stack (the
+credential backend, the resource guard) over in-memory stores, an identity provider that
+declares an authorization server, and an admin and a viewer key. One case per identity kind
+the core decides; then the header rewrite itself, driven directly: an existing challenge
+gains the pointer, one that carries it is untouched, and nothing but the 401 of an MCP
+endpoint is ever touched.
 """
 
 from __future__ import annotations
@@ -30,7 +30,18 @@ from ._door_fixtures import (
     public_base_url,
     register_declaring_provider,
 )
-from ._served_app import ADMIN_KEY, VIEWER_KEY, install_access_control
+from ._served_app import (
+    ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
+    TOOL_NAME,
+    VIEWER_KEY,
+    ResponseLog,
+    install_access_control,
+    manifest,
+    served,
+    served_process,
+    sse_session_tools,
+)
 
 POINTER = f'Bearer resource_metadata="{PUBLIC_BASE_URL}/.well-known/oauth-protected-resource/mcp"'
 MCP_HEADERS = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
@@ -74,19 +85,55 @@ def test_an_invalid_credential_on_mcp_gets_the_pointer(monkeypatch: pytest.Monke
     assert response.headers["www-authenticate"] == POINTER
 
 
-def test_a_key_sent_only_as_x_api_key_on_mcp_gets_the_pointer_on_the_inner_gate_challenge(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The outer gate admits the key; the MCP library's inner gate refuses a request with no
-    # ``Authorization`` header with a bare ``Bearer`` challenge, which gains the pointer.
+def test_a_key_sent_only_as_x_api_key_on_mcp_is_answered_by_the_transport(monkeypatch: pytest.MonkeyPatch) -> None:
     with public_base_url(monkeypatch, PUBLIC_BASE_URL), _client() as client:
         response = _post(client, **{"X-Api-Key": ADMIN_KEY})
+    assert response.status_code == 200, response.text
+    assert '"serverInfo"' in response.text
+    assert "www-authenticate" not in response.headers
+
+
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "OPTIONS"])
+def test_a_method_the_transport_does_not_serve_is_refused_by_the_route(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    with public_base_url(monkeypatch, PUBLIC_BASE_URL), _client() as client:
+        response = client.request(method, "/mcp", headers={**MCP_HEADERS, "X-Api-Key": ADMIN_KEY})
+    assert response.status_code == 405
+    assert set(response.headers["allow"].split(", ")) == {"GET", "HEAD", "POST", "DELETE"}
+
+
+@IGNORE_UNCLOSED_SSE_READER
+@pytest.mark.usefixtures(served_process.__name__)
+async def test_a_session_on_the_sse_endpoint_runs_on_a_key_sent_only_as_x_api_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = ResponseLog()
+    async with served(monkeypatch, manifest("none"), transport="sse") as server:
+        tools = await sse_session_tools(f"{server.base_url}/sse", {"X-Api-Key": ADMIN_KEY}, log)
+    assert TOOL_NAME in tools
+    assert {(method, path, status) for method, path, status, _ in log.entries} == {
+        ("GET", "/sse", 200),
+        ("POST", "/messages/", 202),
+    }
+
+
+@pytest.mark.parametrize("credential", [{}, {"X-Api-Key": "not-a-valid-key"}], ids=["none", "invalid"])
+@pytest.mark.parametrize(("method", "path"), [("GET", "/sse"), ("POST", "/messages/?session_id=x")])
+def test_no_credential_or_an_invalid_one_on_the_sse_endpoint_gets_the_pointer(
+    monkeypatch: pytest.MonkeyPatch, method: str, path: str, credential: dict[str, str]
+) -> None:
+    with (
+        public_base_url(monkeypatch, PUBLIC_BASE_URL),
+        TestClient(app.sse_app(), base_url="http://internal-host:8000") as client,
+    ):
+        response = client.request(method, path, headers=credential)
     assert response.status_code == 401
-    assert response.headers["www-authenticate"] == POINTER
+    assert response.headers["www-authenticate"] == POINTER.replace("/mcp", "/sse")
 
 
 def test_a_key_sent_only_as_x_api_key_under_the_sub_mcp_mount_is_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Sub-MCP apps carry no inner gate: the outer gate admits the key and the router answers.
+    # The gate admits the key and the router answers.
     with public_base_url(monkeypatch, PUBLIC_BASE_URL), _client() as client:
         response = _post(client, "/app/never-registered", **{"X-Api-Key": ADMIN_KEY})
     assert response.status_code == 404
@@ -94,7 +141,7 @@ def test_a_key_sent_only_as_x_api_key_under_the_sub_mcp_mount_is_admitted(monkey
 
 
 def test_the_static_token_of_the_declaring_provider_is_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Admitted by both gates: the transport itself answers the session-less message.
+    # Admitted by the gate: the transport itself answers the session-less message.
     with public_base_url(monkeypatch, PUBLIC_BASE_URL), _client() as client:
         response = client.post(
             "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers={**MCP_HEADERS, **_bearer()}
@@ -150,7 +197,9 @@ def _without_challenge(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _recorded(response) -> tuple[int, list[tuple[str, str]], bytes]:
-    headers = sorted((name, value) for name, value in response.headers.items() if name != "date")
+    """The response without what differs between two equal answers: its date and the session it opened."""
+    own = {"date", "mcp-session-id"}
+    headers = sorted((name, value) for name, value in response.headers.items() if name not in own)
     return response.status_code, headers, response.content
 
 

@@ -212,7 +212,7 @@ class _McpToolCall:
             raise _failure_error(self._name, exc) from exc
 
     async def target(self, resolved: Tool | None) -> Tool:
-        """``resolved``, the tool whose retry policy and connection the seam reads.
+        """``resolved``, the tool whose connection the seam reads.
 
         A client runs what the server it calls serves: a name that server does not serve is an unknown tool, though
         another server of the app serves it.

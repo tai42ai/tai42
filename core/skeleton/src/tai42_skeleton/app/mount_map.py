@@ -25,6 +25,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from tai42_contract.errors import CallerFacingError
 from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec, RouteDecl
 from tai42_kit.plugins import PLUGIN_SPEC_FILENAME, parse_plugin_spec
 
@@ -48,10 +49,10 @@ def resolved_api_path(base: str, path: str) -> str:
     return f"/api/{base}{path}"
 
 
-class MountMapError(RuntimeError):
+class MountMapError(RuntimeError, CallerFacingError):
     """A mount-map build fault that must fail the boot/reload loudly.
 
-    Raised for a resolved public route under a reserved prefix.
+    Raised for a resolved public route under a reserved prefix, and for a route item served under two bases.
     """
 
 
@@ -273,7 +274,7 @@ def package_mounts(package: str, routes: Iterable[RouteMetadata]) -> dict[str, s
     mounts: dict[str, str] = {}
     for item, item_bases in bases.items():
         if len(item_bases) > 1:
-            raise RuntimeError(
+            raise MountMapError(
                 f"route item {item!r} of {spec.ref} is served under two bases in one generation: {sorted(item_bases)}"
             )
         (mounts[item],) = item_bases

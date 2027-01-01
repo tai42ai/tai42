@@ -4,7 +4,7 @@ They require the platform api key (declared ``public: false``) and declare an ex
 ``read``/``write`` action-class. A ``PUT`` carries the whole settings object and replaces what is
 stored; a body outside :class:`~tai42_channel_web.store.chat_settings.WebChatSettings` answers 422
 with the model's message, and one whose media lists break a rule of the media settings beside the
-installation's with that rule's.
+installation's with that rule's. Importing this module also arms the backup sections.
 """
 
 from __future__ import annotations
@@ -15,6 +15,10 @@ from tai42_contract.app import tai42_app
 from tai42_kit.doors import register_door
 from tai42_kit.interactions import media_ingest_own_checked
 
+# Arms the backup sections' on_startup hook. Homed in a manifest-loaded routes module the
+# host imports only post-bind, never in the package ``__init__``: a pre-bind package import must
+# never touch the bound handle.
+from tai42_channel_web import backup as _backup  # noqa: F401
 from tai42_channel_web.routes.dtos import SettingsClearedResponse
 from tai42_channel_web.routes.plugin_door import PLUGIN_DOOR
 from tai42_channel_web.routes.record_doors import clear_record, read_record, replace_record

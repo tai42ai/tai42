@@ -19,7 +19,9 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome, Correlation
 from tai42_contract.conversations import BlankInboundTextError
+from tai42_contract.interactions.models import AnswerMismatchPolicy
 from tests._fakes.addressing_channels import FailingNotifyChannel, NotifyRecordingChannel
+from tests._fakes.worded_line import serve_worded_line
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import inbound as inbound_module
@@ -67,7 +69,9 @@ def _entry(**overrides) -> Correlation:
     return Correlation(**base)
 
 
-def _bridge(*, owns_retry_notice: bool = False, reply_to_medium_message_id: str | None = None) -> InboundBridge:
+def _bridge(
+    *, owns_retry_notice: bool = False, reply_to_medium_message_id: str | None = None, locale: str | None = None
+) -> InboundBridge:
     return InboundBridge(
         channel_id="fakechan",
         our_identity="op-1",
@@ -78,6 +82,7 @@ def _bridge(*, owns_retry_notice: bool = False, reply_to_medium_message_id: str 
         reply_to_medium_message_id=reply_to_medium_message_id,
         bridge_text="hello there",
         owns_retry_notice=owns_retry_notice,
+        locale=locale,
     )
 
 
@@ -116,6 +121,7 @@ def wired(monkeypatch, register_channel):
                 medium_message_id=medium_message_id,
                 reply_to_medium_message_id=reply_to_medium_message_id,
                 params=params,
+                locale=locale,
             )
         )
         return "bridged-msg-1"
@@ -150,7 +156,7 @@ def _stub_claim(monkeypatch, claim: AnswerClaim | None = None, *, raises: Except
     async def _resolve(ticket):
         return _INTERACTION_ID, state
 
-    async def _claim(interaction_id, state, answer, **beside):
+    async def _claim(interaction_id, state, answer, *, replies, **beside):
         calls.append(SimpleNamespace(interaction_id=interaction_id, answer=answer, **beside))
         if raises is not None:
             raise raises
@@ -422,7 +428,7 @@ async def test_a_refusal_non_retryable_releases_notifies_alerts_and_bridges(wire
         (
             {"claim": AnswerClaim(AnswerClaimOutcome.HANDLER_FAILED, reason="the handler timed out")},
             AnswerForwardError,
-            "the question's submit check failed: the handler timed out",
+            "the submit check of question int-42 failed",
         ),
         ({"raises": ConnectionError("store unreachable")}, ConnectionError, "store unreachable"),
     ],
@@ -758,7 +764,6 @@ async def test_bridge_params_pass_to_accept_on_the_bridge_arm(wired, monkeypatch
 
 async def test_a_refusal_bridge_policy_keeps_correlation_bridges_and_sends_no_notice(wired, monkeypatch):
     from tai42_contract.channels import InboundAnswerOutcome
-    from tai42_contract.interactions.models import AnswerMismatchPolicy
 
     # A bridge-policy ask treats an unmatched reply as a DIGRESSION: the correlation is KEPT
     # (the ask stays parked), NO participant notice is sent, and the reply is handed to the
@@ -808,97 +813,179 @@ async def test_a_refusal_retry_policy_is_the_default_and_tags_the_event(wired, m
     assert wired.events[0].payload["policy"] == "retry"
 
 
-# -- wording.answer.rejected / rejected_final: the caller's refusal sentence off the record --------
+# -- The words of a refusal: the route's own in the conversation's language, else the built-in ones --
 
 
-async def test_retry_caller_rejected_replaces_default_and_fills_reason(wired, monkeypatch):
-    # A retry-policy ask whose record carries wording.answer.rejected REPLACES the built-in text; a
-    # literal {reason} token is filled by plain substitution with the claim's reason.
-    store = FakeStore(_entry(wording={"answer": {"rejected": "Please pick a listed option ({reason})."}}))
-    _stub_claim(monkeypatch, _refused("not a valid choice"))
-
-    await handle_inbound_answer(channel_id="fakechan", correlation_key="k", answer="huh", store=store, bridge=_bridge())
-
-    assert len(wired.channel.notifications) == 1
-    assert wired.channel.notifications[0].message == "Please pick a listed option (not a valid choice)."
-
-
-async def test_retry_caller_rejected_without_placeholder_is_verbatim(wired, monkeypatch):
-    # A caller sentence WITHOUT the {reason} token is sent verbatim; stray braces never raise.
-    store = FakeStore(_entry(wording={"answer": {"rejected": "That won't work here {oops}."}}))
-    _stub_claim(monkeypatch, _refused("bad"))
-
-    await handle_inbound_answer(channel_id="fakechan", correlation_key="k", answer="huh", store=store, bridge=_bridge())
-
-    assert wired.channel.notifications[0].message == "That won't work here {oops}."
-
-
-async def test_retry_default_notice_unchanged_when_no_wording(wired, monkeypatch):
-    # No wording on the record keeps the built-in notice (carrying the claim reason).
-    store = FakeStore(_entry())  # wording defaults to None
-    _stub_claim(monkeypatch, _refused("Please answer with yes or no."))
-
-    await handle_inbound_answer(channel_id="fakechan", correlation_key="k", answer="huh", store=store, bridge=_bridge())
-
-    assert "Please answer with yes or no." in wired.channel.notifications[0].message
-
-
-async def test_hard_mismatch_caller_rejected_final_replaces_default_and_fills_reason(wired, monkeypatch):
-    # A non-retryable refusal draws the caller's wording.answer.rejected_final, {reason} filled.
-    store = FakeStore(_entry(wording={"answer": {"rejected_final": "No longer open ({reason})."}}))
-    _stub_claim(monkeypatch, _refused("too late", retry_in_place=False))
-
-    result = await handle_inbound_answer(
-        channel_id="fakechan", correlation_key="k", answer="huh", store=store, bridge=_bridge()
-    )
-
-    assert result.outcome is InboundAnswerOutcome.BRIDGED
-    assert wired.channel.notifications[0].message == "No longer open (too late)."
-
-
-async def test_bridge_policy_ignores_caller_rejected(wired, monkeypatch):
-    from tai42_contract.interactions.models import AnswerMismatchPolicy
-
-    # Under bridge policy a caller sentence is IGNORED — a digression never notifies.
-    store = FakeStore(
-        _entry(on_mismatch=AnswerMismatchPolicy.BRIDGE, wording={"answer": {"rejected": "You should never see this"}})
-    )
-    _stub_claim(monkeypatch, _refused("nope"))
-
-    await handle_inbound_answer(channel_id="fakechan", correlation_key="k", answer="huh", store=store, bridge=_bridge())
-
-    assert wired.channel.notifications == []
+_REFUSAL_TEXTS = {
+    "answer_rejected": {"de": "Passt nicht: {reason}", "fr": "Non : {reason}"},
+    "answer_rejected_final": {"de": "Geschlossen: {reason}", "fr": "Terminé : {reason}"},
+    "no_reason_retry": {"de": "Falsches Format.", "fr": "Mauvais format."},
+    "no_reason_final": {"de": "Nicht angenommen.", "fr": "Refusé."},
+}
 
 
 @pytest.mark.parametrize(
-    ("retry", "member", "built_in_filler"),
+    ("retry", "reason", "built_in", "german", "french"),
     [
-        (True, "rejected", "The answer wasn't in the expected format."),
-        (False, "rejected_final", "The answer wasn't accepted."),
+        (
+            True,
+            "Too short.",
+            "Sorry, that didn't match what the question expects. Too short. Please try again.",
+            "Passt nicht: Too short.",
+            "Non : Too short.",
+        ),
+        (
+            True,
+            None,
+            "Sorry, that didn't match what the question expects. The answer wasn't in the expected format. "
+            "Please try again.",
+            "Passt nicht: Falsches Format.",
+            "Non : Mauvais format.",
+        ),
+        (
+            False,
+            "Too late.",
+            "Sorry, that answer wasn't accepted and this question is now closed. Too late.",
+            "Geschlossen: Too late.",
+            "Terminé : Too late.",
+        ),
+        (
+            False,
+            None,
+            "Sorry, that answer wasn't accepted and this question is now closed. The answer wasn't accepted.",
+            "Geschlossen: Nicht angenommen.",
+            "Terminé : Refusé.",
+        ),
     ],
 )
-async def test_a_caller_refusal_sentence_with_no_reason_leaves_the_token_empty(
-    wired, monkeypatch, retry, member, built_in_filler
-):
-    # The claim gave no reason: the caller's sentence is drawn with its {reason} token empty, never
-    # the platform's English filler.
-    store = FakeStore(_entry(wording={"answer": {member: "No vale.{reason}"}}))
-    _stub_claim(monkeypatch, _refused(None, retry_in_place=retry))
+async def test_a_refusal_is_told_in_the_route_s_words(wired, monkeypatch, retry, reason, built_in, german, french):
+    _stub_claim(monkeypatch, _refused(reason, retry_in_place=retry))
 
-    await handle_inbound_answer(channel_id="fakechan", correlation_key="k", answer="huh", store=store, bridge=_bridge())
+    async def told() -> str:
+        await handle_inbound_answer(
+            channel_id="fakechan", correlation_key="k", answer="huh", store=FakeStore(_entry()), bridge=_bridge()
+        )
+        return wired.channel.notifications[-1].message
 
-    assert wired.channel.notifications[0].message == "No vale."
-    assert built_in_filler not in wired.channel.notifications[0].message
+    serve_worded_line(monkeypatch)
+    assert await told() == built_in
+    line = serve_worded_line(monkeypatch, **_REFUSAL_TEXTS)
+    assert await told() == german
+    line.speaks("+15550001111", "fr")
+    assert await told() == french
+
+
+async def test_a_refusal_whose_words_cannot_be_read_is_told_in_the_built_in_ones(wired, monkeypatch, caplog):
+    line = serve_worded_line(monkeypatch, **_REFUSAL_TEXTS)
+
+    async def fault() -> None:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(line, "list_routes", fault)
+    _stub_claim(monkeypatch, _refused("Too short."))
+
+    await handle_inbound_answer(
+        channel_id="fakechan", correlation_key="k", answer="huh", store=FakeStore(_entry()), bridge=_bridge()
+    )
+
+    assert wired.channel.notifications[0].message.startswith("Sorry, that didn't match what the question expects.")
+    assert any(record.levelno == logging.ERROR and record.exc_info for record in caplog.records)
 
 
 @pytest.mark.parametrize(
-    ("retry", "built_in_filler"),
-    [(True, "The answer wasn't in the expected format."), (False, "The answer wasn't accepted.")],
+    ("policy", "reads", "reason"),
+    [(AnswerMismatchPolicy.RETRY, 1, "Bitte Text."), (AnswerMismatchPolicy.BRIDGE, 0, "answer must be a string")],
 )
-async def test_the_built_in_refusal_notice_with_no_reason_keeps_its_filler(wired, monkeypatch, retry, built_in_filler):
-    store = FakeStore(_entry())
-    _stub_claim(monkeypatch, _refused(None, retry_in_place=retry))
+async def test_a_refusal_reads_its_words_once_and_only_where_a_person_is_told(
+    wired, monkeypatch, policy, reads, reason
+):
+    line = serve_worded_line(monkeypatch, answer_not_text={"de": "Bitte Text."}, **_REFUSAL_TEXTS)
+    _stub_claim(monkeypatch, _ANSWERED)
 
-    await handle_inbound_answer(channel_id="fakechan", correlation_key="k", answer="huh", store=store, bridge=_bridge())
+    async def claim(*_args, replies, **_beside) -> AnswerClaim:
+        return _refused(await replies.text("answer_not_text"))
 
-    assert built_in_filler in wired.channel.notifications[0].message
+    monkeypatch.setattr(inbound_module, "claim_typed_answer", claim)
+    store = FakeStore(_entry(on_mismatch=policy))
+
+    await handle_inbound_answer(channel_id="fakechan", correlation_key="k", answer=1, store=store, bridge=_bridge())
+
+    assert line.reads == reads
+    assert wired.events[0].payload["reason"] == reason
+    assert [sent.message for sent in wired.channel.notifications] == [f"Passt nicht: {reason}"] * reads
+
+
+async def test_a_form_its_own_check_refuses_is_told_in_one_sentence_with_its_fields(wired, monkeypatch):
+    fields = "Time: Schon vergeben."
+    serve_worded_line(monkeypatch, answer_rejected={"de": "Passt nicht: {reason}"})
+    _stub_claim(monkeypatch, AnswerClaim(AnswerClaimOutcome.REFUSED, reason=fields, errors={"slot": "Schon vergeben."}))
+
+    result = await handle_inbound_answer(
+        channel_id="fakechan", correlation_key="k", answer="x", store=FakeStore(_entry()), bridge=_bridge()
+    )
+
+    assert result.outcome is InboundAnswerOutcome.RETRY_KEPT
+    assert result.retry_reason == fields
+    assert [sent.message for sent in wired.channel.notifications] == [f"Passt nicht: {fields}"]
+
+
+async def test_an_answer_that_is_taken_reads_no_words(wired, monkeypatch):
+    line = serve_worded_line(monkeypatch, **_REFUSAL_TEXTS)
+    _stub_claim(monkeypatch, _ANSWERED)
+
+    await handle_inbound_answer(
+        channel_id="fakechan", correlation_key="k", answer="yes", store=FakeStore(_entry()), bridge=_bridge()
+    )
+
+    assert line.reads == 0
+
+
+@pytest.mark.parametrize(
+    ("retry", "french", "stated"), [(True, "Non : Court.", "No: Court."), (False, "Terminé : Court.", "Over: Court.")]
+)
+async def test_a_refusal_is_told_in_the_language_of_the_message_that_answered(
+    wired, monkeypatch, retry, french, stated
+):
+    line = serve_worded_line(
+        monkeypatch,
+        answer_rejected={"de": "Nein: {reason}", "fr": "Non : {reason}", "en": "No: {reason}"},
+        answer_rejected_final={"de": "Aus: {reason}", "fr": "Terminé : {reason}", "en": "Over: {reason}"},
+    )
+    _stub_claim(monkeypatch, _refused("Court.", retry_in_place=retry))
+
+    async def told() -> str:
+        await handle_inbound_answer(
+            channel_id="fakechan",
+            correlation_key="k",
+            answer="huh",
+            store=FakeStore(_entry()),
+            bridge=_bridge(locale="fr"),
+        )
+        return wired.channel.notifications[-1].message
+
+    assert await told() == french
+    # The language the run stated goes before the message's.
+    line.speaks("+15550001111", "en")
+    assert await told() == stated
+
+
+@pytest.mark.parametrize(
+    ("claim", "policy"),
+    [
+        (_GONE, AnswerMismatchPolicy.RETRY),
+        (_refused("no", retry_in_place=False), AnswerMismatchPolicy.RETRY),
+        (_refused("no"), AnswerMismatchPolicy.BRIDGE),
+    ],
+)
+async def test_a_bridged_reply_enters_with_the_language_of_its_message(wired, monkeypatch, claim, policy):
+    _stub_claim(monkeypatch, claim)
+
+    await handle_inbound_answer(
+        channel_id="fakechan",
+        correlation_key="k",
+        answer="late",
+        store=FakeStore(_entry(on_mismatch=policy)),
+        bridge=_bridge(locale="fr"),
+    )
+
+    assert [call.locale for call in wired.accept_calls] == ["fr"]

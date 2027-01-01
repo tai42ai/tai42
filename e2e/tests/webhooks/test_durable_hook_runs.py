@@ -1,10 +1,10 @@
 """A webhook event the ingress answers 200 is kept: its hook run survives a crash, a shutdown and a
 config apply, and a run that cannot finish is held as failed where an operator retries it.
 
-A hook that has started its tool replays that start alone, with the same idempotency key, only when
-the tool declares crash-resume; any other started run is held as failed and never fired again until
-an operator retries it. A tool's own retry policy fires exactly its declared attempts. A delivery id
-the verifier already claimed is answered ``already_seen`` and fires nothing.
+A run interrupted after its hook started the tool is held as failed and never fired again until an
+operator retries it, which replays that start alone, with the same idempotency key. A hook's
+``retry`` choice makes its failed tool call once more within the same attempt of the run. A delivery
+id the verifier already claimed is answered ``already_seen`` and fires nothing.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
+from tai42_contract.tools import RetryLevel
 
 from tai42_e2e import Infra, StackResources, wait_for, wait_for_async
 from tai42_e2e.booting import boot_stack
@@ -92,7 +93,15 @@ def _stack_behind_a_relay(infra: Infra, fresh_stack: Callable[..., TaiStack]) ->
 # -- helpers ----------------------------------------------------------------------------
 
 
-async def _register(api: ApiClient, uniq: Callable[[str], str], *, topic: str, tool: str, **tool_kwargs: Any) -> None:
+async def _register(
+    api: ApiClient,
+    uniq: Callable[[str], str],
+    *,
+    topic: str,
+    tool: str,
+    retry: RetryLevel = RetryLevel.NEVER_REACHED,
+    **tool_kwargs: Any,
+) -> None:
     await api.post(
         "/api/hooks",
         json={
@@ -101,6 +110,7 @@ async def _register(api: ApiClient, uniq: Callable[[str], str], *, topic: str, t
             "target_kind": "tool",
             "target_name": tool,
             "tool_kwargs": tool_kwargs,
+            "retry": retry,
         },
     )
 
@@ -200,65 +210,34 @@ async def test_a_failure_before_the_hook_acted_is_retried_until_it_clears(
     assert len(decoded_records(stack, key)) == 1
 
 
-# -- 2. a crash after the hook acted, crash-resume tool ---------------------------------
-
-
-@pytest.mark.needs("process")
-async def test_a_crash_resume_start_is_replayed_with_its_key_after_a_restart(
-    fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
-) -> None:
-    stack = fresh_stack(build_hook_runs_stack, env_overrides=_RESTART_ENV)
-    api = stack.api()
-    topic, key = uniq("topic").replace("_", "-"), uniq("gate")
-    await _register(api, uniq, topic=topic, tool="e2e_deferred_gate_resumable", key=key)
-
-    await _fire(api, topic)
-    [first] = await wait_decoded_records(stack, key, count=1)
-    stack.kill("serve")
-    stack.restart("serve")
-
-    first_again, replay = await wait_decoded_records(stack, key, count=2)
-    assert first_again == first
-    assert replay["pid"] != first["pid"]
-    assert replay["idempotency_key"] == first["idempotency_key"]
-    assert replay["idempotency_key"]
-
-    stack.infra.redis.open_gate(key)
-    await gone(stack.api(), topic)
-    assert len(decoded_records(stack, key)) == 2
-
-
-# -- 3. a reclaim by another replica, crash-resume tool ---------------------------------
+# -- 2. a reclaim by another replica ----------------------------------------------------
 
 
 @pytest.mark.needs("process", "topology:replicas")
-async def test_another_replica_s_sweep_replays_a_killed_replica_s_start_once(
+async def test_another_replica_s_sweep_holds_a_killed_replica_s_start_as_failed(
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
     stack = fresh_stack(build_hook_runs_replicas_stack, env_overrides=_RESTART_ENV)
     api_a, api_b = stack.api(port=stack.port_a), stack.api(port=stack.port_b)
     topic, key = uniq("topic").replace("_", "-"), uniq("gate")
-    await _register(api_a, uniq, topic=topic, tool="e2e_deferred_gate_resumable", key=key)
+    await _register(api_a, uniq, topic=topic, tool="e2e_deferred_gate", key=key)
 
     await _fire(api_a, topic)
     [first] = await wait_decoded_records(stack, key, count=1)
     assert _session_of(first["pid"]) == stack.process("serve-a").pid
     stack.kill("serve-a")
 
-    _first, replay = await wait_decoded_records(stack, key, count=2)
-    assert _session_of(replay["pid"]) == stack.process("serve-b").pid
-    assert replay["idempotency_key"] == first["idempotency_key"]
-
-    stack.infra.redis.open_gate(key)
-    await gone(api_b, topic)
-    assert len(decoded_records(stack, key)) == 2
+    run = await failed_run(api_b, topic)
+    assert (run["acted"], run["last_error"]) == ("start", _INTERRUPTED)
+    await _elapse(2.0)
+    assert len(decoded_records(stack, key)) == 1
 
 
-# -- 4. a crash after the hook acted, a tool without crash-resume -----------------------
+# -- 3. a crash after the hook acted ----------------------------------------------------
 
 
 @pytest.mark.needs("process", "cli")
-async def test_an_unflagged_start_is_held_failed_after_a_crash_and_an_operator_replays_it(
+async def test_a_start_is_held_failed_after_a_crash_and_an_operator_replays_it(
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str], tmp_path: Path
 ) -> None:
     stack = fresh_stack(build_hook_runs_stack, env_overrides=_RESTART_ENV)
@@ -286,7 +265,7 @@ async def test_an_unflagged_start_is_held_failed_after_a_crash_and_an_operator_r
     await gone(stack.api(), topic)
 
 
-# -- 5. a replayed delivery fires nothing ----------------------------------------------
+# -- 4. a replayed delivery fires nothing ----------------------------------------------
 
 
 @pytest.mark.needs("setting:webhook-verifier:shared_secret", f"setting:{_SECRET_ENV}=known-to-test")
@@ -318,7 +297,7 @@ async def test_a_replayed_delivery_is_already_seen_and_fires_nothing(
     assert await listed(api, topic) == []
 
 
-# -- 6. a condition that cannot evaluate is held failed, visible and retryable ----------
+# -- 5. a condition that cannot evaluate is held failed, visible and retryable ----------
 
 
 @pytest.mark.needs("cli")
@@ -359,7 +338,7 @@ async def test_a_condition_that_cannot_evaluate_is_held_failed_and_an_operator_r
     assert len(decoded_records(stack, key)) == 1
 
 
-# -- a hook's own attempts --------------------------------------------------------------
+# -- 6. a hook's own attempts -----------------------------------------------------------
 
 
 @pytest.mark.needs("process")
@@ -406,57 +385,49 @@ async def test_a_tool_failure_after_the_hook_acted_fires_once_and_an_operator_re
     await gone(api, topic)
 
 
-# -- 8. a declared tool retry policy fires its own attempts only ------------------------
+# -- 8. a hook's retry choice makes its failed call once more ---------------------------
 
 
-async def test_a_declared_tool_retry_policy_fires_exactly_its_attempts(
+async def test_a_hook_whose_retry_choice_admits_the_failure_calls_its_tool_once_more(
     hook_runs_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = hook_runs_stack.api()
     topic, key = uniq("topic").replace("_", "-"), uniq("count")
-    await _register(api, uniq, topic=topic, tool="e2e_fail_until_retried", key=key, failures=5)
+    # The probe's ``ConnectionError`` is a transport failure: whether the tool ran is not known.
+    await _register(api, uniq, topic=topic, tool="e2e_fail_until", retry=RetryLevel.NOT_KNOWN, key=key, failures=5)
 
     await _fire(api, topic)
     run = await failed_run(api, topic)
     assert (run["attempts"], run["acted"]) == (1, "start")
-    assert hook_runs_stack.infra.redis.count(key) == 3
+    assert hook_runs_stack.infra.redis.count(key) == 2
 
     await _elapse(_RETRY_BASE_SECONDS * 3)
-    assert hook_runs_stack.infra.redis.count(key) == 3
+    assert hook_runs_stack.infra.redis.count(key) == 2
     assert decoded_records(hook_runs_stack, key) == []
 
 
-# -- 10. a shutdown in the middle of a tool ---------------------------------------------
+# -- 9. a shutdown in the middle of a tool ----------------------------------------------
 
 
 @pytest.mark.needs("process", "kind:tool_runs", "cli")
-@pytest.mark.parametrize("tool", ["e2e_deferred_gate", "e2e_deferred_gate_resumable"])
 async def test_a_shutdown_in_the_middle_of_a_tool(
-    tool: str, fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str], tmp_path: Path
+    fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str], tmp_path: Path
 ) -> None:
     stack = fresh_stack(build_hook_runs_stack, env_overrides={**_RESTART_ENV, "HOOKS_RUN_SHUTDOWN_GRACE_SECONDS": "0"})
     topic, key = uniq("topic").replace("_", "-"), uniq("gate")
-    await _register(stack.api(), uniq, topic=topic, tool=tool, key=key)
+    await _register(stack.api(), uniq, topic=topic, tool="e2e_deferred_gate", key=key)
 
     await _fire(stack.api(), topic)
-    [first] = await wait_decoded_records(stack, key, count=1)
+    await wait_decoded_records(stack, key, count=1)
     stack.restart("serve")
 
-    if tool == "e2e_deferred_gate":
-        run = _cli_failed_run(stack, tmp_path, topic)
-        assert (run["acted"], run["last_error"]) == ("start", _INTERRUPTED)
-        await _elapse(2.0)
-        assert len(decoded_records(stack, key)) == 1
-        return
-
-    _first, replay = await wait_decoded_records(stack, key, count=2)
-    assert replay["pid"] != first["pid"]
-    assert replay["idempotency_key"] == first["idempotency_key"]
-    stack.infra.redis.open_gate(key)
-    await gone(stack.api(), topic)
+    run = _cli_failed_run(stack, tmp_path, topic)
+    assert (run["acted"], run["last_error"]) == ("start", _INTERRUPTED)
+    await _elapse(2.0)
+    assert len(decoded_records(stack, key)) == 1
 
 
-# -- 11. a config apply in the middle of a tool -----------------------------------------
+# -- 10. a config apply in the middle of a tool -----------------------------------------
 
 
 async def _apply_hot_flip(api: ApiClient, uniq: Callable[[str], str]) -> None:
@@ -470,31 +441,22 @@ async def _apply_hot_flip(api: ApiClient, uniq: Callable[[str], str]) -> None:
 
 @pytest.mark.timeout(300)
 @pytest.mark.needs("kind:tool_runs", "mutable", "setting:one-worker-per-address")
-@pytest.mark.parametrize("tool", ["e2e_deferred_gate", "e2e_deferred_gate_resumable"])
 async def test_a_config_apply_in_the_middle_of_a_tool(
-    tool: str, fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
+    fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
     stack = fresh_stack(build_hook_runs_stack, env_overrides=_RESTART_ENV)
     api = stack.api()
     topic, key = uniq("topic").replace("_", "-"), uniq("gate")
-    await _register(api, uniq, topic=topic, tool=tool, key=key)
+    await _register(api, uniq, topic=topic, tool="e2e_deferred_gate", key=key)
 
     await _fire(api, topic)
-    [first] = await wait_decoded_records(stack, key, count=1)
+    await wait_decoded_records(stack, key, count=1)
     await _apply_hot_flip(api, uniq)
 
-    if tool == "e2e_deferred_gate":
-        run = await failed_run(api, topic)
-        assert run["acted"] == "start"
-        assert run["last_error"].startswith(_INTERRUPTED)
-        assert run["last_error_kind"] not in (None, "cancelled")
-        await noted(api, run["id"])
-        await _elapse(2.0)
-        assert len(decoded_records(stack, key)) == 1
-        return
-
-    _first, replay = await wait_decoded_records(stack, key, count=2)
-    assert replay["pid"] == first["pid"]
-    assert replay["idempotency_key"] == first["idempotency_key"]
-    stack.infra.redis.open_gate(key)
-    await gone(api, topic)
+    run = await failed_run(api, topic)
+    assert run["acted"] == "start"
+    assert run["last_error"].startswith(_INTERRUPTED)
+    assert run["last_error_kind"] not in (None, "cancelled")
+    await noted(api, run["id"])
+    await _elapse(2.0)
+    assert len(decoded_records(stack, key)) == 1

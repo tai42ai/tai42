@@ -23,6 +23,7 @@ from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import ForbiddenError
+from tai42_skeleton.states.outbox.calls import DeferredCallNotStartedError
 from tai42_skeleton.tools.attribution import run_attribution
 from tai42_skeleton.tools.deferred import ToolCallKind
 
@@ -86,6 +87,7 @@ def _payload(tool: str, arguments: dict) -> dict:
     return {
         "tool": tool,
         "arguments": arguments,
+        "retry": "never_reached",
         "attribution": _ATTRIBUTION.model_dump(mode="json"),
         "state_context": None,
         "record_frames": [],
@@ -155,8 +157,9 @@ def test_a_deferred_call_refused_by_the_run_tier_fence_still_carries_the_run_att
 
     async def run() -> None:
         async with app.app_context(_MANIFEST):
-            with pytest.raises(ForbiddenError):
+            with pytest.raises(DeferredCallNotStartedError) as refused:
                 await ToolCallKind().apply(_payload("attributed_leaf", {"city": "paris"}), idempotency_key="k-4")
+        assert isinstance(refused.value.failure, ForbiddenError)
 
     asyncio.run(run())
     _assert_attributed(_finished(exporter)["deferred-call:attributed_leaf"])

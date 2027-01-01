@@ -10,13 +10,24 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { applyFrame, type WorkingFrame } from '@/frame-reducer';
-import { type ChatItem, EMPTY_MODEL, type SettledEnd, type StreamModel } from '@/transcript-model';
+import {
+  type ChatItem,
+  EMPTY_MODEL,
+  type MessageReactions,
+  type SettledEnd,
+  type StreamModel,
+} from '@/transcript-model';
 import { streamTranscript, type TranscriptSink } from '@/transcript-subscription';
 
 /** The live state of one visitor's transcript. */
 export interface ChatStreamState {
+  /** The conversation the stream is on, named by the stream door at connect; null until
+   * this epoch's first connection. */
+  readonly visitorId: string | null;
   readonly items: readonly ChatItem[];
   readonly settled: ReadonlyMap<string, SettledEnd>;
+  /** The emoji on each message, by the id a reaction names it by. */
+  readonly reactions: ReadonlyMap<string, MessageReactions>;
   /** The latest `chat.working` frame, or null before one arrives. A fresh object
    * per frame, so a repeated assert is a new value. */
   readonly working: WorkingFrame | null;
@@ -33,8 +44,10 @@ export interface ChatStreamState {
 }
 
 const INITIAL_STATE: ChatStreamState = {
+  visitorId: null,
   items: EMPTY_MODEL.items,
   settled: EMPTY_MODEL.settled,
+  reactions: EMPTY_MODEL.reactions,
   working: null,
   connected: false,
   backlogLoaded: false,
@@ -48,7 +61,9 @@ const INITIAL_STATE: ChatStreamState = {
  *
  * `epoch` restarts the subscription from an EMPTY model: rotating the session
  * gives the visitor a new address, so the old conversation's items must not
- * survive into the new one.
+ * survive into the new one. A reconnect that names another conversation than the one
+ * on the page starts from empty for the same reason: the browser's cookie changed under
+ * it.
  */
 export function useChatStream(identity: string, epoch: number): ChatStreamState {
   const [state, setState] = useState<ChatStreamState>(INITIAL_STATE);
@@ -58,10 +73,16 @@ export function useChatStream(identity: string, epoch: number): ChatStreamState 
     const controller = new AbortController();
     modelRef.current = EMPTY_MODEL;
     setState(INITIAL_STATE);
+    let streamed: string | null = null;
 
     const sink: TranscriptSink = {
-      onConnected() {
-        setState((prev) => ({ ...prev, connected: true, error: null }));
+      onConnected(visitorId) {
+        if (streamed !== null && streamed !== visitorId) {
+          modelRef.current = EMPTY_MODEL;
+          setState(INITIAL_STATE);
+        }
+        streamed = visitorId;
+        setState((prev) => ({ ...prev, visitorId, connected: true, error: null }));
       },
       onFrame(frame) {
         const outcome = applyFrame(modelRef.current, frame);
@@ -85,6 +106,7 @@ export function useChatStream(identity: string, epoch: number): ChatStreamState 
           ...prev,
           items: outcome.model.items,
           settled: outcome.model.settled,
+          reactions: outcome.model.reactions,
           error: null,
         }));
       },

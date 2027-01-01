@@ -7,6 +7,7 @@
  */
 import {
   expect,
+  test,
   type APIRequestContext,
   type Browser,
   type Locator,
@@ -24,7 +25,6 @@ import {
   uniq,
 } from './helpers';
 import { pickTool } from './pickers';
-import { test } from './test';
 
 const declared = needs('kind:states', 'kind:identity', 'kind:accounts', 'mutable');
 const bindsPresets = { tag: needs('kind:versioning', 'probe-tools') };

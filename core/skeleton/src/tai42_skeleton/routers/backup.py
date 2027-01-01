@@ -1,6 +1,6 @@
 """HTTP surface for the backup/restore feature — the Studio's backup UI doors.
 
-Three AUTHED doors over the live ``tai42_app.backup`` registry (host sections plus
+AUTHED doors, three of them over the live ``tai42_app.backup`` registry (host sections plus
 any a plugin registered), each running its subsystem's export/import through a thin
 pair. A secret-bearing export stays behind this credential like the config-env surface.
 
@@ -13,11 +13,16 @@ pair. A secret-bearing export stays behind this credential like the config-env s
   1 is a loud 400. Each selected section is imported and its report collected; unknown,
   absent, or failing sections carry an error without being a transport failure. Response
   is 200 ``{"data": {"ok", "sections"}}``.
+- ``GET  /api/backup/publication-files`` — the published files, which the document does not
+  hold, as a tar streamed object by object.
+- ``POST /api/backup/publication-files?mode=skip|overwrite`` — body such a tar, read as it
+  comes. Response is 200 ``{"data": {"written", "skipped", "refused"}}``.
 
 ``list_sections`` and ``import_backup`` are thin adapters over
 ``tai42_skeleton.operations.backup`` (import's envelope shape validated here at the HTTP
 edge). The export door stays a handler because its body is the raw document (a saved
-``.json`` is exactly what ``import`` consumes), not a ``{"data": ...}`` envelope.
+``.json`` is exactly what ``import`` consumes), not a ``{"data": ...}`` envelope; the two
+archive doors do because theirs is a stream.
 """
 
 from __future__ import annotations
@@ -27,21 +32,31 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.errors import OperationError
 from tai42_kit.doors import register_door
+from tai42_kit.settings import NotConfiguredError
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.backup.publication_files_archive import (
+    PublicationFilesReport,
+    import_publication_files,
+    publication_files_archive,
+)
+from tai42_skeleton.backup.registry import BackupMode
+from tai42_skeleton.backup.settings import backup_settings
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import ParseRefusalError, parse_query, read_json_object
 from tai42_skeleton.operations.backup import _DOCUMENT_VERSION, _registered_section_names
 from tai42_skeleton.operations.backup import import_backup as _import_backup_op
 from tai42_skeleton.operations.backup import list_sections as _list_sections_op
+from tai42_skeleton.operations.storage_provider import require_storage_provider
 
 #: The backup family's door.
 API_BACKUP_DOOR = DoorDeclaration(
@@ -153,12 +168,13 @@ async def export_backup(request: Request) -> Response:
             "errors": _json(errors),
         }
     )
-    filename = f"tai-backup-{datetime.now(UTC).strftime('%Y-%m-%dT%H-%M-%SZ')}.json"
-    return Response(
-        document,
-        media_type="application/json",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    return Response(document, media_type="application/json", headers=_attachment("tai-backup", "json"))
+
+
+def _attachment(name: str, extension: str) -> dict[str, str]:
+    """The headers of a download saved as ``name``, the moment and ``extension``."""
+    moment = datetime.now(UTC).strftime("%Y-%m-%dT%H-%M-%SZ")
+    return {"Content-Disposition": f'attachment; filename="{name}-{moment}.{extension}"'}
 
 
 def _json(value: Any) -> bytes:
@@ -200,3 +216,82 @@ import_backup = register_operation_route(
     context_extractor=_extract_import,
     action="fenced",
 )
+
+
+_PUBLICATION_FILES_PATH = "/api/backup/publication-files"
+_TAR = "application/x-tar"
+
+#: The archive import's body bound; read at the router's import, which every epoch build repeats after its
+#: settings reset.
+_MAX_ARCHIVE_BYTES = backup_settings().max_archive_bytes
+
+
+class PublicationFilesArchive(RootModel[bytes]):
+    """An archive import's body: the tar the export answered."""
+
+
+class PublicationFilesImportQuery(BaseModel):
+    """What an archive import does with an object that stands: ``skip`` leaves it, ``overwrite`` writes it."""
+
+    mode: BackupMode = "skip"
+
+
+@http_surface().custom_route(
+    _PUBLICATION_FILES_PATH,
+    door=API_BACKUP_DOOR.name,
+    methods=["GET"],
+    summary="Export the published files as a tar archive",
+    tags=["backup"],
+    response_model=None,
+    no_body_reason="Published files export: a streamed tar archive",
+    success_media_types={"GET": (_TAR,)},
+    declared=DeclaredRouteMetadata(
+        reload_gated=False,
+        reads_body=False,
+        error_statuses=(401, 501),
+        success_status=200,
+    ),
+    action="fenced",
+)
+async def export_publication_files_archive(request: Request) -> Response:
+    """Stream every publication's files as one tar, an entry per stored object at its key."""
+    try:
+        archive = await publication_files_archive(require_storage_provider())
+    except OperationError as exc:
+        return _error(exc.message, exc.status)
+    except NotConfiguredError as exc:
+        return _error(str(exc), 501)
+    return StreamingResponse(archive, media_type=_TAR, headers=_attachment("tai-publication-files", "tar"))
+
+
+@http_surface().custom_route(
+    _PUBLICATION_FILES_PATH,
+    door=API_BACKUP_DOOR.name,
+    methods=["POST"],
+    summary="Import an archive of published files",
+    tags=["backup"],
+    query_model=PublicationFilesImportQuery,
+    response_model=PublicationFilesReport,
+    declared=DeclaredRouteMetadata(
+        reload_gated=False,
+        reads_body=True,
+        error_statuses=(400, 401, 413, 422, 501),
+        success_status=200,
+        max_body_bytes=_MAX_ARCHIVE_BYTES,
+        max_body_refusal=f"the archive exceeds TAI_BACKUP_MAX_ARCHIVE_BYTES ({_MAX_ARCHIVE_BYTES})",
+        request_models_by_media_type={_TAR: PublicationFilesArchive},
+    ),
+    action="fenced",
+)
+async def import_publication_files_archive(request: Request) -> Response:
+    """Write each entry of the body's tar at its key and report the entries written, skipped and refused."""
+    try:
+        query = parse_query(PublicationFilesImportQuery, request.query_params)
+        report = await import_publication_files(require_storage_provider(), request.stream(), query["mode"])
+    except ParseRefusalError as exc:
+        return JSONResponse(exc.body, status_code=exc.status)
+    except OperationError as exc:
+        return _error(exc.message, exc.status)
+    except NotConfiguredError as exc:
+        return _error(str(exc), 501)
+    return JSONResponse({"data": report.model_dump(mode="json")})

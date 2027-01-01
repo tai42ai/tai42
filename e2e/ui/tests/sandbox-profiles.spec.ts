@@ -8,7 +8,7 @@
  * tab says that it loads, that its read failed and that it holds nothing, in both themes. An agent
  * names a profile in its editor, and a session's page keeps the limits it was opened with.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   API_KEY,
@@ -24,7 +24,6 @@ import {
   uniq,
 } from './helpers';
 import { searchAndPick } from './pickers';
-import { test } from './test';
 
 const PROFILES_PATH = '/api/sandbox/profiles';
 
@@ -252,7 +251,7 @@ test.describe('', { tag: declared }, () => {
     await act(page, name, OWNER_ACTS, 'Delete');
     const confirm = page.getByRole('dialog', { name: `Delete ${name}?` });
     await expect(confirm).toContainText(
-      'Agents, code tools and servers by command under this profile fail at their next open or start.',
+      'Agents, code tools, servers by command and published apps under this profile fail at their next open or start.',
     );
     await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(confirm).toBeHidden();
@@ -426,7 +425,7 @@ test.describe('', { tag: declared }, () => {
           data: { idle_seconds: 1200 },
         });
         expect(edited.status(), await edited.text()).toBe(200);
-        await page.goto(`/sessions?session=${id}`);
+        await page.goto(`/agents?tab=sessions&session=${id}`);
         const facts = page.locator('dt');
         await expect(
           facts

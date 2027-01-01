@@ -45,7 +45,7 @@ from .fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdm
 # ---------------------------------------------------------------------------
 
 
-async def test_apply_change_mutates_validates_persists_reloads_broadcasts(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_apply_change_mutates_validates_builds_persists_broadcasts(monkeypatch: pytest.MonkeyPatch) -> None:
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
@@ -55,7 +55,7 @@ async def test_apply_change_mutates_validates_persists_reloads_broadcasts(monkey
 
     result = await service.apply_change(add_server)
 
-    # Persisted the mutated document exactly once, then reloaded locally, then
+    # Built the mutated document once, persisted it exactly once, then
     # broadcast the reload to the WHOLE fleet with the local result as `local`.
     assert store.persisted == [{"mcp": [{"title": "srv", "config": {"url": "http://x"}}]}]
     assert admin.calls == 1
@@ -708,19 +708,24 @@ class _ConcurrentWriteStore(FakeConfigStore):
         return super().mutate_manifest(mutator)
 
 
-async def test_apply_change_validates_the_document_a_concurrent_write_changed(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The change is valid against the manifest it was built on; the transaction runs it on a
-    # manifest another writer changed meanwhile, and that result is validated and refused.
+async def test_a_document_that_moved_under_the_write_is_refused_with_nothing_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The transaction runs the change on a manifest another writer changed since it was built: the
+    # result is not the one the server was proved to start with.
     enable_bus(monkeypatch)
-    refused = _attach("mcp", 0, "fetch", [[{"name": "labelled", "config": {"label": "x"}}]])
-    store = _ConcurrentWriteStore(manifest=copy.deepcopy(_CHECK_DOCUMENT), concurrent=refused)
-    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
+    moved = _attach("mcp", 0, "fetch", [["cache"]])
+    store = _ConcurrentWriteStore(manifest=copy.deepcopy(_CHECK_DOCUMENT), concurrent=moved)
+    service, admin, bus = _service(store)
 
-    with pytest.raises(ValueError, match=r"^mcp\[m\]\.extensions\[fetch\]\[0\]: extension 'labelled' on tool"):
+    with pytest.raises(
+        ValueError,
+        match=r"^the stored manifest changed while this change was checked; nothing was written, run it again$",
+    ):
         await service.apply_change(_attach("tools", 0, "echo", [["cache"]]))
 
     assert store.persisted == []
-    assert admin.calls == 0
+    assert admin.calls == 1
     assert bus.publish_calls == []
 
 

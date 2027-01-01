@@ -96,6 +96,10 @@ SESSIONS_INPUT_WAIT_MAX_SECONDS = 5
 #: How often the sessions stack's interactions reaper passes: a session's ask is ended by its expiry only at a pass.
 SESSIONS_EXPIRY_REAPER_INTERVAL_SECONDS = 1
 
+#: How long a request on the sessions stacks waits for a published app's start to listen, so a start that never does
+#: is answered within a case.
+SESSIONS_APP_START_TIMEOUT_SECONDS = 10
+
 
 def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The template family's stack with the sessions family mounted over the fake sandbox provider.
@@ -115,7 +119,9 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     and connectors routers serve a kind's connections over the stack's connector keys, an ``oauth`` way's sign-in
     through the stack's stub sign-in service where it has one; the fake connect-ask step is registered, and the
     platform's lookups answer the sign-in kind's way-host names. The conversations store, the media door's metadata
-    among it, is on the stack's Redis."""
+    among it, is on the stack's Redis. The publications router serves publications under the public address's host, a
+    published app's start waited for ``SESSIONS_APP_START_TIMEOUT_SECONDS``, beside the limits, ownership and
+    system-kinds routers."""
     base = build_agent_templates_stack(res, variants)
     manifest = {
         **base.manifest,
@@ -130,6 +136,10 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
             "tai42_skeleton.routers.media",
             "tai42_skeleton.routers.connections",
             "tai42_skeleton.routers.connectors",
+            "tai42_skeleton.routers.publications",
+            "tai42_skeleton.routers.limits",
+            "tai42_skeleton.routers.ownership",
+            "tai42_skeleton.routers.system_kinds",
             UNDECLARED_DOOR_INPUT_MODULE,
         ],
         "agents": [
@@ -156,6 +166,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
         "MEDIA_INGEST_MAX_DOCUMENT_BYTES": str(SESSIONS_MEDIA_DOCUMENT_MAX_BYTES),
         "TAI_SESSIONS_INPUT_WAIT_MAX_SECONDS": str(SESSIONS_INPUT_WAIT_MAX_SECONDS),
         "INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS": str(SESSIONS_EXPIRY_REAPER_INTERVAL_SECONDS),
+        "TAI_PUBLICATIONS_START_TIMEOUT_SECONDS": str(SESSIONS_APP_START_TIMEOUT_SECONDS),
         "CONVERSATIONS_REDIS_URL": res.redis_url,
         "CONVERSATIONS_PREFIX": f"{res.bus_namespace}:conversations",
     }
@@ -270,6 +281,7 @@ __all__ = [
     "RECORDING_CHANNEL_MODULE",
     "RECORDING_MAX_MESSAGE_CHARS",
     "SANDBOX_FAKE_MODULE",
+    "SESSIONS_APP_START_TIMEOUT_SECONDS",
     "SESSIONS_CLOCK_IDLE_SECONDS",
     "SESSIONS_CLOCK_LIFETIME_SECONDS",
     "SESSIONS_EVENT_RESULT_MAX_BYTES",

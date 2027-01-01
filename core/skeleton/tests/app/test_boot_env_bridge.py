@@ -19,13 +19,12 @@ import pytest
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import load_manifest, parse_manifest_expanded
 from tests._deployment_env import recapture_deployment_env
-from tests._fakes.rebuild import no_rebuild
+from tests._fakes.rebuild import empty_manifest, no_rebuild
 from tests._lifecycle_handlers import keep_lifecycle_handlers
 
 from tai42_skeleton.app.applied_env import apply_stored_env
 from tai42_skeleton.app.bus import WorkerKind
-from tai42_skeleton.app.epoch import Epoch
-from tai42_skeleton.app.epoch_defaults import default_rebuild
+from tai42_skeleton.app.epoch import build_and_discard_epoch
 from tai42_skeleton.app.instance import app, register_cli_process_state
 from tai42_skeleton.config.deployment_env import (
     DeploymentOwnership,
@@ -81,7 +80,7 @@ def test_boot_refuses_an_unknown_nested_key_naming_it(monkeypatch):
 @pytest.mark.parametrize("door", ["boot", "reload"])
 def test_an_mcp_row_with_two_faults_is_refused_without_its_header_s_value(monkeypatch, door):
     """The missing title and the illegal header are each named, and the resolved credential is in neither."""
-    from tai42_skeleton.manifest.refusals import InvalidManifestError
+    from tai42_skeleton.manifest.refusals import InvalidManifestError, read_configured_manifest
 
     untitled = _MCP_MARKER_MANIFEST.replace("- title: svc\n    config", "- config")
     _patch_store(monkeypatch, env={}, manifest_yaml=untitled)
@@ -91,7 +90,11 @@ def test_an_mcp_row_with_two_faults_is_refused_without_its_header_s_value(monkey
         if door == "boot":
             await app.lifecycle.read_boot_manifest()
         else:
-            await default_rebuild(Epoch(number=0))
+            await build_and_discard_epoch(
+                {},
+                ownership=DeploymentOwnership(),
+                read_manifest=lambda: read_configured_manifest(app.config.config_manager),
+            )
 
     with pytest.raises(InvalidManifestError) as refusal:
         asyncio.run(read())
@@ -349,7 +352,7 @@ def test_a_group_registered_by_a_discarded_build_keeps_the_deployment_value(monk
     async def build(_epoch) -> _Serving:
         return _Serving()
 
-    async def import_late_settings(_epoch: epoch_mod.Epoch) -> None:
+    async def import_late_settings(_epoch: epoch_mod.Epoch, _manifest: Manifest) -> None:
         importlib.import_module(_LATE_SETTINGS_MODULE)
 
     async def run() -> str | None:
@@ -361,6 +364,7 @@ def test_a_group_registered_by_a_discarded_build_keeps_the_deployment_value(monk
                 rebuild=import_late_settings,
                 build_serving_app=build,
                 ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
             return sys.modules[_LATE_SETTINGS_MODULE].LateAliasedSettings().endpoint
 
@@ -554,6 +558,7 @@ def test_a_discarded_reload_leaves_the_log_redactor_on_the_live_connector_meta_t
             rebuild=no_rebuild,
             build_serving_app=build,
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
     )
 
@@ -562,7 +567,7 @@ def test_a_discarded_reload_leaves_the_log_redactor_on_the_live_connector_meta_t
 
 
 @pytest.fixture
-def _fastmcp_settings_of_its_own(fastmcp_followed_by_no_later_reset):
+def _fastmcp_settings_of_its_own():
     """fastmcp's process-wide settings and its logger, as they stood before the test, come back after it."""
     import copy
 
@@ -744,6 +749,7 @@ def test_a_discarded_reload_leaves_fastmcp_on_the_live_settings(monkeypatch):
             rebuild=no_rebuild,
             build_serving_app=build,
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
     )
 

@@ -13,14 +13,13 @@ import pytest
 from tai42_contract.interactions import (
     AnswerFormat,
     AnswerMismatchError,
-    FormShapeKind,
     InteractionRequest,
     QuestionFormat,
 )
 
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.interactions import InteractionStore, callback_claim
 from tai42_skeleton.interactions.answer_check import check_answer, schema_mismatch
-from tai42_skeleton.interactions.form_shape_words import shape_sentence
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import interactions as ops
@@ -145,7 +144,7 @@ def test_form_refuses_a_required_field_left_empty_as_not_answered(empty):
     schema = {"type": "object", "properties": {"v": prop}, "required": ["v"]}
     with pytest.raises(AnswerMismatchError) as exc:
         check_answer(_qf(AnswerFormat.FORM, {"schema": schema}), {"v": empty})
-    assert (str(exc.value), exc.value.field) == (shape_sentence(FormShapeKind.REQUIRED, {}), "v")
+    assert (str(exc.value), exc.value.field) == (built_in_text("field_required"), "v")
 
 
 _LINES = {"type": "array", "items": {"type": "string"}}

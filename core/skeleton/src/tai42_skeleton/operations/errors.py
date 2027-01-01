@@ -9,8 +9,9 @@ the projected tool. The base ``OperationError`` and its ``503`` member
 ``UnavailableError`` are the contract's (``tai42_contract.errors``).
 :func:`operator_message` is the text an operator reads for any exception a door
 renders into the error envelope; :func:`translate_orphan_env_write` maps the config pipeline's
-partial env+manifest failure into this family. :data:`REFUSAL_ANSWERS_BY_KIND` is the member
-that answers a refusal carrying a kind and no status.
+partial env+manifest failure into this family, and :func:`translate_channel_refusal` what a call
+on a channel refuses. :data:`REFUSAL_ANSWERS_BY_KIND` is the member that answers a refusal
+carrying a kind and no status.
 """
 
 from __future__ import annotations
@@ -19,7 +20,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import ClassVar
 
-from tai42_contract.errors import ErrorKind, OperationError
+from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
+from tai42_contract.errors import ErrorKind, OperationError, UnavailableError
 
 from tai42_skeleton.config.errors import OrphanEnvWriteError
 
@@ -199,6 +201,28 @@ def translate_orphan_env_write(*, taken_back: bool = False) -> Iterator[None]:
         raise OperationFailedError(operator_message(exc, text=text)) from exc
 
 
+@contextmanager
+def translate_channel_refusal() -> Iterator[None]:
+    """Map what a call on a channel refuses to the typed error a door answers it with.
+
+    The channel's permanent refusal of the input is a :class:`BadRequestError` (400), a capability it does not
+    have a :class:`NotSupportedError` (501). A delivery failure is an ``UnavailableError`` (503) where it may land
+    on a retry, carrying the medium's own ``retry_after`` when it named one, and an :class:`UpstreamError` (502)
+    where it is permanent.
+    """
+    try:
+        yield
+    except ChannelInputError as exc:
+        raise BadRequestError(str(exc)) from exc
+    except NotImplementedError as exc:
+        raise NotSupportedError(str(exc)) from exc
+    except ChannelDeliveryError as exc:
+        if exc.retryable:
+            extra: dict[str, object] | None = {"retry_after": exc.retry_after} if exc.retry_after is not None else None
+            raise UnavailableError(str(exc), extra=extra) from exc
+        raise UpstreamError(str(exc)) from exc
+
+
 __all__ = [
     "REFUSAL_ANSWERS_BY_KIND",
     "BadRequestError",
@@ -214,5 +238,6 @@ __all__ = [
     "ValidationRejectedError",
     "operator_message",
     "standing_changed_refusal",
+    "translate_channel_refusal",
     "translate_orphan_env_write",
 ]

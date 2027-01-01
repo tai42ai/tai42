@@ -34,7 +34,7 @@ class _EnvPersistSignallingManager(FileConfigManager):
         self._persisted.set()
 
 
-def _worker_service(config_dir: str, manager: FileConfigManager) -> Any:
+def _worker_service(config_dir: str, manager: FileConfigManager, build: Any = None) -> Any:
     """Boot a busless worker over ``config_dir`` and build its ``ConfigService``.
 
     It captures the deployment env, applies the stored env and binds the app, as a boot does.
@@ -61,7 +61,10 @@ def _worker_service(config_dir: str, manager: FileConfigManager) -> Any:
 
     type(instance.app.presets).list_active_bodies = list_active_bodies  # type: ignore[method-assign]
     return ConfigService(
-        config_manager=manager, admin=FakeReloadAdmin(), bus=FakeBus(), live_surface_checks=FakeLiveSurfaceChecks()
+        config_manager=manager,
+        admin=FakeReloadAdmin(build=build),
+        bus=FakeBus(),
+        live_surface_checks=FakeLiveSurfaceChecks(),
     )
 
 
@@ -78,18 +81,15 @@ def profile_dropping_a_key(
     The parent sets ``other_waiting`` once it sees the other worker blocked on the store's write
     span, which this apply holds through its build and its persist.
     """
-    from tai42_skeleton.app.epoch import Epoch
-    from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-    service = _worker_service(config_dir, _EnvPersistSignallingManager(config_dir, persisted))
-
-    async def build(_env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def build(_env: dict[str, str], **_: Any) -> None:
         in_build.set()
         if not await asyncio.to_thread(other_writing.wait, WAIT_TIMEOUT_S):
             raise TimeoutError("the other worker never started its write")
         if not await asyncio.to_thread(other_waiting.wait, WAIT_TIMEOUT_S):
             raise TimeoutError("the other worker's write was never seen waiting on the write span")
-        return Epoch(number=0)
+
+    service = _worker_service(config_dir, _EnvPersistSignallingManager(config_dir, persisted), build=build)
 
     async def save_previous(_env: dict[str, str]) -> None:
         return None
@@ -98,8 +98,6 @@ def profile_dropping_a_key(
         await service.apply_replace_env(
             {"M_PICK": "m__b"},
             save_previous=save_previous,
-            build_and_swap=build,
-            build_and_discard=build,
         )
         return "persisted"
 

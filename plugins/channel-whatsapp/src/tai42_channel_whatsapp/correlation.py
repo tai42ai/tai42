@@ -76,8 +76,8 @@ class PendingQuestion:
     """The pending question reserved for one ``(phone_number_id, wa_id)`` pair."""
 
     # The parked ask's shared record: its answer sink, interaction id, deadline, digression
-    # policy and per-send ``wording`` catalogue (a door-rejection re-send reproduces every
-    # per-send text from it, and the shared answer ladder draws the caller's refusal sentence).
+    # policy and per-send ``wording`` catalogue (a door-rejection re-send of a form reproduces every
+    # per-send text from it).
     correlation: Correlation
     # A select ask carries its option list so an interactive tap (id
     # ``{interaction_id}:{index}``) resolves to the exact option text under the exact ask;

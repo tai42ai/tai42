@@ -581,6 +581,7 @@ async def test_a_turn_stopped_before_its_kind_runs_never_reaches_it_and_its_hand
     (ended,) = await world.events_named(session_id, "turn.ended")
     assert ended.data["stopped"] is True
     assert await world.events_named(session_id, "message.final") == []
+    assert replies.sent == []
     assert world.route_turns.taken_back == [_MESSAGE]
     (opened,) = world.route_turns.opened
     assert opened.handed is True
@@ -726,7 +727,7 @@ async def test_a_turn_whose_holder_is_lost_before_its_kind_runs_ends_worker_lost
     placing = asyncio.Event()
     released = asyncio.Event()
 
-    async def placed_past_the_loss(held: Any, number: int, body: ShapedInput) -> ResolvedInput:
+    async def placed_past_the_loss(held: Any, number: int, body: ShapedInput, *_: Any) -> ResolvedInput:
         placing.set()
         await park_until(released)
         raise LookupError("the lost holder's files were never placed")

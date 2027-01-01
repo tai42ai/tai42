@@ -6,15 +6,15 @@ killable http subprocess (``tai42_e2e_fixtures.managed_mcp_server --transport
 http``). Every tool call is dispatched through the product's own ``/mcp`` surface,
 so it rides the kit's pooled ``FastMCPClient`` and the skeleton's tool-dispatch
 seam. One incident chain exercises the pooled client's dead-session eviction
-predicate, the seam's one-shot reconnect, the structured ``upstream_mcp_unavailable``
+predicate, the call's second attempt, the structured ``upstream_mcp_unavailable``
 result, the passive health block, and the per-title reload eviction across four
 upstream states:
 
 a. the server is up → a tool call succeeds and the passive health block on
    ``GET /api/mcp-status`` records a ``last_success``.
 b. the server is SIGKILLed and restarted → the NEXT call still SUCCEEDS: the kit
-   evicts the dead pooled session on the real disconnect shape and the seam's
-   one-shot reconnect masks the death. This pins the eviction predicate against
+   evicts the dead pooled session on the real disconnect shape and, the tool never
+   reached, the call is made once more, on a fresh session. This pins the eviction predicate against
    the raise shapes real fastmcp/httpx produce, not a hand-mocked exception.
 c. the server is SIGKILLed and kept down → the call returns the structured
    connector-envelope error (code ``upstream_mcp_unavailable``, the entry title
@@ -135,8 +135,8 @@ async def test_mcp_connection_resilience_incident_chain(
     assert health["consecutive_failures"] == 0, f"a failure run opened on a good call: {health}"
 
     # (b) Self-heal: SIGKILL then restart the server; the pooled session is now dead,
-    # so the next dispatch must evict it on the real disconnect shape and the one-shot
-    # reconnect must rebind against the fresh server — the call SUCCEEDS.
+    # so the next dispatch must evict it on the real disconnect shape and its second
+    # attempt must open one against the fresh server — the call SUCCEEDS.
     server.restart()
     await server.wait_serving()
     healed = await _call_ping(stack)
@@ -150,7 +150,7 @@ async def test_mcp_connection_resilience_incident_chain(
     assert health["consecutive_failures"] == 0, f"self-heal left a failure run open: {health}"
 
     # (c) Hard down: SIGKILL and keep the server dead. The dispatch loses its session,
-    # the reconnect cannot rebuild it, and the seam returns the structured envelope.
+    # its second attempt cannot open another, and the seam returns the structured envelope.
     server.kill()
     down = await _call_ping(stack, raise_on_error=False)
     payload = _framed_error_payload(down)

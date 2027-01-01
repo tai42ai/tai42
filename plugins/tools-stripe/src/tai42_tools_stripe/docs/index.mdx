@@ -18,7 +18,7 @@ per-tool index and the settings.
 The tools act as a Stripe account: the plugin ships the connector `stripe`, one way to connect
 — paste a Stripe secret or restricted key — and each tool call receives the caller's own
 connection of it, else the deployment's shared one
-(`tai connections connect stripe --way secret_key --field secret_key=...`). A call with no connection to act as
+(`tai connections connect stripe --way secret_key --field-file secret_key=key.txt`). A call with no connection to act as
 is refused before any request is made.
 
 That command makes a connection of your own, for your calls alone. To give the deployment one

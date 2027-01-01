@@ -24,6 +24,9 @@ REFUSES_NOTICES_MARK: Final = "refuses-notices"
 #: every later notice to it answers at once.
 OUTWAITS_FIRST_NOTICE_MARK: Final = "outwaits-first-notice"
 
+#: The emoji the recording channels refuse with a ``ChannelInputError``; every other one is taken.
+REFUSED_EMOJI: Final = "refused-emoji"
+
 
 def recording_key(recipient: str) -> str:
     """The probe key a recording channel records its acts for ``recipient`` under."""
@@ -35,6 +38,7 @@ __all__ = [
     "RECORDING_CHANNEL",
     "RECORDING_INBOUND_PATH",
     "RECORDING_PLAIN_CHANNEL",
+    "REFUSED_EMOJI",
     "REFUSES_DELIVERIES_MARK",
     "REFUSES_FORMS_MARK",
     "REFUSES_NOTICES_MARK",

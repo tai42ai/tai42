@@ -1,9 +1,11 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import type { ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MAX_MESSAGE_CHARS } from '@/api';
 import { charactersLeftAnnouncement, Composer, type ComposerProps } from '@/composer';
+import { mountPageRoot } from '@/page-root.test-support';
 import type { AttachItem } from '@/uploads';
 
 afterEach(cleanup);
@@ -26,9 +28,10 @@ function attachment(overrides: Partial<AttachItem> = {}): AttachItem {
 
 function renderComposer(overrides: Partial<ComposerProps> = {}): {
   onAddFiles: ReturnType<typeof vi.fn>;
+  rerenderComposer: (next: Partial<ComposerProps>) => void;
 } {
   const onAddFiles = vi.fn();
-  render(
+  const composer = (props: Partial<ComposerProps>): ReactElement => (
     <Composer
       value=""
       onChange={vi.fn()}
@@ -45,10 +48,11 @@ function renderComposer(overrides: Partial<ComposerProps> = {}): {
       attachAtCap={false}
       maxAttachments={10}
       onAttachBlocked={vi.fn()}
-      {...overrides}
-    />,
+      {...props}
+    />
   );
-  return { onAddFiles };
+  const { rerender } = render(composer(overrides));
+  return { onAddFiles, rerenderComposer: (next) => rerender(composer(next)) };
 }
 
 /** A draft with exactly `left` characters of room under the cap. */
@@ -130,6 +134,26 @@ describe('the message length cap', () => {
         selector: '[role="status"]',
       }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("the route's own texts", () => {
+  it('are drawn at the length limit and at the attachment cap', () => {
+    mountPageRoot(
+      {},
+      {
+        message_too_long: 'Mehr passt nicht.',
+        attachments_limit: { one: 'Nur eine Datei.', other: 'Bis zu {max} Dateien.' },
+      },
+      'de',
+    );
+    renderComposer({ value: draftWithRoom(0), attachAtCap: true, maxAttachments: 3 });
+
+    expect(screen.getByText('Mehr passt nicht.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Attach a file' })).toHaveAttribute(
+      'title',
+      'Bis zu 3 Dateien.',
+    );
   });
 });
 
@@ -247,5 +271,36 @@ describe('when a send may go out', () => {
     await user.type(screen.getByLabelText('Message'), '{Enter}');
 
     expect(onSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('the height of the message field', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('counts the border in, so the last line is not cut', () => {
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(64);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(64);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(66);
+
+    renderComposer({ value: 'one\ntwo' });
+
+    expect(screen.getByLabelText('Message')).toHaveStyle({ height: '66px' });
+  });
+
+  it('fits the placeholder, and goes back to one line when a shorter one takes its place', () => {
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      return this.getAttribute('placeholder') === 'Write a message…' ? 42 : 88;
+    });
+
+    const { rerenderComposer } = renderComposer();
+    expect(screen.getByLabelText('Message')).toHaveStyle({ height: '42px' });
+
+    rerenderComposer({ disabled: true, placeholder: 'A reason that takes several lines' });
+    expect(screen.getByLabelText('Message')).toHaveStyle({ height: '88px' });
+
+    rerenderComposer({});
+    expect(screen.getByLabelText('Message')).toHaveStyle({ height: '42px' });
   });
 });

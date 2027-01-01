@@ -141,11 +141,12 @@ def test_request_path_resolves_live_provider_during_an_in_flight_build(monkeypat
                 seen["request_path"] = tai42_app.accounts.active_provider(PROVIDER_NAME)
                 raise RuntimeError("totally_bogus_pkg_xyz: forced failure inside the build window")
 
-            stub_stored_config(monkeypatch, manifest=good, env=auth_env)
             with pytest.raises(Exception, match="totally_bogus_pkg_xyz"):
-                # The proposed env is the stored env, as every reload hands it.
                 await epoch_mod.build_and_swap_epoch(
-                    dict(auth_env), build_serving_app=_capture_then_fail, ownership=DeploymentOwnership()
+                    dict(auth_env),
+                    build_serving_app=_capture_then_fail,
+                    ownership=DeploymentOwnership(),
+                    read_manifest=lambda: Manifest.model_validate(good),
                 )
 
             # The build DID instantiate a distinct new-generation provider (available to leak)...

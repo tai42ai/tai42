@@ -52,7 +52,6 @@ if TYPE_CHECKING:
         ToolExtrasRegistry,
         ToolPauseRegistry,
         ToolRefsRegistry,
-        ToolRetryRegistry,
         ToolRunKindRegistry,
         ToolTierRegistry,
     )
@@ -304,10 +303,6 @@ class ServingCoreAccessMixin(LifecycleState):
     @property
     def _template_refs_registry(self) -> "TemplateRefsRegistry":
         return self._serving_core._template_refs_registry
-
-    @property
-    def _tool_retry_registry(self) -> "ToolRetryRegistry":
-        return self._serving_core._tool_retry_registry
 
     @property
     def _tool_extras_registry(self) -> "ToolExtrasRegistry":

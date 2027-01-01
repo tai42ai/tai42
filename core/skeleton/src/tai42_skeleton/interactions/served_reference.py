@@ -1,4 +1,4 @@
-"""A served reference of this deployment: the media id an attachment's url names on this platform, if any."""
+"""A served reference of this deployment: the media id a url names on this platform, and the url of a media id."""
 
 from __future__ import annotations
 
@@ -30,4 +30,9 @@ def deployment_media_id(url: str) -> str | None:
     return media_id if origin == base else None
 
 
-__all__ = ["deployment_media_id"]
+def deployment_media_url(media_id: str) -> str:
+    """The served reference of ``media_id``: the full link on the public base, or the path where none is set."""
+    return f"{public_base_url_settings().base_url or ''}{MEDIA_ROUTE_PREFIX}{media_id}"
+
+
+__all__ = ["deployment_media_id", "deployment_media_url"]

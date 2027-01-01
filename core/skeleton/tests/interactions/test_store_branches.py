@@ -231,3 +231,12 @@ async def test_kill_due_record_keeps_the_parks_continuation_for_its_redelivery(f
     assert due.identity == "svc-key"
     assert due.fingerprint == "fp-1"
     assert due.state_context == _PARK_CONTEXT
+
+
+async def test_a_wait_for_a_person_is_noted_by_its_key_for_its_set_life(fake_redis):
+    store = InteractionStore("t:")
+    await store.note_waited_under(fake_redis, "k1", 100)
+    assert [await store.waited_under(fake_redis, key) for key in ("k1", "k2")] == [True, False]
+    assert await fake_redis.ttl(store.waited_under_key("k1")) == 100
+    fake_redis.advance(101)
+    assert not await store.waited_under(fake_redis, "k1")

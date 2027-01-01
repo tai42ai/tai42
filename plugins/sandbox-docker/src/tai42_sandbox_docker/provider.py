@@ -63,6 +63,7 @@ from tai42_kit.sandbox import (
 from tai42_kit.sandbox.create_checks import check_prepare_reach
 from tai42_kit.sandbox.network import ReachPolicy
 from tai42_kit.sandbox.verb_failures import failing_as_sandbox_error
+from tai42_kit.settings import unset_required_settings
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 from tai42_sandbox_docker.attach import ExecAttacher
@@ -151,6 +152,12 @@ class DockerSandbox(ManagedSandbox):
     def dispatch_settings(self) -> DockerSandboxSettings:
         """The ``SANDBOX_DOCKER_`` group: its reap interval is this provider's."""
         return self._settings()
+
+    def missing_settings(self) -> tuple[str, ...]:
+        """``SANDBOX_DOCKER_HOST`` and ``SANDBOX_DOCKER_NETFILTER_IMAGE``, each while unset; none where injected."""
+        if self._settings_override is not None:
+            return ()
+        return unset_required_settings(DockerSandboxSettings)
 
     # -- provider primitives -------------------------------------------------
 

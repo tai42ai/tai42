@@ -159,10 +159,11 @@ def cli_declined(result: subprocess.CompletedProcess[str]) -> str:
 def table_rows(printed: str) -> list[dict[str, str]]:
     """The rows of a printed table, each its cells by column in the order the header names them.
 
-    A column spans its run of dashes under the header.
+    A column spans its run of dashes under the header, the last one from there to the line's end.
     """
     header, rule, *lines = printed.rstrip("\n").split("\n")
     spans = [slice(*run.span()) for run in re.finditer("-+", rule)]
+    spans[-1] = slice(spans[-1].start, None)
     return [{header[span].rstrip(): line[span].rstrip() for span in spans} for line in lines]
 
 

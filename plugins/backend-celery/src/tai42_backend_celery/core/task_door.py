@@ -19,8 +19,9 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from celery.exceptions import TimeoutError as CeleryTimeoutError
+from celery.exceptions import WorkerLostError
 from celery.result import AsyncResult
-from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
+from tai42_contract.backend import CallbackSchema, TaskRunCutError, TaskWaitTimeoutError
 from tai42_kit.backend import derived_queue
 
 from tai42_backend_celery.core import held_jobs
@@ -75,6 +76,8 @@ def _await_result(task_id: str, timeout: float) -> Any:
             return result.get(timeout=timeout)
         except CeleryTimeoutError as exc:
             raise TaskWaitTimeoutError(f"task {task_id} still {result.status} after {timeout} seconds") from exc
+        except WorkerLostError as exc:
+            raise TaskRunCutError(f"task {task_id}: {exc}") from exc
 
 
 class CeleryTaskDoor:

@@ -40,6 +40,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("POST", "/api/conversations/{route_name}/messages"),  # authed client/adapter door, not an operator function
     ("POST", "/api/conversations/{route_name}/events"),  # authed integration event door, not an operator function
     ("GET", "/api/plugins/{name}/studio/{path:path}"),  # studio SPA asset serving
+    ("GET", "/api/publishing/tls-ask"),  # unauthenticated question of a front door
     ("GET", "/api/login/methods"),  # public pre-auth login screen (browser)
     ("POST", "/api/auth/logout"),  # browser/session logout, not an operator function
     ("GET", "/api/auth/capabilities"),  # studio mint-capability gating (browser)

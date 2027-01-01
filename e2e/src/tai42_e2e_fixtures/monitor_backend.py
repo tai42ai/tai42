@@ -23,7 +23,7 @@ channel a spec reads back through ``stack.records``:
 The writer declares itself recording, so the kit's monitoring callbacks are bound on
 fixture-backed stacks exactly as on real ones. ``current_trace_id`` reports an active trace
 while an activated span is open OR when the stack opts in via ``E2E_MONITOR_ACTIVE_TRACE`` —
-the opt-in opens the platform's trace-guarded spans (checkpoint store waits, retry attempts,
+the opt-in opens the platform's trace-guarded spans (checkpoint store waits, a call's second attempt,
 MCP calls, channel sends) and makes the ``monitor`` extension step aside; cost and the
 attribution wrap record whether a trace is active or not. It stays a thin honest
 recorder — never a second full monitoring implementation. A manifest activates it via

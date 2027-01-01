@@ -11,8 +11,9 @@ import sys
 from dataclasses import dataclass
 from typing import Any, overload
 
-from tai42_contract.errors import OperationError
+from tai42_contract.errors import CallerFacingError, OperationError
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import (
     PresetBody,
     PresetInputMap,
@@ -37,13 +38,13 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     operation,
 )
-from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import (
     _assert_body_accepted,
     _body_save_at_door,
+    sent_preset_body,
 )
 from tai42_skeleton.operations.presets.delete import clear_overlay_rows
 from tai42_skeleton.operations.presets.displace import displace_record
@@ -99,7 +100,7 @@ class _SeedDisplay:
     tags: list[str]
 
 
-class PresetSeedRefusedError(RuntimeError):
+class PresetSeedRefusedError(RuntimeError, CallerFacingError):
     """A declared preset seed the create path refuses: startup and reload stop on it."""
 
 
@@ -114,6 +115,7 @@ async def checked_create_body(
 
     The one check of the create and of its dry run, so neither lets through what the other refuses; it
     writes nothing and leaves the document's own rules to the save region. In order: the name's law, the
+    reading of the fields sent (a mask among them is refused: nothing stored stands under a new name), the
     body model, the taken name (a ``seeded`` one is refused only where a bound tool holds it), the base,
     the schema ids, the live registry's rules (:func:`_assert_body_accepted`). A base is neither a preset
     nor derived from one: such a base exists only once that preset is bound, so chaining would make
@@ -122,7 +124,8 @@ async def checked_create_body(
     name_refusal = preset_name_refusal(name)
     if name_refusal is not None:
         raise BadRequestError(name_refusal)
-    body = validate_body(PresetBody, fields, "preset body")
+    # Nothing is stored under a name being created, so a mask sent here stands for no value.
+    body = sent_preset_body(fields, stored_fixed_kwargs={})
     if seeded:
         refuse_bound_name(name)
     else:
@@ -215,6 +218,7 @@ async def _claim_preset_name(
                 input_map=body.input_map,
                 output_map=body.output_map,
                 state_binding=body.state_binding,
+                conversions=body.conversions,
                 version=record.active_version,
                 record_id=record.id,
             )
@@ -263,6 +267,7 @@ async def _store_new_preset(
                 input_map=body.input_map,
                 output_map=body.output_map,
                 state_binding=body.state_binding,
+                conversions=body.conversions,
                 tags=tags,
                 ownership=ownership,
                 tx=tx,
@@ -294,6 +299,7 @@ async def _create_preset_core(
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     seed: None = None,
@@ -313,6 +319,7 @@ async def _create_preset_core(
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     seed: PresetSeed,
@@ -331,6 +338,7 @@ async def _create_preset_core(
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     seed: PresetSeed | None = None,
@@ -376,6 +384,7 @@ async def _create_preset_core(
             "input_map": input_map,
             "output_map": output_map,
             "state_binding": state_binding,
+            "conversions": [] if conversions is None else conversions,
         },
         seeded=seed is not None,
         enforce_tier=enforce_tier,
@@ -429,6 +438,7 @@ async def create_preset(
     input_map: PresetInputMap = None,
     output_map: PresetOutputMap = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
 ) -> dict[str, Any]:
     """Create a preset, atomically.
 
@@ -439,6 +449,9 @@ async def create_preset(
 
     A preset's NAME is its identity everywhere — it IS the live tool binding, and every
     reference keys on it deliberately; there are no surrogate ids.
+
+    A value sent as the mask a read answers, ``[secret]``, is refused: a create stores nothing it could
+    stand for; send the value itself.
     """
     record, body, report, cross = await _create_preset_core(
         name,
@@ -451,6 +464,7 @@ async def create_preset(
         input_map=input_map,
         output_map=output_map,
         state_binding=state_binding,
+        conversions=conversions,
     )
     return _create_response(
         name,
@@ -497,6 +511,7 @@ async def _seed_create(seed: PresetSeed) -> None:
             input_map=seed.input_map,
             output_map=seed.output_map,
             state_binding=seed.state_binding,
+            conversions=seed.conversions,
             enforce_tier=False,
             seed=seed,
         )

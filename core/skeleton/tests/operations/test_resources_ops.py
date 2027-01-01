@@ -39,6 +39,7 @@ from .._fakes.content_fixtures import (
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._fakes.resource_loader import ScriptedResourceLoader
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
 
@@ -112,6 +113,8 @@ async def test_rejects_traversal_id(monkeypatch: pytest.MonkeyPatch) -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     monkeypatch.setattr(
         resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=real_manager))
@@ -164,6 +167,8 @@ def _bind_real(monkeypatch: pytest.MonkeyPatch) -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
 
@@ -178,7 +183,7 @@ async def test_text_that_is_not_utf8_is_bad_request(monkeypatch: pytest.MonkeyPa
 @pytest.mark.parametrize(
     ("address", "reason"),
     [
-        ("file:///etc/hosts", "only http(s) URLs, data URIs, and bare storage ids are supported"),
+        ("file:///etc/hosts", "bare storage ids and the references of files this deployment serves are supported"),
         ("data:text/plain", "Malformed data URI"),
         ("http://10.0.0.1/x", "Set TAI_URL_GUARD_ALLOW_CIDRS"),
     ],
@@ -217,6 +222,8 @@ def _bind_recording(monkeypatch: pytest.MonkeyPatch, objects: dict[str, bytes]) 
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
     return provider

@@ -5,7 +5,9 @@
 exposes the text surface ``load`` / ``list`` / ``upload`` / ``delete``, the set delete
 ``delete_objects``, the metadata read ``stat`` (content type and byte size), the bounded
 read ``load_range``, the binary surface ``load_bytes`` / ``upload_bytes`` and the
-whole-object read ``load_object`` (the bytes with their content type). The module-level
+whole-object read ``load_object`` (the bytes with their content type).
+``missing_settings`` (:class:`~tai42_contract.needed_settings.NeedsSettings`) names the env
+vars a store needs and the deployment has not set. The module-level
 ``canonical_store_key`` is the one rule of what a store key is and ``is_name_segment`` of what
 its segments name; ``assert_not_root`` (guarding deletes against the store root) and
 ``directory_prefix`` read them. ``stat`` and
@@ -18,12 +20,13 @@ default built on ``load_bytes`` and ``stat``; a backend with a native form overr
 from __future__ import annotations
 
 import builtins
-from abc import ABC, abstractmethod
+from abc import abstractmethod
 from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from tai42_contract.errors import ErrorKind
+from tai42_contract.needed_settings import NeedsSettings
 
 # Cap on how many conflicting ids a human message spells out; the full set stays
 # on ``conflicts`` so a caller never loses ids to the summary.
@@ -163,7 +166,7 @@ def directory_prefix(directory: str) -> str:
     return f"{stripped}/"
 
 
-class Storage(ABC):
+class Storage(NeedsSettings):
     """The abstract object-store contract: load, list, upload and delete objects by path.
 
     Files and directories share one id space; a backend maps missing objects to

@@ -10,8 +10,8 @@
  *
  * Every non-2xx becomes a {@link ChatApiError} carrying the status, the machine
  * `code` when the door sent one, the door's own `reason` when it gave one, and a
- * message already written for a VISITOR to read, drawn from the route's refusal
- * words (`@/words`): a shed or overflow says the assistant is busy, an unrouted
+ * message already written for a VISITOR to read, drawn from the page's
+ * replies (`@/words`): a shed or overflow says the assistant is busy, an unrouted
  * identity says the chat is not available. The door's own wording is never drawn —
  * it is logged verbatim so a raw diagnostic stays reachable without ever reaching
  * the transcript.
@@ -19,7 +19,7 @@
 import { formUpdateOf } from '@/frame-parse';
 import { sseOpenToken } from '@/sse';
 import type { FormUpdate, ReactionEvent } from '@/transcript-model';
-import { fillToken, type TransportMember, transportWords } from '@/words';
+import { type ReplyCode, replyText } from '@/words';
 
 /**
  * This deployment's absolute mount prefix for the web channel, read at runtime from
@@ -65,15 +65,9 @@ export const SESSION_MISSING_CODE = 'session_missing';
 /** The deployment runs no store, so the stream can only ever refuse. */
 export const STORE_OFF_CODE = 'web_transcript_store_off';
 
-/** The answer door refused the answer's content and the question may be answered again. */
-export const ANSWER_REFUSED_CODE = 'answer_refused';
-
-/** The answer door refused the answer's content and the question can no longer be answered. */
-export const ANSWER_RETRIES_SPENT_CODE = 'answer_retries_spent';
-
 /** A door refusal, already worded for the visitor. `reason` is the door's own reason
  * for refusing the content (the answer and reaction doors send one), `null` when it gave
- * none; a caller's sentence takes it through its `{reason}` token. */
+ * none. */
 export class ChatApiError extends Error {
   readonly status: number;
   readonly code: string | null;
@@ -86,6 +80,29 @@ export class ChatApiError extends Error {
     this.code = code;
     this.reason = reason;
   }
+}
+
+/** No door was reached, already worded for the visitor. */
+class NetworkError extends Error {}
+
+/** `fetch`, whose failure to reach the door is a {@link NetworkError}. A call its own
+ * `signal` aborted rejects with the abort. */
+async function reach(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    if (init.signal?.aborted === true) throw error;
+    console.error(`${url} was not reached`, error);
+    throw new NetworkError(replyText('network_error'), { cause: error });
+  }
+}
+
+/** What the visitor reads for a call that failed: the error's own words where it carries
+ * them, the general one for a fault of the page or of a door's answer, which is logged. */
+export function visitorMessage(error: unknown): string {
+  if (error instanceof ChatApiError || error instanceof NetworkError) return error.message;
+  console.error('a call of the chat page failed', error);
+  return replyText('failed');
 }
 
 /** True when the failure means the visitor's session is gone and only a reload
@@ -122,45 +139,48 @@ export const MAX_MESSAGE_CHARS = 8000;
 
 /**
  * One door, in the two words a refusal needs from it: what was being attempted
- * (logged), and the `transport` member that names the thing they were sending when
- * the door would not take it (the sentences' `{subject}`). `null` for the upload door:
- * the attachment tray draws its own fixed sentences, never a `{subject}` one.
+ * (logged), and the reply that names the thing they were sending when the door would
+ * not take it (the texts' `{subject}`).
  */
 interface Door {
   readonly what: string;
-  readonly subject: TransportMember | null;
+  readonly subject: ReplyCode;
 }
 
 const MESSAGE_DOOR: Door = { what: 'sending a message', subject: 'subject_message' };
-const UPLOAD_DOOR: Door = { what: 'uploading a file', subject: null };
+const UPLOAD_DOOR: Door = { what: 'uploading a file', subject: 'subject_request' };
 const QUESTION_DOOR: Door = { what: 'answering a question', subject: 'subject_answer' };
 const FORM_DOOR: Door = { what: 'submitting a form', subject: 'subject_form' };
 const REACTION_DOOR: Door = { what: 'updating a form', subject: 'subject_form' };
+const MESSAGE_REACTION_DOOR: Door = {
+  what: 'reacting to a message',
+  subject: 'subject_request',
+};
 const ROTATE_DOOR: Door = { what: 'starting a new conversation', subject: 'subject_request' };
 const STREAM_DOOR: Door = { what: 'opening the chat stream', subject: 'subject_request' };
 
-/** The codes that name their own `transport` member, whatever the status. */
-const CODE_MEMBERS: ReadonlyMap<string, TransportMember> = new Map(
+/** The replies the doors' own codes name, whatever the status. */
+const DOOR_CODE_REPLIES: ReadonlyMap<string, ReplyCode> = new Map(
   Object.entries({
     // An attachment the door can no longer bind is refused on every re-send of the
     // same ids: the sentence names the one thing that changes the outcome.
     media_unbindable: 'attachment_gone',
     // The rotate door refuses a new conversation on a gated route without a live code.
     entry_refused: 'entry_refused',
-    // The answer door refused the answer's content; the door's reason fills `{reason}`.
-    [ANSWER_REFUSED_CODE]: 'answer_refused',
-    [ANSWER_RETRIES_SPENT_CODE]: 'answer_retries_spent',
+    // The answer's content was refused: the question may be answered again, or no longer.
+    answer_refused: 'answer_rejected',
+    answer_retries_spent: 'answer_rejected_final',
     // The answer did not land: the sentence names the state the card shows, its badge or
     // its clock; the question doors' not-found names no cause.
-    already_answered: 'already_answered',
+    already_answered: 'question_already_answered',
     question_closed: 'question_closed',
     question_expired: 'question_expired',
-    question_gone: 'question_gone',
-  } satisfies Record<string, TransportMember>),
+    question_gone: 'question_unavailable',
+  } satisfies Record<string, ReplyCode>),
 );
 
-/** The `transport` member for a refusal no code names, by its status. */
-function statusMember(status: number): TransportMember {
+/** The reply for a refusal no code names, by its status. */
+function statusReply(status: number): ReplyCode {
   if (status === 401) return 'session_ended';
   // The only other 403 the doors this page FETCHES emit is an origin mismatch, which
   // no reload changes: the sentence must not send the visitor after a fix that cannot
@@ -183,9 +203,8 @@ function statusMember(status: number): TransportMember {
 }
 
 /**
- * The visitor-facing sentence for one refusal: the route's `transport` member for its
- * code, else for its status, with `{subject}` and `{reason}` filled. The door's own
- * `error` is never the sentence: a bridge lookup failure, a queue-overflow trace, or a
+ * What the visitor reads for one refusal: the reply its code names, else its status's. The
+ * door's own `error` is never it: a bridge lookup failure, a queue-overflow trace, or a
  * field-level validation message is not something a visitor can act on.
  */
 function friendlyMessage(
@@ -194,11 +213,11 @@ function friendlyMessage(
   reason: string | null,
   door: Door,
 ): string {
-  const words = transportWords();
-  const member = (code !== null ? CODE_MEMBERS.get(code) : undefined) ?? statusMember(status);
-  const subject = door.subject === null ? '' : words[door.subject];
-  const withSubject = fillToken(words[member], 'subject', subject);
-  return fillToken(withSubject, 'reason', reason ?? '').trim();
+  const reply = (code !== null ? DOOR_CODE_REPLIES.get(code) : undefined) ?? statusReply(status);
+  return replyText(reply, {
+    subject: replyText(door.subject),
+    reason: reason ?? '',
+  });
 }
 
 interface Envelope<T> {
@@ -255,7 +274,7 @@ async function failure(response: Response, door: Door): Promise<ChatApiError> {
 /** POST `body` as JSON to `door` at `url` and resolve with its answer; a non-2xx is thrown
  * as a {@link ChatApiError}. */
 async function postJson(url: string, body: unknown, door: Door): Promise<Response> {
-  const response = await fetch(url, {
+  const response = await reach(url, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -276,11 +295,19 @@ async function readData<T>(response: Response, what: string): Promise<T> {
   return envelope.data;
 }
 
+/** One message the door accepted: `messageId` is the id its transcript frame carries,
+ * `visitorId` names the conversation it entered. */
+export interface SentMessage {
+  readonly messageId: string;
+  readonly visitorId: string;
+}
+
 /**
  * Send one visitor message into the conversation the session cookie addresses.
  * Resolves with the bridge's `message_id` — the SAME id the transcript frame for
  * this message carries, which is what lets the page retire its optimistic bubble
- * when the real one arrives.
+ * when the real one arrives — and the `visitor_id` of the conversation the message
+ * entered.
  *
  * `clientMessageId` is this message's idempotency key, matching
  * `^[A-Za-z0-9_-]{8,64}$`. The door derives a visitor-scoped provider message id
@@ -299,7 +326,7 @@ export async function sendMessage(
   clientMessageId: string,
   replyId: string | null = null,
   attachmentIds: readonly string[] = [],
-): Promise<string> {
+): Promise<SentMessage> {
   const body: {
     identity: string;
     text: string;
@@ -316,10 +343,15 @@ export async function sendMessage(
   // byte-identical to one sent before this field existed.
   if (attachmentIds.length > 0) body.attachment_ids = [...attachmentIds];
   const response = await postJson(`${apiBase()}/messages`, body, MESSAGE_DOOR);
-  const data = await readData<{ message_id?: unknown }>(response, 'sending a message');
+  const data = await readData<{ message_id?: unknown; visitor_id?: unknown }>(
+    response,
+    'sending a message',
+  );
   if (typeof data.message_id !== 'string')
     throw new Error('the message door returned no message_id');
-  return data.message_id;
+  if (typeof data.visitor_id !== 'string')
+    throw new Error('the message door returned no visitor_id');
+  return { messageId: data.message_id, visitorId: data.visitor_id };
 }
 
 /** One accepted upload as the door describes it: the seam-minted capability id the
@@ -371,7 +403,7 @@ export async function uploadAttachment(
 ): Promise<UploadedAttachment> {
   const form = new FormData();
   form.append('file', file, file.name);
-  const response = await fetch(`${apiBase()}/uploads/${encodeURIComponent(identity)}`, {
+  const response = await reach(`${apiBase()}/uploads/${encodeURIComponent(identity)}`, {
     method: 'POST',
     headers: { accept: 'application/json' },
     body: form,
@@ -435,7 +467,7 @@ export async function reactToForm(
   const data = await readData<unknown>(response, 'updating a form');
   const update = formUpdateOf(data, imageSlots);
   if (update === undefined) {
-    // The visitor reads only the form's update-failed line, so the update that could not be
+    // The visitor reads only that the form was not updated, so the update that could not be
     // applied is logged here — the refusal stays diagnosable, as a door refusal does.
     console.error(`${REACTION_DOOR.what} returned a malformed form update`, data);
     throw new Error('the reaction door returned a malformed form update');
@@ -455,6 +487,26 @@ export async function answerQuestion(
     { identity, answer },
     QUESTION_DOOR,
   );
+}
+
+/** Put `emoji` on one message of the chat `identity` names, or take it off. Resolves
+ * with the `visitor_id` of the conversation the reaction entered; what stands on the message
+ * comes back on the stream, never from this answer. */
+export async function reactToMessage(
+  identity: string,
+  messageId: string,
+  emoji: string,
+  removed: boolean,
+): Promise<string> {
+  const response = await postJson(
+    `${apiBase()}/messages/${encodeURIComponent(messageId)}/reaction`,
+    { identity, emoji, removed },
+    MESSAGE_REACTION_DOOR,
+  );
+  const data = await readData<{ visitor_id?: unknown }>(response, 'reacting to a message');
+  if (typeof data.visitor_id !== 'string')
+    throw new Error('the reaction door returned no visitor_id');
+  return data.visitor_id;
 }
 
 /** True when a form submission failed because the form's token no longer resolves
@@ -497,15 +549,29 @@ export async function rotateSession(
   await postJson(`${apiBase()}/session/rotate`, body, ROTATE_DOOR);
 }
 
+/** One open transcript stream: `visitorId` names the conversation it streams, and
+ * `keepaliveSeconds` is the cadence the door promises a byte at. */
+export interface ChatStream {
+  readonly response: Response;
+  readonly visitorId: string;
+  readonly keepaliveSeconds: number;
+}
+
 /**
  * Open the transcript stream. Every open gets a distinct URL (see
  * {@link sseOpenToken}) so a reconnect is never coalesced onto the dead
  * connection it is replacing. A non-2xx is raised BEFORE any body is read, so the
  * caller can tell a terminal refusal from a dropped connection.
  */
-export async function openChatStream(identity: string, signal: AbortSignal): Promise<Response> {
+export async function openChatStream(identity: string, signal: AbortSignal): Promise<ChatStream> {
   const url = `${apiBase()}/stream?identity=${encodeURIComponent(identity)}&_=${sseOpenToken()}`;
   const response = await fetch(url, { headers: { accept: 'text/event-stream' }, signal });
   if (!response.ok) throw await failure(response, STREAM_DOOR);
-  return response;
+  const visitorId = response.headers.get('x-tai-visitor-id') ?? '';
+  if (visitorId.trim() === '') throw new Error('the stream door named no visitor id');
+  const keepaliveSeconds = Number(response.headers.get('x-tai-keepalive-seconds'));
+  if (!Number.isInteger(keepaliveSeconds) || keepaliveSeconds <= 0) {
+    throw new Error('the stream door named no keepalive cadence');
+  }
+  return { response, visitorId, keepaliveSeconds };
 }

@@ -27,11 +27,10 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { expect, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
 import { apiHeaders, resolveCallbackTicket, resolveWebVisitorId, uniq, webSessionCookie } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
   /** Where the page shots land: `SHOTS_OUT` when set, else a gitignored dir beside the tests. */
@@ -1113,16 +1112,15 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     expect(await askResult(answered)).toEqual(answered200({ code: '1234', word: 'José' }));
   });
 
-  test("the callback form page fills the sender's refusal of a half-typed date", async ({ page, request }) => {
+  test('the callback form page refuses a half-typed date', async ({ page, request }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formhalfdate', {
       schema: { type: 'object', properties: { day: { type: 'string', format: 'date' } } },
-      wording: { answer: { rejected: 'Please check this. {reason}' } },
     });
     await gotoCallbackPage(page, ticket);
     await field(page, 'day').focus();
     await page.keyboard.type('05');
     await press(page, 'Submit');
-    await expect(fieldError(page, 'day')).toHaveText('Please check this.');
+    await expect(fieldError(page, 'day')).toHaveText('Invalid submission, please check your answers.');
     await field(page, 'day').fill('2026-05-01');
     await press(page, 'Submit');
     expect(await askResult(answered)).toEqual(answered200({ day: '2026-05-01' }));
@@ -1327,7 +1325,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       });
       await change(page, 'source', '1');
       await (await sent(form, 0)).fail();
-      await expect(page.locator('#err')).toHaveText('the update failed');
+      await expect(page.locator('#err')).toHaveText(
+        'Sorry, this form could not be updated right now. Please try again.',
+      );
       await change(page, 'source', '2');
       await (await sent(form, 1)).update({ values: { total: '20' } });
       await expect(field(page, 'total')).toHaveValue('20');
@@ -1353,7 +1353,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       await expect(group.getByRole('checkbox')).toHaveCount(2);
       await expect(group.getByText('Free ones')).toBeVisible();
       await press(page, 'Submit');
-      await expect(page.locator('#err')).toHaveText('Please choose at least one option.');
+      await expect(page.locator('#err')).toHaveText('Choose at least 1 option');
       await group.getByLabel('Nine').check();
       await press(page, 'Submit');
       await (await sent(form, 1)).update({});
@@ -1387,14 +1387,14 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       });
       expect(cancelled.status(), await cancelled.text()).toBe(200);
       await press(page, 'Submit');
-      await expect(page.locator('#err')).toContainText(CLOSED);
+      await expect(page.locator('#err')).toHaveText(CLOSED);
 
-      // A withdrawal the door still holds the reason of is shown with it.
+      // The page's own line is the whole of what is said, whatever the door told.
       await page.route(/\/api\/interactions\/callback\/[^/]+$/, (route) =>
         route.fulfill({ status: 409, json: { error: 'the ask was withdrawn (cancelled)' } }),
       );
       await press(page, 'Submit');
-      await expect(page.locator('#err')).toHaveText(`${CLOSED} the ask was withdrawn (cancelled)`);
+      await expect(page.locator('#err')).toHaveText(CLOSED);
     });
   });
 });

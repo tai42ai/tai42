@@ -24,12 +24,12 @@ from tai42_skeleton.app.instance import app as skeleton_app
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.ledger import ChannelSendLedger
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.conversations.send_scope import current_send_scope, send_scope
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import outcome as outcome_module
 
 from .conftest import RETENTION, LuaEnv, _channel_route, _FakeApp, create_record, install_send_channel, send_records
 from .delivery_harness import ScriptedSendChannel, answered_parts_record, drain_spawned_deliveries, no_grace_timers
@@ -239,7 +239,7 @@ async def test_a_failed_receipt_for_the_previous_part_stops_the_answer_and_fails
         await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
         await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
-    assert channel.sends == ["first", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", built_in_text("error")]
     assert await _status(lua_env, "m-failed") is DeliveryStatus.FAILED
     assert any(r.levelno >= logging.ERROR for r in caplog.records)
 
@@ -251,7 +251,7 @@ async def test_a_failed_receipt_reported_during_a_slow_send_stops_the_answer(lua
         task = await _start_delivery(lua_env, answered_parts_record("m-slow-failed", _parts("first", "second")))
         await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
-    assert channel.sends == ["first", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", built_in_text("error")]
     assert await _status(lua_env, "m-slow-failed") is DeliveryStatus.FAILED
     assert not any("reported no delivery receipt" in message for message in caplog.messages)
 
@@ -283,7 +283,7 @@ async def test_a_failed_receipt_after_the_wait_let_the_next_part_out_tells_the_p
     await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
-    assert channel.sends == ["first", "second", "third", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", "second", "third", built_in_text("error")]
     record = await lua_env.store.get_record("m-late-failed")
     assert record is not None
     assert record.delivery_status is DeliveryStatus.FAILED
@@ -300,7 +300,7 @@ async def test_a_failed_receipt_after_the_wait_let_the_next_part_out_is_told_whe
     await _receipt("w1-1", DeliveryReceipt.FAILED, errors=[{"code": 41}])
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
-    assert channel.sends == ["first", "second", "third", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", "second", "third", built_in_text("error")]
     record = await lua_env.store.get_record("m-late-fault")
     assert record is not None
     assert record.delivery_status is DeliveryStatus.FAILED
@@ -322,7 +322,7 @@ async def test_a_failed_receipt_for_the_last_part_after_an_earlier_parts_deliver
     await drain_spawned_deliveries()
 
     assert await _status(lua_env, "m-last-failed") is DeliveryStatus.FAILED
-    assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", "second", built_in_text("error")]
 
 
 @in_virtual_time
@@ -334,7 +334,7 @@ async def test_a_failed_receipt_after_the_whole_answer_is_out_tells_the_particip
 
     await drain_spawned_deliveries()
     assert await _status(lua_env, "m-out-failed") is DeliveryStatus.FAILED
-    assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", "second", built_in_text("error")]
 
 
 @in_virtual_time
@@ -346,7 +346,7 @@ async def test_a_one_message_answer_reported_failed_tells_the_participant(lua_en
 
     await drain_spawned_deliveries()
     assert await _status(lua_env, "m-one-failed") is DeliveryStatus.FAILED
-    assert channel.sends == ["only", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["only", built_in_text("error")]
 
 
 @in_virtual_time
@@ -374,7 +374,7 @@ async def test_a_second_failed_receipt_sends_no_second_notice(lua_env, wire):
     await drain_spawned_deliveries()
 
     assert await lua_env.store.ingest_receipt("m-twice", "w1-2", DeliveryReceipt.FAILED, time.time()) == 0
-    assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", "second", built_in_text("error")]
 
 
 @in_virtual_time
@@ -436,7 +436,7 @@ async def test_a_receipt_before_the_index_is_taken_onto_the_record_by_the_index(
     task = await _start_delivery(lua_env, answered_parts_record("m-before", _parts("first", "second")))
     await asyncio.wait_for(task, WAIT_TIMEOUT_S)
 
-    assert channel.sends == ["first", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", built_in_text("error")]
     record = await lua_env.store.get_record("m-before")
     assert record is not None
     assert record.delivery_status is DeliveryStatus.FAILED
@@ -471,7 +471,7 @@ async def test_the_receipt_door_answers_before_the_notice_is_sent(lua_env, wire)
             super().__init__()
 
         async def notify(self, notification) -> SendOutcome:
-            if notification.message == outcome_module._ERROR_ANSWER_TEXT:
+            if notification.message == built_in_text("error"):
                 await self.released.wait()
             return await super().notify(notification)
 
@@ -487,7 +487,7 @@ async def test_the_receipt_door_answers_before_the_notice_is_sent(lua_env, wire)
     assert channel.sends == ["first", "second"]
     channel.released.set()
     await drain_spawned_deliveries()
-    assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", "second", built_in_text("error")]
 
 
 @in_virtual_time
@@ -706,7 +706,7 @@ async def test_a_takeover_stops_the_answer_on_the_failed_receipt_of_its_last_par
         assert stored is not None
         await delivery_channel_module._deliver_channel(store, stored, "worker-2", store.settings)
 
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == [built_in_text("error")]
     assert await _status(lua_env, "m-takeover") is DeliveryStatus.FAILED
     assert any(r.levelno >= logging.ERROR and "m-takeover" in r.getMessage() for r in caplog.records)
 
@@ -726,7 +726,7 @@ async def test_a_failed_receipt_after_the_wait_let_the_next_part_out_is_told_whe
 
     assert await delivery_module.deliver("m-spent") is True
 
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == [built_in_text("error")]
     assert await _status(lua_env, "m-spent") is DeliveryStatus.FAILED
 
 
@@ -756,7 +756,7 @@ async def test_a_resumed_send_that_meets_a_transport_fault_tells_the_failed_rece
 
     assert await delivery_module.deliver("m-resume-fault") is True
 
-    assert channel.sends == ["third", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["third", built_in_text("error")]
     assert await _status(lua_env, "m-resume-fault") is DeliveryStatus.FAILED
 
 
@@ -777,7 +777,7 @@ async def test_a_part_ledgered_but_not_indexed_before_its_worker_stopped_is_told
 
     assert await delivery_module.deliver("m-spent-gap") is True
 
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == [built_in_text("error")]
     assert await _indexed(lua_env, "w1-2")
     # The stopped worker's own index comes late: it changes nothing and tells nobody again.
     assert (
@@ -804,7 +804,7 @@ async def test_a_resumed_send_indexes_the_part_its_worker_ledgered_before_stoppi
 
     assert await delivery_module.deliver("m-resume-gap") is True
 
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == [built_in_text("error")]
     assert await _indexed(lua_env, "w1-2")
     record = await store.get_record("m-resume-gap")
     assert record is not None

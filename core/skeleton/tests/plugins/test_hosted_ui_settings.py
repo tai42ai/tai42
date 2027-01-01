@@ -22,6 +22,7 @@ _OVERRIDES = {
     "HOSTED_UI_INVITE_QUERY_KEY": "join",
     "HOSTED_UI_OAUTH_CALLBACK_PATH": "/cb.html",
     "HOSTED_UI_CONNECTORS_PATH": "/landing",
+    "HOSTED_UI_AUTHORIZE_PATH": "/approve",
 }
 
 
@@ -38,6 +39,7 @@ def test_the_defaults_are_the_hosted_ui_the_platform_ships() -> None:
     assert settings.invite_query_key == "invite"
     assert settings.oauth_callback_path == "/oauth-bridge.html"
     assert settings.connectors_path == "/connectors"
+    assert settings.authorize_path == "/authorize"
 
 
 @pytest.mark.usefixtures("overridden")
@@ -49,10 +51,11 @@ def test_every_field_reads_its_env_name() -> None:
         settings.invite_query_key,
         settings.oauth_callback_path,
         settings.connectors_path,
-    ) == ("/signin", "token", "join", "/cb.html", "/landing")
+        settings.authorize_path,
+    ) == ("/signin", "token", "join", "/cb.html", "/landing", "/approve")
 
 
-@pytest.mark.parametrize("field", ["LOGIN_PATH", "OAUTH_CALLBACK_PATH", "CONNECTORS_PATH"])
+@pytest.mark.parametrize("field", ["LOGIN_PATH", "OAUTH_CALLBACK_PATH", "CONNECTORS_PATH", "AUTHORIZE_PATH"])
 @pytest.mark.parametrize("value", ["//evil.example", "login", "https://elsewhere.example/login"])
 def test_a_path_must_be_same_origin(monkeypatch: pytest.MonkeyPatch, field: str, value: str) -> None:
     monkeypatch.setenv(f"HOSTED_UI_{field}", value)
@@ -102,6 +105,7 @@ def test_the_http_facet_serves_the_declared_paths() -> None:
         invite_query_key="join",
         oauth_callback_path="/cb.html",
         connectors_path="/landing",
+        authorize_path="/approve",
     )
     assert surface.hosted_ui() == expected
     facet = HttpFacet(SimpleNamespace(_http_surface=surface))  # type: ignore[arg-type]
@@ -117,6 +121,8 @@ def test_the_http_facet_serves_the_declared_paths() -> None:
         ("OAUTH_CALLBACK_PATH", "/cb\tx"),
         ("LOGIN_PATH", "/login#a"),
         ("LOGIN_PATH", "/login page"),
+        ("AUTHORIZE_PATH", "/authorize#a"),
+        ("AUTHORIZE_PATH", "/authorize page"),
     ],
 )
 def test_a_path_refuses_a_character_its_composed_address_cannot_keep(
@@ -138,6 +144,8 @@ def test_a_path_refuses_a_character_its_composed_address_cannot_keep(
         ("CONNECTORS_PATH", "/connectors?tab=mine"),
         # A session's page appends ``/<session id>`` to the sessions path.
         ("SESSIONS_PATH", "/sessions?tab=asks"),
+        # A sign-in request appends its own ``?request=<id>`` to the authorize path.
+        ("AUTHORIZE_PATH", "/authorize?x=1"),
     ],
 )
 def test_a_path_a_link_extends_carries_no_query(monkeypatch: pytest.MonkeyPatch, field: str, value: str) -> None:

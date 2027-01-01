@@ -76,7 +76,6 @@ async def _chunks(upload: UploadFile) -> AsyncIterator[bytes]:
     methods=["POST"],
     summary="Upload a media for a session input",
     tags=["sessions"],
-    request_model=MediaUpload,
     response_model=MediaAccepted,
     declared=DeclaredRouteMetadata(
         reload_gated=False,
@@ -85,7 +84,7 @@ async def _chunks(upload: UploadFile) -> AsyncIterator[bytes]:
         success_status=200,
         max_body_bytes=_UPLOAD_MAX_BODY_BYTES,
         max_body_refusal=_over_bound(_MEDIA_READ_BOUND),
-        request_media_types=("multipart/form-data",),
+        request_models_by_media_type={"multipart/form-data": MediaUpload},
     ),
     action="write",
 )

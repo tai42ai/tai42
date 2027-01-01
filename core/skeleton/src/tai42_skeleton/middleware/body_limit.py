@@ -30,15 +30,19 @@ streams a large payload while every other route keeps the app cap — never a gl
 declared ``max_body_refusal`` is the 413's text past that bound. A route declaring none keeps
 the app cap, whatever another route that also matches its paths declares. The per-route bounds are
 compiled into a table memoized against the route registry version.
+
+The bound itself is :func:`call_with_body_bound`, for a surface outside that stack to hold its
+own requests to a cap and to answer the 413 in its own form.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 
 from starlette.datastructures import Headers
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata, route_registry
@@ -99,6 +103,69 @@ def _reset_body_limit_route_matchers_cache() -> None:
     _body_limit_route_matchers_obj.reset()
 
 
+def _declared_length_over_cap(scope: Scope, cap: int) -> bool:
+    """Whether the advisory ``Content-Length`` header already declares a body over the cap.
+
+    The header is advisory, so this only powers the up-front reject; the real bound
+    is the running total of body bytes actually read.
+    """
+    declared = Headers(scope=scope).get("content-length")
+    if declared is None:
+        return False
+    try:
+        declared_len = int(declared)
+    except ValueError:
+        return False
+    return declared_len > cap
+
+
+async def call_with_body_bound(
+    app: ASGIApp, scope: Scope, receive: Receive, send: Send, *, cap: int, refusal: Callable[[], Response]
+) -> None:
+    """Run ``app`` on an HTTP request whose body may hold ``cap`` bytes, answering ``refusal()`` past them.
+
+    An over-cap body met after ``app`` started its response raises: the stream cannot be un-sent.
+    """
+    # Up-front reject: a declared Content-Length already over the cap is
+    # refused before a single body byte is read.
+    if _declared_length_over_cap(scope, cap):
+        await refusal()(scope, receive, send)
+        return
+
+    received = 0
+
+    async def limited_receive() -> Message:
+        nonlocal received
+        message = await receive()
+        if message["type"] == "http.request":
+            received += len(message.get("body", b""))
+            if received > cap:
+                raise _BodyTooLargeError
+        return message
+
+    response_started = False
+
+    async def tracking_send(message: Message) -> None:
+        nonlocal response_started
+        if message["type"] == "http.response.start":
+            response_started = True
+        await send(message)
+
+    try:
+        await app(scope, limited_receive, tracking_send)
+    except _BodyTooLargeError:
+        if response_started:
+            # The response head is already on the wire; the stream cannot be
+            # un-sent, so surface the over-cap loudly rather than truncate.
+            raise
+        await refusal()(scope, receive, send)
+
+
+def _json_refusal(text: str) -> JSONResponse:
+    """The platform's own 413."""
+    return JSONResponse({"error": text}, status_code=413, headers={"Cache-Control": "no-store"})
+
+
 class BodyLimitMiddleware:
     """Caps every request body at ``TAI_BODY_LIMIT_MAX_BODY_BYTES`` actual bytes.
 
@@ -117,63 +184,5 @@ class BodyLimitMiddleware:
 
         # A route that declares its own bound (a per-kind media upload route) caps at THAT
         # bound; every other route caps at the app-wide default — never a global raise.
-        cap, refusal = await _body_bound_of(scope)
-
-        # Up-front reject: a declared Content-Length already over the cap is
-        # refused before a single body byte is read.
-        if self._declared_length_over_cap(scope, cap):
-            await self._reject(refusal, scope, receive, send)
-            return
-
-        received = 0
-
-        async def limited_receive() -> Message:
-            nonlocal received
-            message = await receive()
-            if message["type"] == "http.request":
-                received += len(message.get("body", b""))
-                if received > cap:
-                    raise _BodyTooLargeError
-            return message
-
-        response_started = False
-
-        async def tracking_send(message: Message) -> None:
-            nonlocal response_started
-            if message["type"] == "http.response.start":
-                response_started = True
-            await send(message)
-
-        try:
-            await self.app(scope, limited_receive, tracking_send)
-        except _BodyTooLargeError:
-            if response_started:
-                # The response head is already on the wire; the stream cannot be
-                # un-sent, so surface the over-cap loudly rather than truncate.
-                raise
-            await self._reject(refusal, scope, receive, send)
-
-    @staticmethod
-    def _declared_length_over_cap(scope: Scope, cap: int) -> bool:
-        """Whether the advisory ``Content-Length`` header already declares a body over the cap.
-
-        The header is advisory, so this only powers the up-front reject; the real bound
-        is the running total of body bytes actually read.
-        """
-        declared = Headers(scope=scope).get("content-length")
-        if declared is None:
-            return False
-        try:
-            declared_len = int(declared)
-        except ValueError:
-            return False
-        return declared_len > cap
-
-    @staticmethod
-    async def _reject(refusal: str, scope: Scope, receive: Receive, send: Send) -> None:
-        response = JSONResponse(
-            {"error": refusal},
-            status_code=413,
-            headers={"Cache-Control": "no-store"},
-        )
-        await response(scope, receive, send)
+        cap, text = await _body_bound_of(scope)
+        await call_with_body_bound(self.app, scope, receive, send, cap=cap, refusal=partial(_json_refusal, text))

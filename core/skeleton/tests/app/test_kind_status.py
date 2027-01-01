@@ -1,5 +1,5 @@
 """``collect_kind_status`` reports the eleven pluggable kinds plus one row per
-DB-backed gated feature, each with the live ``active``/``default``/``off`` state of
+gated feature, each with the live ``active``/``default``/``off`` state of
 its registry or store config, and the NoOp-monitoring warning fires once per
 process only when NoOp is the active recorder."""
 
@@ -10,8 +10,10 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from pydantic_settings import SettingsError
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import SendOutcome
+from tai42_contract.needed_settings import NeedsSettings
 
 from tai42_skeleton.app import kind_status as ks
 from tai42_skeleton.app.kind_status import KindStatus, collect_kind_status
@@ -22,7 +24,10 @@ from tai42_skeleton.monitoring.registry import init_monitoring, reset_monitoring
 from tai42_skeleton.plugins.registry import StudioPluginError
 from tai42_skeleton.template import files_extra
 
+from .._deployment_settings import set_public_base_url, set_publish_domain
 from .._fakes.addressing_channels import DeliverOnlyChannel
+from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.refused_settings import RefusingSandbox, RefusingStorage, refused_value
 from .._fakes.webhook_verifier import RecordingVerifier
 
 _PLUGGABLE_KINDS = [
@@ -39,16 +44,18 @@ _PLUGGABLE_KINDS = [
     "studio_plugins",
 ]
 
-# One row per DB-backed gated feature, appended after the pluggable kinds.
+# One row per gated feature, appended after the pluggable kinds.
 _GATED_KINDS = [
     "tool_runs",
     "interactions",
     "rate_limit",
     "marketplace_store",
     "tool_meta",
+    "media_formats",
     "connectors",
     "versioning",
     "states",
+    "publishing",
 ]
 
 _EXPECTED_KINDS = [*_PLUGGABLE_KINDS, *_GATED_KINDS]
@@ -71,9 +78,15 @@ class _RealMonitoring:
         return self._inner.reader
 
 
-class _FakeStorage:
-    """Stand-in for a registered storage provider — the collector reads only its
-    type for the row's plugin/detail."""
+class _FakeStorage(InMemoryTextStorage):
+    """A registered storage provider that needs no setting."""
+
+
+class _UnsetStorage(InMemoryTextStorage):
+    """A registered storage provider whose settings are not set."""
+
+    def missing_settings(self) -> tuple[str, ...]:
+        return ("A_VAR", "B_VAR")
 
 
 class _FakeBackend:
@@ -113,25 +126,29 @@ def test_exact_kind_set(bound_app) -> None:
 
 
 def test_gated_features_off_when_unconfigured(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
-    # With no store env, every DB-backed gated feature reports ``off`` naming the env
-    # var that turns it on — the honest introspection state, never an error.
+    # With no store env, every gated feature reports ``off`` naming the env
+    # vars not set — the honest introspection state, never an error.
     for var in (
         "TAI_TOOL_RUNS_REDIS_URL",
         "INTERACTIONS_REDIS_URL",
         "TAI_RATE_LIMIT_REDIS_URL",
         "TAI_DATABASE_DEFAULT_PG_PASSWORD",
+        "CONNECTORS_KEK",
         "TAI_DEFAULT_REDIS_URL",
     ):
         monkeypatch.delenv(var, raising=False)
+    set_public_base_url(monkeypatch, None)
     for kind in (
         "tool_runs",
         "interactions",
         "rate_limit",
         "marketplace_store",
         "tool_meta",
+        "media_formats",
         "connectors",
         "versioning",
         "states",
+        "publishing",
     ):
         assert _row(kind).state == "off"
 
@@ -140,6 +157,104 @@ def test_gated_feature_active_when_configured(bound_app, monkeypatch: pytest.Mon
     # A configured store flips the row to ``active`` — the row tracks the live env.
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     assert _row("tool_runs").state == "active"
+
+
+@pytest.mark.parametrize(
+    ("password", "key", "expected"),
+    [
+        (
+            "pw",
+            None,
+            KindStatus(
+                kind="connectors",
+                state="off",
+                plugin=None,
+                detail="CONNECTORS_KEK not configured, nothing can be connected, 0 connector(s)",
+            ),
+        ),
+        (
+            None,
+            "a2V5",
+            KindStatus(
+                kind="connectors",
+                state="off",
+                plugin=None,
+                detail="TAI_DATABASE_DEFAULT_PG_PASSWORD not configured, nothing can be connected, 0 connector(s)",
+            ),
+        ),
+        (
+            None,
+            None,
+            KindStatus(
+                kind="connectors",
+                state="off",
+                plugin=None,
+                detail=(
+                    "TAI_DATABASE_DEFAULT_PG_PASSWORD, CONNECTORS_KEK not configured, "
+                    "nothing can be connected, 0 connector(s)"
+                ),
+            ),
+        ),
+        (
+            "pw",
+            "a2V5",
+            KindStatus(
+                kind="connectors",
+                state="active",
+                plugin=None,
+                detail="TAI_DATABASE_DEFAULT_PG_PASSWORD, CONNECTORS_KEK configured, 0 connector(s)",
+            ),
+        ),
+    ],
+    ids=["key unset", "store unset", "both unset", "both set"],
+)
+def test_connectors_row_is_on_only_with_its_store_and_its_key(
+    bound_app, monkeypatch: pytest.MonkeyPatch, password: str | None, key: str | None, expected: KindStatus
+) -> None:
+    for var, value in (("TAI_DATABASE_DEFAULT_PG_PASSWORD", password), ("CONNECTORS_KEK", key)):
+        if value is None:
+            monkeypatch.delenv(var, raising=False)
+        else:
+            monkeypatch.setenv(var, value)
+    assert _row("connectors") == expected
+
+
+@pytest.mark.parametrize(
+    ("base_url", "domain", "password", "state", "detail"),
+    [
+        (None, None, None, "off", "TAI_PUBLIC_BASE_URL not configured"),
+        (None, "pages.example.net", "pw", "off", "TAI_PUBLIC_BASE_URL not configured"),
+        ("http://127.0.0.1:8000", None, "pw", "off", "TAI_PUBLICATIONS_DOMAIN not configured"),
+        ("https://tai.example.net", None, None, "off", "TAI_DATABASE_DEFAULT_PG_PASSWORD not configured"),
+        ("http://127.0.0.1:8000", "pages.example.net", "pw", "active", "TAI_PUBLIC_BASE_URL configured"),
+        ("https://tai.example.net", None, "pw", "active", "TAI_PUBLIC_BASE_URL configured"),
+    ],
+    ids=[
+        "nothing set",
+        "base URL unset",
+        "domain is an address",
+        "store unset",
+        "domain set over an address",
+        "base URL set",
+    ],
+)
+def test_publishing_row_names_the_setting_that_turns_it_on(
+    bound_app,
+    monkeypatch: pytest.MonkeyPatch,
+    base_url: str | None,
+    domain: str | None,
+    password: str | None,
+    state: str,
+    detail: str,
+) -> None:
+    set_public_base_url(monkeypatch, base_url)
+    set_publish_domain(monkeypatch, domain)
+    if password is None:
+        monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", password)
+    row = _row("publishing")
+    assert (row.state, row.detail) == (state, detail)
 
 
 # -- gated-feature descriptor registry -----------------------------------------
@@ -153,12 +268,13 @@ def test_registry_covers_every_gated_kind() -> None:
 
 
 def test_every_gated_feature_has_offline_readable_metadata() -> None:
-    # Each descriptor carries a non-empty human label, enabling var, and one-line
+    # Each descriptor carries a non-empty human label, the env vars it needs, and a one-line
     # off-behavior contract — the offline-readable fields the doc generator renders;
-    # enabling_var reads env only, so it resolves without booting any store.
+    # vars() reads env only, so it resolves without booting any store.
     for feature in ks._GATED_FEATURES:
         assert feature.label.strip(), f"{feature.kind}: empty label"
-        assert feature.enabling_var().strip(), f"{feature.kind}: empty enabling_var"
+        assert feature.vars(), f"{feature.kind}: no env var"
+        assert all(var.strip() for var in feature.vars()), f"{feature.kind}: blank env var"
         assert feature.off_behavior.strip(), f"{feature.kind}: empty off_behavior"
 
 
@@ -254,6 +370,43 @@ def test_storage_active_when_provider_registered(bound_app, monkeypatch: pytest.
     assert row.detail == "_FakeStorage"
 
 
+def test_storage_off_when_a_setting_is_missing(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bound_app._storage_registry, "_provider", _UnsetStorage())
+    assert _row("storage") == KindStatus(
+        kind="storage",
+        state="off",
+        plugin=_UnsetStorage.__module__,
+        detail="_UnsetStorage: A_VAR, B_VAR not configured",
+    )
+
+
+_REFUSALS = [
+    pytest.param(refused_value(), "create_dirs: bool_parsing", id="a value the group refuses"),
+    pytest.param(
+        SettingsError('error parsing value for field "a"'), 'error parsing value for field "a"', id="undecoded"
+    ),
+]
+
+
+@pytest.mark.parametrize(("refusal", "words"), _REFUSALS)
+def test_storage_off_when_its_settings_refuse_a_value(
+    bound_app, monkeypatch: pytest.MonkeyPatch, refusal: Exception, words: str
+) -> None:
+    monkeypatch.setattr(bound_app._storage_registry, "_provider", RefusingStorage(refusal))
+    assert _row("storage") == KindStatus(
+        kind="storage",
+        state="off",
+        plugin=RefusingStorage.__module__,
+        detail=f"RefusingStorage: cannot read its settings: {words}",
+    )
+
+
+def test_any_other_error_of_a_provider_s_settings_propagates(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bound_app._storage_registry, "_provider", RefusingStorage(RuntimeError("broken")))
+    with pytest.raises(RuntimeError, match="broken"):
+        collect_kind_status()
+
+
 # -- backend -------------------------------------------------------------------
 
 
@@ -274,8 +427,16 @@ def test_backend_active_when_registered(bound_app, monkeypatch: pytest.MonkeyPat
 # -- sandbox -------------------------------------------------------------------
 
 
-class _FakeSandbox:
-    """Stand-in for a registered sandbox provider (kind-status reads only its type)."""
+class _FakeSandbox(NeedsSettings):
+    """Stand-in for a registered sandbox provider that needs no setting (kind-status reads its type and what it
+    lacks)."""
+
+
+class _UnsetSandbox(NeedsSettings):
+    """Stand-in for a registered sandbox provider whose settings are not set."""
+
+    def missing_settings(self) -> tuple[str, ...]:
+        return ("A_VAR", "B_VAR")
 
 
 def test_sandbox_off_when_empty(bound_app) -> None:
@@ -290,6 +451,29 @@ def test_sandbox_active_when_registered(bound_app, monkeypatch: pytest.MonkeyPat
     assert row.state == "active"
     assert row.plugin == _FakeSandbox.__module__
     assert row.detail == "_FakeSandbox"
+
+
+def test_sandbox_off_when_a_setting_is_missing(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", _UnsetSandbox())
+    assert _row("sandbox") == KindStatus(
+        kind="sandbox",
+        state="off",
+        plugin=_UnsetSandbox.__module__,
+        detail="_UnsetSandbox: A_VAR, B_VAR not configured",
+    )
+
+
+@pytest.mark.parametrize(("refusal", "words"), _REFUSALS)
+def test_sandbox_off_when_its_settings_refuse_a_value(
+    bound_app, monkeypatch: pytest.MonkeyPatch, refusal: Exception, words: str
+) -> None:
+    monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", RefusingSandbox(refusal))
+    assert _row("sandbox") == KindStatus(
+        kind="sandbox",
+        state="off",
+        plugin=RefusingSandbox.__module__,
+        detail=f"RefusingSandbox: cannot read its settings: {words}",
+    )
 
 
 # -- channels ------------------------------------------------------------------

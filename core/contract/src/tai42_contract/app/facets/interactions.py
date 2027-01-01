@@ -112,7 +112,9 @@ class AppInteractions(Protocol):
         STATELESS: it never records an answer, resolves the interaction, or rewrites the request.
         A handler that raises or misses the deadline surfaces LOUDLY, never a stale/silent value.
         Raises a :class:`~tai42_contract.interactions.FormReactionError` on a closed interaction, a
-        malformed request, or a handler failure; its ``reason`` is the door's sentence.
+        malformed request, or a handler failure; its ``reason`` is the sentence that tells the person
+        why, empty for a handler failure
+        (:class:`~tai42_contract.interactions.FormReactionHandlerError`).
         """
         ...
 
@@ -292,6 +294,18 @@ class AppInteractions(Protocol):
 
         Entered inside the frame that binds its identity (:meth:`continuation_job_frame`).
         """
+        ...
+
+    async def note_waited_under(self, key: str, *, for_seconds: int) -> None:
+        """Note under ``key`` that its attempt waited for a person's answer, for :meth:`waited_under` to read.
+
+        A dispatcher whose caller waits in another process names its attempt by ``key``, and has the note stand
+        ``for_seconds``, longer than that caller may wait.
+        """
+        ...
+
+    async def waited_under(self, key: str) -> bool:
+        """Whether the attempt of ``key`` waited for a person's answer (:meth:`note_waited_under`), however it ended."""
         ...
 
     def bound_execution_identity_for_fire(

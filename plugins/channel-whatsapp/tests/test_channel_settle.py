@@ -73,7 +73,9 @@ async def test_settle_frees_the_pair_so_a_second_form_is_accepted(
     await channel.deliver(form_delivery(_FORM_SCHEMA, interaction_id="int-B"))
     assert _held_by(fake_redis) == "int-B"
     sends = [c for c in fake_httpx.calls if c["url"].endswith("/messages")]
-    assert [c["json"]["interactive"]["action"]["parameters"]["flow_token"] for c in sends] == ["int-A", "int-B"]
+    assert [c["json"]["interactive"]["action"]["parameters"]["flow_token"] for c in sends] == [
+        f"tai42-f:{PHONE_NUMBER_ID}:{ALLOWED_A}:{question}" for question in ("int-A", "int-B")
+    ]
 
 
 async def test_settle_releases_the_hold_of_the_identity_the_ask_went_from(fake_redis: FakeRedis):
@@ -171,7 +173,7 @@ async def test_settle_drops_the_endpoint_form_sidecar(fake_redis: FakeRedis):
     delivery = make_delivery(interaction_id="int-A")
     await _reserve("int-A")
     form = EndpointForm(
-        schema={"type": "object"}, pages=None, reactions=None, option_fields=[], invalid={}, required={}, lines={}
+        schema={"type": "object"}, pages=None, reactions=None, option_fields=[], invalid={}, required={}
     )
     await cache_endpoint_form("int-A", form, delivery.timeout_at)
     assert await get_endpoint_form("int-A") is not None

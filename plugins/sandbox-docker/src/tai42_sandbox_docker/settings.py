@@ -9,9 +9,9 @@ are declared once there, under this group's own prefix. The group claims its pre
 
 ``host`` and ``netfilter_image`` are REQUIRED and have no default — a mis-wired
 deployment must fail loudly at first use rather than silently target a local socket or
-program the engine's filter from an image that floats. The mTLS client identity
-that speaks the engine control API is read from files, by default under the
-canonical ``/certs/client`` mount: only the three file PATHS are settings, so the
+program the engine's filter from an image that floats; the kinds row names them while
+unset. The mTLS client identity that speaks the engine control API is read from files,
+by default under the canonical ``/certs/client`` mount: only the three file PATHS are settings, so the
 certificate and key material never enter the app env — the one channel a client
 identity must never leak through. Every knob (``host``, the cert paths, the netfilter
 image, the resource-cap fallbacks, the pull policy) is ordinary env. Every spec credential
@@ -44,7 +44,8 @@ class DockerSandboxSettings(SandboxDispatchSettings):
     netfilter_image: str = Field(
         description=(
             "Image of the one-shot container that programs the engine's packet filter: the engine's own image, "
-            "carrying iptables and ip6tables, pinned by digest. Read at each run of that container. Required."
+            "carrying iptables, ip6tables and ebtables-nft, pinned by digest. Read at each run of that container. "
+            "Required."
         )
     )
 

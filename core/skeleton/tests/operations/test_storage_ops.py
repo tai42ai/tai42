@@ -58,6 +58,7 @@ from .._fakes.owner_share import record_held_checks, record_share_and_publish
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.partial_delete_storage import PartialDeleteStorage
 from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership, records_of
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import (
@@ -102,6 +103,8 @@ def install(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership):
                 held_templates=app_held_templates,
                 held_alone=agent_holders_of,
                 stored_uses=EveryStoredIdUsable,
+                deployment_media_id=no_media_of_this_deployment,
+                load_served_media=unread_served_media,
                 stored_ids_starting_with=stored_ids_starting_with,
             ),
         )
@@ -274,6 +277,8 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
         ),
     )
@@ -382,6 +387,8 @@ async def test_a_partial_directory_delete_still_broadcasts_evict(monkeypatch: py
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
         ),
     )
@@ -466,6 +473,8 @@ async def test_a_partial_directory_delete_broadcasts_after_the_owner_share_is_re
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
         ),
     )

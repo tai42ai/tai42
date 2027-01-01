@@ -19,6 +19,11 @@ from tai42_skeleton.conversations.run_identity import answered_conversation, con
 _NO_CONVERSATION: Final = "this act is in no conversation, so there is none to state a language for"
 
 
+def known_locales(*known: str | None) -> tuple[str, ...]:
+    """The languages of ``known``, most specific first, each followed by its shorter forms; ``None`` names none."""
+    return tuple(dict.fromkeys(tag for locale in known if locale is not None for tag in locale_fallback_chain(locale)))
+
+
 async def conversation_locales(
     route: ConversationRoute | None, *, thread_id: str, person: Person | None, inbound_locale: str | None
 ) -> tuple[str, ...]:
@@ -28,13 +33,12 @@ async def conversation_locales(
     (the message's own hint), then ``route``'s, each followed by its shorter forms. The first is the
     conversation's language.
     """
-    known = (
+    return known_locales(
         await cache.get_conversations_manager().records.get_thread_locale(thread_id),
         person.locale if person is not None else None,
         inbound_locale,
         route.locale if route is not None else None,
     )
-    return tuple(dict.fromkeys(tag for locale in known if locale is not None for tag in locale_fallback_chain(locale)))
 
 
 async def acting_thread() -> str:
@@ -75,4 +79,4 @@ async def conversation_thread(channel: str, recipient: str) -> str:
     return await resolve_thread_id(route, canonical_address(address.address))
 
 
-__all__ = ["acting_thread", "conversation_locales", "conversation_thread"]
+__all__ = ["acting_thread", "conversation_locales", "conversation_thread", "known_locales"]

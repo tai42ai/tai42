@@ -22,9 +22,11 @@ import asyncio
 import logging
 
 import pytest
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
 from tai42_contract.presets.errors import PresetNotFoundError
+from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tool_meta import FolderNameConflictError
 from tai42_kit.time_testing import poll_until, wait_reached
 
@@ -571,6 +573,22 @@ def test_a_seed_with_an_output_map_creates_the_mapped_preset(versioning_pg) -> N
     asyncio.run(run())
 
 
+def test_a_seed_brings_its_conversions(versioning_pg) -> None:
+    line = ConversionLine(from_format="application/pdf", to_format="text/plain")
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            instance.app.presets.register_seed(
+                PresetSeed(name="echo_file", description="d", base_tool="echo", conversions=[line])
+            )
+
+            await preset_ops.apply_preset_seeds()
+
+            assert (await instance.app.presets.store.get_active_body("echo_file")).conversions == [line]
+
+    asyncio.run(run())
+
+
 def test_a_seed_whose_map_the_create_path_refuses_raises_loudly(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
@@ -587,6 +605,24 @@ def test_a_seed_whose_map_the_create_path_refuses_raises_loudly(versioning_pg) -
                 await preset_ops.apply_preset_seeds()
             with pytest.raises(PresetNotFoundError):
                 await instance.app.presets.store.get_preset("echo_unpaired")
+
+    asyncio.run(run())
+
+
+def test_a_seed_whose_fixed_kwargs_hold_the_mask_is_refused_by_name(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            seed = PresetSeed(
+                name="masked", description="d", base_tool="weather", fixed_kwargs={"units": SECRET_PLACEHOLDER}
+            )
+            instance.app.presets.register_seed(seed)
+
+            with pytest.raises(
+                PresetSeedRefusedError, match=r"^preset seed 'masked' cannot .*/units .*send the value itself$"
+            ):
+                await preset_ops.apply_preset_seeds()
+            with pytest.raises(PresetNotFoundError):
+                await instance.app.presets.store.get_preset("masked")
 
     asyncio.run(run())
 

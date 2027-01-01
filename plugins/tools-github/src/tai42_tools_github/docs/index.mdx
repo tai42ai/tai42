@@ -12,7 +12,7 @@ verifier later authenticates.
 
 The tools act as the caller's GitHub account: the plugin ships the connector `github_tools`, one
 way to connect — paste a GitHub token — and each tool call receives the caller's own connection
-of it, else the deployment's shared one (`tai connections connect github_tools --way token --field token=...`).
+of it, else the deployment's shared one (`tai connections connect github_tools --way token --field-file token=token.txt`).
 A call with no connection to act as is refused before any request is made.
 
 That command makes a connection of your own, for your calls alone. To give the deployment one

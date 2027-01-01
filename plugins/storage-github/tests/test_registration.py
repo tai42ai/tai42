@@ -80,3 +80,19 @@ async def test_unset_username_and_repo_both_named(client, settings):
 
     client.get.assert_not_called()
     client.put.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("username", "repo", "missing"),
+    [
+        (None, None, ("STORAGE_GITHUB_USERNAME", "STORAGE_GITHUB_REPO")),
+        (None, "content", ("STORAGE_GITHUB_USERNAME",)),
+        ("acme", None, ("STORAGE_GITHUB_REPO",)),
+        ("acme", "content", ()),
+    ],
+)
+def test_the_unset_repository_settings_are_named_as_missing(client, settings, username, repo, missing):
+    settings.username = username
+    settings.repo = repo
+
+    assert GithubStorage().missing_settings() == missing

@@ -1,17 +1,22 @@
-"""The probes a fake sandbox session runs: does its rule list reach an endpoint, a resolver, a name?
+"""The probes a fake sandbox session runs: does its rule list reach an endpoint, a resolver, a name, another session?
 
 ``python -m tai42_e2e_fixtures.sandbox_probe connect <root> <host:port>``, ``query <root> <resolver>
-udp|tcp`` or ``resolve <root> <name>``, run with the session's workspace as its working directory. It
-finds the session's compute under the provider's ``root`` by that workspace, walks the rule list its
+udp|tcp``, ``resolve <root> <name>`` or ``listen <root>``, run with the session's workspace as its working
+directory. It finds the session's compute under the provider's ``root`` by that workspace, walks the rule list its
 record holds and exits 0 where the verdict is ``ACCEPT``, 1 where it is ``DROP``, 2 where it cannot
-answer. A resolve that reaches one of the host's resolvers looks the name up there, for real.
+answer. A resolve that reaches one of the host's resolvers looks the name up there, for real. A
+session's own address, which ``listen`` prints, is a private one named from its workspace, that no
+process of the host listens on: the session reaches every port there, past its rule list, and another
+session what its own list accepts.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import socket
 import sys
+from ipaddress import ip_network
 from pathlib import Path
 
 from tai42_contract.sandbox import SandboxError
@@ -25,6 +30,9 @@ from tai42_e2e_fixtures.sandbox_network import RULES_FIELD, host_resolvers, rule
 REACHED = 0
 DROPPED = 1
 UNANSWERED = 2
+
+# The private network the sessions' own addresses lie in.
+_SESSIONS = ip_network("10.112.0.0/12")
 
 
 class ProbeError(Exception):
@@ -55,9 +63,22 @@ def _exit_of(rules: list[NetfilterRule], address: str, port: int, protocol: str)
     return REACHED if verdict(rules, address, port, protocol) == "ACCEPT" else DROPPED
 
 
+def _own_address(workspace: str) -> str:
+    named = hashlib.sha256(os.path.realpath(workspace).encode()).digest()
+    return str(_SESSIONS[int.from_bytes(named) % _SESSIONS.num_addresses])
+
+
+def listen(_root: str, workspace: str) -> int:
+    """The session's own address, printed."""
+    print(_own_address(workspace))
+    return REACHED
+
+
 def connect(root: str, workspace: str, target: str) -> int:
     """A TCP connect to ``target`` (``host:port``, an IPv6 host in brackets)."""
     host, _, port = target.rpartition(":")
+    if host == _own_address(workspace):
+        return REACHED
     return _exit_of(_rules_of_workspace(root, workspace), host.strip("[]"), int(port), "tcp")
 
 
@@ -78,13 +99,13 @@ def resolve(root: str, workspace: str, name: str) -> int:
     return REACHED
 
 
-_PROBES = {"connect": (connect, 1), "query": (query, 2), "resolve": (resolve, 1)}
+_PROBES = {"connect": (connect, 1), "query": (query, 2), "resolve": (resolve, 1), "listen": (listen, 0)}
 
 
 def main(argv: list[str]) -> int:
     probe = _PROBES.get(argv[0]) if argv else None
     if probe is None or len(argv) != 2 + probe[1]:
-        print("usage: sandbox_probe connect|query|resolve <root> <arguments>", file=sys.stderr)
+        print("usage: sandbox_probe connect|query|resolve|listen <root> <arguments>", file=sys.stderr)
         return UNANSWERED
     try:
         return probe[0](argv[1], os.getcwd(), *argv[2:])

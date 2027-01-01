@@ -17,14 +17,18 @@ cancel a call's task: the hold's end waits for the tasks through its first cance
 written and answered to its caller. A call whose hold ends while it runs ends with it, its dispatch cancelled and
 nothing written, the next holder's take-over writing its end; a call whose end the hold could not write is answered as
 that take-over writes it.
+
+A turn's own work runs among the calls too (``run_among_calls``): the turn's stop and the hold's end end it as they end
+a call, and it writes no event and no entry.
 """
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from pydantic_core import to_jsonable_python
 from tai42_contract.agent_kinds import BridgeCallResult, BridgeTool, BridgeToolDefinition
@@ -50,6 +54,12 @@ from tai42_skeleton.tools.dispatch_scope import collecting_call_attempts
 from tai42_skeleton.tools.door_run import nested_in_open_run
 from tai42_skeleton.tools.reach_search import rank_reach, tool_line
 from tai42_skeleton.tools.stage_frames import record_frame
+
+logger = logging.getLogger(__name__)
+
+#: The id a turn's conversion of its files has among the hold's calls. No engine's call has it: the bridge refuses an
+#: id the log cannot hold, as one with a NUL.
+CONVERSION_CALL: Final = "\x00conversion"
 
 #: Writes one bridge event of the acting turn: ``(event, data)``.
 BridgeEventWriter = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -80,14 +90,14 @@ class BridgeCallMade:
 
 @dataclass
 class InFlightCall:
-    """A call whose task runs: ``turn`` the turn whose stop ends it, ``None`` for an open work's call.
+    """A call, or a turn's own work, whose task runs: ``turn`` the turn whose stop ends it, ``None`` for an open work's.
 
     ``ended_with`` is the end its turn's stop or its hold's end set while the call had no result of its own yet, and
     ``stage`` where its task is.
     """
 
     turn: int | None
-    task: asyncio.Task[BridgeCallResult] = field(init=False)
+    task: asyncio.Task[Any] = field(init=False)
     ended_with: CallEnd | None = None
     stage: CallStage = "before dispatch"
 
@@ -100,7 +110,8 @@ def _never() -> bool:
 class ActingTurn:
     """The turn a bridge call acts for: its session, number and row, and its bind read when an act needs it.
 
-    ``in_flight`` holds every call of the hold from its presentation to its task's end; ``child_ended`` is the hold's
+    ``in_flight`` holds every call of the hold from its presentation to its task's end, and the turn's conversion of its
+    files while it runs; ``child_ended`` is the hold's
     door for the end of each call's task; ``stopped`` reads whether the turn's stop has run. ``template`` is the name
     of the session's template, the record every act of the turn runs under.
     """
@@ -147,19 +158,62 @@ def end_call(call: InFlightCall, end: CallEnd) -> None:
         call.task.cancel()
 
 
-def end_calls_with_the_hold(in_flight: dict[str, InFlightCall]) -> list[asyncio.Task[BridgeCallResult]]:
+def end_calls_with_the_hold(in_flight: dict[str, InFlightCall]) -> list[asyncio.Task[Any]]:
     """End every call of an ended hold, its end left to the next holder: their tasks, to await."""
     for call in in_flight.values():
         end_call(call, "lost")
     return [call.task for call in in_flight.values()]
 
 
-def end_calls_of_turn(in_flight: dict[str, InFlightCall], turn: int) -> list[asyncio.Task[BridgeCallResult]]:
+def end_calls_of_turn(in_flight: dict[str, InFlightCall], turn: int) -> list[asyncio.Task[Any]]:
     """End every call of the stopped turn ``turn`` ``stopped``: their tasks, to await. An open work's call runs on."""
     calls = [call for call in in_flight.values() if call.turn == turn]
     for call in calls:
         end_call(call, "stopped")
     return [call.task for call in calls]
+
+
+async def _until_ended[T](call: InFlightCall, dispatch: Callable[[], Awaitable[T]]) -> T | None:
+    """What ``dispatch`` gives, run in ``call``'s task; ``None`` where an end came before it began or while it ran."""
+    if call.ended_with is not None:
+        return None
+    call.stage = "dispatching"
+    try:
+        result = await dispatch()
+    except asyncio.CancelledError:
+        if call.ended_with is None:
+            raise
+        # The end's own cancel, taken back: what follows the end is still this task's.
+        call.task.uncancel()
+        return None
+    return None if call.ended_with is not None else result
+
+
+async def run_among_calls[T](
+    in_flight: dict[str, InFlightCall], call_id: str, turn: int, work: Callable[[], Awaitable[T]]
+) -> T | None:
+    """Run ``work`` of turn ``turn`` in a task of its own among the calls ``in_flight``; what it gives.
+
+    ``None`` where the turn's stop or the hold's end ended it: the task takes that as its end and raises nothing, a
+    failure met while it ends logged. Any other failure is raised here, to the turn, and never ends the hold. The
+    caller's own cancel ends its wait and nothing of the work.
+    """
+    call = InFlightCall(turn=turn)
+
+    async def run() -> T | None:
+        try:
+            return await _until_ended(call, work)
+        except Exception:
+            if call.ended_with is None:
+                raise
+            logger.warning("sessions: a work of turn %s failed while it was ended", turn, exc_info=True)
+            return None
+        finally:
+            del in_flight[call_id]
+
+    call.task = asyncio.create_task(run())
+    in_flight[call_id] = call
+    return await asyncio.shield(call.task)
 
 
 async def end_bridge_call(
@@ -282,7 +336,7 @@ class SessionBridge:
             if call.ended_with != "lost":
                 data = {"call_id": made.call_id, "name": failure_text(made.name)}
                 await self._write("bridge.call", {**data, **_stored(made, "arguments", recorded)})
-            result = await self._dispatched(call, made, arguments, collected)
+            result = await _until_ended(call, lambda: self._dispatch(made, arguments, collected))
             call.stage = "ending"
             if call.ended_with == "lost":
                 return lost_result(call_id)
@@ -298,23 +352,6 @@ class SessionBridge:
             return result
         finally:
             del self._acting.in_flight[call_id]
-
-    async def _dispatched(
-        self, call: InFlightCall, made: BridgeCallMade, arguments: dict[str, Any], collected: _Collected
-    ) -> BridgeCallResult | None:
-        """The dispatch's own result; ``None`` where an end came before it began or while it ran."""
-        if call.ended_with is not None:
-            return None
-        call.stage = "dispatching"
-        try:
-            result = await self._dispatch(made, arguments, collected)
-        except asyncio.CancelledError:
-            if call.ended_with is None:
-                raise
-            # The end's own cancel, taken back: the call's end is still to be written by this task.
-            call.task.uncancel()
-            return None
-        return None if call.ended_with is not None else result
 
     async def _dispatch(
         self, made: BridgeCallMade, arguments: dict[str, Any], collected: _Collected
@@ -341,7 +378,7 @@ class SessionBridge:
                 noting_call_connection() as collected.connection,
                 collecting_nested_calls() as collected.nested,
             ):
-                raw = await tai42_app.tools.run_tool(tool, arguments)
+                raw = await tai42_app.tools.run_tool(tool, arguments, retry=bind.retry)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -378,6 +415,7 @@ class SessionBridge:
 
 
 __all__ = [
+    "CONVERSION_CALL",
     "ActingTurn",
     "BridgeCallMade",
     "BridgeEndWriter",
@@ -390,6 +428,7 @@ __all__ = [
     "end_calls_of_turn",
     "end_calls_with_the_hold",
     "lost_result",
+    "run_among_calls",
     "stopped_result",
     "unstored_result",
 ]

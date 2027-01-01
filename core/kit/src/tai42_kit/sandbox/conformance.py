@@ -236,6 +236,7 @@ SANDBOX_CONFORMANCE_ITEMS: tuple[SandboxConformanceItem, ...] = (
     SandboxConformanceItem(conformance_refusals.check_an_act_on_an_asleep_session, needs=("persistent",)),
     SandboxConformanceItem(conformance_refusals.check_failures),
     SandboxConformanceItem(conformance_network.check_each_tier_s_reach, needs=("network",)),
+    SandboxConformanceItem(conformance_network.check_a_session_s_port_is_its_own, needs=("network",)),
     SandboxConformanceItem(conformance_network.check_egress_allow_list, needs=("network",)),
     SandboxConformanceItem(
         conformance_network.check_a_reload_with_an_entry_that_does_not_build, needs=("network", "allow_list")

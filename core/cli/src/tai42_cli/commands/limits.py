@@ -1,4 +1,4 @@
-"""``tai limits`` — the per-person settings: the limits, the reaches and sharing with everyone.
+"""``tai limits`` — the per-person settings: the limits, the reaches and the grants.
 
 Thin wrappers over ``/api/me/limits`` (the caller's own figures) and the admin-only
 ``/api/limits/{person}`` read and write. A ``<person>`` is a member id or any principal id of
@@ -16,7 +16,7 @@ from tai42_cli.commands._common import app_context, covers, emit_result, seg
 
 app = typer.Typer(
     name="limits",
-    help="Read and set the per-person settings: the limits, the reaches and sharing with everyone.",
+    help="Read and set the per-person settings: the limits, the reaches and the grants.",
     no_args_is_help=True,
 )
 
@@ -107,6 +107,30 @@ def set_limits(
             help="The longest a session may run in total, in seconds, or default to clear the override.",
         ),
     ] = None,
+    max_publications: Annotated[
+        str | None,
+        typer.Option(
+            "--max-publications",
+            metavar=_LIMIT_METAVAR,
+            help="The most publications the person may own, or default to clear the override.",
+        ),
+    ] = None,
+    max_apps: Annotated[
+        str | None,
+        typer.Option(
+            "--max-apps",
+            metavar=_LIMIT_METAVAR,
+            help="The most published apps the person may own, or default to clear the override.",
+        ),
+    ] = None,
+    max_publication_version_bytes: Annotated[
+        str | None,
+        typer.Option(
+            "--max-publication-version-bytes",
+            metavar=_LIMIT_METAVAR,
+            help="The most bytes the files of one published version may hold, or default to clear the override.",
+        ),
+    ] = None,
     network_reach: Annotated[
         Literal["open", "tools-only", "default"] | None,
         typer.Option(
@@ -127,6 +151,10 @@ def set_limits(
         Literal["on", "off"] | None,
         typer.Option("--share-with-everyone", help="Whether the person may share a thing with the whole deployment."),
     ] = None,
+    publish_not_live: Annotated[
+        Literal["on", "off"] | None,
+        typer.Option("--publish-not-live", help="Whether the person may publish a version without going live."),
+    ] = None,
 ) -> None:
     r"""Set a person's override (admin only); a setting not named stays as it is.
 
@@ -137,6 +165,9 @@ def set_limits(
         "max_open_sessions": max_open_sessions,
         "max_agents": max_agents,
         "max_lifetime_seconds": max_lifetime_seconds,
+        "max_publications": max_publications,
+        "max_apps": max_apps,
+        "max_publication_version_bytes": max_publication_version_bytes,
     }
     body: dict[str, Any] = {
         name: _limit_override(value, option=f"--{name.replace('_', '-')}")
@@ -145,8 +176,8 @@ def set_limits(
     }
     reaches = {"network_reach": network_reach, "environment_reach": environment_reach}
     body.update({name: _reach_override(value) for name, value in reaches.items() if value is not None})
-    if share_with_everyone is not None:
-        body["share_with_everyone"] = share_with_everyone == "on"
+    grants = {"share_with_everyone": share_with_everyone, "publish_not_live": publish_not_live}
+    body.update({name: value == "on" for name, value in grants.items() if value is not None})
     if not body:
         raise typer.BadParameter("name at least one setting to set")
     ctx_obj = app_context(ctx)

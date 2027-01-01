@@ -37,6 +37,7 @@ from tai42_skeleton.marketplace.pip import (
     layer_install_args,
     pin_requirement,
     run_pip,
+    run_process,
     server_install_args,
 )
 
@@ -355,6 +356,12 @@ async def test_run_pip_nonzero_raises_pip_failed_carrying_argv_code_output(monke
     assert exc.value.argv == ["install", "x"]
     assert exc.value.returncode == 2
     assert exc.value.output == "resolution failed"
+
+
+async def test_run_process_returns_a_nonzero_exit_for_its_caller_to_judge(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _patch_exec(monkeypatch, _FakeProc(returncode=3, output=b"refused"))
+    assert await run_process(["/opt/bin/tool", "go"]) == (3, "refused")
+    assert captured["args"] == ("/opt/bin/tool", "go")
 
 
 @in_virtual_time

@@ -23,7 +23,8 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.access_control import acting_principal
 from tai42_contract.doors import MissingDoorContextError
-from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.states import StateContext
+from tai42_kit.utils.state_context import subject_candidates
 
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_unencodable_place
@@ -53,19 +54,9 @@ def api_state_context_value(door: str, subject: StateSubject | None, actor: str 
     """The :class:`StateContext` a direct door deposits for ``subject`` under ``door``.
 
     The single source of the shape: :func:`api_state_context` deposits it around a live run, and the
-    background-submit door stores it on a crash-resume record so the re-drive replays under the same
-    door and subject. Both reach it here, so the stored context can never drift from the deposited one.
+    background-submit door hands it to the run it detaches.
     """
-    candidates = (
-        None
-        if subject is None
-        else SubjectCandidates(
-            target_kind=subject.target_kind,
-            target_name=subject.target_name,
-            by_kind={subject.kind: subject.key},
-        )
-    )
-    return StateContext(door=door, candidates=candidates, thread=None, actor=actor)
+    return StateContext(door=door, candidates=subject_candidates(subject), thread=None, actor=actor)
 
 
 def api_state_context(door: str, subject: StateSubject | None, actor: str | None) -> AbstractContextManager[None]:

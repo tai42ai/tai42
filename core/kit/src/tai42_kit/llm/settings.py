@@ -322,7 +322,8 @@ class EmbeddingSettings(TaiBaseSettings):
     timeout: int | None = Field(
         default=None,
         description=(
-            "Seconds one embedding request may take; empty uses the provider's default. "
+            "Seconds one try of an embedding request may wait for the provider's answer: for the whole of it or for "
+            "each next piece, as the provider's client counts; empty uses the provider's default. "
             "Used by OpenAI, Mistral and Ollama; refused by Google and HuggingFace."
         ),
     )
@@ -337,7 +338,10 @@ class EmbeddingSettings(TaiBaseSettings):
     model_kwargs: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Extra model parameters as a JSON object: call parameters for OpenAI, loader parameters for HuggingFace."
+            "Extra model parameters as a JSON object: call parameters for OpenAI, loader parameters for HuggingFace. "
+            "A HuggingFace model runs on the server; the download of ready-made compiled code from Hugging Face "
+            "for it stays off unless the server's environment sets USE_HUB_KERNELS=YES. Some models fetch their "
+            "own on a GPU all the same, such as the types yoso, mra and rwkv."
         ),
     )
 
@@ -365,7 +369,10 @@ class ClassifierSettings(TaiBaseSettings):
     )
     timeout: int | None = Field(
         default=None,
-        description="Seconds one classifier request may take; empty uses the provider's default.",
+        description=(
+            "Seconds one try of a classifier request may wait for the provider's answer: for the whole of it or for "
+            "each next piece, as the provider's client counts; empty uses the provider's default."
+        ),
     )
 
 
@@ -385,7 +392,10 @@ class LLMSettings(TaiBaseSettings):
     )
     timeout: int | None = Field(
         default=None,
-        description="Seconds one model request may take; empty uses the provider's default.",
+        description=(
+            "Seconds one try of a model request may wait for the provider's answer: for the whole of it or for each "
+            "next piece, as the provider's client counts; empty uses the provider's default."
+        ),
     )
     total_timeout: TotalTimeout | None = Field(
         default=None,

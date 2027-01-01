@@ -2,7 +2,7 @@
 
 A turn resolves to exactly one of a silent no-reply, an answered reply, a failure, or a
 yield to a newer turn; these are the shapes plus the helpers that build an answer part, the
-client-safe error text and the line a failed turn delivers.
+line a failed turn delivers.
 """
 
 from __future__ import annotations
@@ -13,42 +13,16 @@ from typing import Literal
 from tai42_contract.conversations import (
     AnswerPart,
     ConversationRoute,
-    InboundRejectionReason,
-    ReplyTexts,
     joined_answer_text,
 )
 from tai42_contract.interactions import RunTerminalFailed
 
 from tai42_skeleton.conversations.models import TurnFailureKind
+from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 
-# Client-safe text for a failed turn; the internal detail goes to the record's ``error``.
-_ERROR_ANSWER_TEXT = "Sorry, something went wrong handling your message. Please try again."
-
-# The built-in text of a message refused for the state of its session, its route or its route's key, or dropped.
-_UNAVAILABLE_TEXT = "This line is not available right now."
-
-# The one fixed participant notice per inbound rejection reason. Generic and domain-neutral: the
-# notice states the fact without echoing the participant's content, and the specific kind
-# refused rides the operator event, never the reply text.
-REJECTION_NOTICES: dict[InboundRejectionReason, str] = {
-    InboundRejectionReason.UNSUPPORTED_TYPE: "This content type is not supported here.",
-    InboundRejectionReason.TOO_LARGE: "That file is too large to accept here.",
-    InboundRejectionReason.COULD_NOT_RECEIVE: "That attachment could not be received.",
-    InboundRejectionReason.UNREADABLE: "That message could not be read. Please send it again.",
-    InboundRejectionReason.CHOICE_UNAVAILABLE: (
-        "That choice is no longer available. Please type your reply as a message."
-    ),
-}
-
-#: The catalogue member of the platform's line a failed turn owes a participant who sent it.
+#: The code of the platform's line a failed turn owes a participant who sent it.
 OwedLine = Literal["error", "unavailable", "rejected_unsupported_type"]
-
-_OWED_LINE_DEFAULTS: dict[OwedLine, str] = {
-    "error": _ERROR_ANSWER_TEXT,
-    "unavailable": _UNAVAILABLE_TEXT,
-    "rejected_unsupported_type": REJECTION_NOTICES[InboundRejectionReason.UNSUPPORTED_TYPE],
-}
 
 
 @dataclass(frozen=True)
@@ -100,7 +74,7 @@ class _FailedOutcome:
 
     ``error`` is the internal detail kept on the record; ``reply`` is the target's
     own participant-facing text (``RunTerminalFailed.reply``), ``None`` when the target gave none.
-    ``owed`` is the catalogue member of the platform's line owed when the target gave none.
+    ``owed`` is the code of the platform's line owed when the target gave none.
     ``leading_parts`` are messages delivered ahead of the failure line (an owed first-contact
     greeting). ``failure_kind`` is what the maker of the failure knows of it. What, if anything, the
     participant reads is resolved by :func:`failure_line` against the route and who sent the turn, never here.
@@ -139,51 +113,20 @@ def _text_part(text: str) -> AnswerPart:
     return AnswerPart(message=text)
 
 
-def reply_text(route: ConversationRoute | None, member: str, default: str, locales: tuple[str, ...]) -> str:
-    """The participant-facing text of one of the platform's fixed replies on ``route``.
-
-    The route's ``reply_texts`` member named ``member`` in the first of the conversation's languages
-    ``locales`` it holds, else ``default`` (the built-in English). ``member`` must name a
-    :class:`~tai42_contract.conversations.ReplyTexts` member: an unknown name raises
-    :class:`KeyError`, so a misspelt member is a loud bug, never a silent default.
-    """
-    if member not in ReplyTexts.model_fields:
-        raise KeyError(member)
-    texts = route.reply_texts if route is not None else None
-    value = texts.text(member, locales) if texts is not None else None
-    return value if value is not None else default
-
-
-def owed_line_text(route: ConversationRoute | None, owed: OwedLine, locales: tuple[str, ...]) -> str:
-    """The text of the platform's line ``owed`` on ``route``: the route's member, else the built-in English."""
-    return reply_text(route, owed, _OWED_LINE_DEFAULTS[owed], locales)
-
-
-def _error_answer_text(route: ConversationRoute | None, locales: tuple[str, ...]) -> str:
-    """The platform's fixed participant-facing text for a failed turn.
-
-    The route's ``reply_texts.error`` when it holds one of ``locales``, else the built-in English default. A
-    ``None`` route (no route in scope) falls back to the default. Only the participant-facing
-    ``answer`` resolves through the route — the record's ``error`` detail and the logs keep the
-    built-in wording.
-    """
-    return owed_line_text(route, "error", locales)
-
-
 def failure_line(
     route: ConversationRoute | None, outcome: _FailedOutcome, *, participant_sent: bool, locales: tuple[str, ...]
 ) -> str | None:
     """The text a failed turn delivers to the participant, ``None`` when nothing is delivered.
 
     The target's own ``reply`` is always delivered: a consumer that speaks on failure is heard
-    whoever sent the turn. The platform's line of the outcome's ``owed`` member is owed only to a
+    whoever sent the turn. The platform's line of the outcome's ``owed`` code is owed only to a
     turn the participant sent (``participant_sent``); any other that fails with no reply is answered
     with nothing, and the failure stays on the record and in the logs.
     """
     if outcome.reply is not None:
         return outcome.reply
     if participant_sent:
-        return owed_line_text(route, outcome.owed, locales)
+        return resolved_reply_texts(route, locales).text(outcome.owed)
     return None
 
 

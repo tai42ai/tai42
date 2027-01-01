@@ -34,9 +34,9 @@ _Body = Annotated[
     typer.Option(
         "--body",
         help="The template document as a JSON object: name, kind, instructions, and optionally environment, skills, "
-        "kind_folders, tools, sandbox_profile, keep_running, retention_seconds and kind_settings. Every files member "
-        "of skills and kind_folders, and the version and source of a skills entry that names an item, are left out "
-        "of what is sent: the platform resolves them.",
+        "kind_folders, tools, retry, sandbox_profile, keep_running, retention_seconds, kind_settings and conversions. "
+        "Every files member of skills and kind_folders, and the version and source of a skills entry that names an "
+        "item, are left out of what is sent: the platform resolves them.",
     ),
 ]
 _BodyFile = Annotated[

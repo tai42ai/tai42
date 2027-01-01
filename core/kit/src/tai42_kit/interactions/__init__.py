@@ -4,6 +4,7 @@ The door-contract evaluator lives here (not in the skeleton) so a backend plugin
 skeleton's own doors reach it identically — kit is the only package both may import.
 """
 
+from tai42_kit.interactions._park_types import DriveBegunError
 from tai42_kit.interactions.callback_pin import CallbackPinReason, CallbackUrlRefusedError, pin_callback_url
 from tai42_kit.interactions.door_contract import (
     DOOR_START_DEFAULT,
@@ -62,6 +63,7 @@ __all__ = [
     "CallbackPinReason",
     "CallbackUrlRefusedError",
     "DoorContractOutcome",
+    "DriveBegunError",
     "EnteredForm",
     "MediaIngestOwn",
     "MediaIngestSettings",

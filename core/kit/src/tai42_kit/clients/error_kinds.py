@@ -1,4 +1,4 @@
-"""The error kinds of the transports the kit's clients own, and which of them are platform transport failures.
+"""The error kinds of the HTTP and stream transports, and which of them are platform transport failures.
 
 Imported by the MCP client module (:mod:`tai42_kit.clients.impl.mcp`), the transport every
 tool dispatch leases through, so the registrations hold wherever that transport can raise.
@@ -8,6 +8,7 @@ at the pooled-client lease (:func:`stamp_mcp_error_kind`).
 
 from __future__ import annotations
 
+from importlib.util import find_spec
 from typing import Final
 
 import anyio
@@ -21,6 +22,20 @@ register_error_kind(httpx.TimeoutException, ErrorKind.TIMED_OUT, transport=True)
 register_error_kind(httpx.TransportError, ErrorKind.UNAVAILABLE, transport=True)
 register_error_kind(anyio.ClosedResourceError, ErrorKind.UNAVAILABLE, transport=True)
 register_error_kind(anyio.BrokenResourceError, ErrorKind.UNAVAILABLE, transport=True)
+
+# The HTTP libraries some model providers' packages bring, each registered where it is installed.
+# Kinds alone, no transport mark: a provider is a service the call names, no transport of the platform's.
+if find_spec("httpx2"):
+    import httpx2  # pyright: ignore[reportMissingImports]
+
+    register_error_kind(httpx2.TimeoutException, ErrorKind.TIMED_OUT)
+    register_error_kind(httpx2.TransportError, ErrorKind.UNAVAILABLE)
+if find_spec("aiohttp"):
+    import aiohttp  # pyright: ignore[reportMissingImports]
+
+    register_error_kind(aiohttp.ServerTimeoutError, ErrorKind.TIMED_OUT)
+    register_error_kind(aiohttp.ClientConnectionError, ErrorKind.UNAVAILABLE)
+    register_error_kind(aiohttp.ClientPayloadError, ErrorKind.UNAVAILABLE)
 
 _REQUEST_TIMEOUT: Final = 408
 """The code the MCP client session raises when its own read of a response times out."""

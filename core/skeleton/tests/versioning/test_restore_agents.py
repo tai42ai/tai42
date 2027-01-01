@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import Any, Literal
 
 import pytest
+from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 
-import tai42_skeleton.sessions.template_store  # noqa: F401 (registers its kind's restore rules on import)
 from tai42_skeleton.operations import NotFoundError
 from tai42_skeleton.operations.sessions import template_reads, template_writes
-from tai42_skeleton.versioning.backup import import_versioned_documents
+from tai42_skeleton.sessions.template_store import agent_template_store
+from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.live_principals import every_owner_live
@@ -20,6 +21,7 @@ from .conftest import FakeVersioningPg, serve_backup_over
 _T0 = "2024-01-01T00:00:00+00:00"
 _OWNERSHIP = {"owner": "alice"}
 _BODY = {"kind": "neutral", "instructions": "be brief"}
+_PDF_TO_TEXT = {"from_format": "application/pdf", "to_format": "text/plain"}
 
 
 def _archive(*agents: tuple[str, dict[str, Any], dict[str, Any] | None]) -> dict[str, Any]:
@@ -56,8 +58,25 @@ def _archive(*agents: tuple[str, dict[str, Any], dict[str, Any] | None]) -> dict
             {**_OWNERSHIP, "enabled": "maybe"},
             "enabled: Input should be a valid boolean, unable to interpret input",
         ),
+        (
+            {**_BODY, "conversions": [_PDF_TO_TEXT, {**_PDF_TO_TEXT, "to_format": "image/png"}]},
+            _OWNERSHIP,
+            "application/pdf is converted by two lines: a place has one line per from-format",
+        ),
+        (
+            {**_BODY, "conversions": [{**_PDF_TO_TEXT, "to_format": "application/pdf"}]},
+            _OWNERSHIP,
+            "its active version 1 does not read: conversions.0.to_format: Value error, the two formats are the same",
+        ),
     ],
-    ids=["a field no agent has", "a field left out", "no ownership", "an ownership that does not parse"],
+    ids=[
+        "a field no agent has",
+        "a field left out",
+        "no ownership",
+        "an ownership that does not parse",
+        "two lines of one from-format",
+        "a line of two equal formats",
+    ],
 )
 async def test_an_agent_its_store_cannot_read_is_skipped_with_its_reason_and_the_rest_restore(
     pg: FakeVersioningBackupPg,
@@ -74,6 +93,28 @@ async def test_an_agent_its_store_cannot_read_is_skipped_with_its_reason_and_the
     assert (report.created, report.skipped) == (1, 1)
     assert [document["name"] for document in pg.documents] == ["helper"]
     assert [version["body"] for version in pg.versions] == [{**_BODY, "sandbox_profile": "small"}]
+
+
+async def test_an_export_and_a_restore_on_an_empty_server_keep_every_version_s_lines(
+    versioning_pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    serve_backup_over(versioning_pg, monkeypatch)
+    # No conversion is declared for the pair.
+    undeclared = {"from_format": "application/x-acme", "to_format": "image/x-acme"}
+    lines = [[_PDF_TO_TEXT], [undeclared, _PDF_TO_TEXT]]
+    first, second = (AgentTemplateBody.model_validate({**_BODY, "conversions": each}) for each in lines)
+    store = agent_template_store()
+    await store.create("helper", first, AgentTemplateOwnership(owner="alice"))
+    await store.save_version("helper", second)
+
+    archive = await export_versioned_documents()
+    versioning_pg.documents.clear()
+    versioning_pg.versions.clear()
+    report = await import_versioned_documents(archive)
+
+    assert (report.errors, report.created) == ([], 1)
+    assert await store.active("helper") == (2, second)
+    assert [version.body["conversions"] for version in await store.versions("helper")] == lines
 
 
 def _agent_with_an_unread_version() -> dict[str, Any]:

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from pydantic import BaseModel, Field
 from tai42_contract.states import StateSubject
+from tai42_contract.tools import RetryLevel, ToolRetry
 
 # The machine-readable code + message the tool-run OFF refusal carries when the
 # store is unconfigured. Hoisted so the submit refusal reads one way.
@@ -33,7 +34,7 @@ def _now() -> datetime:
 
 
 class ToolRunSubmission(BaseModel):
-    """A background tool-run submission: the ``tool_name``, its keyword ``arguments``, and an optional subject.
+    """A background tool-run submission: the ``tool_name``, its ``arguments``, an optional subject and a retry choice.
 
     Mirrors the shape ``read_tool_call`` enforces at runtime.
 
@@ -46,6 +47,7 @@ class ToolRunSubmission(BaseModel):
     subject: StateSubject | None = Field(
         default=None, description="The addressed subject an async park of the detached run indexes under."
     )
+    retry: ToolRetry = RetryLevel.NEVER_REACHED
 
 
 class ToolRunsListQuery(BaseModel):

@@ -4,8 +4,9 @@ An input's turn answers to its input's ``reply_to``; an engine-originated turn t
 ``origin`` names; any other turn to no address. Each of the turn's own ``message.final`` events with a text is sent as
 it is written; a work's goes to no address. The command of an input with a ``reply_to``, and of an engine turn with
 such an ``origin``, is done after what it owes the address is sent: its dropped input's ``unavailable`` line, or each
-of its turn's own finals and, for an input whose turn sent none, the ``error`` line unless a route's stop named it —
-an engine turn owes nothing where it sends none. A command taken and not done once its turn ended or its input was
+of its turn's own finals and, for an input whose turn sent none, the ``error`` line — none where a route's stop named
+the input, and none where the turn was stopped before its kind ran, its message owed to the thread's next turn. An
+engine turn owes nothing where it sends none. A command taken and not done once its turn ended or its input was
 dropped is finished so: by the holder that ran the turn, with what is still owed, or by the next one, every reply of
 it sent again — a reply's delivery already made is read as made. A turn the next holder holds open has each final it
 wrote sent again at the hold. The jq of a reply reads the account the turn acted as in ``$current_user``.
@@ -22,7 +23,13 @@ from tai42_kit.utils.data import current_user_of_record
 from tai42_skeleton.sessions.actor.held import HeldSession, RunningTurn, TurnAddress
 from tai42_skeleton.sessions.address_reply import SessionReply, send_address_reply
 from tai42_skeleton.sessions.inputs import InputRecord, read_input
-from tai42_skeleton.sessions.log import LoggedEvent, input_dropped, newest_event, turn_finals
+from tai42_skeleton.sessions.log import (
+    LoggedEvent,
+    input_dropped,
+    newest_event,
+    turn_finals,
+    turn_stopped_before_kind,
+)
 from tai42_skeleton.sessions.queue import Command, input_stop, pending_command
 from tai42_skeleton.sessions.turn_rows import turn_start
 
@@ -142,7 +149,8 @@ async def _send_line(
 async def _answer_input(session_id: str, row: InputRecord, finals_sent: bool | None) -> None:
     """Send what the input's command owes its address: the drop's line, or its turn's finals or the error line.
 
-    A turn whose input a route's stop named owes no error line: its newer message's turn answers.
+    A turn whose input a route's stop named owes no error line: its newer message's turn answers. Neither does one
+    stopped before its kind ran: the message is owed to the thread's next turn.
     """
     address = input_address(row)
     if address is None:
@@ -152,8 +160,11 @@ async def _answer_input(session_id: str, row: InputRecord, finals_sent: bool | N
         return
     if finals_sent is None:
         finals_sent = row.turn is not None and await _send_turn_finals(session_id, address, row.turn)
-    if not finals_sent and await input_stop(session_id, row.input_id) is None:
-        await _send_line(session_id, row, address, "error")
+    if finals_sent or await input_stop(session_id, row.input_id) is not None:
+        return
+    if row.turn is not None and await turn_stopped_before_kind(session_id, row.turn):
+        return
+    await _send_line(session_id, row, address, "error")
 
 
 async def _answer_engine_turn(held: HeldSession, command: Command) -> None:
@@ -171,8 +182,8 @@ async def finish_answered(holder: Holder, command_id: int, *, finals_sent: bool 
     """Send what the command's turn or dropped input owes its address, then mark the command done.
 
     ``finals_sent`` is said by the holder that ran the turn, its finals sent as they were written: none is sent again,
-    and the error line only where none went. Unsaid — a lost holder's command —, each final is sent again. A command
-    already done is left as it is.
+    and the error line only where none went and one is owed. Unsaid — a lost holder's command —, each final is sent
+    again. A command already done is left as it is.
     """
     held = holder.held
     command = await pending_command(held.session_id, command_id)

@@ -71,6 +71,7 @@ DEFAULT_HOSTED_UI = HostedUiPaths(
     invite_query_key="invite",
     oauth_callback_path="/oauth-bridge.html",
     connectors_path="/connectors",
+    authorize_path="/authorize",
 )
 
 

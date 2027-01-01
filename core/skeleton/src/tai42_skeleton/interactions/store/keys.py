@@ -240,6 +240,10 @@ class _StoreKeys:
         """
         return f"{self._p}run-killed:{run_delivery_id}"
 
+    def waited_under_key(self, key: str) -> str:
+        """The mark that the attempt of ``key`` waited for a person's answer; it stands for its set TTL."""
+        return f"{self._p}waited-under:{key}"
+
     def withdrawn_key(self, interaction_id: str) -> str:
         """The mark of an ask withdrawn with no state of it held, holding the cause; it lapses at the ask's expiry.
 

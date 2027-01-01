@@ -9,11 +9,10 @@
  * `{url}` and `{file}` after the uploaded id. An `ftp://` link is refused with its line, the run
  * buttons disabled while it shows. Both run buttons are disabled while an upload is in flight.
  */
-import { expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
 import { apiHeaders, LLM_PORT, seedCredential, uniq } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('helper:llm', 'mutable') }, () => {
   const LLM = `http://127.0.0.1:${String(LLM_PORT)}`;

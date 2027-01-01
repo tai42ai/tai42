@@ -46,8 +46,11 @@ logger = logging.getLogger(__name__)
 # appends it verbatim; the wording is stable and part of the contract.
 REMEDIATION = (
     "For a database ahead of the code: run the version that wrote it, or restore the database. "
-    "For a changed migration file: recreate that component's schema. "
-    "For a pending migration: Run 'tai db migrate' to apply the pending migrations, then restart."
+    "For a changed migration file: once the database matches the new file (change it by hand if it does not), "
+    "realign the history row: UPDATE tai_schema_history SET checksum = '<sha256 of the file>' "
+    "WHERE component = '<component>' AND version = <N>; "
+    "or, where the file is the chain's baseline, recreate that component's schema. "
+    "For a pending migration: Run 'tai db migrate' to apply the pending migrations, then try again."
 )
 
 # Re-exported so importers of the gate keep a single ``SchemaOutOfDateError`` symbol

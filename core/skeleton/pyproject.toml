@@ -50,6 +50,8 @@ dependencies = [
     # serves one itself to start the loop's shutdown watch outside any request.
     "sse-starlette>=3.4.6,<4",
     "httpx>=0.28",
+    # The connection pool a published app's requests are forwarded through.
+    "httpcore>=1",
     # Shielded cancel scopes: a credential refresh section and the connection lock's
     # release finish under an anyio cancellation, which re-delivers at every wake-up.
     "anyio>=4.14",
@@ -123,7 +125,7 @@ skeleton = "tai42_skeleton.cli.local:register"
 toolbox = ["tai42-toolbox>=10.0,<11"]
 
 # File loading + media: opt-in backing deps for the ResourceManager type-detect
-# registry (``load_file``) and the ``file_loader`` builtin. A module whose dep is
+# registry (``load_file``) and the ``document_link_to_text`` builtin. A module whose dep is
 # missing raises a loud "install tai42-skeleton[files]" hint at import, never a
 # silent skip. Magika sniffs content; the rest are per-type text extractors.
 files = [

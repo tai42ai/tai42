@@ -11,6 +11,7 @@ from arq.constants import abort_jobs_ss, in_progress_key_prefix, job_key_prefix
 from redis import ConnectionError as RedisConnectionError
 from redis.asyncio.client import Pipeline
 from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
+from tai42_kit.utils.schedule_subject import SCHEDULE_RETRY_ARG
 
 from tai42_backend_arq import schedule_store, scheduler
 from tai42_backend_arq.schedule_store import ArqScheduleStore
@@ -29,6 +30,7 @@ async def _stored(cadence: IntervalCadence | CrontabCadence, *, paused: bool, ne
             name=_NAME,
             target_kind="tool",
             target_name="echo",
+            kwargs={SCHEDULE_RETRY_ARG: "never_reached"},
             cadence=cadence,
             paused=paused,
             ownership=SCHEDULE_OWNERSHIP,

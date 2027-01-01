@@ -13,13 +13,30 @@ from typing import Annotated, Any
 from pydantic import BaseModel, Field
 
 from tai42_contract.manifest import ExtensionCombo
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
 PRESET_INPUT_MAP_ANNOTATION: dict[str, Any] = expression_annotation(
     label="input map",
     blurb="the caller's object, validated against the preset's input_schema",
-    variables=[("fixed", "the preset's stored fixed_kwargs", {"limit": 10})],
+    variables=[
+        ("fixed", "the preset's stored fixed_kwargs", {"limit": 10}),
+        (
+            "converted",
+            "what the preset's conversions made of the caller's files, keyed by each file's media id or served"
+            " reference as the caller wrote it; a file whose format no conversion names has no key",
+            {
+                "<media id>": {
+                    "format": "text/plain",
+                    "tool": "document_link_to_text",
+                    "url": "<the result's served reference>",
+                    "text": "<the whole text>",
+                    "error": None,
+                }
+            },
+        ),
+    ],
     returns="an object of the base tool's arguments, merged with fixed_kwargs",
     caveats=[
         "a key both the map result and fixed_kwargs set is refused, unless both values are objects,"
@@ -27,7 +44,7 @@ PRESET_INPUT_MAP_ANNOTATION: dict[str, Any] = expression_annotation(
     ],
     sample={"query": "status"},
 )
-"""The expression annotation of a preset ``input_map``: its input document, ``$fixed`` and result rule."""
+"""The expression annotation of a preset ``input_map``: its input document, its variables and result rule."""
 
 PRESET_OUTPUT_MAP_ANNOTATION: dict[str, Any] = expression_annotation(
     label="output map",
@@ -77,13 +94,17 @@ class PresetBody(BaseModel):
 
     ``input_map`` and ``output_map`` are optional jq programs. With an ``input_map`` the
     caller's object (validated against ``input_schema``, which the map requires) is mapped
-    to the base tool's arguments, with the stored ``fixed_kwargs`` readable as ``$fixed``;
+    to the base tool's arguments, with the stored ``fixed_kwargs`` readable as ``$fixed`` and
+    the outcomes of the preset's ``conversions`` as ``$converted``;
     the mapped object is merged with ``fixed_kwargs`` and a key both set is refused, so a
     fixed value is never overridden. The base tool's result then passes the output stage:
     ``output_map`` maps it, and ``output_schema`` validates what the map produced (or the
     raw result when there is no map). An output map never runs over a result that carries
     a secret. A ``str`` map is the jq program itself; a
     :class:`~tai42_contract.template.TemplatedText` is rendered to the program.
+
+    ``conversions`` are the pairs of formats the caller's files are converted by; an empty
+    list converts nothing.
 
     Each schema is the ``TemplatedText | dict`` union: an inline ``dict`` is the JSON
     Schema document itself; a :class:`~tai42_contract.template.TemplatedText` names a stored
@@ -95,8 +116,9 @@ class PresetBody(BaseModel):
     ``base_tool`` would break the bind, dropping ``description`` would strip the
     tool's description, dropping ``output_schema`` would silently un-enforce the
     structured output, dropping ``input_schema`` would silently un-enforce the
-    structured input, and dropping ``input_map`` or ``output_map`` would silently
-    change what the base tool receives or what the caller gets back.
+    structured input, dropping ``input_map`` or ``output_map`` would silently
+    change what the base tool receives or what the caller gets back, and dropping
+    ``conversions`` would leave the caller's files unconverted.
 
     A ``fixed_kwargs`` scalar-string value written ``!ENV ${VAR}`` is a SECRET
     REFERENCE, not a credential: the server resolves it from the environment at bind
@@ -126,6 +148,7 @@ class PresetBody(BaseModel):
     #: every other body field it must survive version carry-forward (dropping it would
     #: silently un-bind the preset's state injections/updates).
     state_binding: StateBinding | None = None
+    conversions: list[ConversionLine] = Field(default_factory=list[ConversionLine])
 
 
 class PresetInputSchemaSupport(BaseModel):
@@ -163,9 +186,9 @@ class PresetSeed(BaseModel):
     A seed names the preset (``name``), its human ``description``, the
     ``base_tool`` it binds, and the ``fixed_kwargs`` baked in — the same body a
     :class:`PresetBody` carries — plus the optional author ``input_schema`` /
-    ``output_schema``, ``input_map`` / ``output_map`` and optional ``tool_meta`` display seed. The applier creates
-    or upgrades the preset from this shape; the contract holds only the SHAPE,
-    never the applier logic.
+    ``output_schema``, ``input_map`` / ``output_map``, the ``conversions`` of the caller's files and
+    optional ``tool_meta`` display seed. The applier creates the preset from this
+    shape where it is absent; the contract holds only the SHAPE, never the applier logic.
 
     A ``fixed_kwargs`` scalar-string value written ``!ENV ${VAR}`` is a SECRET
     REFERENCE, not a credential: the server resolves it from the environment at bind
@@ -193,13 +216,14 @@ class PresetSeed(BaseModel):
     tool_meta: PresetSeedToolMeta | None = None
     #: The OPTIONAL door-layer state binding the seed installs onto the preset it creates.
     state_binding: StateBinding | None = None
+    conversions: list[ConversionLine] = Field(default_factory=list[ConversionLine])
 
 
 class CarryForward:
     """Sentinel for a :meth:`~tai42_contract.presets.PresetStore.save_version` field the caller did not provide.
 
-    Carry the ACTIVE value forward. ``fixed_kwargs`` / ``extensions`` clear with an empty container, so
-    ``None`` is their carry-forward sentinel; ``output_schema`` / ``input_schema`` /
+    Carry the ACTIVE value forward. ``fixed_kwargs`` / ``extensions`` / ``conversions`` clear with an
+    empty container, so ``None`` is their carry-forward sentinel; ``output_schema`` / ``input_schema`` /
     ``input_map`` / ``output_map`` have no empty container (their cleared state IS ``None``), so each needs a
     distinct sentinel to tell "not provided" (carry forward) apart from an explicit
     ``None`` (clear).

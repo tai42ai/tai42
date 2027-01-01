@@ -173,7 +173,7 @@ async def test_each_refusal_notice_draws_the_route_words(register_channel, monke
     )
 
     (notification,) = channel.notifications
-    assert notification.message == _ROUTE_WORDS.text(member, ("es",))
+    assert notification.message == _ROUTE_WORDS.root[member].root["es"]
 
 
 @pytest.mark.parametrize(

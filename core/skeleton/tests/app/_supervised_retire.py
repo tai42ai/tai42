@@ -7,7 +7,7 @@ import asyncio
 from collections.abc import Callable, Coroutine
 from typing import Any
 
-from tests._fakes.rebuild import no_rebuild
+from tests._fakes.rebuild import empty_manifest, no_rebuild
 
 from tai42_skeleton.app.epoch import build_and_swap_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -25,6 +25,7 @@ async def bus_delivered_reload(drain_deadline: float) -> None:
         await build_and_swap_epoch(
             {},
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
             rebuild=no_rebuild,
             build_serving_app=serve_sentinel("new-app"),
             drain_deadline=drain_deadline,

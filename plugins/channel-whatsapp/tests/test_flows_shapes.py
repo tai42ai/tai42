@@ -1,5 +1,5 @@
 """The declared shapes on a WhatsApp Flow form: what Meta's controls check natively, what makes a form
-endpoint-driven, the per-field ``error-message`` bindings and the channel's own words."""
+endpoint-driven, the per-field ``error-message`` bindings and the helper texts."""
 
 from __future__ import annotations
 
@@ -14,9 +14,7 @@ from tai42_kit.interactions import FORMAT_PATTERNS, TYPED_TIME_PATTERN
 from tai42_channel_whatsapp.flows import build_form_flow, form_needs_endpoint
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
 from tai42_channel_whatsapp.flows_shapes import (
-    ERROR_MESSAGE_MAX_CHARS,
     _keyword_is_native,
-    channel_word,
     field_needs_endpoint,
     helper_word,
 )
@@ -53,9 +51,9 @@ def test_a_pattern_on_a_text_input_is_drawn_with_its_description_as_helper_text(
     assert control["helper-text"] == "Four digits"
 
 
-def test_a_pattern_without_a_description_draws_the_callers_sentence_else_the_channel_word():
+def test_a_pattern_without_a_description_draws_the_callers_sentence_else_the_built_in_text():
     schema = _schema({"code": {"type": "string", "pattern": "^[0-9]{4}$"}})
-    assert _control(build_form_flow(schema)[0], "code")["helper-text"] == channel_word(FormShapeKind.PATTERN, {})
+    assert _control(build_form_flow(schema)[0], "code")["helper-text"] == "Not in the expected form"
     flow, _ = build_form_flow(schema, field_invalid={"code": "Four digits, please"})
     assert _control(flow, "code")["helper-text"] == "Four digits, please"
 
@@ -578,49 +576,18 @@ def test_a_static_form_keeps_its_navigate_flow():
     }
 
 
-# -- the channel's own words ------------------------------------------------------
+# -- the helper texts ------------------------------------------------------
 
 
-_WORD_PARAMS = [{}, *({"format": fmt} for fmt in FORMAT_PATTERNS), *({"type": t} for t in ("integer", "number"))]
+_NATIVE_SHAPES = [
+    (FormShapeKind.PATTERN, {}),
+    *((FormShapeKind.FORMAT, {"format": fmt}) for fmt in FORMAT_PATTERNS),
+    *((FormShapeKind.TYPE, {"type": json_type}) for json_type in ("integer", "number")),
+]
 
 
-@pytest.mark.parametrize("params", _WORD_PARAMS)
-@pytest.mark.parametrize("kind", list(FormShapeKind))
-def test_every_kind_has_a_channel_word_within_the_text_error_cap(kind: FormShapeKind, params: dict[str, Any]):
-    word = channel_word(kind, params)
-    assert word
-    assert len(word) <= ERROR_MESSAGE_MAX_CHARS["TextInput"]
-
-
-@pytest.mark.parametrize("params", _WORD_PARAMS)
-@pytest.mark.parametrize("kind", list(FormShapeKind))
-def test_every_kind_has_a_helper_word_within_the_helper_text_cap(kind: FormShapeKind, params: dict[str, Any]):
+@pytest.mark.parametrize(("kind", "params"), _NATIVE_SHAPES)
+def test_every_native_shape_has_a_helper_word_within_the_helper_text_cap(kind: FormShapeKind, params: dict[str, Any]):
     word = helper_word(kind, params)
     assert word
     assert len(word) <= 80
-
-
-@pytest.mark.parametrize(
-    ("fmt", "word"),
-    [
-        ("email", "Use name@example.com"),
-        ("date", "Use YYYY-MM-DD"),
-        ("time", "Use HH:MM"),
-        ("date-time", "Use YYYY-MM-DDTHH:MM:SS+HH:MM"),
-    ],
-)
-def test_a_format_word_names_the_expected_form(fmt: str, word: str):
-    assert channel_word(FormShapeKind.FORMAT, {"format": fmt}) == word
-
-
-def test_the_range_order_word_reads_the_order_by_date_or_by_time():
-    assert channel_word(FormShapeKind.RANGE_ORDER, {"by": "date"}) == "End is before start"
-    assert channel_word(FormShapeKind.RANGE_ORDER, {}) == "End is before start"
-    word = channel_word(FormShapeKind.RANGE_ORDER, {"by": "time"})
-    assert word == "End time is before start"
-    assert len(word) <= ERROR_MESSAGE_MAX_CHARS["TextInput"]
-
-
-@pytest.mark.parametrize(("json_type", "word"), [("integer", "Enter a whole number"), ("number", "Enter a number")])
-def test_a_type_word_names_the_expected_kind(json_type: str, word: str):
-    assert channel_word(FormShapeKind.TYPE, {"type": json_type}) == word

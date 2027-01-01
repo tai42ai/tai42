@@ -30,8 +30,12 @@ route/consumer/thread meaning here) and MUST be JSON-serializable, since a durab
 round-trips it. A resume name of ``None`` (the default) means no resuming
 driver is bound, and an async ask raised there fails loudly.
 
-The platform also declares to the driver it resumes whether it redelivers that drive
-(:func:`drive_is_redelivered`).
+The platform declares to the driver it resumes whether it delivers the outcome itself
+(:func:`drive_is_redelivered`), and delivers an answer again whose resume ended in a plain raise.
+A resume runs no step of a run whose earlier resume had begun: what that one started may have run. It tells the end the
+run recorded, drives a run no resume of which began, and else ends the run failed. A driver that parks on the kit's park
+index tells a begun step from the barrier it holds, after it has told a recorded end, and ends the run on it. It marks
+the beginning with ``DriveLease.begin()`` right before the first step it runs.
 
 The rest is shared vocabulary: the chain routing a platform seam binds around a nested dispatch
 and the keys its fires carry, the completion statuses, and the signals and errors that cross the
@@ -253,10 +257,10 @@ _drive_redelivery: ContextVar[bool] = ContextVar("tai42_drive_redelivery")
 
 
 def drive_is_redelivered() -> bool:
-    """Whether the platform drives the current resume again where the drive ends in a plain raise.
+    """Whether the platform itself delivers the outcome of the current resume, nobody waiting inline for it.
 
-    ``False`` where a resumer waits for the resume's outcome: the raise goes to that resumer and the resume is over,
-    so a driver whose run must not be left standing ends it. ``True`` where the platform delivers the outcome itself.
+    ``True`` where it does: a drive that ends in a plain raise has its answer delivered again, and a driver that finds
+    the step begun ends the run. ``False`` where a resumer waits for the resume's outcome and is given the raise.
 
     Raises:
         RuntimeError: Nothing declared it around the resume.
@@ -271,7 +275,7 @@ def drive_is_redelivered() -> bool:
 
 
 def set_drive_redelivery(redelivered: bool) -> Token[bool]:
-    """Declare whether the platform redelivers the resume it drives now; return the reset token.
+    """Declare whether the platform delivers the outcome of the resume it drives now; return the reset token.
 
     The platform calls this around a resume, and resets it with :func:`reset_drive_redelivery`.
     """

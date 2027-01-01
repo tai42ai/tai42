@@ -9,7 +9,13 @@ import pytest
 from pydantic import ValidationError
 
 from tai42_contract.conversations import Person, PersonAddress
-from tai42_contract.locale import InvalidLocaleError, canonical_locale, locale_fallback_chain, normalize_optional_locale
+from tai42_contract.locale import (
+    InvalidLocaleError,
+    accept_language_locale,
+    canonical_locale,
+    locale_fallback_chain,
+    normalize_optional_locale,
+)
 from tai42_contract.states import SubjectCandidates
 
 
@@ -94,3 +100,20 @@ def test_subject_candidates_stores_locales_canonically_in_order_or_none_known() 
     assert SubjectCandidates(target_kind="tool", target_name="t").locales == ()
     with pytest.raises(ValidationError, match="not a well-formed BCP 47 language tag"):
         SubjectCandidates(target_kind="tool", target_name="t", locales=("not a locale",))
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("he-IL,he;q=0.9,en;q=0.8", "he-IL"),
+        ("pt-br", "pt-BR"),
+        ("en-US", "en-US"),
+    ],
+)
+def test_the_top_accept_language_range_is_the_request_s_locale(header: str, expected: str) -> None:
+    assert accept_language_locale({"accept-language": header}) == expected
+
+
+@pytest.mark.parametrize("header", [None, "", "*", "not a locale!"])
+def test_a_missing_wildcard_or_malformed_accept_language_is_no_locale(header: str | None) -> None:
+    assert accept_language_locale({} if header is None else {"accept-language": header}) is None

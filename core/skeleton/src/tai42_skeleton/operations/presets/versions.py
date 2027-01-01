@@ -6,10 +6,10 @@ Plus the shared save core that validates before it persists, and the check of a 
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets import CarryForward, PresetBody, PresetInputMap, PresetOutputMap
 from tai42_contract.presets.errors import (
@@ -34,13 +34,16 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._broadcast import fleet_fanout
-from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.holders import dropped_branch_holders, holders_refusal
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.activation import ActivationNotAnnouncedError, announce_activation
-from tai42_skeleton.operations.presets.authoring import _assert_body_accepted, _body_save_at_door
+from tai42_skeleton.operations.presets.authoring import (
+    _assert_body_accepted,
+    _body_save_at_door,
+    sent_preset_body,
+)
 from tai42_skeleton.operations.presets.bound_route_gate import (
     PresetWrite,
     RollbackWrite,
@@ -66,7 +69,6 @@ from tai42_skeleton.operations.response_models.presets import (
     PresetVersionTagsResult,
 )
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
-from tai42_skeleton.presets.secret_refs import keep_masked_values
 from tai42_skeleton.presets.store import stored_preset_body
 from tai42_skeleton.presets.version_draft import VersionDraft
 from tai42_skeleton.tools.binding.branch import added_branch_names, branch_names
@@ -83,11 +85,16 @@ def sent_version_draft(
     fixed_kwargs: dict[str, Any] | None,
     extensions: list[list[ExtensionElement]] | None,
     description: str | None,
+    conversions: list[ConversionLine] | None,
     **clearable: Any,
 ) -> VersionDraft:
     """The draft of a version door's arguments, each ``clearable`` field left out where it holds the door's default."""
     return VersionDraft(
-        fixed_kwargs=fixed_kwargs, extensions=extensions, description=description, **without_unset(clearable)
+        fixed_kwargs=fixed_kwargs,
+        extensions=extensions,
+        description=description,
+        conversions=conversions,
+        **without_unset(clearable),
     )
 
 
@@ -104,12 +111,7 @@ def _body_over(active: PresetBody, draft: VersionDraft) -> PresetBody:
 
     One the body model refuses is the mapped 400.
     """
-    if draft.fixed_kwargs is not None:
-        try:
-            draft = replace(draft, fixed_kwargs=keep_masked_values(draft.fixed_kwargs, active.fixed_kwargs))
-        except ValueError as exc:
-            raise BadRequestError(f"invalid fixed_kwargs: {exc}") from exc
-    return validate_body(PresetBody, draft.fields_over(active), "preset body")
+    return sent_preset_body(draft.fields_over(active), stored_fixed_kwargs=active.fixed_kwargs)
 
 
 async def checked_version_body(
@@ -257,6 +259,7 @@ async def _save_version_core(
                     input_map=body.input_map,
                     output_map=body.output_map,
                     state_binding=body.state_binding,
+                    conversions=body.conversions,
                     tags=tags,
                     checked=prior,
                     tx=tx,
@@ -299,11 +302,13 @@ async def save_version(
     input_map: PresetInputMap = LEFT_OUT,
     output_map: PresetOutputMap = LEFT_OUT,
     state_binding: StateBinding | None = LEFT_OUT,
+    conversions: list[ConversionLine] | None = None,
 ) -> dict[str, Any]:
     """Save a new version, then reload and fan out.
 
     A field left out keeps the active version's value. ``null`` clears ``output_schema``,
-    ``input_schema``, ``input_map``, ``output_map`` and ``state_binding``; ``[]`` clears ``extensions``.
+    ``input_schema``, ``input_map``, ``output_map`` and ``state_binding``; ``[]`` clears ``extensions``
+    and ``conversions``.
     A stored credential a read answers masked keeps its value where the mask is sent back in its place.
 
     409 if the record is conflicted or another write replaced the version this one was checked over,
@@ -317,6 +322,7 @@ async def save_version(
             fixed_kwargs=fixed_kwargs,
             extensions=extensions,
             description=description,
+            conversions=conversions,
             output_schema=output_schema,
             input_schema=input_schema,
             input_map=input_map,

@@ -2,10 +2,18 @@ import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { ConnectionStatus } from '@/chat-status';
+import { mountPageRoot } from '@/page-root.test-support';
 
 afterEach(cleanup);
 
 describe('ConnectionStatus', () => {
+  it("says the route's own text for a part it could not show", () => {
+    mountPageRoot({}, { partly_unavailable: 'Ein Teil fehlt.' }, 'de');
+    render(<ConnectionStatus reconnecting={false} frameDropped />);
+
+    expect(screen.getByText('Ein Teil fehlt.')).toBeInTheDocument();
+  });
+
   it.each([
     ['Reconnecting…', { reconnecting: true, frameDropped: false }],
     ["Part of this conversation couldn't be shown.", { reconnecting: false, frameDropped: true }],

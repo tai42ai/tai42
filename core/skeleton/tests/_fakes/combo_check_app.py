@@ -66,6 +66,9 @@ class LiveStore(ExclusiveWriteStore):
     def read_manifest_preserved(self) -> dict[str, Any]:
         return copy.deepcopy(self.manifest)
 
+    def read_defaults_manifest_preserved(self) -> dict[str, Any]:
+        return {}
+
     def mutate_manifest(self, mutator: Any) -> dict[str, Any]:
         document = copy.deepcopy(self.manifest)
         mutator(document)

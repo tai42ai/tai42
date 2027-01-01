@@ -224,7 +224,7 @@ async def _store_target_config(
 
     A failed store so detaches what the region attached. The target's existence is NOT judged
     here: it is the door's rule against the live registries, so a restored config may name a target
-    a later section restores or a later registration provides.
+    a later registration provides.
     """
     if config.state_binding is None:
         return await store.upsert(config)

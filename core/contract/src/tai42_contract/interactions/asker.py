@@ -157,13 +157,10 @@ class Ask(Protocol):
 
         ``wording`` is the OPTIONAL per-send catalogue of the question's
         platform-drawn texts — buttons, headings, input hints, message lines,
-        answer-page sentences, the refusal sentence the participant reads, status
-        copy — grouped by what each decorates (a :class:`Wording` or its dict,
+        answer-page sentences, status copy — grouped by what each decorates (a :class:`Wording` or its dict,
         coerced through the model). Each member is admitted only on a send that
-        draws it (a member a format has no control for is refused), and the refusal
-        sentence ``wording.answer.rejected`` fills an OPTIONAL ``{reason}`` token
-        with the door's reason by a plain substitution. ``None`` (the default) draws
-        every surface's own word.
+        draws it (a member a format has no control for is refused). ``None`` (the default)
+        draws every surface's own word.
 
         ``time_zone`` is the IANA time zone of the people asked (``Europe/Paris``), read
         where a surface knows no better: a form's moving dates (``today+7``) are counted

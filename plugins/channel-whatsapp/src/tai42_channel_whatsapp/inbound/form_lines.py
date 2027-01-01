@@ -1,38 +1,32 @@
-"""The caller's own words a step of an endpoint-driven WhatsApp form is answered with.
+"""The texts a step of an endpoint-driven WhatsApp form is answered with.
 
-An ask keeps them in its sidecar; an ask-less form carries them as screen ``data``, which the request holds.
+A field's own ``invalid`` and ``required`` sentences are the sender's: an ask keeps them in its sidecar, an ask-less
+form carries them as screen ``data``, which the request holds. Every other text is a reply of the conversation the
+form's token names.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
+from tai42_contract.conversations import ResolvedReplyTexts
+
+from tai42_channel_whatsapp.conversation_texts import conversation_texts
 from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm
-from tai42_channel_whatsapp.flows_endpoint import form_line_carrier
+from tai42_channel_whatsapp.flow_token import FlowToken
 
 
-def _own_or_carried(own: str | None, data: dict[str, Any], carrier: str) -> str | None:
-    """An ask's ``own`` line, else the one an ask-less form's request carries under ``carrier``, if any."""
-    if own:
-        return own
-    carried = data.get(carrier)
-    return carried if isinstance(carried, str) and carried else None
+async def form_texts(token: FlowToken | None) -> ResolvedReplyTexts:
+    """The replies of the conversation ``token`` names; the built-in ones where the request held no token of ours."""
+    if token is None:
+        return await conversation_texts(None, None)
+    return await conversation_texts(token.phone_number_id, token.wa_id)
 
 
-def form_line(form: EndpointForm, data: dict[str, Any], member: str) -> str | None:
-    """The caller's form-level ``member`` line: an ask's sidecar, else the carrier an ask-less form forwarded.
-
-    ``None`` when the caller set none (an ask-less form carries the empty string for an unset line).
-    """
-    return _own_or_carried(form.lines.get(member), data, form_line_carrier(member))
-
-
-def error_line(form: EndpointForm, data: dict[str, Any], items: list[tuple[str, str]]) -> str:
-    """A refusal's pop-up summary: the caller's ``error_line``, else ``Label: sentence`` per failing field."""
-    line = form_line(form, data, "error_line")
-    if line is not None:
-        return line
-    return "; ".join(f"{label}: {text}" for label, text in items)
+def refused_line(texts: ResolvedReplyTexts, items: Iterable[tuple[str, str]]) -> str:
+    """A refusal's pop-up summary, its ``{fields}`` the ``Label: sentence`` of each failing field in ``items``."""
+    return texts.text("form_refused", fields="; ".join(f"{label}: {sentence}" for label, sentence in items))
 
 
 def caller_sentence(
@@ -43,4 +37,7 @@ def caller_sentence(
     It is an ask's sidecar's, else the ``__invalid`` / ``__required`` carrier an ask-less form's request forwarded.
     """
     own = (form.required if member == "required" else form.invalid).get(name)
-    return _own_or_carried(own, data, f"{names[name]}__{member}")
+    if own:
+        return own
+    carried = data.get(f"{names[name]}__{member}")
+    return carried if isinstance(carried, str) and carried else None

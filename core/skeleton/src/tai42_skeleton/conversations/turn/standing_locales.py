@@ -9,7 +9,11 @@ from tai42_contract.conversations import ConversationRoute
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.models import ConversationRecord
-from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_existing_person
+from tai42_skeleton.conversations.turn.routing import (
+    _multichannel_context,
+    _resolve_existing_person,
+    _resolve_thread,
+)
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
@@ -25,6 +29,15 @@ async def standing_locales(
     )
     person = await _resolve_existing_person(thread_id, multichannel)
     return await conversation_locales(route, thread_id=thread_id, person=person, inbound_locale=inbound_locale)
+
+
+async def address_locales(route: ConversationRoute, address: str, *, inbound_locale: str | None) -> tuple[str, ...]:
+    """The languages to try for the conversation the canonical ``address`` has on ``route`` as it stands now."""
+    multichannel = await _multichannel_context(route, address=address, accountable=address)
+    thread = await _resolve_thread(route, multichannel, address)
+    return await conversation_locales(
+        route, thread_id=thread.thread_id, person=thread.person, inbound_locale=inbound_locale
+    )
 
 
 async def record_locales(route: ConversationRoute | None, record: ConversationRecord) -> tuple[str, ...]:
@@ -57,4 +70,4 @@ async def line_wording(record: ConversationRecord) -> tuple[ConversationRoute | 
         return None, ()
 
 
-__all__ = ["line_wording", "record_locales", "standing_locales"]
+__all__ = ["address_locales", "line_wording", "record_locales", "standing_locales"]

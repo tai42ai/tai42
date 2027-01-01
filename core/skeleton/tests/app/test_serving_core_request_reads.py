@@ -3,8 +3,7 @@
 Which generation a read belongs to is a property of the work that performs it: the build's own
 steps read the generation under construction, and every other piece of work — a request on any
 door — reads the generation still serving. These drive the real rebuild and serving-app seams of
-``build_and_swap_epoch``, with the manifest read from the config manager replaced by an in-memory
-one.
+``build_and_swap_epoch``, handed an in-memory manifest.
 """
 
 from __future__ import annotations
@@ -31,8 +30,8 @@ _MANIFEST: dict[str, Any] = {
 pytestmark = pytest.mark.usefixtures("process_env_restored", "route_registry_restored")
 
 
-def _reload_from(monkeypatch: pytest.MonkeyPatch, manifest: dict[str, Any]) -> None:
-    monkeypatch.setattr(instance.app.config.config_manager, "read_manifest", lambda: manifest)
+def _read_manifest() -> Manifest:
+    return Manifest.model_validate(_MANIFEST)
 
 
 async def _tool_names() -> list[str]:
@@ -49,7 +48,6 @@ def test_request_reads_during_a_rebuild_answer_the_live_generation(monkeypatch: 
             live_channels = app.channels.names()
             assert live_tools
             assert live_channels
-            _reload_from(monkeypatch, _MANIFEST)
             real_reload_registries = app._reload_registries
 
             async def _request() -> None:
@@ -64,7 +62,7 @@ def test_request_reads_during_a_rebuild_answer_the_live_generation(monkeypatch: 
                 return await real_reload_registries(manifest)
 
             monkeypatch.setattr(app, "_reload_registries", _reload_registries)
-            await build_and_swap_epoch({}, ownership=DeploymentOwnership())
+            await build_and_swap_epoch({}, ownership=DeploymentOwnership(), read_manifest=_read_manifest)
 
             assert seen["tools"] == live_tools
             assert seen["channels"] == live_channels
@@ -86,17 +84,16 @@ def test_a_build_step_read_before_its_core_exists_raises(monkeypatch: pytest.Mon
     async def run() -> None:
         async with app.app_context(Manifest.model_validate(_MANIFEST)):
             live = current_epoch()
-            _reload_from(monkeypatch, _MANIFEST)
             with monkeypatch.context() as patched:
                 patched.setattr(app, "_build_serving_core", _build_serving_core)
                 with pytest.raises(RuntimeError, match="this build work belongs to, has no serving core"):
-                    await build_and_swap_epoch({}, ownership=DeploymentOwnership())
+                    await build_and_swap_epoch({}, ownership=DeploymentOwnership(), read_manifest=_read_manifest)
             assert current_epoch() is live
 
     asyncio.run(run())
 
 
-def test_a_task_born_in_the_build_reads_its_generation_once_swapped_in(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_task_born_in_the_build_reads_its_generation_once_swapped_in() -> None:
     app = instance.app
     release = asyncio.Event()
     born: dict[str, Any] = {}
@@ -112,9 +109,8 @@ def test_a_task_born_in_the_build_reads_its_generation_once_swapped_in(monkeypat
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate(_MANIFEST)):
-            _reload_from(monkeypatch, _MANIFEST)
             swapped = await build_and_swap_epoch(
-                {}, ownership=DeploymentOwnership(), build_serving_app=_build_serving_app
+                {}, ownership=DeploymentOwnership(), read_manifest=_read_manifest, build_serving_app=_build_serving_app
             )
             release.set()
             read = await born["task"]

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.states import StateContext
-from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_contract.tools import TOOL_META_PAUSES, RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
@@ -96,7 +96,9 @@ async def test_a_job_a_call_started_and_does_not_wait_for_waits_for_its_turn_on_
     async def submit() -> str:
         """Start the saved call as a background run."""
         door = StateContext(door="api:tools", candidates=None, thread=None, actor="alice")
-        supervisor._spawn_supervisor("job-1", "inner", {"input": {"text": "from the job"}}, door)
+        supervisor._spawn_supervisor(
+            "job-1", "inner", {"input": {"text": "from the job"}}, door, RetryLevel.NEVER_REACHED
+        )
         started.extend(supervisor._SUPERVISORS)
         return "submitted"
 

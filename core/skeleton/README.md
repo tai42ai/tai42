@@ -404,11 +404,14 @@ the built-in line, and the opaque outcome rides the record's `error` detail. A r
 PARKS (returns a `SuspendedInteraction`) is neither mapped nor failed: the turn ends
 silently and the reply delivers out of band when the run resumes past the pause.
 
-A route's `reply_texts` catalogue (`tai42_contract.conversations.routes.ReplyTexts`, which
-says when each reply is sent) carries its own words, one text per language, for the
-platform's fixed participant replies. The conversation's language picks the text: the one
+A route's `reply_texts` catalogue carries its own words for the replies a person reads that
+neither the agent nor the target wrote: one text per language under each reply's code, or plural
+forms where the reply counts. `GET /api/conversation-reply-codes?door=` lists the codes a door
+admits, the platform's and its channel's, each with its built-in text and the `{token}` marks a
+text may carry; a route naming any other code or mark is refused. The conversation's language
+picks the text: the one
 its run last stated (`state_conversation_language`), else the person's stored `locale`, the
-message's own hint, the route's `locale`. An unset member, and one with no text in any of
+message's own hint, the route's `locale`. An unset code, and one with no text in any of
 them, sends the built-in English reply.
 
 ## Development

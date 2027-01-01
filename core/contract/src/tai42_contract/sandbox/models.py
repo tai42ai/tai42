@@ -18,7 +18,7 @@ import re
 from datetime import datetime
 from typing import Literal, Self, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, computed_field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 # The network tier a session runs under, ordered open-ness weakest→strongest
 # (``none`` < ``internal`` < ``egress``). Each tier means one thing on every provider, and
@@ -90,8 +90,8 @@ class PreparedEnvironmentPackages(BaseModel):
 class PreparedEnvironment(BaseModel):
     """An environment a provider prepares once and caches: an image, or a base image and its packages.
 
-    ``cache_key`` is the platform's digest of the definition, never the caller's: a changed
-    definition is a new key.
+    ``cache_key`` is the platform's digest of the definition, never the caller's and never written with it: a
+    changed definition is a new key.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -118,7 +118,6 @@ class PreparedEnvironment(BaseModel):
             raise ValueError("packages are installed on a base_image; an image is used as it is")
         return self
 
-    @computed_field
     @property
     def cache_key(self) -> str:
         """The sha256 digest of the definition's canonical JSON."""

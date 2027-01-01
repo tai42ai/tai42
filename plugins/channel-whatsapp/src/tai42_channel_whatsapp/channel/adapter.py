@@ -1,4 +1,4 @@
-"""The WhatsApp channel protocol adapter: ``deliver`` a question, ``notify`` a message."""
+"""The WhatsApp channel protocol adapter: ``deliver`` a question, ``notify`` a message, react to one."""
 
 from __future__ import annotations
 
@@ -16,9 +16,11 @@ from tai42_contract.channels import (
     ChannelNotification,
     ChannelSettlement,
     ChannelTemplate,
+    MessageReaction,
     ReplyWindow,
     SendOutcome,
 )
+from tai42_contract.conversations import ReplyTextDeclaration
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
 
 from tai42_channel_whatsapp.channel.asks import render_link, send_question
@@ -29,8 +31,9 @@ from tai42_channel_whatsapp.channel.notifications import send_notification
 from tai42_channel_whatsapp.channel.recipients import canonical_wa_id, require_recipient, send_fenced_template
 from tai42_channel_whatsapp.channel.send_order import MESSAGE_MAX_CHARS, await_previous_delivery, send_pieces
 from tai42_channel_whatsapp.channel.template_params import parse_template_parameters
-from tai42_channel_whatsapp.client import SentMessage, mark_read_typing, send_outcome
+from tai42_channel_whatsapp.client import SentMessage, mark_read_typing, send_outcome, send_reaction
 from tai42_channel_whatsapp.connection import CONNECTOR_ID, sending_identity, sending_number
+from tai42_channel_whatsapp.control_texts import CONTROL_REPLY_TEXTS
 from tai42_channel_whatsapp.correlation import (
     release_pending,
     release_pending_for,
@@ -66,6 +69,8 @@ class WhatsAppChannel:
     # REACTING form — one whose ask names a reaction_tool and carries reactions triggers — so a
     # reacting form is never delivered to a medium that cannot route its reactions.
     supports_form_reaction: ClassVar[bool] = True
+    # This channel puts an emoji on a participant's message through react_to_message.
+    supports_message_reactions: ClassVar[bool] = True
     # Meta dismisses the typing indicator after 25 s (or on the reply); the skeleton's
     # refresh loop re-asserts it under this lifetime until the answer is sent.
     # https://developers.facebook.com/docs/whatsapp/cloud-api/guides/mark-messages-as-read#typing-indicators
@@ -79,6 +84,8 @@ class WhatsAppChannel:
     confirms_delivery_by_receipt: ClassVar[bool] = True
     # A conversation route on this channel names a connection of this connector.
     connector_id: ClassVar[str] = CONNECTOR_ID
+    # The replies a route on this channel may word beside the platform's.
+    reply_texts: ClassVar[tuple[ReplyTextDeclaration, ...]] = CONTROL_REPLY_TEXTS
 
     def validate_template(self, template: ChannelTemplate) -> None:
         """Enforce this channel's template-parameter schema, before any send.
@@ -175,8 +182,7 @@ class WhatsAppChannel:
 
         # Reserve before send: a fast reply's webhook can beat the send response,
         # and this enforces one-pending-per-pair before any network cost. The reservation
-        # carries the ask's digression policy and per-send wording so the shared answer ladder
-        # honours them and draws the caller's refusal sentence off the stored record.
+        # carries the ask's digression policy, which the shared answer ladder reads off it.
         await reserve_pending(
             phone_number_id=number.phone_number_id,
             wa_id=address,
@@ -185,7 +191,6 @@ class WhatsAppChannel:
             options=delivery.options,
             interaction_id=delivery.interaction_id,
             on_mismatch=delivery.on_mismatch,
-            wording=delivery.wording,
         )
         try:
             sent.extend(await send_question(number, to, delivery))
@@ -239,7 +244,7 @@ class WhatsAppChannel:
         ``template`` is set the send is the out-of-window template (recipient
         allowlist-or-known-contact); when ``schema`` is set the send is an ask-less
         FORM — any media as the prelude, then a WhatsApp Flow whose body is the
-        message and whose flow token rides the ``tai42-nf:`` namespace (a submission
+        message and whose flow token names no question (a submission
         enters the conversation as a structured visitor message; nothing is
         reserved); otherwise the freeform body plus any tappable ``options`` (native
         reply buttons/list — a tap enters the conversation as a visitor message) and
@@ -254,7 +259,7 @@ class WhatsAppChannel:
                 whatsapp_settings(), number, canonical_wa_id(to), to, notification.template
             )
         elif notification.schema is not None:
-            sent = await send_form_notification(number, to, with_split_date_times(notification))
+            sent = await send_form_notification(number, canonical_wa_id(to), to, with_split_date_times(notification))
         else:
             sent = await send_notification(number, to, notification)
         return send_outcome(number, sent)
@@ -269,6 +274,16 @@ class WhatsAppChannel:
         """
         number = await sending_number(sender_identity)
         return await pair_reply_window(number.phone_number_id, canonical_wa_id(recipient))
+
+    async def react_to_message(self, reaction: MessageReaction) -> None:
+        """Put one emoji on the participant's message, from the number ``reaction.sender_identity`` names.
+
+        A return means Meta accepted the reaction; one it does not deliver after that is reported by a
+        ``failed`` status. Meta's refusal of a value of the request raises :class:`ChannelInputError`,
+        any other failure :class:`ChannelDeliveryError`.
+        """
+        number = await sending_number(reaction.sender_identity)
+        await send_reaction(number, reaction.recipient, reaction.medium_message_id, reaction.emoji)
 
     async def signal_working(
         self,

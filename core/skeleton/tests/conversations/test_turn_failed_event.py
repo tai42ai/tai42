@@ -14,8 +14,8 @@ from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn.failed_turn import TURN_FAILED_EVENT_TOPIC
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
@@ -160,7 +160,7 @@ async def test_a_stranded_turn_the_redrive_fails_emits_the_event_once(conversati
     await turn_module.redrive_accepted()
     await _settle()
 
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
     assert hooks.turn_failed() == [
         {
             "message_id": "stranded",

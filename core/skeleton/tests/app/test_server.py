@@ -16,11 +16,13 @@ app through the facets and patch the private impl members directly.
 from __future__ import annotations
 
 import asyncio
+import importlib
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import fastmcp
 import pytest
+from fastmcp.server.auth import StaticTokenVerifier
 from fastmcp.tools.function_tool import FunctionTool
 from starlette.routing import Mount
 from starlette.testclient import TestClient
@@ -38,6 +40,8 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware
+from tai42_skeleton.interactions.served_media import load_served_media
+from tai42_skeleton.interactions.served_reference import deployment_media_id
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
@@ -310,6 +314,15 @@ def test_sse_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
     assert result.app is sentinel
 
 
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_a_pinned_verifier_keeps_the_library_gate_as_the_apps_only_one(transport: str) -> None:
+    a = TaiMCP(name="srv-under-test", auth=StaticTokenVerifier(tokens={"t": {"client_id": "c", "scopes": []}}))
+    path = "/messages/" if transport == "sse" else "/mcp"
+    with TestClient(_built_app(a, transport)) as client:
+        assert client.post(path, json={}).status_code == 401
+        assert client.post(path, json={}, headers={"Authorization": "Bearer t"}).status_code != 401
+
+
 def _built_app(a: TaiMCP, transport: str) -> Any:
     return a.sse_app() if transport == "sse" else a.http_app()
 
@@ -473,9 +486,32 @@ def test_fleet_broadcast_error_surfaces_a_route_collision_cause():
     assert body["report"]["op"] == "reload_config"
 
 
+@pytest.mark.parametrize(
+    ("module", "error_type"),
+    [
+        ("tai42_kit.settings", "UnknownOwnedSettingError"),
+        ("tai42_skeleton.app.boot_rules", "ConfigInvariantError"),
+        ("tai42_skeleton.manifest.refusals", "InvalidManifestError"),
+        ("tai42_skeleton.app.route_registry", "EpochRouteAuditError"),
+    ],
+)
+def test_fleet_broadcast_error_surfaces_a_cause_written_for_the_caller(module: str, error_type: str):
+    from tai42_skeleton.app.bus.models import FleetResult
+    from tai42_skeleton.operations._broadcast import FleetBroadcastError
+
+    cause = getattr(importlib.import_module(module), error_type)("what the start refused")
+    cause.add_note("while loading the sample row")
+    exc = FleetBroadcastError("reload_config", FleetResult(op="reload_config", reachable=True), cause)
+    exc.__cause__ = cause
+
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
+    assert resp.status_code == 500
+    assert response_json(resp)["error"] == "what the start refused\nwhile loading the sample row"
+
+
 _SCHEMA_REFUSAL = (
     "database schema is out of date — refusing to start: probe-store: 1 pending (0001_items.sql). "
-    "Run 'tai db migrate' to apply the pending migrations, then restart."
+    "Run 'tai db migrate' to apply the pending migrations, then try again."
 )
 
 
@@ -777,11 +813,21 @@ def test_resource_manager_caches_instance():
     rm.assert_called_once()
     args, kwargs = rm.call_args
     assert args == (b._storage_registry.provider,)
-    assert kwargs.keys() == {"on_evicted", "held_templates", "held_alone", "stored_uses", "stored_ids_starting_with"}
+    assert kwargs.keys() == {
+        "on_evicted",
+        "held_templates",
+        "held_alone",
+        "stored_uses",
+        "deployment_media_id",
+        "load_served_media",
+        "stored_ids_starting_with",
+    }
     assert kwargs["on_evicted"] == b._fire_template_evicted
     assert kwargs["held_alone"] is agent_holders_of
     # Every stored id a render or a source load reads is the stored file kind's use check.
     assert kwargs["stored_uses"] is StoredFileUses
+    assert kwargs["deployment_media_id"] is deployment_media_id
+    assert kwargs["load_served_media"] is load_served_media
     assert kwargs["stored_ids_starting_with"] is stored_ids_starting_with
 
     # The held gather reads the registry of the serving epoch current at delete time,

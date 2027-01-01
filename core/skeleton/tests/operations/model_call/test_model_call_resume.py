@@ -5,28 +5,41 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import sqlite3
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_contract.conversations import TurnSupersededError
-from tai42_contract.interactions import ParkRunTakenDownError, ResumeBuffered, RunFailed, SuspendedInteraction
-from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError, ParkIndex
+from tai42_contract.interactions import (
+    ParkRunTakenDownError,
+    ResumeBuffered,
+    RunFailed,
+    SuspendedInteraction,
+    reset_drive_redelivery,
+    set_drive_redelivery,
+)
+from tai42_kit.interactions.park_index import DriveInProgressError, DriveLease, LeaseLostError, ParkIndex
+from tai42_kit.llm import call_model, models
 from tai42_kit.llm.models import chat_build
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, wait_reached
 
 from tai42_skeleton.operations.model_call import run
 from tai42_skeleton.operations.model_call.errors import ThreadDriveLostError
 from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
+from tai42_skeleton.operations.model_call.pause.errors import PauseBarrierNotFoundError
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.operations.model_call.pause.middleware import park_error_answer
 from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
+from tai42_skeleton.presets.secret_refs import ReferencedSecret
 
 from ..._fakes.scripted_chat import answer, call
 from ..._textless_errors import textless_errors
+from ._lost_drive import cut_off, refresh_at_once
 from ._rig import DURABLE, Rig, RigTool, asking_tool, drive_key, rig_bound
 
 _STORED_NAME = stored_thread_name("alice", "t")
@@ -91,7 +104,68 @@ async def test_a_redelivered_answer_is_given_the_runs_end_and_drives_nothing(rig
     assert [m.content for m in messages if isinstance(m, ToolMessage)] == ["blue"]
 
 
-async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_in_its_model_request(rig: Rig) -> None:
+def _after_the_command_naming(redis: Any, name: str, act: Callable[[], Awaitable[object]]) -> None:
+    """Run ``act`` whole, once, between the first command that names ``name`` and the command after it."""
+    execute, acted = redis.execute_command, False
+
+    async def _execute(*args: Any, **options: Any) -> Any:
+        nonlocal acted
+        reply = await execute(*args, **options)
+        if name in args and not acted:
+            acted = True
+            await act()
+        return reply
+
+    redis.execute_command = _execute
+
+
+_step_goes_after = pytest.mark.parametrize(
+    "command",
+    ["entry", "expected", "output:q1"],
+    ids=["the-question-is-read", "the-barrier-is-read", "the-answer-is-written"],
+)
+
+
+def _named(command: str) -> str:
+    return pause_index().entry_key("q1") if command == "entry" else command
+
+
+@_step_goes_after
+async def test_a_redelivered_answer_whose_step_another_drive_ends_meanwhile_is_given_the_runs_end(
+    rig: Rig, command: str
+) -> None:
+    await _paused(rig, asking_tool("q1"))
+    model = rig.script(answer("blue it is"))
+    driven: list[Any] = []
+
+    async def driven_to_its_end() -> None:
+        driven.append(await asyncio.create_task(resume_model_call("q1", "blue")))
+
+    _after_the_command_naming(rig.redis, _named(command), driven_to_its_end)
+
+    assert await resume_model_call("q1", "blue") == "blue it is"
+
+    assert driven == ["blue it is"]
+    assert len(model.sent) == 1
+
+
+@_step_goes_after
+async def test_an_answer_whose_step_is_lost_with_no_end_recorded_raises(rig: Rig, command: str) -> None:
+    step = await _paused(rig, asking_tool("q1"))
+    model = rig.script()
+
+    async def lost() -> None:
+        await rig.redis.delete(pause_index().barrier_key(_THREAD_KEY, step))
+
+    _after_the_command_naming(rig.redis, _named(command), lost)
+
+    with pytest.raises(PauseBarrierNotFoundError):
+        await resume_model_call("q1", "blue")
+
+    assert model.sent == []
+
+
+async def test_a_redelivered_answer_ends_failed_a_run_whose_worker_was_lost_in_its_model_request(rig: Rig) -> None:
     requested, released = threading.Event(), threading.Event()
 
     def hanging(_messages: Sequence[BaseMessage]) -> AIMessage:
@@ -107,22 +181,23 @@ async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_in_
         await _lapsed(rig, step)
         model = rig.script(answer("blue it is"))
 
-        assert await resume_model_call("q1", "blue") == "blue it is"
+        failed = await resume_model_call("q1", "blue")
 
-        [request] = model.sent
-        assert [m.content for m in request if isinstance(m, ToolMessage)] == ["blue"]
+        assert isinstance(failed, RunFailed)
+        assert cut_off(failed.outcome)
         record = await pause_index().read_resolution(_THREAD_KEY, step)
         assert record is not None
-        assert (record.resolution, record.value) == ("terminal", "blue it is")
-        assert await resume_model_call("q1", "blue") == "blue it is"
-        assert len(model.sent) == 1
+        assert (record.resolution, record.value) == ("terminal", failed)
+        assert await resume_model_call("q1", "blue") == failed
+        assert model.sent == []
+        assert _places(rig) == ["blue"]
     finally:
         released.set()
-    with pytest.raises(ThreadDriveLostError):
+    with pytest.raises(LeaseLostError):
         await lost
 
 
-async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_before_its_model_turns_checkpoint(
+async def test_a_redelivered_answer_ends_failed_a_run_whose_worker_was_lost_before_its_model_turns_checkpoint(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     step = await _paused(rig, asking_tool("q1"), RigTool(name="look", run=lambda: "seen"))
@@ -143,10 +218,11 @@ async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_bef
     await _lapsed(rig, step)
     model = rig.script(answer("blue it is"))
 
-    assert await resume_model_call("q1", "blue") == "blue it is"
+    failed = await resume_model_call("q1", "blue")
 
-    [request] = model.sent
-    assert [m.content for m in request if isinstance(m, ToolMessage)] == ["blue", "seen"]
+    assert isinstance(failed, RunFailed)
+    assert cut_off(failed.outcome)
+    assert model.sent == []
     lost.cancel()
     await asyncio.gather(lost, return_exceptions=True)
 
@@ -223,14 +299,12 @@ async def test_a_failed_resume_that_lost_its_lease_writes_nothing_to_the_thread(
 ) -> None:
     step = await _paused(rig, asking_tool("q1"))
     paused = _places(rig)
-    del rig.tools.tools["ask"]
-    lease_key, get_tools = pause_index().lease_key(_THREAD_KEY, step), rig.tools.get_tools
 
-    async def taken_over() -> dict[str, Any]:
-        await rig.redis.set(lease_key, "another worker")
-        return await get_tools()
+    async def taken_over(*_arguments: Any) -> None:
+        await rig.redis.set(pause_index().lease_key(_THREAD_KEY, step), "another worker")
+        raise ConnectionError("the store is away")
 
-    monkeypatch.setattr(rig.tools, "get_tools", taken_over)
+    monkeypatch.setattr(run, "_driven", taken_over)
     rig.script()
     with pytest.raises(LeaseLostError):
         await resume_model_call("q1", "blue")
@@ -363,6 +437,164 @@ async def test_a_resume_of_a_thread_that_holds_no_checkpoint_fails_naming_the_th
         }
     )
     assert model.sent == []
+
+
+async def test_a_resume_whose_tool_was_deleted_while_it_waited_fails_at_once_naming_the_tool(rig: Rig) -> None:
+    step = await _paused(rig, asking_tool("q1"), RigTool(name="helper", run=lambda: "helped"))
+    del rig.tools.tools["helper"]
+    model = rig.script(answer("never asked"))
+
+    failed = await resume_model_call("q1", "blue")
+
+    assert failed == RunFailed(
+        outcome={"status": "error", "error_type": "UnreachedToolError", "error": "unknown tool: helper"}
+    )
+    record = await pause_index().read_resolution(_THREAD_KEY, step)
+    assert record is not None
+    assert (record.resolution, record.value) == ("terminal", failed)
+    assert await pause_index().live_steps(_THREAD_KEY) == []
+    assert model.sent == []
+
+
+async def _ends_at_once_with(rig: Rig, step: str, error_type: str, words: str) -> None:
+    """Answer ``q1``: its run ends failed at once with that error, recorded and told again, its model asked nothing."""
+    model = rig.script(answer("never asked"))
+
+    failed = await resume_model_call("q1", "blue")
+
+    assert isinstance(failed, RunFailed)
+    assert (failed.outcome["status"], failed.outcome["error_type"]) == ("error", error_type)
+    assert words in failed.outcome["error"]
+    record = await pause_index().read_resolution(_THREAD_KEY, step)
+    assert record is not None
+    assert (record.resolution, record.value) == ("terminal", failed)
+    assert await pause_index().live_steps(_THREAD_KEY) == []
+    assert await resume_model_call("q1", "blue") == failed
+    assert model.sent == []
+
+
+@pytest.mark.parametrize(
+    "fails",
+    [
+        "tai42_kit.interactions.park_index.DriveLease.begin",
+        f"{resume_model_call.__module__}.build_loop_parts",
+        "tai42_skeleton.operations.model_call.run.thread_saver",
+    ],
+    ids=["the mark that it began", "the loop it is built into", "the store of its thread"],
+)
+@pytest.mark.parametrize(
+    "failure",
+    [
+        RedisConnectionError("the store is away"),
+        sqlite3.OperationalError("database is locked"),
+        PermissionError("the store is denied"),
+    ],
+    ids=["out of reach", "unclassified", "denied"],
+)
+async def test_a_resume_that_fails_before_its_run_begins_ends_it_failed_at_once_with_that_cause(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, fails: str, failure: Exception
+) -> None:
+    async def raises(*_arguments: Any) -> None:
+        raise failure
+
+    step = await _paused(rig, asking_tool("q1"))
+    monkeypatch.setattr(fails, raises)
+
+    await _ends_at_once_with(rig, step, type(failure).__name__, str(failure))
+
+
+async def test_a_resume_whose_secrets_variable_is_gone_ends_its_run_failed_at_once_naming_the_variable(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("RIG_MODEL_KEY", "k")
+    key = ReferencedSecret("k", "!ENV ${RIG_MODEL_KEY}")
+    step = await _paused(rig, asking_tool("q1"), llm_kwargs={"api_key": key})
+    monkeypatch.delenv("RIG_MODEL_KEY")
+
+    await _ends_at_once_with(rig, step, "ValueError", "set RIG_MODEL_KEY")
+
+
+async def test_a_resume_whose_providers_key_is_gone_ends_its_run_failed_at_once_naming_the_key(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step = await _paused(rig, asking_tool("q1"), llm_provider="openai")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    models._cached_llm.cache_clear()
+    monkeypatch.setattr(call_model, "get_llm_async", models.get_llm_async)
+
+    await _ends_at_once_with(rig, step, "OpenAIError", "OPENAI_API_KEY")
+
+
+async def _stopped_before_its_run_begins(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, *, loses_its_thread: bool, redelivered: bool
+) -> Any:
+    """What the resume of ``q1`` comes to that is stopped right before its run begins: its thread lost, or cancelled."""
+    reached = asyncio.Event()
+
+    async def hangs(*_arguments: Any) -> None:
+        reached.set()
+        await asyncio.Event().wait()
+
+    refresh_at_once(monkeypatch)
+    declared = set_drive_redelivery(redelivered)
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(DriveLease, "begin", hangs)
+            resumed = asyncio.create_task(resume_model_call("q1", "blue"))
+            await wait_reached(reached, "the resume's mark that its run began")
+            if loses_its_thread:
+                await rig.redis.delete(drive_key("t"))
+            else:
+                resumed.cancel()
+            [came_to] = await asyncio.gather(resumed, return_exceptions=True)
+            return came_to
+    finally:
+        reset_drive_redelivery(declared)
+
+
+@pytest.mark.parametrize("loses_its_thread", [True, False], ids=["its thread lost", "cancelled"])
+async def test_a_resume_nobody_redelivers_that_is_stopped_before_its_run_begins_ends_it(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, loses_its_thread: bool
+) -> None:
+    step = await _paused(rig, asking_tool("q1"))
+    model = rig.script(answer("never asked"))
+
+    came_to = await _stopped_before_its_run_begins(
+        rig, monkeypatch, loses_its_thread=loses_its_thread, redelivered=False
+    )
+
+    record = await pause_index().read_resolution(_THREAD_KEY, step)
+    assert record is not None
+    if loses_its_thread:
+        assert record.resolution == "terminal"
+        assert came_to == record.value
+        assert came_to.outcome["error_type"] == "ThreadDriveLostError"
+    else:
+        assert isinstance(came_to, asyncio.CancelledError)
+        assert record.resolution == "aborted"
+        assert record.value == RunFailed(outcome={"status": "aborted", "reason": "CancelledError"})
+    assert await pause_index().live_steps(_THREAD_KEY) == []
+    assert model.sent == []
+
+
+@pytest.mark.parametrize("loses_its_thread", [True, False], ids=["its thread lost", "cancelled"])
+async def test_a_resume_the_platform_redelivers_that_is_stopped_before_its_run_begins_is_driven_when_given_again(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, loses_its_thread: bool
+) -> None:
+    step = await _paused(rig, asking_tool("q1"))
+    unasked = rig.script(answer("too early"))
+
+    came_to = await _stopped_before_its_run_begins(
+        rig, monkeypatch, loses_its_thread=loses_its_thread, redelivered=True
+    )
+
+    assert isinstance(came_to, ThreadDriveLostError if loses_its_thread else asyncio.CancelledError)
+    assert unasked.sent == []
+    assert await pause_index().live_steps(_THREAD_KEY) == [step]
+
+    rig.models.clear()
+    rig.script(answer("blue it is"))
+    assert await resume_model_call("q1", "blue") == "blue it is"
 
 
 async def test_the_requests_made_before_a_pause_count_against_the_calls_step_bound(rig: Rig) -> None:

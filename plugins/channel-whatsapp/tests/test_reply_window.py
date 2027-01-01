@@ -15,11 +15,13 @@ from tai42_channel_whatsapp.channel import WhatsAppChannel
 from .conftest import (
     _CONTACT_KEY,
     _REPLY_WINDOW_KEY,
+    _WAMID,
     CONNECTION_ID,
     PHONE_NUMBER_ID,
     WA_ID,
     FakeHttpx,
     FakeRedis,
+    _params_envelope,
     interactive_payload,
     make_connection,
     message_payload,
@@ -49,7 +51,16 @@ async def test_a_text_inbound_opens_the_window_for_a_day_from_its_timestamp(
     assert fake_redis.pxat[_REPLY_WINDOW_KEY] == sent * 1000 + DAY_MS
 
 
-@pytest.mark.parametrize("msg_type", ["image", "reaction", "unsupported"])
+async def test_a_reaction_opens_the_window_too(handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    sent = int(time.time()) - 5
+    message = {"timestamp": str(sent), "type": "reaction", "reaction": {"message_id": "wamid.T", "emoji": "👍"}}
+    result = await handler(signed_request(_params_envelope({"id": _WAMID, "from": WA_ID, **message})))
+
+    assert result.status_code == 200
+    assert fake_redis.store[_REPLY_WINDOW_KEY] == str(sent * 1000 + DAY_MS)
+
+
+@pytest.mark.parametrize("msg_type", ["image", "unsupported"])
 async def test_other_client_message_types_open_the_window_too(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, msg_type: str
 ):

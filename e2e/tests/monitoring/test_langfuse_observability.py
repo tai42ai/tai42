@@ -73,10 +73,9 @@ async def test_tool_run_spans_reach_langfuse_and_serve_back(
     since = _run_window_start()
     async with monitoring_stack.mcp() as mcp:
         # Each call is an outermost dispatch: its runs-index row names the trace its run
-        # span roots, under which the retry-armed probe's ``tool-attempt`` TOOL span nests.
-        # The probe fails no call, so each call is one attempt.
+        # span roots. The probe fails no call, and a call made once opens no span of its attempt.
         for _ in range(3):
-            await mcp.call_tool("e2e_fail_until_retried", {"key": payload, "failures": 0})
+            await mcp.call_tool("e2e_fail_until", {"key": payload, "failures": 0})
 
     api = monitoring_stack.api()
 
@@ -92,10 +91,10 @@ async def test_tool_run_spans_reach_langfuse_and_serve_back(
     assert detail["traceId"] == row["traceId"]
     assert "spans" in detail
     # Every served span carries the neutral kind the reader mapped from the backend's
-    # observation type; the probe's attempt is a TOOL span.
+    # observation type; the run's own span is a CHAIN span, the trace's root.
     kinds = [span["kind"] for span in detail["spans"]]
     assert set(kinds) <= {"LLM", "TOOL", "CHAIN", "EVENT"}, kinds
-    assert "TOOL" in kinds, kinds
+    assert [span["kind"] for span in detail["spans"] if span["parentId"] is None] == ["CHAIN"], detail["spans"]
 
     # The backend's declaration is its metrics measures and dimensions alone.
     capabilities = await api.get("/api/observability/capabilities")

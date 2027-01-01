@@ -284,6 +284,12 @@ async def turn_finals(session_id: str, turn: int) -> list[LoggedEvent]:
     return await _events(_TURN_FINALS_SQL, (session_id, turn), None)
 
 
+async def turn_stopped_before_kind(session_id: str, turn: int) -> bool:
+    """Whether the log holds turn ``turn`` ended by a stop that came before its kind ran on its input."""
+    ended = await newest_event(session_id, "turn.ended", turn=turn)
+    return ended is not None and ended.data.get("stopped_before_kind") is True
+
+
 async def input_dropped(session_id: str, input_id: str) -> LoggedEvent | None:
     """The ``input.dropped`` of ``input_id``, or ``None`` where the log holds none."""
     return next(iter(await _events(_INPUT_DROPPED_SQL, (session_id, input_id), None)), None)
@@ -347,6 +353,7 @@ __all__ = [
     "read_input_events_after",
     "rewind_dropping",
     "turn_finals",
+    "turn_stopped_before_kind",
     "unanswered_bridge_calls",
     "unhanded_asks",
 ]

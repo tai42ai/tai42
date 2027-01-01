@@ -13,6 +13,7 @@ from tai42_contract.template import (
     TemplatedText,
     expression_annotation,
 )
+from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 
 class CallbackSchema(ConditionMixin, ExprMixin):
@@ -20,6 +21,9 @@ class CallbackSchema(ConditionMixin, ExprMixin):
 
     # Optional: with no ``tool`` the backend runs the rendered ``expr`` directly.
     tool: str = ""
+
+    # The follow-up tool's own choice, apart from the one the followed job was made at.
+    retry: ToolRetry = RetryLevel.NEVER_REACHED
 
     # The reserved fire kwargs a callback job carries so its follow-up tool re-establishes the door
     # subject and firing identity of the run it follows (the ``backend_schedule_*`` subject/identity

@@ -182,6 +182,50 @@ class _StubHttp:
 
 _ACCEPT_OPTIONS = ("params", "attachments")
 
+# The platform's own text of each reply the channel draws, by code.
+_BUILT_IN_REPLIES = {
+    "question_unavailable": "This question is no longer available.",
+    "form_update_failed": "Sorry, this form could not be updated right now. Please try again.",
+    "answer_rejected": "Sorry, that didn't match what the question expects. {reason} Please try again.",
+    "no_reason_retry": "The answer wasn't in the expected format.",
+    "field_required": "This field is required",
+    "field_minimum": "Enter a number of at least {min}",
+}
+
+
+class _Replies:
+    """One conversation's replies: the route's own ``texts`` over the platform's."""
+
+    def __init__(self, texts: Mapping[str, str]) -> None:
+        self._texts = {**_BUILT_IN_REPLIES, **texts}
+
+    def text(self, code: str, **tokens: str | float) -> str:
+        text = self._texts[code]
+        for token, value in tokens.items():
+            text = text.replace(f"{{{token}}}", str(value))
+        return text
+
+
+class _StubConversations(StubConversations):
+    """The bridge stub, and the replies of its conversations.
+
+    ``routes`` holds the texts each workspace's route sets, by code and language; ``languages`` the language
+    of each conversation, English where it names none.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(accept_options=_ACCEPT_OPTIONS)
+        self.routes: dict[str, dict[str, dict[str, str]]] = {}
+        self.languages: dict[str, str] = {}
+
+    async def reply_texts(
+        self, *, channel: str, our_identity: str | None, client_address: str | None, inbound_locale: str | None
+    ) -> _Replies:
+        assert channel == "slack"
+        language = self.languages.get(client_address or "", "en")
+        route = self.routes.get(our_identity or "", {})
+        return _Replies({code: texts[language] for code, texts in route.items() if language in texts})
+
 
 class _StubMedia:
     """Stands in for the served-media ingestion facet (``app.media``).
@@ -347,7 +391,7 @@ class _StubApp:
         self.channels = StubChannels()
         self.http = _StubHttp()
         self.clients = ClientsByClass()
-        self.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
+        self.conversations = _StubConversations()
         self.media = _StubMedia()
         self.lifecycle = RecordingLifecycle()
         self.interactions = _StubInteractions()
@@ -455,14 +499,14 @@ def stub_app() -> _StubApp:
 
 
 @pytest.fixture
-def stub_conversations() -> Iterator[StubConversations]:
+def stub_conversations() -> Iterator[_StubConversations]:
     """A fresh bridge facet stub for the test, replaced again after it, so accept-call
     assertions never leak across tests."""
-    _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
+    _stub_app.conversations = _StubConversations()
     try:
         yield _stub_app.conversations
     finally:
-        _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
+        _stub_app.conversations = _StubConversations()
 
 
 @pytest.fixture

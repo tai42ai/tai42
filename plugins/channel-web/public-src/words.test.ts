@@ -1,64 +1,69 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import { BUILT_IN_TRANSPORT_WORDS, fillToken, transportWords } from '@/words';
+import { mountPageRoot } from '@/page-root.test-support';
+import { fillToken, replyText } from '@/words';
 
-function mountRoot(words: string | null): void {
-  const root = document.createElement('div');
-  root.id = 'root';
-  if (words !== null) root.dataset.words = words;
-  document.body.replaceChildren(root);
-}
+describe('replyText', () => {
+  it("draws the page's text of a code, its marks filled in one pass", () => {
+    mountPageRoot({}, { too_long: '{subject} is over the limit.' });
 
-beforeEach(() => {
-  vi.spyOn(console, 'error').mockImplementation(() => {});
-});
-
-afterEach(() => {
-  document.body.innerHTML = '';
-  vi.restoreAllMocks();
-});
-
-describe('transportWords', () => {
-  it("draws the route's own sentences over the built-ins", () => {
-    mountRoot(
-      JSON.stringify({ busy: 'Please wait a moment.', not_sent: '{subject} was refused.' }),
+    expect(replyText('too_long', { subject: 'Your {subject} $& note' })).toBe(
+      'Your {subject} $& note is over the limit.',
     );
-
-    const words = transportWords();
-
-    expect(words.busy).toBe('Please wait a moment.');
-    expect(words.not_sent).toBe('{subject} was refused.');
-    expect(words.failed).toBe(BUILT_IN_TRANSPORT_WORDS.failed);
-    expect(console.error).not.toHaveBeenCalled();
+    expect(replyText('wrong_site')).toBe('This chat only works on the site it belongs to.');
   });
 
-  it('draws the built-in sentences when the page carries no words', () => {
-    mountRoot(null);
+  it("takes off the blank an empty value leaves at the text's end", () => {
+    mountPageRoot({}, { answer_rejected_final: 'Closed. {reason}' });
 
-    expect(transportWords()).toEqual(BUILT_IN_TRANSPORT_WORDS);
-    expect(console.error).not.toHaveBeenCalled();
+    expect(replyText('answer_rejected_final', { reason: '' })).toBe('Closed.');
+  });
+
+  it("counts by the rules of the text's own language", () => {
+    const forms = {
+      one: '{max} файл',
+      few: '{max} файла',
+      many: '{max} файлов',
+      other: '{max} файла!',
+    };
+    mountPageRoot({}, { attachments_limit: forms }, 'ru');
+
+    expect([1, 3, 5, 21].map((max) => replyText('attachments_limit', { max }))).toEqual([
+      '1 файл',
+      '3 файла',
+      '5 файлов',
+      '21 файл',
+    ]);
+  });
+
+  it('counts by `other` where the text has no form for the number', () => {
+    mountPageRoot({}, { attachments_limit: { other: 'bis {max}' } }, 'de');
+
+    expect(replyText('attachments_limit', { max: 1 })).toBe('bis 1');
   });
 
   it('reads the attribute once per page', () => {
-    mountRoot(JSON.stringify({ busy: 'Please wait a moment.' }));
-    const first = transportWords();
-    document.getElementById('root')!.dataset.words = JSON.stringify({ busy: 'Changed.' });
+    const root = mountPageRoot({}, { busy: 'Please wait a moment.' });
+    expect(replyText('busy')).toBe('Please wait a moment.');
+    root.dataset.words = JSON.stringify({});
 
-    expect(transportWords()).toBe(first);
-    expect(transportWords().busy).toBe('Please wait a moment.');
+    expect(replyText('busy')).toBe('Please wait a moment.');
   });
 
-  it.each([
-    ['not JSON', '{busy'],
-    ['not an object', '["busy"]'],
-    ['an unknown member', JSON.stringify({ busy: 'Wait.', shout: 'Hey' })],
-    ['a blank member', JSON.stringify({ busy: '   ' })],
-    ['a non-string member', JSON.stringify({ busy: 3 })],
-  ])('refuses a malformed attribute (%s) loudly and draws the built-ins', (_label, raw) => {
-    mountRoot(raw);
+  it('throws where the page carries no text for it, never a text of its own', () => {
+    const root = mountPageRoot();
+    delete root.dataset.words;
+    expect(() => replyText('busy')).toThrow('carries no data-words');
 
-    expect(transportWords()).toEqual(BUILT_IN_TRANSPORT_WORDS);
-    expect(console.error).toHaveBeenCalledTimes(1);
+    mountPageRoot().dataset.words = '{}';
+    expect(() => replyText('busy')).toThrow('carries no reply busy');
+
+    mountPageRoot();
+    expect(() => replyText('too_long')).toThrow('the reply too_long was given no subject');
+    expect(() => replyText('attachments_limit')).toThrow('was given no count');
+
+    document.getElementById('root')?.remove();
+    expect(() => replyText('busy')).toThrow('has no #root element');
   });
 });
 

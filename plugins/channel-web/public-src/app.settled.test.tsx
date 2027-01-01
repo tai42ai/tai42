@@ -31,15 +31,15 @@ describe('a question that ended elsewhere', () => {
     ['answered', 'Answered'],
     ['withdrawn', 'Closed'],
   ] as const)('settles its card %s from the stream, its controls gone', async (end, badge) => {
-    const stream = pushable();
-    api.openChatStream.mockResolvedValue(stream.response);
+    const feed = pushable();
+    api.openChatStream.mockResolvedValue(feed.stream);
     render(app());
 
-    stream.push(QUESTION);
-    stream.push(BACKLOG_DONE);
+    feed.push(QUESTION);
+    feed.push(BACKLOG_DONE);
     expect(await screen.findByRole('button', { name: 'Yes' })).toBeInTheDocument();
 
-    stream.push(frame('chat.settled', { id: 's1', interaction_id: 'int-1', end, ts: TS }));
+    feed.push(frame('chat.settled', { id: 's1', interaction_id: 'int-1', end, ts: TS }));
 
     expect(await screen.findByText(badge)).toBeInTheDocument();
     await waitFor(() =>

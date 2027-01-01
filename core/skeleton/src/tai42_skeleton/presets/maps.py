@@ -1,8 +1,8 @@
 """The preset map rules, shared by the bind kernel and the document check.
 
 An input map needs an input schema (it maps what the caller sends, which the schema describes)
-and may read the stored fixed kwargs as ``$fixed``; an output map reads only the result. Both are
-the preset's owner's texts.
+and may read the stored fixed kwargs as ``$fixed`` and what the caller's files were converted to as
+``$converted``; an output map reads only the result. Both are the preset's owner's texts.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from tai42_kit.utils.render import resolve_text_body
 
 from tai42_skeleton.template.stored_uses import TextHolder
 
-INPUT_MAP_VARIABLES: tuple[str, ...] = ("fixed",)
+INPUT_MAP_VARIABLES: tuple[str, ...] = ("fixed", "converted")
 OUTPUT_MAP_VARIABLES: tuple[str, ...] = ()
 
 

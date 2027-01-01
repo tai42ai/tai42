@@ -16,6 +16,7 @@ from typing import Annotated, Any, Final
 
 import click
 import typer
+from tai42_contract.tools import RetryLevel
 
 from tai42_cli.client import ApiClient
 from tai42_cli.commands._common import (
@@ -29,6 +30,7 @@ from tai42_cli.commands._common import (
     read_text_file,
     upload_media,
 )
+from tai42_cli.commands._retry_option import RETRY_HELP
 from tai42_cli.commands._session_event_lines import SESSION_MESSAGE_ENDS, SessionEventLines, event_line_start
 from tai42_cli.render import one_line, print_json, render_json, write_text
 
@@ -127,6 +129,9 @@ def call_model(
             "unless it failed or a tool not named so was called beside it; repeatable.",
         ),
     ] = None,
+    retry: Annotated[
+        RetryLevel | None, typer.Option("--retry", help=f"For each tool call the model makes. {RETRY_HELP}")
+    ] = None,
     attach: Annotated[
         list[str] | None,
         typer.Option(
@@ -215,6 +220,7 @@ def call_model(
             "tools": tool or None,
             "presets": _json_flag(presets, param_hint="--presets"),
             "stop_after_tools": stop_after_tool or None,
+            "retry": None if retry is None else retry.value,
             "response_format": _json_flag(response_format, param_hint="--response-format"),
             "structured_output_retries": structured_output_retries,
             "llm_provider": llm_provider,

@@ -1,4 +1,4 @@
-"""The network checks of the sandbox conformance suite: the tiers, the allow-list, the reach builds, the way hosts.
+"""The network checks of the sandbox conformance suite: the tiers, a session's ports, the lists and the way hosts.
 
 Every reach is probed from inside a session through the config's
 :class:`~tai42_kit.sandbox.conformance_harness.NetworkProbe`. The suite builds and applies the reach
@@ -55,6 +55,9 @@ _UNRESOLVABLE_NAME = "unresolvable.conformance.invalid"
 
 # The cloud metadata endpoint, which an ``egress`` session never reaches.
 _METADATA = Endpoint("169.254.169.254", 80)
+
+# The port a session listens on at its own address: one a command with no capability may listen on.
+_SESSION_PORT = 8765
 
 # How long past the probe's own bound the suite waits for its exec to end.
 _PROBE_GRACE_SECONDS = 10.0
@@ -141,6 +144,23 @@ async def check_each_tier_s_reach(sandbox: ManagedSandbox, config: SandboxConfor
                 await expect_tier_reach(session, probe, tier, what)
             finally:
                 await session.destroy()
+
+
+async def check_a_session_s_port_is_its_own(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """On each tier the provider holds, a port a session listens on is reached by it and by no other session."""
+    probe = _network_probe(config)
+    async with _own_reach(sandbox):
+        await _apply(sandbox, _engine_kind(probe))
+        for tier in _creatable_tiers(sandbox, config):
+            listening = await sandbox.create_session(_spec(config, f"conf-net-port-{tier}", tier))
+            try:
+                other = await sandbox.create_session(_spec(config, f"conf-net-port-other-{tier}", tier))
+                try:
+                    await _expect_port_its_own(listening, other, probe, tier)
+                finally:
+                    await other.destroy()
+            finally:
+                await listening.destroy()
 
 
 async def check_egress_allow_list(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
@@ -386,6 +406,18 @@ async def check_the_internal_tier_s_private_network(sandbox: ManagedSandbox, con
             return
         made = await sandbox.create_session(spec)
         await made.destroy()
+
+
+async def _expect_port_its_own(
+    listening: SandboxSession, other: SandboxSession, probe: NetworkProbe, tier: SandboxNetwork
+) -> None:
+    what = f"a listening session on the {tier!r} tier"
+    started = await _run_probe(listening, probe, probe.listen(_SESSION_PORT), f"{what}'s start of its listener")
+    if started.exit_code != 0:
+        raise AssertionError(f"{what} could not listen (exit {started.exit_code}): {started.stderr.strip()}")
+    port = Endpoint(started.stdout.strip(), _SESSION_PORT)
+    await _expect_reach(listening, probe, (("own port", True, port),), what)
+    await _expect_reach(other, probe, (("neighbour's port", False, port),), f"another session on the {tier!r} tier")
 
 
 async def _expect_way_host(own: SandboxSession, bare: SandboxSession, probe: NetworkProbe, when: str) -> None:

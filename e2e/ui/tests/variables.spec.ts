@@ -4,7 +4,7 @@
  * administrator moved holds no value until its new owner enters one. A sharee and a viewer read the
  * table and are offered no act on what is not theirs.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   API_KEY,
@@ -15,7 +15,6 @@ import {
   seedCredential,
   uniq,
 } from './helpers';
-import { test } from './test';
 
 const declared = needs('kind:connectors', 'kind:identity', 'kind:accounts', 'mutable');
 
@@ -257,7 +256,7 @@ test.describe('', { tag: declared }, () => {
         });
       });
 
-      test('the page stands after Presets, says that it loads, and reads again after a failure', async ({
+      test('the page stands after Media formats, says that it loads, and reads again after a failure', async ({
         page,
         request,
       }) => {
@@ -287,7 +286,12 @@ test.describe('', { tag: declared }, () => {
           .getByRole('list', { name: 'Capabilities' })
           .getByRole('link')
           .allInnerTexts();
-        expect(links[links.indexOf('Presets') + 1]).toBe('Variables');
+        const presets = links.indexOf('Presets');
+        expect(links.slice(presets, presets + 3)).toEqual([
+          'Presets',
+          'Media formats',
+          'Variables',
+        ]);
       });
 
       test('a refused act says the server’s text in its dialog, and a closed one gives the focus back', async ({

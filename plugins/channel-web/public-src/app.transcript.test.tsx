@@ -3,7 +3,15 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatApiError } from '@/api';
-import { agentSentForm, app, pendingQuestion, send, streamState } from '@/app.test-support';
+import {
+  accepted,
+  agentSentForm,
+  app,
+  pendingQuestion,
+  send,
+  streamState,
+} from '@/app.test-support';
+import { mountPageRoot } from '@/page-root.test-support';
 
 const api = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -26,7 +34,7 @@ vi.mock('@/use-chat-stream', async (importOriginal) => ({
 
 beforeEach(() => {
   stream.state = streamState();
-  api.sendMessage.mockResolvedValue('msg-1');
+  api.sendMessage.mockResolvedValue(accepted('msg-1'));
   api.answerQuestion.mockResolvedValue(undefined);
   api.rotateSession.mockResolvedValue(undefined);
 });
@@ -38,14 +46,10 @@ afterEach(() => {
 
 describe('terminal states', () => {
   it("draws the route's own ended sentence on the banner and in the composer", () => {
-    const root = document.createElement('div');
-    root.id = 'root';
-    root.dataset.words = JSON.stringify({ session_ended: 'This talk is over.' });
-    document.body.appendChild(root);
+    mountPageRoot({}, { session_ended: 'This talk is over.' });
     stream.state = streamState({ sessionExpired: true });
 
     render(app());
-    root.remove();
 
     expect(screen.getByRole('alert')).toHaveTextContent('This talk is over.');
     expect(screen.getByLabelText('Message')).toHaveAttribute('placeholder', 'This talk is over.');

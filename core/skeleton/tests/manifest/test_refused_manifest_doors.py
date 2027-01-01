@@ -23,6 +23,9 @@ from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.manifest.refusals import InvalidManifestError
+from tai42_skeleton.operations._broadcast import FleetBroadcastError
+
+from .._writer_exit_edge import admit_change
 
 _VALUE = "kept4nobody"
 _STORED = "!ENV ${REFUSED_STORED}"
@@ -100,10 +103,13 @@ def _reload(reload: Callable[[], Awaitable[str]]) -> Callable[[Path], str]:
 
 
 async def _apply() -> str:
-    """What an apply answers for this process's own reload, beside the traceback of its failure."""
+    """What a soft restart answers for this process's own reload, beside the traceback of its failure."""
     bus = instance.app._bus
     assert bus is not None
-    entry, _result, failure = await ConfigService.from_app()._local_reload(bus)
+    admit_change(bus)
+    with pytest.raises(FleetBroadcastError) as raised:
+        await ConfigService.from_app().reload_fleet(None, change="the soft restart")
+    entry, failure = raised.value.local, raised.value.__cause__
     assert entry is not None
     assert isinstance(failure, InvalidManifestError)
     assert entry.error == f"InvalidManifestError: {failure}"

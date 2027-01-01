@@ -13,9 +13,10 @@ from typing import Any
 
 from pydantic import ValidationError
 from tai42_contract.sessions import AGENT_TEMPLATE_DOCUMENT_KIND, AgentTemplateBody, AgentTemplateOwnership
-from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
+from tai42_contract.versioning.models import ActiveVersion, DocumentRecord, DocumentVersion
 from tai42_kit.model_refusals import refusals_text
 
+from tai42_skeleton.media_formats.lines import check_lines
 from tai42_skeleton.versioning import PostgresVersionedStore, versioned_store
 from tai42_skeleton.versioning.restore_checks import (
     BodyReader,
@@ -55,9 +56,14 @@ class AgentTemplateStore:
             AGENT_TEMPLATE_DOCUMENT_KIND, name, stored_body(body), ownership=ownership.model_dump(mode="json")
         )
 
-    async def save_version(self, name: str, body: AgentTemplateBody) -> DocumentVersion:
-        """Add a version and make it the active one."""
-        return await self._store.save_version(AGENT_TEMPLATE_DOCUMENT_KIND, name, stored_body(body))
+    async def save_version(
+        self, name: str, body: AgentTemplateBody, *, checked: ActiveVersion[AgentTemplateBody] | None = None
+    ) -> DocumentVersion:
+        """Add a version and make it the active one.
+
+        Given ``checked``, nothing is written where that record's version is no longer the active one.
+        """
+        return await self._store.save_version(AGENT_TEMPLATE_DOCUMENT_KIND, name, stored_body(body), checked=checked)
 
     async def get(self, name: str) -> DocumentRecord:
         """The active record of template ``name``."""
@@ -65,8 +71,13 @@ class AgentTemplateStore:
 
     async def active(self, name: str) -> tuple[int, AgentTemplateBody]:
         """Template ``name``'s active version and its body, read together."""
+        active = await self.active_version(name)
+        return active.version, active.body
+
+    async def active_version(self, name: str) -> ActiveVersion[AgentTemplateBody]:
+        """Template ``name``'s active version as one read finds it, for a save held to it."""
         active = await self._store.get_active_version_and_body(AGENT_TEMPLATE_DOCUMENT_KIND, name)
-        return active.version, stored_template_body(active.body)
+        return ActiveVersion(record_id=active.record_id, version=active.version, body=stored_template_body(active.body))
 
     async def list_active(self) -> dict[str, tuple[int, AgentTemplateBody]]:
         """Every template's active version and body, keyed by name, in one read."""
@@ -130,14 +141,16 @@ def agent_template_store() -> AgentTemplateStore:
 
 
 async def _check_restored(record: DocumentRecord, body: dict[str, Any]) -> None:
-    """One template document's restore check: the store reads its ownership record.
+    """One template document's restore check: the store reads its ownership record, and its lines pass their check.
 
-    One the model refuses raises ``ValueError`` naming each refusal, quoting no value.
+    An ownership the model refuses raises ``ValueError`` naming each refusal, quoting no value; lines whose
+    form is wrong raise the check's own.
     """
     try:
         template_ownership_of(record)
     except ValidationError as exc:
         raise ValueError(refusals_text(AgentTemplateOwnership, exc)) from exc
+    check_lines(stored_template_body(body).conversions)
 
 
 @asynccontextmanager

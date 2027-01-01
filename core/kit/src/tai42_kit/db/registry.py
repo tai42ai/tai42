@@ -27,6 +27,7 @@ from typing import ClassVar
 
 from pydantic import Field, SecretStr
 from pydantic_settings import SettingsConfigDict
+from tai42_contract.errors import CallerFacingError
 
 from tai42_kit.clients.settings import PostgresConnectionSettings
 from tai42_kit.settings import TaiBaseSettings, fold_env_name, keyed_settings_cache
@@ -39,7 +40,7 @@ _CONNECTION_SETTING_RE = re.compile(
 )
 
 
-class DatabaseNotConfiguredError(Exception):
+class DatabaseNotConfiguredError(CallerFacingError):
     """A named database is used but its password is unset or empty.
 
     Names the database and the env var that turns it on; never a silent

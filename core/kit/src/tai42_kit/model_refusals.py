@@ -33,6 +33,17 @@ def validation_error_fields(exc: ValidationError) -> list[dict[str, Any]]:
     return [{"loc": list(error["loc"]), "type": error["type"]} for error in exc.errors(include_url=False)]
 
 
+def refused_fields_text(exc: ValidationError) -> str:
+    """Each refusal of ``exc`` as ``<field path>: <error type>``, joined by ``"; "``: no value and no rule's words.
+
+    A refusal of the whole model has no path and is told by its type alone.
+    """
+    return "; ".join(
+        ": ".join(filter(None, (".".join(map(str, field["loc"])), field["type"])))
+        for field in validation_error_fields(exc)
+    )
+
+
 def unknown_field_text(place: str) -> str:
     """The refusal of a key nothing declares, ``place`` the path to it."""
     return f"unknown field {place}"
@@ -273,4 +284,11 @@ def _rule_text(error: ErrorDetails) -> str:
     return error["msg"]
 
 
-__all__ = ["Refusals", "read_refusals", "refusals_text", "unknown_field_text", "validation_error_fields"]
+__all__ = [
+    "Refusals",
+    "read_refusals",
+    "refusals_text",
+    "refused_fields_text",
+    "unknown_field_text",
+    "validation_error_fields",
+]

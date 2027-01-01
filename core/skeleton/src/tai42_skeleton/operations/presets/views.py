@@ -56,6 +56,7 @@ def _store_record_view(
         "input_map": _wire_body_field(body.input_map),
         "output_map": _wire_body_field(body.output_map),
         "state_binding": _wire_body_field(body.state_binding),
+        "conversions": [line.model_dump(mode="json") for line in body.conversions],
         "conflicted": mgr.is_quarantined(name),
         "conflicted_reason": mgr.quarantine_reason(name),
         "displaced_from": mgr.displaced_from(name),

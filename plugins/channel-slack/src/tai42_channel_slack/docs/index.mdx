@@ -49,12 +49,14 @@ The Slack app is the deployment's, and these steps are done once, in the app's s
    | `chat:write` | sending every message |
    | `users:read` | [a person's time zone](#dates-and-times-in-a-form) in a form |
    | `files:read` | receiving the files people share; without it every shared file is refused |
+   | `reactions:read` | receiving the [emoji people put on messages](#reactions) |
+   | `reactions:write` | [putting an emoji](#an-emoji-the-deployment-puts) on a person's message |
    | `channels:history`, `groups:history`, `im:history`, `mpim:history` | reading the messages of public channels, private channels, direct messages and group direct messages: the ones the bot is to hear |
 
 3. **Event Subscriptions.** Set the Request URL to
    `{public base URL}/api/channels/slack/inbound`, and subscribe to the bot events
    `message.channels`, `message.groups`, `message.im` and `message.mpim` (those that match the
-   history scopes) and to `tokens_revoked`.
+   history scopes), to `reaction_added` and `reaction_removed`, and to `tokens_revoked`.
 4. **Interactivity & Shortcuts.** Turn it on and set its Request URL to
    `{public base URL}/api/channels/slack/interactive`. This is a second address, and buttons and
    forms need it: without it, a tap on an answer button or on **Fill form** never reaches the
@@ -224,8 +226,8 @@ conversation.
 
 Once a question has ended elsewhere, answered in the Studio inbox or withdrawn, or its deadline has
 passed, a reply in its thread is the conversation's next message. A tap on one of its answer buttons
-or on its **Fill form** button shows the person alone the line *This question is no longer
-available.*; for a form it is the caller's `wording.status.unavailable` when set.
+or on its **Fill form** button shows the person alone the reply `question_unavailable`,
+*This question is no longer available.* where the route sets no text of its own.
 
 ## Replies
 
@@ -244,6 +246,56 @@ When the reply answers a pending question, the asker receives the same `reply_to
 unchanged answer, and a tap's `reply_id` entry parameter as its `params`. A thread reply that finds
 no pending question, or a tap on a notification's option, bridges into the conversation with the
 same quoted id.
+
+## Reactions
+
+An emoji a person puts on a message, or takes off one, runs a turn of its own: a conversation event
+of kind `reaction`, not a message. The target reads it as `.event`, whose `payload` holds:
+
+| Field | On Slack |
+| --- | --- |
+| `emoji` | Slack's name of the emoji, unchanged: `thumbsup`, `+1` |
+| `removed` | `false` for `reaction_added`, `true` for `reaction_removed` |
+| `participant` | the Slack user id of the person who reacted |
+| `message` | the message reacted to, `{message_id, status, text}`, in the shape of a [quoted message](#replies); `message_id` is its `ts` |
+
+The event's `id` is Slack's `event_id`. A reaction never answers a pending question.
+
+The door answers Slack `200` with one of these:
+
+| Answer | When |
+| --- | --- |
+| `accepted` | the reaction was taken in |
+| `duplicate` | an earlier delivery of the same event was handled |
+| `ignored` | the workspace has no usable connection or no route; the conversation has no thread yet, since a reaction starts none; the reaction is over the hourly limit; the bot itself reacted; or the emoji is on something other than a message, or on a message whose conversation Slack does not name |
+
+**A reaction over the hourly limit is lost.** The reactions in a conversation are counted together,
+apart from its messages, at the route's hourly rate. Past it the server log holds a warning, Slack
+does not send the reaction again, and neither the person nor the target is told.
+
+A reaction that fails for any other reason is answered `5xx`, so Slack sends it again.
+
+### An emoji the deployment puts
+
+An emoji goes out on a person's message by the tool `send_conversation_reaction`, by
+`POST /api/conversations/{route_name}/messages/{message_id}/reaction`, or from the CLI, where the
+message is named by its id in the conversation's record:
+
+```bash
+tai conversations react slack-chat <message id> eyes
+```
+
+The emoji is Slack's name of it, without colons. A name Slack does not know is refused with `400`
+and Slack's word `invalid_name`; any other refusal, such as `already_reacted`, is a delivery error
+that carries Slack's word.
+
+### Add reactions to an app already installed
+
+1. Add the scopes `reactions:read` and `reactions:write` under **OAuth & Permissions**.
+2. Subscribe to the bot events `reaction_added` and `reaction_removed` under **Event Subscriptions**.
+3. Install the app again in each workspace.
+
+Until then no reaction arrives from the workspace, and one sent there is refused by Slack.
 
 ## Working-on-it signal
 
@@ -296,7 +348,7 @@ the form is asked, on every channel), a text length bound as the text input's ow
 other shape (`pattern`, the email shape, an exclusive bound, a date bound or range,
 a selection count) by the platform on submit. A refused answer keeps the form open with what the
 person entered, and the reason stands under the failing field (*Enter a valid email address*, or the
-caller's `wording.answer.rejected` when set), so the person corrects it in place. A reason that
+caller's `wording.form.fields[name].invalid` when set), so the person corrects it in place. A reason that
 names no field stands under the first one.
 
 ### What happens at Submit
@@ -309,7 +361,7 @@ names no field stands under the first one.
 - **A form that runs a check on submit**, or one submitted while a change is still being worked on,
   shows *Sending your answer…* at once (the caller's `wording.status.sending` when set), and then what
   came of it: *Your answer was sent.*, the review page where it was not shown yet, the fields again
-  with what is wrong, or the line that the question is no longer available.
+  with what is wrong, or the reply `question_unavailable`.
 - **A field that appears only at Submit**, because the submitted values meet its condition, brings
   the form back with that field shown and every entry kept; the person fills it and submits again.
 
@@ -386,15 +438,17 @@ Slack-specific behaviour (the documented degrades):
   deadline line, and, where its choices do not fit as buttons, lists them through
   `wording.lines.options` (`{options}` filled with the joined list); a form's message carries the
   deadline line alone. Each is a plain substitution; absent, the platform's own line is used.
-- **Refusal sentence.** The reason drawn under a refused field reads `wording.answer.rejected`
-  (its optional `{reason}` token filled with the platform's reason, and left empty when there is
-  none), else that reason, else a generic correction line. The thread-reply rejection notice draws
-  the same caller sentence.
+- **Refusal sentence.** The line under a refused field is the platform's reply `answer_rejected`,
+  its optional `{reason}` token filled with the platform's reason, else with the reply
+  `no_reason_retry`. A thread reply that does not fit its question reads the same reply.
 - **Form no longer available.** When the form's question has ended — answered elsewhere, withdrawn
   or past its deadline — the open form is replaced by one line at the person's next act on it:
-  `wording.status.unavailable`, else *This question is no longer available.* The line travels with
-  the open button, so together with the question's id it must fit Slack's 2000 characters for a
-  button's value; a longer one is refused at send.
+  the reply `question_unavailable`. In a conversation shared between workspaces, a person of another
+  workspace who submits such a form reads its built-in text.
+- **Where these texts are set.** Each reply named here has a code, and the conversation route's
+  `reply_texts` sets its text per code and language. The text is read when it is shown, so a button
+  of any age shows the route's text of today. See the
+  [conversation bridge](/reference/conversation-bridge).
 - **Display and review.** A page's heading/body/image blocks render as
   `header`/`section`/`image`. The review reads back each shown field's value, a pick by its name and
   each date and time on the reader's own clock. The input pages are drawn as titled groups in one
@@ -412,12 +466,13 @@ Slack-specific behaviour (the documented degrades):
   person entered there; every other entry stays. A new choice list keeps the person's pick where
   the list still offers it and clears it where it does not; when that leaves the answer incomplete
   at Submit, nothing is sent and each failing field has its sentence
-  (`wording.form.fields[name].required` or `invalid` when set). A page-advance trigger has no event
+  (`wording.form.fields[name].required` or `invalid` when set, else the `field_*` reply of the
+  broken shape). A page-advance trigger has no event
   on Slack. When a reaction fails, or returns an update the modal cannot draw, the form keeps its
-  entries and shows `wording.form.update_failed`, else *Sorry, this form could not be updated right
-  now. Please try again.* Its optional `{reason}` token takes the reason a reaction raised as
+  entries and shows the reply `form_update_failed`, *Sorry, this form could not be updated right
+  now. Please try again.* where the route sets no text of its own. Its optional `{reason}` token takes the reason a reaction raised as
   `FormReactionError`, and is left empty for any other failure.
-- **Field errors.** The modal shows errors per field and draws no `wording.form.error_line`;
+- **Field errors.** The modal shows errors per field and no line over the whole form;
   a missing required value is the Slack client's own check.
 
 ## See also

@@ -6,7 +6,6 @@ import pytest
 
 from tai42_contract.tools import (
     TOOL_META_BADGES,
-    TOOL_META_CRASH_RESUME,
     TOOL_META_HIDDEN,
     TOOL_META_PAUSES,
     TOOL_META_RUN_KIND,
@@ -19,7 +18,6 @@ from tai42_contract.tools import (
 def test_tool_meta_key_values():
     assert TOOL_META_HIDDEN == "tai42/hidden"
     assert TOOL_META_BADGES == "tai42/badges"
-    assert TOOL_META_CRASH_RESUME == "tai42/crash_resume"
     assert TOOL_META_PAUSES == "tai42/pauses"
     assert TOOL_META_RUN_KIND == "tai42/run_kind"
     assert TOOL_META_TURN_TIMEOUT_SECONDS == "tai42/turn_timeout_seconds"

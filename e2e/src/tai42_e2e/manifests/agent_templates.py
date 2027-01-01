@@ -17,6 +17,7 @@ from tai42_contract.manifest import SkillEntry
 from tai42_e2e.manifests.auth import build_owned_keys_stack
 from tai42_e2e.manifests.connectors import FIXTURE_IDP_BASE_PLACEHOLDER, fake_item_connector
 from tai42_e2e.manifests.core import build_minimal_stack
+from tai42_e2e.manifests.tool_entries import _MEDIA_CONVERSION_TOOL_ENTRIES
 from tai42_e2e_kinds.names import FAKE_KIND_MODULE, SIGNIN_KIND, SIGNIN_KIND_MODULE
 
 if TYPE_CHECKING:
@@ -96,7 +97,8 @@ def build_agent_templates_stack(res: StackResources, variants: Variants) -> Stac
 
     Access control is on, so a template is its creator's and a key acts as its own principal. The
     network ceiling is ``TEMPLATES_NETWORK_CEILING`` and the deployment default tools
-    ``TEMPLATES_DEFAULT_TOOLS``. Seeded with a root key (``seed_auth=True``)."""
+    ``TEMPLATES_DEFAULT_TOOLS``. The media formats' door is mounted, with the platform's reader and the fixture tools
+    that convert. Seeded with a root key (``seed_auth=True``)."""
     base = build_owned_keys_stack(res, variants)
     manifest = with_fake_kinds(
         {
@@ -105,7 +107,9 @@ def build_agent_templates_stack(res: StackResources, variants: Variants) -> Stac
                 *base.manifest["routers_modules"],
                 "tai42_skeleton.routers.agents",
                 "tai42_skeleton.routers.sandbox_profiles",
+                "tai42_skeleton.routers.media_formats",
             ],
+            "tools": [*base.manifest["tools"], *_MEDIA_CONVERSION_TOOL_ENTRIES],
         },
         res.idp_base_url,
     )

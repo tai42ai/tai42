@@ -36,6 +36,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.byte_text import byte_count_text
 from tai42_contract.presets import PresetInputSchemaSupport
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxSessionSpec, SandboxSpecRejectedError
+from tai42_contract.tools import FailureState, note_failure_state
 
 # The base-tool argument a preset's validated structured input is delivered under.
 _PAYLOAD_ARG = "payload"
@@ -103,9 +104,16 @@ async def sandbox_exec(
     except ValidationError as exc:
         raise SandboxSpecRejectedError(f"sandbox_exec spec refused: {exc}") from exc
     stdin = json.dumps(payload).encode() if payload is not None else None
-    session = await sandbox.create_session(spec)
+    try:
+        session = await sandbox.create_session(spec)
+    except Exception:
+        note_failure_state(FailureState.NEVER_REACHED)
+        raise
     try:
         result = await session.exec(argv, stdin=stdin, timeout_seconds=timeout_seconds)
+    except Exception:
+        note_failure_state(FailureState.NOT_KNOWN)
+        raise
     finally:
         # The destroy that keeps the disks: a persistent workspace outlives the call.
         await session.destroy(remove_workspace=False)

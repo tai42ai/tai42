@@ -2,17 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Awaitable, Callable
-from typing import Final
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import SandboxSession, SandboxSessionSpec, SandboxWorkspaceHeldError
 
 from tai42_skeleton.connectors.command_server.offer import refuse_start_where_not_offered
-
-# Between two reads of a session another caller is creating or waking.
-_POLL_SECONDS: Final = 0.2
+from tai42_skeleton.sandbox.workspace_session import settled_session
 
 
 async def awake_session(workspace_key: str, spec: Callable[[], Awaitable[SandboxSessionSpec]]) -> SandboxSession:
@@ -26,15 +22,13 @@ async def awake_session(workspace_key: str, spec: Callable[[], Awaitable[Sandbox
     await refuse_start_where_not_offered()
     sandbox = tai42_app.sandboxes.require_sandbox()
     while True:
-        info = next((row for row in await sandbox.list_sessions() if row.workspace_key == workspace_key), None)
+        info = await settled_session(workspace_key)
         if info is not None and info.state == "running":
             session = await sandbox.get_session(info.id)
             await session.touch()
             return session
-        if info is None or info.state == "asleep":
-            try:
-                return await sandbox.create_session(await spec())
-            except SandboxWorkspaceHeldError:
-                # Another caller took the key since the read: its session is the one to use.
-                continue
-        await asyncio.sleep(_POLL_SECONDS)
+        try:
+            return await sandbox.create_session(await spec())
+        except SandboxWorkspaceHeldError:
+            # Another caller took the key since the read: its session is the one to use.
+            continue

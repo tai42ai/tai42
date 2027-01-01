@@ -35,6 +35,7 @@ pytestmark = pytest.mark.usefixtures("slack_env", "fake_redis")
 
 _FAILED = "Sorry, this form could not be updated right now. Please try again."
 _OVER = "This question is no longer available."
+_REQUIRED = "This field is required"
 _WAITING = "Sending your answer…"
 _SENT = "Your answer was sent."
 _CHECK = {"submitted": True}
@@ -76,7 +77,7 @@ def _needs(*names: str):
 
     def judge(values: Mapping[str, Any]) -> list[FormShapeError]:
         return [
-            FormShapeError(field=name, kind=FormShapeKind.REQUIRED, params={}, message=f"{name} is required")
+            FormShapeError(field=name, kind=FormShapeKind.REQUIRED, params={}, message="unread")
             for name in names
             if name not in values
         ]
@@ -174,17 +175,12 @@ async def test_a_hidden_fields_value_is_not_sent(slack, forwarded):
 
 
 @pytest.mark.parametrize(
-    ("reason", "wording", "line"),
-    [
-        ("Pick b.", None, "Pick b."),
-        (None, None, "That answer wasn't accepted. Please check your entries and submit again."),
-        ("Pick b.", {"answer": {"rejected": "Try again: {reason}"}}, "Try again: Pick b."),
-        (None, {"answer": {"rejected": "Try again: {reason}"}}, "Try again: "),
-    ],
-    ids=["the door's reason", "no reason", "the caller's words", "the caller's words, no reason"],
+    ("reason", "drawn"),
+    [("Pick b.", "Pick b."), (None, "The answer wasn't in the expected format.")],
+    ids=["the door's reason", "no reason"],
 )
-async def test_a_refused_answer_draws_its_reason_under_the_field(slack, channels, reason, wording, line):
-    modal = await _opened(slack, wording=wording)
+async def test_a_refused_answer_draws_its_reason_under_the_field(slack, channels, reason, drawn):
+    modal = await _opened(slack)
     modal.enter("name", "Alice")
     modal.enter("plan", "a")
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
@@ -192,7 +188,8 @@ async def test_a_refused_answer_draws_its_reason_under_the_field(slack, channels
 
     await press_submit(modal)
 
-    assert line.strip() in modal.under("plan")[0]
+    line = f"Sorry, that didn't match what the question expects. {drawn} Please try again."
+    assert modal.under("plan") == [f":warning: {line}"]
     assert modal.under("name") == []
     assert (modal.entry("name"), modal.entry("plan")) == ("Alice", "a")
 
@@ -221,14 +218,13 @@ async def test_a_second_submit_is_drawn_without_the_line_already_read(slack, cha
 
 
 @pytest.mark.parametrize("outcome", [InboundAnswerOutcome.BRIDGED, InboundAnswerOutcome.NO_CORRELATION])
-@pytest.mark.parametrize("wording", [None, {"status": {"unavailable": "All done here."}}], ids=["platform", "caller"])
-async def test_an_answer_to_a_question_that_ended_draws_so(slack, channels, outcome, wording):
-    modal = await _opened(slack, wording=wording)
+async def test_an_answer_to_a_question_that_ended_draws_so(slack, channels, outcome):
+    modal = await _opened(slack)
     channels.inbound_outcome = outcome
 
     await press_submit(modal)
 
-    assert modal.texts == ["All done here." if wording else _OVER]
+    assert modal.texts == [_OVER]
     assert not modal.closed
 
 
@@ -280,7 +276,7 @@ async def test_a_pick_its_list_lacks_keeps_the_form_open_and_is_never_passed_on(
     await _submitted(modal)
 
     assert forwarded == []
-    assert "plan is required" in modal.under("plan")[0]
+    assert _REQUIRED in modal.under("plan")[0]
     assert (modal.fields, modal.entry("plan")) == (["name/0", "plan/1"], None)
 
 
@@ -347,7 +343,7 @@ async def test_a_pick_cleared_before_the_review_is_held_to_its_shape_at_the_revi
     await _submitted(modal)
 
     assert forwarded == []
-    assert "plan is required" in modal.under("plan")[0]
+    assert _REQUIRED in modal.under("plan")[0]
 
 
 # -- answered with the waiting view ---------------------------------------------------
@@ -414,7 +410,7 @@ async def test_a_check_whose_new_list_lacks_a_required_pick_keeps_the_form_open(
 
     assert forwarded == []
     assert "Choose a plan." in modal.under("plan")[0]
-    assert "name is required" in modal.under("name")[0]
+    assert _REQUIRED in modal.under("name")[0]
 
 
 async def test_a_value_the_check_sets_is_sent_even_where_slack_cannot_draw_it(slack, forwarded, interactions):
@@ -449,24 +445,15 @@ async def test_a_hidden_prefill_the_check_shows_is_not_answered(slack, forwarded
     assert interactions.shape_calls[0].values == {"kind": "other"}
     if required:
         assert forwarded == []
-        assert "detail is required" in modal.under("detail")[0]
+        assert _REQUIRED in modal.under("detail")[0]
         assert modal.entry("detail") == "prefilled"
     else:
         assert forwarded[0].answer == {"kind": "other"}
 
 
-@pytest.mark.parametrize(
-    ("raised", "wording", "line"),
-    [
-        (RuntimeError("boom"), None, _FAILED),
-        (FormReactionError("away"), {"form": {"update_failed": "Not now: {reason}"}}, "Not now: away"),
-    ],
-    ids=["any failure", "a reason in the caller's words"],
-)
-async def test_a_check_that_fails_keeps_the_entries_and_says_so(
-    slack, forwarded, interactions, caplog, raised, wording, line
-):
-    modal = await _opened(slack, reactions=_CHECK, wording=wording)
+@pytest.mark.parametrize("raised", [RuntimeError("boom"), FormReactionError("away")], ids=["any failure", "a reason"])
+async def test_a_check_that_fails_keeps_the_entries_and_says_so(slack, forwarded, interactions, caplog, raised):
+    modal = await _opened(slack, reactions=_CHECK)
     modal.enter("name", "Alice")
     interactions.react_error = raised
 
@@ -474,7 +461,7 @@ async def test_a_check_that_fails_keeps_the_entries_and_says_so(
         await _submitted(modal)
 
     assert forwarded == []
-    assert any(line in text for text in modal.texts)
+    assert any(_FAILED in text for text in modal.texts)
     assert modal.entry("name") == "Alice"
     assert "the submit check of form int-77 failed" in caplog.text
 

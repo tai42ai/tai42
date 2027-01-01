@@ -65,7 +65,8 @@ class PluginSpec(BaseModel):
     ``premium`` marks a paid listing.
 
     ``migrations`` is an OPT-IN, package-relative directory holding the plugin's
-    ordered SQL schema chain — absent means the plugin owns no tables and is not
+    ordered migration chain, SQL files (``NNNN_short_name.sql``) and Python steps
+    (``NNNN_short_name.py``) — absent means the plugin owns no tables and is not
     a migrations plugin (most plugins); it requires a ``package``. The contract
     validates only the path's SHAPE; the directory's existence in the installed
     package is enforced at runner-discovery time, not here.
@@ -291,7 +292,7 @@ class PluginSpec(BaseModel):
         # Delivery axis: a plugin with any code (module-payload) item, or any
         # skill item (its files travel in the wheel), must name the pip
         # distribution that ships it; any other all-data spec may be
-        # descriptor-only (no package). ``migrations`` are packaged SQL — a
+        # descriptor-only (no package). ``migrations`` are packaged files — a
         # cross-field rule the ``migrations`` field validator cannot see — so
         # they also require a package. ``requires`` is checked when a deployment
         # loads the plugin's code, so a spec with no code item may not declare it.

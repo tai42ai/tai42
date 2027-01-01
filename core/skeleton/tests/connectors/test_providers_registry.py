@@ -13,6 +13,7 @@ from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.providers.registry import (
     SEED_CATEGORY_IDS,
     ConnectorEntry,
+    ConnectorRegistrationError,
     MarketplaceSource,
     connectors_in_reach,
     connectors_usable,
@@ -86,14 +87,14 @@ async def test_a_connector_out_of_reach_is_not_there():
 
 def test_register_duplicate_raises():
     register_connector(installed(make_oauth_descriptor()))
-    with pytest.raises(ValueError, match="already registered"):
+    with pytest.raises(ConnectorRegistrationError, match="already registered"):
         register_connector(installed(make_oauth_descriptor()))
 
 
 def test_register_rejects_non_seed_category():
     desc = make_oauth_descriptor()
     object.__setattr__(desc, "category", "not-a-seed-category")
-    with pytest.raises(ValueError, match=r"not.*a seed category"):
+    with pytest.raises(ConnectorRegistrationError, match=r"not.*a seed category"):
         register_connector(installed(desc))
 
 

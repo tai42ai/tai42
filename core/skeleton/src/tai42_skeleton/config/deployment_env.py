@@ -130,12 +130,14 @@ def capture_deployment_env() -> None:
     if _captured is None:
         _captured = dict(os.environ)
         _published = tuple(sorted(deployment_env_keys()))
-        _describe_env_readers()
+        describe_env_readers()
 
 
-def _describe_env_readers() -> None:
-    """Describe this process's env readers now, as its presence row publishes them."""
+def describe_env_readers() -> None:
+    """Describe this process's env readers now, as its presence row publishes them; nothing before the capture."""
     global _published_readers
+    if _captured is None:
+        return
     readers = env_readers()
     body = encode_env_readers(readers)
     published = PublishedEnvReaders(hashlib.sha256(body.encode()).hexdigest(), body, readers)
@@ -145,8 +147,7 @@ def _describe_env_readers() -> None:
 
 def _republish_on_description(_reader: EnvReader) -> None:
     """Describe the env readers again when a reader is described after the capture."""
-    if _captured is not None:
-        _describe_env_readers()
+    describe_env_readers()
 
 
 on_env_reader_described(_republish_on_description)

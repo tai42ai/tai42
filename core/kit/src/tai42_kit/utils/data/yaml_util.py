@@ -272,32 +272,3 @@ class ManifestParseCache:
         # One attribute assignment: a concurrent reader sees the old or the new pair, never a mix.
         self._last = _ParsedManifest(text, document)
         return document
-
-
-# ---------------------------------------------------------------------------
-# Merge + dump helper
-# ---------------------------------------------------------------------------
-
-
-def merge_and_dump_manifest(defaults: dict, current: CommentedMap, manifest: dict) -> str:
-    """Merge into the round-trip *current* document in place and dump it.
-
-    ``defaults`` backfills only keys missing from *current*; ``manifest`` values
-    win. The resulting top-level mapping is value-identical to the shallow merge
-    ``{**defaults, **current, **manifest}``, but the updates are applied in place
-    on *current* so untouched keys keep their comments and ordering.
-
-    Args:
-        defaults: Base/template manifest values (backfill missing keys only).
-        current: The round-trip document to update in place.
-        manifest: New values to apply on top (these win).
-
-    Returns:
-        The dumped YAML string with ``!ENV`` tags preserved.
-    """
-    for key, value in defaults.items():
-        if key not in current:
-            current[key] = value
-    for key, value in manifest.items():
-        current[key] = value
-    return dump_manifest(current)

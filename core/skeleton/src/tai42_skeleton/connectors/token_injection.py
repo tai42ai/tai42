@@ -6,15 +6,14 @@ are specific to connector-managed entries: the check that a credential goes only
 its connector's own server, taking the connection the call's dispatch bound and
 injecting it into the request — an OAuth token (http Bearer header or stdio ``_meta``
 field) or, for a form connection, its fields where each field's ``target`` says (http
-headers or stdio ``env``) — recognising the hub's structured error sentinel, an HTTP 401 and a
-scope challenge, and the force-refresh-and-retry-once flow of a call
+headers or stdio ``env``) — recognising an expired token's marker, an HTTP 401 and a
+scope challenge, and the forced refresh of a call whose token expired, which is not sent again
 (:func:`with_managed_auth`). A connection's act lists a managed entry through the same check
 and preparation (:mod:`tai42_skeleton.connectors.managed_listing`).
 
 ``is_managed`` (immutable on the config) gates every connector branch. The
-empty-token guard (OAuth-only — a form credential legitimately has no token),
-the anchored error-framing regex (anti-forgery), the transport allowlist, and
-the single-retry semantics are load-bearing.
+empty-token guard (OAuth-only — a form credential legitimately has no token)
+and the transport allowlist are load-bearing.
 """
 
 from __future__ import annotations
@@ -38,18 +37,19 @@ from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.errors import (
     ClientDisconnectedError,
+    ClientRequestNotRunError,
     ErrorKind,
     error_kind,
     is_transport_error,
 )
 from tai42_contract.manifest import TaiMCPConfig, clean_header_value
+from tai42_contract.tools import FailureState, note_failure_state, note_retry_in_vain
 from tai42_kit.clients.impl.mcp import FastMCPClient
 
 from tai42_skeleton.connectors.command_entry import entry_transport
 from tai42_skeleton.connectors.entry_settings import entry_settings
 from tai42_skeleton.connectors.oauth.discovery import parse_www_authenticate
 from tai42_skeleton.connectors.providers.registry import get_connector
-from tai42_skeleton.connectors.runtime.connect_wait import ConnectWait
 from tai42_skeleton.connectors.runtime.http_status import (
     CREDENTIAL_REFUSED_STATUSES,
     mcp_http_response,
@@ -59,34 +59,16 @@ from tai42_skeleton.connectors.runtime.own_server import own_server_refusal
 from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorAuthExpiredError,
     ConnectorConnectionError,
-    ConnectorErroredError,
     ConnectorInsufficientScopeError,
-    ConnectorReconnectRequiredError,
-    ConnectorRefreshFailingError,
     force_refresh,
     note_scopes_wanted,
 )
-from tai42_skeleton.connectors.runtime.resolver import resolve_connection, resolved_of
+from tai42_skeleton.connectors.runtime.resolver import resolve_connection
 from tai42_skeleton.connectors.settings import connector_adapter_settings
+from tai42_skeleton.connectors.structured_errors import extract_connector_error_payload, is_token_expired
 from tai42_skeleton.runs.connections_used import note_connection_used
 
 logger = logging.getLogger(__name__)
-
-
-_TOKEN_EXPIRED_CODE = "token_expired"  # noqa: S105 constant identifier, not a secret value
-
-# Outbound structured-error codes — the client-facing half of the connector-error
-# wire contract. When a managed tool call cannot proceed until the user acts, the
-# adapter frames one of these (same prefix + ``{"code": ...}`` JSON the connector
-# servers use) so a client recovers a machine-actionable signal via
-# :func:`extract_connector_error_payload` instead of only a generic error string.
-_CONNECTION_REFUSED_CODE = "connection_refused"
-_RECONNECT_REQUIRED_CODE = "reconnect_required"
-_REFRESH_FAILING_CODE = "refresh_failing"
-_AUTH_EXPIRED_CODE = "auth_expired"
-_INSUFFICIENT_SCOPE_CODE = "insufficient_scope"
-_UPSTREAM_MCP_UNAVAILABLE_CODE = "upstream_mcp_unavailable"
-_MCP_DISPATCH_FAILED_CODE = "mcp_dispatch_failed"
 
 
 class McpDispatchError(Exception):
@@ -113,37 +95,21 @@ class McpDispatchError(Exception):
         self.__tai_error_kind__ = kind
 
 
-# The ``_meta`` token key and error prefix are the cross-repo wire contract with
-# the connector-launched servers. They are read from settings lazily (never at
+# The ``_meta`` token key is the cross-repo wire contract with the
+# connector-launched servers. It is read from settings lazily (never at
 # import), so a ``.env`` override applied by the CLI bootstrap and a changed
 # setting take effect at the next call.
 def _meta_token_key() -> str:
     return connector_adapter_settings().meta_token_key
 
 
-def _error_prefix() -> str:
-    return connector_adapter_settings().error_prefix
-
-
-def _framed_error(text: str) -> re.Match[str] | None:
-    """The error sentinel framing ``text``, under the prefix as it is set now.
-
-    Match the error prefix only at start-of-text or right after fastmcp's
-    ``Error calling tool '<name>': `` framing — so a managed tool echoing user
-    input can't forge the sentinel and trigger a phantom retry.
-    """
-    return re.match(rf"(?:Error calling tool '[^']+': )?{re.escape(_error_prefix())}", text)
-
-
 def __getattr__(name: str) -> object:
-    # Expose the settings-backed wire values as module attributes for importers
-    # (``from token_injection import CONNECTOR_ERROR_PREFIX``) while deferring the
+    # Expose the settings-backed wire value as a module attribute for importers
+    # (``from token_injection import CONNECTOR_META_TOKEN_KEY``) while deferring the
     # settings read to each access (after the CLI env bootstrap)
     # rather than running it at import — mirrors ``app.instance``'s lazy ``app``.
     if name == "CONNECTOR_META_TOKEN_KEY":
         return _meta_token_key()
-    if name == "CONNECTOR_ERROR_PREFIX":
-        return _error_prefix()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -280,14 +246,9 @@ async def _resolve_for_config(config: TaiMCPConfig, *, connection: str | None = 
     return auth_to_send(config, await connection_served(config, connection=connection))
 
 
-async def _force_refresh(config: TaiMCPConfig, served: ManagedAuth, failed_access_token: str | None) -> ManagedAuth:
+async def _force_refresh(config: TaiMCPConfig, served: ManagedAuth, failed_access_token: str | None) -> None:
     require_own_server(config)
-    ref = require_managed(config)
-    auth = managed_auth_of(
-        resolved_of(await force_refresh(served.connection_id, failed_access_token=failed_access_token))
-    )
-    _reject_empty_token(auth, ref)
-    return auth
+    await force_refresh(served.connection_id, failed_access_token=failed_access_token)
 
 
 def require_managed(config: TaiMCPConfig) -> ConnectorRef:
@@ -349,136 +310,6 @@ def _merge_stdio_env(config: TaiMCPConfig, env: dict[str, str]) -> TaiMCPConfig:
     return config.model_copy(update={"config": new_inner})
 
 
-def connector_error_payload(text: str) -> dict | None:
-    """The connector structured-error payload an error's ``text`` frames, or ``None``.
-
-    Only the anchored framing is trusted, so an echoed-back prefix in a tool's error string can't
-    forge a match.
-    """
-    m = _framed_error(text)
-    if m is None:
-        return None
-    try:
-        payload = json.loads(text[m.end() :].strip())
-    except json.JSONDecodeError:
-        return None
-    return payload if isinstance(payload, dict) and isinstance(payload.get("code"), str) else None
-
-
-def extract_connector_error_payload(response: mcp.types.CallToolResult) -> dict | None:
-    """Return the connector structured-error payload, or None.
-
-    Connector-launched servers wrap a JSON ``{"code": ...}`` payload with
-    ``CONNECTOR_ERROR_PREFIX``; the first text block framing one is read
-    (:func:`connector_error_payload`). Caller MUST gate on ``config.is_managed``.
-    """
-    if not response.isError:
-        return None
-    for block in response.content or []:
-        text = getattr(block, "text", None)
-        if not isinstance(text, str):
-            continue
-        payload = connector_error_payload(text)
-        if payload is not None:
-            return payload
-    return None
-
-
-def _connector_error_result(payload: dict[str, Any]) -> mcp.types.CallToolResult:
-    """The error result framing ``payload``, which :func:`extract_connector_error_payload` recovers."""
-    text = f"{_error_prefix()}{json.dumps(payload)}"
-    return mcp.types.CallToolResult(isError=True, content=[mcp.types.TextContent(type="text", text=text)])
-
-
-def managed_auth_error_result(
-    exc: ConnectorConnectionError
-    | ConnectorAuthExpiredError
-    | ConnectorInsufficientScopeError
-    | ConnectionRefusedByResolverError,
-) -> mcp.types.CallToolResult:
-    """Build an error ``CallToolResult`` for a managed tool call blocked on user action.
-
-    Covers the resolver's refusal (no connection, a refusing state, a sub-service not enabled),
-    a refresh refused for good (``revoked`` or ``error``: reconnect), refresh budget exhausted, auth
-    still expired after a forced refresh, an entry refused its credential, and a server's scope
-    challenge (``insufficient_scope``, carrying the scopes the challenge named).
-
-    The text carries the connector-error prefix + a ``{"code": ...}`` payload with the
-    ``error_kind`` of ``exc``, so it surfaces through the same error channel as a sub-server
-    connector error and a client recovers the reconnect signal via
-    :func:`extract_connector_error_payload`; it also reads cleanly as prose.
-    """
-    if isinstance(exc, ConnectionRefusedByResolverError):
-        payload: dict[str, Any] = {
-            "code": _CONNECTION_REFUSED_CODE,
-            "message": str(exc),
-            "error_kind": error_kind(exc),
-        }
-        return _connector_error_result(payload)
-    if isinstance(exc, (ConnectorReconnectRequiredError, ConnectorErroredError)):
-        code = _RECONNECT_REQUIRED_CODE
-    elif isinstance(exc, ConnectorRefreshFailingError):
-        code = _REFRESH_FAILING_CODE
-    elif isinstance(exc, ConnectorAuthExpiredError):
-        code = _AUTH_EXPIRED_CODE
-    elif isinstance(exc, ConnectorInsufficientScopeError):
-        code = _INSUFFICIENT_SCOPE_CODE
-    else:  # a bare ConnectorConnectionError (the connection is missing, or the entry is refused)
-        code = _RECONNECT_REQUIRED_CODE
-    payload = {
-        "code": code,
-        "message": str(exc),
-        "error_kind": error_kind(exc),
-        "connection_id": exc.connection_id,
-    }
-    for attr in ("connector_id", "sub_service"):  # present on the expired and scope errors
-        value = getattr(exc, attr, None)
-        if value is not None:
-            payload[attr] = value
-    if isinstance(exc, ConnectorInsufficientScopeError):
-        payload["scopes"] = list(exc.scopes)
-    return _connector_error_result(payload)
-
-
-def upstream_mcp_unavailable_result(config: TaiMCPConfig) -> mcp.types.CallToolResult:
-    """Build an error ``CallToolResult`` for an upstream MCP whose connection was lost or could not be made.
-
-    Mirrors :func:`managed_auth_error_result`'s envelope — the connector-error
-    prefix + a ``{"code": ...}`` payload recoverable via
-    :func:`extract_connector_error_payload`. The consumer-facing message names
-    the MCP entry by its configured title; the raw disconnect text is never the
-    message (it is logged at the dispatch seam).
-    """
-    message = (
-        f"the upstream MCP {config.title!r} connection was lost and reconnection "
-        "failed; the tool call could not be completed"
-    )
-    payload = {"code": _UPSTREAM_MCP_UNAVAILABLE_CODE, "message": message, "error_kind": ErrorKind.UNAVAILABLE}
-    return _connector_error_result(payload)
-
-
-def mcp_dispatch_failed_result(config: TaiMCPConfig, tool_name: str, kind: ErrorKind) -> mcp.types.CallToolResult:
-    """Build an error ``CallToolResult`` for a reachable upstream whose tool call did not yield a usable result.
-
-    Covers every :class:`McpDispatchError` — the upstream answered (or was reached) but the call
-    failed, which is distinct from a lost or unbuildable session
-    (:func:`upstream_mcp_unavailable_result`) and from an auth block
-    (:func:`managed_auth_error_result`).
-
-    Mirrors their envelope — the connector-error prefix + a ``{"code": ...}`` payload recoverable
-    via :func:`extract_connector_error_payload`. The consumer-facing message names the tool and
-    the MCP entry by its configured title; the raw exception text (SDK/schema-validator internals)
-    is NEVER the message — it is logged at the dispatch seam and kept in the health store's
-    last_error, both operator surfaces. ``kind`` is the dispatch failure's (:class:`McpDispatchError`).
-    """
-    message = (
-        f"the tool {tool_name!r} on MCP {config.title!r} could not be completed: the upstream "
-        "server returned an error or an invalid response"
-    )
-    payload = {"code": _MCP_DISPATCH_FAILED_CODE, "message": message, "error_kind": kind}
-    return _connector_error_result(payload)
-
-
 # Transports with a token-injection path: a Bearer header for http, JSON-RPC ``_meta`` for
 # stdio and a command server.
 _MANAGED_TRANSPORTS = frozenset({"stdio", "http", "sandbox"})
@@ -517,11 +348,6 @@ def prepare_managed_request(
     return _merge_http_headers(config, auth.headers), None
 
 
-def is_token_expired(payload: dict | None) -> bool:
-    """True if a structured-error payload carries the token_expired code."""
-    return payload is not None and payload.get("code") == _TOKEN_EXPIRED_CODE
-
-
 # -- The seam: every managed request is prepared and its auth failure handled here --
 
 # An RFC 6749 scope token (section 3.3 ``scope-token``).
@@ -534,6 +360,14 @@ class TokenExpired:
     def __init__(self, cause: BaseException | None) -> None:
         """Keep the 401, or ``None`` for the marker."""
         self.cause = cause
+
+    @property
+    def state(self) -> FailureState:
+        """What is known of the request: its tool answered the marker, was never reached, or perhaps ran."""
+        if self.cause is None:
+            return FailureState.RAN
+        never_reached = isinstance(self.cause, ClientRequestNotRunError)
+        return FailureState.NEVER_REACHED if never_reached else FailureState.NOT_KNOWN
 
 
 def _sent_token(config: TaiMCPConfig, auth: ManagedAuth | None) -> str | None:
@@ -645,7 +479,6 @@ async def _call_once(
     mcp_client: FastMCPClient,
     run: Callable[[Any, dict | None], Awaitable[mcp.types.CallToolResult]],
     tool_name: str,
-    connects: ConnectWait,
 ) -> mcp.types.CallToolResult | TokenExpired:
     """One request of a call, its outcome classified before any error-kind reading.
 
@@ -663,7 +496,7 @@ async def _call_once(
     superseded = _superseded_session(config, auth, dump)
     try:
         async with AsyncExitStack() as held:
-            client = await connects.lease(held, mcp_client.current(config=dump))
+            client = await held.enter_async_context(mcp_client.current(config=dump))
             result = await run(client, meta)
     except Exception as exc:
         if token is not None:
@@ -693,55 +526,59 @@ async def with_managed_auth(
     *,
     tool_name: str,
     connection: str | None = None,
-    connects: ConnectWait | None = None,
 ) -> mcp.types.CallToolResult:
     """Run one tool call of ``config`` with its managed credential: where a call over an MCP client is prepared.
 
     ``run(client, meta)`` is the request on the pooled session. The entry is checked against its
     connector's server first, then the call's connection is merged (:func:`prepare_managed_request`).
-    "Token expired" (:func:`_call_once`) force-refreshes fenced on the failing token and runs ONCE more
-    with the fresh credential; a second "token expired" raises :class:`ConnectorAuthExpiredError`. A 401
+    "Token expired" (:func:`_call_once`) is handled by :func:`with_token_refresh`. A 401
     for a non-managed or form entry is a failed call, and a 403 is never treated as expiry.
-    ``connection`` is the one the call names; ``connects`` what the call has waited for connections so
-    far, nothing where absent.
+    ``connection`` is the one the call names.
     """
-    connects = connects or ConnectWait()
     require_own_server(config)
     auth = await _resolve_for_config(config, connection=connection)
     return await with_token_refresh(
-        config, auth, lambda sent: _call_once(config, sent, transport, mcp_client, run, tool_name, connects)
+        config, auth, lambda sent: _call_once(config, sent, transport, mcp_client, run, tool_name)
     )
 
 
 async def with_token_refresh[A: ManagedAuth | None](
     config: TaiMCPConfig,
     auth: A,
-    once: Callable[[A | ManagedAuth], Awaitable[mcp.types.CallToolResult | TokenExpired]],
+    once: Callable[[A], Awaitable[mcp.types.CallToolResult | TokenExpired]],
 ) -> mcp.types.CallToolResult:
-    """Send a call by ``once`` with ``auth``; where its access token has expired, once more with a refreshed one.
+    """Send a call by ``once`` with ``auth``; where its access token has expired, refresh it, fenced on that token.
 
-    A second expiry raises :class:`ConnectorAuthExpiredError`.
+    The call itself is not sent again: what is known of it is noted
+    (:func:`~tai42_contract.tools.note_failure_state`) before the refresh, whose own failure says nothing of the
+    call, and :class:`ConnectorAuthExpiredError` is raised. A refresh that fails leaves no token to send the call
+    with again, which is noted (:func:`~tai42_contract.tools.note_retry_in_vain`) as its failure is raised.
     """
     outcome = await once(auth)
     if not isinstance(outcome, TokenExpired):
         return outcome
+    note_failure_state(outcome.state)
     managed = require_managed(config)
     assert auth is not None  # noqa: S101 a token expiry is read only of a request that carried a token
+    try:
+        await _force_refresh(config, auth, _sent_token(config, auth))
+    except Exception:
+        note_retry_in_vain()
+        raise
+    expired = ConnectorAuthExpiredError(
+        connection_id=auth.connection_id,
+        connector_id=managed.connector_id,
+        sub_service=managed.sub_service,
+        state=outcome.state,
+    )
     logger.info(
-        "connectors: token expired from %s/%s (connection_id=%s) — force-refreshing and retrying once",
+        "connectors: token expired from %s/%s (connection_id=%s): %s",
         managed.connector_id,
         managed.sub_service,
         auth.connection_id,
+        expired,
     )
-    refreshed = await _force_refresh(config, auth, _sent_token(config, auth))
-    retried = await once(refreshed)
-    if isinstance(retried, TokenExpired):
-        raise ConnectorAuthExpiredError(
-            connection_id=auth.connection_id,
-            connector_id=managed.connector_id,
-            sub_service=managed.sub_service,
-        ) from retried.cause
-    return retried
+    raise expired from outcome.cause
 
 
 async def call_with_auth(
@@ -752,12 +589,10 @@ async def call_with_auth(
     mcp_client: FastMCPClient,
     *,
     connection: str | None = None,
-    connects: ConnectWait | None = None,
 ) -> mcp.types.CallToolResult:
     """One MCP tool call through :func:`with_managed_auth`, under the call timeout in force for the entry.
 
-    ``connection`` is the one the call names, of a ``many`` connector; ``connects`` what the call has
-    waited for connections so far.
+    ``connection`` is the one the call names, of a ``many`` connector.
     """
 
     async def _call(client: Any, meta: dict | None) -> mcp.types.CallToolResult:
@@ -768,9 +603,7 @@ async def call_with_auth(
             timeout=entry_settings(config).call_timeout_seconds,
         )
 
-    return await with_managed_auth(
-        config, transport, mcp_client, _call, tool_name=tool_name, connection=connection, connects=connects
-    )
+    return await with_managed_auth(config, transport, mcp_client, _call, tool_name=tool_name, connection=connection)
 
 
 async def evict_pooled_sessions(title: str, mcp_client: FastMCPClient) -> None:

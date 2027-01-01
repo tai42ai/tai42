@@ -10,6 +10,7 @@ import pytest
 from tai42_contract.plugins import PluginSpec
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.marketplace import candidate as candidate_module
 from tai42_skeleton.marketplace.errors import (
     InstallStateError,
@@ -26,6 +27,7 @@ from tai42_skeleton.marketplace.errors import (
 from tai42_skeleton.marketplace.manifest_patch import apply_provides
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
+from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED, NEW_BUILD_KEPT
 from tai42_skeleton.operations import ConflictError, NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.storage import ownership as ownership_module
@@ -40,6 +42,7 @@ from ._installer_fakes import (
     another_door_writes_and_the_reload_fails,
     assert_no_pip,
     fake_verified_fetch,
+    layer_builds,
     layer_inputs,
     server_inputs,
     tool_provides,
@@ -432,9 +435,49 @@ async def test_a_refused_update_preview_leaves_the_stores_shared_document_untouc
 # -- update: unwind escalation -----------------------------------------------
 
 
-async def test_update_unwind_reload_back_failure_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The update apply (call 0) persists then its reload fails, triggering the unwind;
-    # the unwind's own restore apply (call 1) then fails its reload too. A failed
+async def _updated_with_an_undo(monkeypatch: pytest.MonkeyPatch, *, unconfirmed: bool) -> tuple[Harness, list[str]]:
+    """An installed 1.0.0 whose landed update to 2.0.0 is undone, and the notes on its error."""
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.registry.resolved = make_resolved(make_spec(version="1.0.0"), version="1.0.0")
+    await h.installer().install("tai42/toolbox")
+    h.registry.resolved = make_resolved(make_spec(version="2.0.0"), version="2.0.0")
+    h.svc.fail_reload_on = {h.svc.calls}
+    if unconfirmed:
+        h.svc.unconfirmed_on = {h.svc.calls + 1}
+    with pytest.raises(FleetBroadcastError, match="reload failed") as caught:
+        await h.installer().update("tai42/toolbox")
+    assert layer_inputs(h) == ["tai42/toolbox 1.0.0"]
+    assert h.store.rows["tai42/toolbox"].version == "1.0.0"
+    return h, caught.value.__notes__
+
+
+async def test_an_undone_update_deletes_the_new_build_once_every_worker_confirmed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h, notes = await _updated_with_an_undo(monkeypatch, unconfirmed=False)
+
+    assert len(layer_builds(h)) == 1
+    assert notes == [ENVIRONMENT_RESTORED]
+
+
+async def test_an_undone_update_a_worker_did_not_confirm_keeps_the_new_build_until_the_next_operation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h, notes = await _updated_with_an_undo(monkeypatch, unconfirmed=True)
+
+    assert len(layer_builds(h)) == 2
+    assert notes == [ENVIRONMENT_RESTORED, NEW_BUILD_KEPT]
+
+    await h.installer().update("tai42/toolbox")
+    assert len(layer_builds(h)) == 1
+
+
+async def test_an_update_undo_refused_at_its_build_escalates_with_nothing_written_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The update apply (call 0) persists then its propagation fails, triggering the unwind;
+    # the unwind's one restore write (call 1) is then refused at its build. A failed
     # unwind sub-step escalates to InstallUnwindError carrying both the original step
     # error and the unwind error.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
@@ -443,16 +486,20 @@ async def test_update_unwind_reload_back_failure_escalates(monkeypatch: pytest.M
     h = Harness(manifest={"tools": [{"title": "pkg.old", "module": "pkg.old"}]})
     h.store.preload(old, version="1.0.0")
     h.registry.resolved = make_resolved(new, version="2.0.0")
-    h.svc.fail_reload_on = {0, 1}  # forward update apply AND the unwind restore apply both fail their reload
+    h.svc.fail_reload_on = {0}
+    h.svc.refuse_build_on = {1}
 
     with pytest.raises(InstallUnwindError) as exc:
         await h.installer().update("tai42/toolbox")
     assert isinstance(exc.value.step_error, FleetBroadcastError)
-    assert isinstance(exc.value.unwind_error, FleetBroadcastError)
-    # The update's layer build was the only pip call; the unwind swapped it back before
-    # the failing restore apply.
+    assert isinstance(exc.value.unwind_error, UnstartableConfigError)
+    assert len(h.svc.writes) == 1
+    # The refused undo leaves the update whole: its config, its layer and, written again, its row.
+    assert [event for event in h.events if event.startswith("store:re")][-2:] == ["store:restore", "store:record"]
     assert len(h.pip.calls) == 1
-    assert layer_inputs(h) is None
+    assert layer_inputs(h) == ["tai42/toolbox 2.0.0"]
+    assert h.store.rows["tai42/toolbox"].version == "2.0.0"
+    assert "what the operation wrote stands; run it again or uninstall the plugin" in str(exc.value)
 
 
 # -- upgrade-all --------------------------------------------------------------

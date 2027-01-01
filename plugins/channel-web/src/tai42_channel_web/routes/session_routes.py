@@ -2,26 +2,22 @@
 
 from __future__ import annotations
 
-from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.chat_settings import chat_settings
+from tai42_channel_web.routes.door_body import door_body
 from tai42_channel_web.routes.dtos import RotateBody, SessionRotatedResponse
 from tai42_channel_web.routes.entry_admission import _ENTRY_REFUSED_CODE, _ENTRY_REFUSED_MESSAGE, _entry_gate_outcome
-from tai42_channel_web.routes.envelope import _body_refusal, _error, _json_body, _ok
+from tai42_channel_web.routes.envelope import _error, _ok
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.session_access import (
-    _CROSS_ORIGIN,
-    _CROSS_ORIGIN_CODE,
     _mint_session,
     _mount_base,
-    _store_off,
 )
-from tai42_channel_web.session import is_cross_origin, session_token
-from tai42_channel_web.settings import web_settings
+from tai42_channel_web.session import session_token
 from tai42_channel_web.store.registrations import drop_session
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
@@ -56,18 +52,9 @@ async def web_session_rotate(request: Request) -> Response:
     the conversation starts empty on the next message; the old transcript is
     untouched and ages out on its own TTL.
     """
-    if is_cross_origin(request):
-        return _error(_CROSS_ORIGIN, 403, _CROSS_ORIGIN_CODE)
-    off = _store_off()
-    if off is not None:
-        return off
-    raw, refusal = await _json_body(request, web_settings())
-    if refusal is not None:
-        return refusal
-    try:
-        body = RotateBody.model_validate(raw)
-    except ValidationError as exc:
-        return _error(_body_refusal(RotateBody, exc), 422)
+    body = await door_body(request, RotateBody)
+    if isinstance(body, Response):
+        return body
     # A rotation mints a session, so a gated identity gates it too — same throttle then
     # code check as the page refusal. An ungated identity ignores the code.
     if await _entry_gate_outcome(request, body.identity, body.entry_code) is not None:

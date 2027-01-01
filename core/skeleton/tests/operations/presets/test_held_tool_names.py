@@ -21,7 +21,7 @@ from tai42_contract.sessions import (
     StoredFolder,
 )
 from tai42_contract.states import StateContext
-from tai42_contract.tools import ComposedToolRef
+from tai42_contract.tools import ComposedToolRef, RetryLevel
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
@@ -253,7 +253,7 @@ async def _call_refused(name: str) -> str:
     words = set()
     for tools, presets in (([name], []), ([], _over(name))):
         with pytest.raises(UnreachedToolError) as caught:
-            await model_tools(tools, presets)
+            await model_tools(tools, presets, RetryLevel.NEVER_REACHED)
         assert (caught.value.status, caught.value.tool_name) == (404, name)
         words.add(str(caught.value))
     (one,) = words
@@ -267,9 +267,12 @@ def test_a_model_call_uses_a_held_name_with_its_owner_s_right_and_is_refused_one
         await _preset("alice", "outer", "inner", share_with=["bob"])
         with bound_caller_identity("bob"):
             assert await _call_refused("inner") == "unknown tool: inner"
-            assert (await model_tools(["echo", "in*"], [])).names == ["echo"]
+            assert (await model_tools(["echo", "in*"], [], RetryLevel.NEVER_REACHED)).names == ["echo"]
             with record_frame(PRESET_KIND, "outer"):
-                assert (await model_tools(["inner"], _over("inner"))).names == ["inner", "over"]
+                assert (await model_tools(["inner"], _over("inner"), RetryLevel.NEVER_REACHED)).names == [
+                    "inner",
+                    "over",
+                ]
                 assert await _call_refused("apart") == "unknown tool: apart"
 
     _in_app(body)

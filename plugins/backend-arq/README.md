@@ -133,13 +133,15 @@ finds none though the task succeeded, a cancel of a running task cannot be
 confirmed, and the list of failed tasks stays empty; so `0` is for a worker whose
 jobs use none of these. Schedules work with it.
 
-A dispatched tool runs once: the backend never retries a tool body (a tool that
-wants retries declares a `ToolRetryPolicy`). arq takes a job up again when its
+A dispatched tool runs once: the backend never retries a tool body. Trying a
+failed call once more is the platform's, by the `retry` choice of the record that
+names the tool; a dispatched tool runs at that choice's default, which tries again
+only where the tool was never reached. arq takes a job up again when its
 run was cut: after a worker died inside it (once the job's in-progress key
 expires, `--job-timeout` plus 10 seconds) and after a cold stop cancelled it.
 That second pickup never runs the body: the job ends failed, and a caller
-reading its result gets `TaskFailedError` with the type `JobRunCutError` and the
-detail
+reading its result gets `TaskFailedError` (a `sync_task` wait, the contract's
+`TaskRunCutError` from it) with the type `JobRunCutError` and the detail
 `JobRunCutError('the run was cut (its worker died or was stopped mid-run) and is not run again')`
 (the same detail `backend_list_failed_tasks` lists). The schedule driver is the one exception:
 a later pickup of a cut schedule run never fires its tool again, it only moves
@@ -256,7 +258,8 @@ the command with the stack's own `ARQ_QUEUE_NAME` set.
 The `sync_task` / `async_task` extension branches dispatch the wrapped tool to
 the queue via the `tool_execution` job; a `sync_task` wait re-raises a failed
 job's stored failure as `TaskFailedError` (aborted jobs included), or, from it, as
-the `RunTerminalFailed` the tool's run failed with, its outcome and reply kept. Task
+the `RunTerminalFailed` the tool's run failed with, its outcome and reply kept, or,
+for a job whose run was cut, as `TaskRunCutError`. Task
 options exposed on every branch:
 `countdown` (defer by seconds), `eta` (ISO datetime; defer until then; a time
 already past runs at once),

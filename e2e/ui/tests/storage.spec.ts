@@ -8,10 +8,9 @@
  * keeps both actions.
  */
 import { readFileSync } from 'node:fs';
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { seedCredential, uniq } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('kind:storage:local') }, () => {
   /** Open an object's detail from its list row; the detail is a region named by its id. */

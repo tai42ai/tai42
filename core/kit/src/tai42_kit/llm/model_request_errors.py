@@ -10,6 +10,8 @@ from typing import Any
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
+from tai42_kit.utils.raised_chain import raised_chain
+
 
 class ModelRequestErrorsHandler(AsyncCallbackHandler):
     """Keeps every error a model request under the run raised."""
@@ -23,16 +25,9 @@ class ModelRequestErrorsHandler(AsyncCallbackHandler):
         """Keep ``error``, raised by a model request."""
         self._errors.append(error)
 
-    def raised_by_model_request(self, exc: BaseException) -> bool:
-        """Whether ``exc``, or an exception it was raised from, is an error a model request of the run raised."""
-        seen: set[int] = set()
-        current: BaseException | None = exc
-        while current is not None and id(current) not in seen:
-            if any(current is error for error in self._errors):
-                return True
-            seen.add(id(current))
-            current = current.__cause__ or current.__context__
-        return False
+    def model_request_error(self, exc: BaseException) -> BaseException | None:
+        """The error a model request of the run raised that ``exc`` is or was raised from; ``None`` where it is none."""
+        return next((raised for raised in raised_chain(exc) if any(raised is error for error in self._errors)), None)
 
 
 __all__ = ["ModelRequestErrorsHandler"]

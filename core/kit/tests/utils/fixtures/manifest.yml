@@ -87,8 +87,8 @@ extensions_modules: []      # modules registering tool extensions
 # The skeleton also ships runtime-native built-in tools; opt each module in
 # the same way (see the built-in tools & extensions docs at
 # https://docs.tai42.ai/concepts/tools-and-extensions):
-#   - title: file-loader
-#     module: tai42_skeleton.tools.builtin.file_loader  # file_loader (url or resource id -> text/media)
+#   - title: document-link-to-text
+#     module: tai42_skeleton.tools.builtin.document_link_to_text  # document_link_to_text (link, data: address, stored key or served reference -> text/media)
 #   - title: ask
 #     module: tai42_skeleton.tools.builtin.interactions  # ask (human-in-the-loop)
 #   - title: conversation-doors

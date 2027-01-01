@@ -70,27 +70,37 @@ def render_json(data: Any) -> str:
     return json.dumps(data, indent=2, default=str, ensure_ascii=False)
 
 
+# A cell up to this many characters, a terminal line, aligns its column; a longer one runs past it and the rest of its
+# row follows it.
+_ALIGNED_CELL_WIDTH = 80
+
+
 def render_table(records: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> str:
-    """A column-aligned table of ``records`` restricted to ``columns``."""
+    """A column-aligned table of ``records`` restricted to ``columns``, each line ending where its text ends.
+
+    The last column is as wide as its heading, every other as wide as its heading and its cells of at most
+    80 characters. A longer cell is printed whole, past its column, and the rest of its row follows it.
+    """
     headers = [strip_control(column) for column in columns]
     rows = [[_cell(record.get(column)) for column in columns] for record in records]
 
+    # Nothing stands to the right of the last column, so no cell widens it.
     widths = [len(header) for header in headers]
     for row in rows:
-        for index, cell in enumerate(row):
-            widths[index] = max(widths[index], len(cell))
+        for index, cell in enumerate(row[:-1]):
+            if len(cell) <= _ALIGNED_CELL_WIDTH:
+                widths[index] = max(widths[index], len(cell))
 
     lines = [
-        "  ".join(header.ljust(widths[index]) for index, header in enumerate(headers)),
-        "  ".join("-" * widths[index] for index in range(len(headers))),
+        "  ".join(cell.ljust(width) for cell, width in zip(line, widths, strict=True)).rstrip()
+        for line in [headers, ["-" * width for width in widths], *rows]
     ]
-    lines.extend("  ".join(cell.ljust(widths[index]) for index, cell in enumerate(row)) for row in rows)
     return "\n".join(lines)
 
 
 def print_json(data: Any, *, file: IO[str] | None = None) -> None:
-    """Print ``data`` as pretty JSON to ``file`` (stdout by default)."""
-    print(render_json(data), file=file)
+    """Print ``data`` as pretty JSON to ``file`` (stdout by default), and flush it."""
+    typer.echo(render_json(data), file=file)  # noqa: TID251 the raw JSON is written exact
 
 
 def print_records(

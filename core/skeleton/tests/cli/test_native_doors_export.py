@@ -30,11 +30,13 @@ _CORE_DOORS = {
     "api:agents", "api:auth", "api:backend", "api:backup", "api:channels", "api:checkpoints", "api:config",
     "api:connections", "api:connectors", "api:conversations", "api:conversations-messages", "api:doors",
     "api:extensions", "api:hooks", "api:interactions", "api:jq-library", "api:keys", "api:login", "api:manifest",
-    "api:marketplace", "api:member-actions", "api:members", "api:notifications", "api:observability", "api:plugins",
-    "api:presets", "api:principals", "api:resources", "api:runs", "api:sandbox", "api:schedules", "api:setup",
-    "api:states", "api:storage", "api:sub-mcp", "api:system-kinds", "api:templates", "api:tool-extensions",
-    "api:tool-meta", "api:tools", "api:trigger-links", "api:variables", "client-identity", "code", "continuation",
-    "health", "hook", "mcp", "metrics", "schedule", "studio", "sub-mcp", "system", "trigger-link", "well-known",
+    "api:marketplace", "api:media-formats", "api:member-actions", "api:members", "api:notifications",
+    "api:observability", "api:plugins", "api:presets", "api:principals", "api:publications", "api:publishing",
+    "api:resources", "api:runs", "api:sandbox", "api:schedules", "api:setup", "api:states", "api:storage",
+    "api:sub-mcp", "api:system-kinds", "api:templates", "api:tool-extensions", "api:tool-meta", "api:tools",
+    "api:trigger-links", "api:variables", "client-identity", "code", "continuation", "health", "hook", "mcp",
+    "media-conversion", "metrics", "published", "published-tools", "schedule", "studio", "sub-mcp", "system",
+    "tls-ask", "trigger-link", "well-known",
 }  # fmt: skip
 
 _ROUTES_MODULE = """\
@@ -165,6 +167,14 @@ def test_every_core_door_and_the_plugin_route_item_door_are_printed_without_impo
         "may_start": [],
         "studio_page": None,
         "owner": "acme/door-export-probe",
+    }
+
+
+def test_the_engine_and_the_sessions_doors_are_printed_with_the_agents_page(tmp_path: Path, site: Path) -> None:
+    doors = _exported(_export(tmp_path, site))
+    assert {name: doors[name]["studio_page"] for name in ("engine", "api:sessions")} == {
+        "engine": "agents",
+        "api:sessions": "agents",
     }
 
 

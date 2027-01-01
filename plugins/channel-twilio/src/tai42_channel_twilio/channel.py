@@ -322,7 +322,6 @@ class TwilioChannel:
             interaction_id=delivery.interaction_id,
             timeout_at=delivery.timeout_at,
             on_mismatch=delivery.on_mismatch,
-            wording=delivery.wording,
         )
         try:
             return await self._send(account, target, messages, status_callback)

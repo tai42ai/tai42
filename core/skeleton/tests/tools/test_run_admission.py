@@ -16,7 +16,6 @@ from tai42_contract.states import StateContext
 from tai42_contract.tools import TOOL_META_RUN_KIND, UndeclarableRunKindError
 from tai42_kit.doors import register_door
 from tests._fakes.served_routes import routes_serving_every_operation_of
-from tests.app._fixtures.replayed_runs import REPLAYED_RUNS
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -156,30 +155,6 @@ def test_a_background_submit_of_a_model_call_is_checked_as_the_model_call():
     submitted, refusal = _run(dispatch)
     assert submitted == "x"
     assert refusal == "a model-call started through door test:submits-tools, which is not declared to start it"
-
-
-def test_a_lost_submits_crash_resume_re_drive_is_checked_as_tool_submit(monkeypatch: pytest.MonkeyPatch):
-    from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
-    from tai42_skeleton.operations.tool_runs import reconcile
-
-    async def rebuilt(_key: str) -> Any:
-        return INTERNAL_PRINCIPAL
-
-    monkeypatch.setattr(reconcile, "_rebuild_crash_resume_identity", rebuilt)
-    REPLAYED_RUNS.clear()
-
-    async def dispatch() -> None:
-        submits_only = _door("test:submits-only", "tool-submit")
-        record = {
-            "tool_name": "replayed_job",
-            "arguments": '{"q": "replayed"}',
-            "principal": "alice",
-            "state_context": _through(submits_only).model_dump_json(),
-        }
-        await reconcile._crash_resume("r-lost", record)
-
-    _run(dispatch)
-    assert REPLAYED_RUNS == ["replayed"]
 
 
 def test_a_nested_dispatch_reads_no_door_context_and_meets_no_door_check():

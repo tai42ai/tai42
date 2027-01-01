@@ -1,11 +1,11 @@
 /**
- * The My things screen over the real stack: a member's own preset, custom connector and
- * connection stand in one list, narrowed by the kind picked, and nobody else's does; one an
+ * The My things screen over the real stack: a member's own preset, custom connector, connection
+ * and publication stand in one list, narrowed by the kind picked, and nobody else's does; one an
  * administrator disabled says so, a page that holds fewer than all leads to the next, and on a phone
  * each thing is a card. A preset shared from its row is the named member's to run until its owner
  * unshares it, and stays its owner's alone in the list.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   API_KEY,
@@ -19,13 +19,13 @@ import {
   uniq,
 } from './helpers';
 import { searchAndPick } from './pickers';
-import { test } from './test';
 
 const declared = needs(
   'kind:connectors',
   'kind:identity',
   'kind:accounts',
   'kind:versioning',
+  'kind:publishing',
   'probe-tools',
   'mutable',
   'setting:fixture-connector',
@@ -99,6 +99,20 @@ test.describe('', { tag: declared }, () => {
     made.unshift({ path: `/api/connections/${id}`, key });
   }
 
+  /** Make a publication of files with nothing published in it, `key`'s own. */
+  async function createPublication(
+    request: APIRequestContext,
+    key: string,
+    name: string,
+  ): Promise<void> {
+    const created = await request.post('/api/publications', {
+      headers: apiHeaders(key),
+      data: { name, kind: 'files' },
+    });
+    expect(created.status(), await created.text()).toBe(201);
+    made.unshift({ path: `/api/publications/${name}`, key });
+  }
+
   /** Open My things as the holder of `key`. */
   async function openMyThings(page: Page, key: string): Promise<void> {
     await seedCredential(page, key);
@@ -123,9 +137,11 @@ test.describe('', { tag: declared }, () => {
     const preset = uniq('preset');
     const connector = uniq('alerts');
     const displayName = `Alerts ${connector}`;
+    const publication = uniq('publication').replace('_', '-');
     await createPreset(request, member, preset, uniq('payload'));
     const connectorId = await createConnector(request, member, connector, displayName);
     await connectWidgets(request, member);
+    await createPublication(request, member, publication);
     await createPreset(request, other, uniq('other'), uniq('payload'));
 
     // The first read is answered as a store that is down.
@@ -140,7 +156,7 @@ test.describe('', { tag: declared }, () => {
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page.getByTestId('my-things-loading')).toBeVisible();
     release();
-    await expect(thingRows(page)).toHaveCount(3);
+    await expect(thingRows(page)).toHaveCount(4);
     await expect(
       page.getByText(
         'Everything you own, of every kind, and who it is shared with. A thing is edited where it was made.',
@@ -157,6 +173,7 @@ test.describe('', { tag: declared }, () => {
       ['connection', 'E2E Widgets'],
       ['connector', displayName],
       ['preset', preset],
+      ['publication', publication],
     ] as const) {
       const cells = thingRow(page, label).getByRole('cell');
       await expect(cells.nth(0)).toHaveText(kind);
@@ -176,7 +193,7 @@ test.describe('', { tag: declared }, () => {
     await searchAndPick(page, kinds, 'Search kinds', 'hook', 'hook');
     await expect(page.getByText('You own no hooks.', { exact: true })).toBeVisible();
     await searchAndPick(page, kinds, 'Search kinds', 'all', 'All kinds');
-    await expect(thingRows(page)).toHaveCount(3);
+    await expect(thingRows(page)).toHaveCount(4);
 
     const badge = 'Disabled by an administrator';
     await expect(page.getByText(badge)).toHaveCount(0);
@@ -191,7 +208,7 @@ test.describe('', { tag: declared }, () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.getByRole('table')).toHaveCount(0);
     const cards = page.getByRole('list', { name: 'My things', exact: true }).getByRole('listitem');
-    await expect(cards).toHaveCount(3);
+    await expect(cards).toHaveCount(4);
     const entry = cards.filter({ hasText: preset });
     await expect(entry.getByText('preset', { exact: true })).toBeVisible();
     await expect(entry).toContainText(badge);

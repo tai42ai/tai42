@@ -125,6 +125,18 @@ def test_answer_part_is_strict_from_birth_unknown_key_refused():
         AnswerPart(message="hi", recipient="+15550001111")  # pyright: ignore[reportCallIssue]
 
 
+def test_answer_part_takes_a_handed_on_file_without_its_conversion():
+    from tai42_contract.channels import ReplyOption
+    from tai42_contract.conversations import AnswerPart
+    from tai42_contract.interactions.models import ConvertedMedia, MediaItem, MediaKind
+
+    sent = MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/c.png")
+    handed = sent.model_copy(update={"converted": ConvertedMedia(error="the file is gone")}).model_dump(mode="json")
+    assert AnswerPart.model_validate({"message": "the chart", "media": [handed]}).media == [sent]
+    choice = {"message": "pick", "header": handed, "options": [ReplyOption(text="Yes")]}
+    assert AnswerPart.model_validate(choice).header == sent
+
+
 def test_answer_part_media_and_template_are_exclusive():
     from tai42_contract.channels import ChannelTemplate
     from tai42_contract.conversations import AnswerPart

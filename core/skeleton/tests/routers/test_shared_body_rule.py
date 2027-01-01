@@ -150,9 +150,9 @@ def test_the_callback_typed_answer_body_answers_the_shared_texts(raw: bytes, mes
 
 
 def test_the_tool_call_subject_refusal_names_the_rule_and_never_the_value() -> None:
-    from tai42_skeleton.routers._tool_call import ToolCallRequestError, _read_subject
+    from tai42_skeleton.routers._tool_call import _read_subject
 
-    with pytest.raises(ToolCallRequestError) as excinfo:
+    with pytest.raises(BadRequestError) as excinfo:
         _read_subject({"target_kind": "bogus-kind-value", "target_name": "n", "kind": "thread", "key": "k"})
     message = str(excinfo.value)
     assert message.startswith("invalid 'subject': ")
@@ -171,11 +171,10 @@ async def test_a_deeply_nested_body_is_the_invalid_json_400() -> None:
 
 @pytest.mark.parametrize("subject", ["x", [], 7])
 def test_a_subject_that_is_not_an_object_is_refused_by_the_model_rule(subject: object) -> None:
-    from tai42_skeleton.routers._tool_call import ToolCallRequestError, _read_subject
+    from tai42_skeleton.routers._tool_call import _read_subject
 
-    with pytest.raises(ToolCallRequestError) as excinfo:
+    with pytest.raises(BadRequestError) as excinfo:
         _read_subject(subject)
-    assert excinfo.value.status_code == 400
     assert str(excinfo.value).startswith("invalid 'subject': Input should be a valid dictionary")
 
 

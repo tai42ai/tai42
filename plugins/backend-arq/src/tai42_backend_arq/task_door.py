@@ -16,13 +16,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from arq.jobs import Job
-from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
+from tai42_contract.backend import CallbackSchema, TaskRunCutError, TaskWaitTimeoutError
 from tai42_kit.backend import CALLBACK_OPTION, derived_queue
 
 from tai42_backend_arq import pool
 from tai42_backend_arq.jobs import assert_queued, register_queue
 from tai42_backend_arq.scheduler import wait_job_result
-from tai42_backend_arq.settings import arq_settings
+from tai42_backend_arq.settings import TaskFailedError, arq_settings
+from tai42_backend_arq.worker import JobRunCutError
 
 #: arq's own task options beyond the platform's set: none.
 ARQ_TASK_OPTS: Mapping[str, Any] = {}
@@ -81,9 +82,9 @@ class ArqTaskDoor:
     async def wait(self, handle: ArqJobRef, timeout: float) -> Any:
         """Wait for the job's result; a failed or aborted job raises ``TaskFailedError``.
 
-        A failed run's outcome raises ``RunTerminalFailed`` from it. A job's own failure always
-        arrives as one of the two, so a ``TimeoutError`` here is
-        the wait running out on an unfinished job.
+        A failed run's outcome raises ``RunTerminalFailed`` from it, and a job whose run was cut
+        :class:`TaskRunCutError`. A job's own failure always arrives as one of the three, so a
+        ``TimeoutError`` here is the wait running out on an unfinished job.
         """
         async with pool.arq_connection() as arq_redis:
             job = Job(handle.job_id, arq_redis, _queue_name=handle.queue_name, _deserializer=arq_redis.job_deserializer)
@@ -91,3 +92,8 @@ class ArqTaskDoor:
                 return await wait_job_result(job, timeout=timeout)
             except TimeoutError as exc:
                 raise TaskWaitTimeoutError(f"job {handle.job_id} still unfinished after {timeout} seconds") from exc
+            except TaskFailedError as exc:
+                # The stored failure keeps its type by name alone.
+                if exc.error_type != JobRunCutError.__qualname__:
+                    raise
+                raise TaskRunCutError(f"job {handle.job_id}: {JobRunCutError()}") from exc

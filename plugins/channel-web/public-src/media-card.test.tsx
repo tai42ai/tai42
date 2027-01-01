@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MediaCard, type MediaCardItem, type SendReply } from '@/media-card';
+import { mountPageRoot } from '@/page-root.test-support';
 import type { CardOption, LocationPoint, MediaItem, OptionSection } from '@/transcript-model';
 
 afterEach(() => {
@@ -136,10 +137,7 @@ describe('MediaCard', () => {
   it.each(['', '/platform'])(
     'draws every served reference under the deployment root %j',
     (deploymentRoot) => {
-      const root = document.createElement('div');
-      root.id = 'root';
-      root.dataset.deploymentRoot = deploymentRoot;
-      document.body.appendChild(root);
+      mountPageRoot({ deploymentRoot });
       const served = (letter: string): string => `/api/interactions/media/${letter.repeat(43)}`;
       const item = (kind: MediaItem['kind'], letter: string): MediaItem => ({
         kind,
@@ -159,7 +157,6 @@ describe('MediaCard', () => {
           ],
         }),
       );
-      root.remove();
 
       const drawn = [...container.querySelectorAll('[src], a[href]')].map(
         (el) => el.getAttribute('src') ?? el.getAttribute('href'),
@@ -282,6 +279,22 @@ describe('MediaCard', () => {
       }),
     );
     expect(screen.getByRole('group', { name: 'Quick answers' })).toBeInTheDocument();
+  });
+
+  it('lays flat options, links and list rows out as the shared button group', () => {
+    renderCard(card({ options: [reply('Red'), linkOption('Guide', 'https://example.com/a')] }));
+    renderCard(
+      card({
+        sections: [
+          { title: 'Sizes', rows: [{ kind: 'reply', text: 'Small', description: null, id: null }] },
+        ],
+      }),
+    );
+
+    const groups = screen.getAllByRole('group');
+    expect(groups).toHaveLength(2);
+    for (const group of groups) expect(group).toHaveClass('tcw-buttons');
+    expect(screen.getByRole('link', { name: 'Guide' }).parentElement).toBe(groups[0]);
   });
 
   it('rides the tapped reply option authored id back on the send', async () => {

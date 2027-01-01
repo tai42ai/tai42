@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.app.facets import AppConversations
-from tai42_contract.channels import ChannelNotification
+from tai42_contract.channels import ChannelNotification, MessageReactionIn
 from tai42_contract.conversations import (
     ChannelConversationRoute,
     ConversationRoute,
@@ -26,7 +26,7 @@ from tests._fakes.target_configs import NoTargetConfigs
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOPIC
 from tai42_skeleton.conversations import cache as conversations_cache
-from tai42_skeleton.conversations.turn.outcome import REJECTION_NOTICES
+from tai42_skeleton.conversations.turn import event_door
 from tai42_skeleton.hooks import cache as hooks_cache
 
 from .._fakes.hooks_manager import RecordingHooksManager
@@ -37,6 +37,7 @@ class _FakeApp:
 
     def __init__(self) -> None:
         self.accepted: list[tuple] = []
+        self.reactions: list[tuple] = []
         self.receipts: list[tuple] = []
         self.rejections: list[SimpleNamespace] = []
 
@@ -73,6 +74,9 @@ class _FakeApp:
             )
         )
         return "mid-1"
+
+    async def _conversation_accept_reaction(self, channel, our_identity, client_address, cap_key, reaction) -> None:
+        self.reactions.append((channel, our_identity, client_address, cap_key, reaction))
 
     async def _conversation_record_delivery_status(self, channel, provider_message_id, status, *, errors) -> None:
         self.receipts.append((channel, provider_message_id, status, errors))
@@ -210,6 +214,31 @@ async def test_channel_side_accept_forwards_form_tag_through_the_facet_hop():
     ]
 
 
+async def test_channel_side_accept_reaction_forwards_to_the_core():
+    app = _FakeApp()
+    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    reaction = MessageReactionIn(
+        event_id="R-1", emoji="👍", removed=False, participant="alice", medium_message_id="M-1"
+    )
+    await facet.accept_reaction("twilio", "+15550001111", "+15550002222", "bucket-1", reaction)
+    assert app.reactions == [("twilio", "+15550001111", "+15550002222", "bucket-1", reaction)]
+
+
+@pytest.mark.usefixtures("process_app_bound")
+async def test_accept_reaction_runs_from_the_facet_to_the_reaction_door(monkeypatch):
+    calls: list[tuple] = []
+
+    async def _door(*args) -> None:
+        calls.append(args)
+
+    monkeypatch.setattr(event_door, "accept_reaction", _door)
+    reaction = MessageReactionIn(
+        event_id="R-1", emoji="👍", removed=False, participant="alice", medium_message_id="M-1"
+    )
+    await tai42_app.conversations.accept_reaction("twilio", "+15550001111", "+15550002222", "bucket-1", reaction)
+    assert calls == [("twilio", "+15550001111", "+15550002222", "bucket-1", reaction)]
+
+
 async def test_channel_side_record_delivery_status_forwards_to_the_core():
     app = _FakeApp()
     facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
@@ -268,7 +297,9 @@ def test_a_non_conforming_object_is_not_the_protocol():
     assert not isinstance(object(), AppConversations)
 
 
-@pytest.mark.parametrize("method", ["accept", "record_delivery_status", "notify_inbound_rejected", "send_recorded"])
+@pytest.mark.parametrize(
+    "method", ["accept", "accept_reaction", "record_delivery_status", "notify_inbound_rejected", "send_recorded"]
+)
 def test_the_facet_exposes_exactly_the_channel_surface(method):
     facet = ConversationsFacet(_FakeApp())  # type: ignore[arg-type]
     assert callable(getattr(facet, method))
@@ -338,7 +369,6 @@ async def test_notify_inbound_rejected_replies_with_the_reason_copy(rejection_wi
     assert rejection_wired.channel.notifications == [
         ChannelNotification(message=copy, recipient="+15550001111", sender_identity="op-1")
     ]
-    assert copy == REJECTION_NOTICES[reason]
 
     # (b) the platform event fires EXACTLY ONCE on the distinct topic, carrying the generic
     # kind + reason (never the participant reply text).

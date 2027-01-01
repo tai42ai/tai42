@@ -78,6 +78,22 @@ def shaped(func, name, desc):
     return variant
 
 
+#: The name of each branch ``acting`` made, once per run of its body.
+acts: list[str] = []
+
+
+@tai42_app.extensions.extension(kind=ExtensionKind.WRAPPER, name="acting")
+def acting(func, name, desc):
+    """A wrapper that acts in its own body, then calls the tool it wraps."""
+
+    @functools.wraps(func)
+    async def variant(*args, **kwargs):
+        acts.append(name)
+        return await func(*args, **kwargs)
+
+    return variant
+
+
 @tai42_app.extensions.extension(kind=ExtensionKind.TRANSFORMER, name="jqpass")
 def jqpass(func, orig_name, orig_desc):
     """Branch ``func`` into ``<orig_name>_jqpass``: its parameters plus a keyword-only ``jq_expression``."""

@@ -81,15 +81,12 @@ from tai42_contract.ownership import OwnerEndedError, OwnerUnboundError, RecordO
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateSubject
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
-from tai42_contract.tools import tool_call_frame
+from tai42_contract.tools import RetryLevel, ToolRetry, tool_call_frame
 from tai42_kit.backend import fire_schedule_door, schedule_store_registered, stored_schedule_records
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.schedule_subject import (
-    SCHEDULE_CONTRACT_ARG,
-    SCHEDULE_RUNS_AS_ARG,
-    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
+    SCHEDULE_RETRY_ARG,
     SCHEDULE_STATE_BINDING_REQUEST_KEY,
-    SCHEDULE_SUBJECT_ARG,
     ReservedScheduleKeyError,
     assert_no_reserved_schedule_keys,
     platform_schedule_write,
@@ -121,6 +118,7 @@ from tai42_skeleton.operations.schedule_creation import (
     creator_fingerprint,
     derived_schedule_name,
     dispatch_schedule_creation,
+    recurring_door_stamps,
 )
 from tai42_skeleton.operations.schedule_inputs import create_input_schedule, schedule_held_media, stored_schedule_input
 from tai42_skeleton.schedules import check_schedule_definition
@@ -298,41 +296,13 @@ def _refuse_reserved_schedule_keys(arguments: dict[str, Any]) -> None:
 
     The one refusal rule lives in the kit (:func:`assert_no_reserved_schedule_keys`, the same rule
     every backend enqueue door runs); this create door maps its :class:`ReservedScheduleKeyError` to a
-    ``BadRequestError`` so the caller sees a 400. It runs BEFORE :func:`_stamp_recurring_reserved`
-    stamps the validated door signals, so a forged key never survives to the fire.
+    ``BadRequestError`` so the caller sees a 400. It runs BEFORE the door stamps
+    its validated signals, so a forged key never survives to the fire.
     """
     try:
         assert_no_reserved_schedule_keys(arguments)
     except ReservedScheduleKeyError as exc:
         raise BadRequestError(str(exc)) from exc
-
-
-def _stamp_recurring_reserved(
-    arguments: dict[str, Any],
-    *,
-    subject: StateSubject | None,
-    state_binding: StateBinding | None,
-    runs_as: str | None,
-    fingerprint: str | None,
-    contract: ParkableDoorMixin,
-    has_contract: bool,
-) -> None:
-    """Stamp the reserved door kwargs a recurring fire's worker ``backend_fire`` pops, from validated fields.
-
-    The binding rides the kit's ``schedule_task`` preparer as the plain ``state_binding`` key; the
-    subject, the firing identity ``(runs_as, fingerprint)`` pair and the contract are stamped here as
-    reserved args — the raw key never enters the queue in any other form, and the subject never rides
-    ``tool_kwargs``.
-    """
-    if subject is not None:
-        arguments[SCHEDULE_SUBJECT_ARG] = subject.model_dump(mode="json")
-    if state_binding is not None:
-        arguments[SCHEDULE_STATE_BINDING_REQUEST_KEY] = state_binding.model_dump(mode="json")
-    if runs_as is not None:
-        arguments[SCHEDULE_RUNS_AS_ARG] = runs_as
-        arguments[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] = fingerprint
-    if has_contract:
-        arguments[SCHEDULE_CONTRACT_ARG] = contract.model_dump(mode="json")
 
 
 async def _fire_run_once(
@@ -342,6 +312,7 @@ async def _fire_run_once(
     subject: StateSubject | None,
     state_binding: StateBinding | None,
     contract: ParkableDoorMixin,
+    retry: RetryLevel,
 ) -> Any:
     """Fire a run-once (no-cadence) schedule immediately as a first-class door, returning its mapped response.
 
@@ -358,6 +329,7 @@ async def _fire_run_once(
             state_binding=state_binding,
             binding_owner=None,
             contract=contract,
+            retry=retry,
             receives_outcome=True,
         )
     return _run_once_response(outcome)
@@ -411,6 +383,7 @@ async def create_schedule(
     cancel_expr: _SCHEDULE_CANCEL_EXPR_PARAM = None,
     resume_expr: _SCHEDULE_RESUME_EXPR_PARAM = None,
     extras_expr: _SCHEDULE_EXTRAS_EXPR_PARAM = None,
+    retry: ToolRetry = RetryLevel.NEVER_REACHED,
 ) -> Any:
     """Schedule a caller-named target to fire on a cadence, or once now with no cadence — a run-ANY-tool door.
 
@@ -423,10 +396,11 @@ async def create_schedule(
 
     The four door-contract jqs make the schedule a parkable-driving door: a recurring fire evaluates
     them each firing over the tool's arguments with ``$parked`` bound; a RUN-ONCE shape (no cadence)
-    honours them at the immediate create-time dispatch through the SAME door mechanism. A recurring
-    create takes the write rule on ``runs_as`` (required with access control on, refused with it
-    off; a key of the acting principal). A run-once schedule carries no ``runs_as`` (the request
-    model refuses one), stores nothing and fires now as its caller's bound identity. A recurring
+    honours them at the immediate create-time dispatch through the SAME door mechanism. ``retry`` is
+    the choice each fire's tool call is made at. A recurring create takes the write rule on
+    ``runs_as`` (required with access control on, refused with it off; a key of the acting principal). A
+    run-once schedule carries no ``runs_as`` (the request model refuses one), stores nothing and fires
+    now as its caller's bound identity. A recurring
     schedule of a new name is owned by the acting principal and private; one of a name already
     stored is its owner's edit, its ownership kept.
     """
@@ -484,15 +458,16 @@ async def create_schedule(
         # calls are decided again against the key it runs as.
         await authorize_submitted_tool(dispatch_name, arguments)
         if recurring:
-            _stamp_recurring_reserved(
-                arguments,
+            arguments |= recurring_door_stamps(
                 subject=subject,
-                state_binding=state_binding,
                 runs_as=runs_as,
                 fingerprint=fingerprint,
-                contract=contract,
-                has_contract=has_contract,
+                contract=contract if has_contract else None,
             )
+            if state_binding is not None:
+                # The branch preparer re-stamps the binding under its reserved key.
+                arguments[SCHEDULE_STATE_BINDING_REQUEST_KEY] = state_binding.model_dump(mode="json")
+            arguments[SCHEDULE_RETRY_ARG] = retry.value
 
             async def _submit() -> Any:
                 # Mark the branch dispatch as the platform's own schedule write: the branch preparer trusts
@@ -509,7 +484,7 @@ async def create_schedule(
 
     async def _fire() -> Any:
         return await _fire_run_once(
-            dispatch_name, arguments, subject=subject, state_binding=state_binding, contract=contract
+            dispatch_name, arguments, subject=subject, state_binding=state_binding, contract=contract, retry=retry
         )
 
     return await dispatch_schedule_creation(dispatch_name, _fire)

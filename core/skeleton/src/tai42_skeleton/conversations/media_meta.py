@@ -12,15 +12,20 @@ ATOMIC: never a hash without its member (a permanent orphan), never a member wit
 premature reap). A media the reaper is removing is ``retiring``: no script claims, settles or binds it.
 A media whose owning record is being written without it, or deleted, is ``let_go``, scored at a horizon:
 once due, that record is asked whether it still names the media.
+
+A media holds one ``outcome:<to-format>`` field per format it was converted to: the conversion's result, a media
+of its own that the converted file owns as a record of the kind :data:`CONVERSION_MEDIA_KIND`, or its failure.
 """
 
 from __future__ import annotations
 
 from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
-from typing import cast
+from datetime import datetime
+from enum import Enum
+from typing import Final, cast
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from tai42_contract.interactions.models import MediaKind
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -35,7 +40,11 @@ _NO_BACKEND = "inbound media metadata requires the redis conversations backend"
 # ingest seam that writes the blob and the reaper that deletes it derive the SAME path from the id alone.
 INBOUND_MEDIA_BLOB_PREFIX = "inbound-media/"
 
+CONVERSION_MEDIA_KIND: Final = "conversion"
+"""The record kind a converted file is to its results: the record's id is the file's media id."""
+
 _CLAIM_PREFIX = "claim:"
+_OUTCOME_PREFIX = "outcome:"
 
 
 def inbound_media_blob_path(media_id: str) -> str:
@@ -54,6 +63,18 @@ def _claims_of(hashed: dict[str, str]) -> tuple[MediaClaim, ...]:
         kind, _, record_id = field.removeprefix(_CLAIM_PREFIX).partition(":")
         claims.append(MediaClaim(kind=kind, record_id=record_id))
     return tuple(claims)
+
+
+def _outcomes_of(hashed: dict[str, str]) -> dict[str, ConversionOutcome]:
+    return {
+        field.removeprefix(_OUTCOME_PREFIX): ConversionOutcome.model_validate_json(value)
+        for field, value in hashed.items()
+        if field.startswith(_OUTCOME_PREFIX)
+    }
+
+
+def _result_ids(outcomes: dict[str, ConversionOutcome]) -> tuple[str, ...]:
+    return tuple(outcome.media_id for outcome in outcomes.values() if outcome.media_id is not None)
 
 
 # The claim fields of the hash ``key``.
@@ -195,6 +216,19 @@ redis.call('ZREM', KEYS[2], ARGV[1])
 return 1
 """
 
+# Atomic write of a file's conversion outcome for one to-format. Codes: -1 the file is removed or retiring;
+# 0 a result stands for the to-format (nothing changes); 1 written, a failure that stood replaced.
+# ARGV = outcome field, the outcome's JSON.
+_MEDIA_OUTCOME_LUA = """
+-- conversations:media-meta:outcome
+if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
+if redis.call('HGET', KEYS[1], 'retiring') == '1' then return -1 end
+local standing = redis.call('HGET', KEYS[1], ARGV[1])
+if standing and cjson.decode(standing).media_id then return 0 end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+return 1
+"""
+
 # Atomic bind of a media to the record its owner names. Codes: -1 unknown / retiring / expired / not-owned (one
 # uniform code, no ownership oracle); -3 pending and claimed by records, not yet resolved (the caller asks
 # their readers, then runs it again resolved); 0 already bound to the SAME record (re-scored, idempotent);
@@ -245,6 +279,26 @@ class MediaClaim:
     record_id: str
 
 
+class ConversionOutcome(BaseModel):
+    """What a file's last conversion to one format gave: ``media_id`` its result, or ``error`` why it failed.
+
+    ``tool`` is the default that counted, ``None`` where the pair had no conversion.
+    """
+
+    tool: str | None = None
+    at: datetime
+    media_id: str | None = None
+    error: str | None = None
+
+
+class OutcomeWrite(Enum):
+    """What the write of a conversion's outcome found: the file gone, a result standing, or neither, so written."""
+
+    FILE_GONE = -1
+    RESULT_STANDS = 0
+    WRITTEN = 1
+
+
 class InboundMediaMeta(BaseModel):
     """One ingested media's stored metadata plus its ownership state — a skeleton-internal shape.
 
@@ -253,7 +307,8 @@ class InboundMediaMeta(BaseModel):
     record's id, ``None`` while pending. ``claims`` are the records claiming a pending media, first claim
     first. The pending owner is a channel's visitor (``owner_channel_id``, ``owner_participant_identity``),
     or a principal (``owner_principal``, the two channel fields empty). ``let_go`` marks an owned media its
-    record's write or delete lets go. NOT a contract model.
+    record's write or delete lets go. ``converted`` holds the file's conversion outcomes by to-format. NOT a
+    contract model.
     """
 
     media_id: str
@@ -272,6 +327,12 @@ class InboundMediaMeta(BaseModel):
     claims: tuple[MediaClaim, ...] = ()
     retiring: bool = False
     let_go: bool = False
+    converted: dict[str, ConversionOutcome] = Field(default_factory=dict)
+
+    @property
+    def result_ids(self) -> tuple[str, ...]:
+        """The media ids of the results the file's conversion outcomes name."""
+        return _result_ids(self.converted)
 
 
 class InboundMediaMetaStore:
@@ -378,6 +439,16 @@ class InboundMediaMetaStore:
         """Clear the media's let-go mark and its horizon where that is still ``read_score``."""
         await self._run(_MEDIA_KEEP_LUA, media_id, media_id, str(read_score))
 
+    async def write_outcome(self, media_id: str, *, to_format: str, outcome: ConversionOutcome) -> OutcomeWrite:
+        """Write the file's conversion ``outcome`` for ``to_format`` while the file stands and no result does."""
+        code = await self._run(
+            _MEDIA_OUTCOME_LUA,
+            media_id,
+            f"{_OUTCOME_PREFIX}{to_format}",
+            outcome.model_dump_json(exclude_none=True),
+        )
+        return OutcomeWrite(code)
+
     async def make_due(self, media_id: str, *, now: float) -> None:
         """Score ``media_id`` due at ``now``, so the retention reaper — its one deleter — removes it next."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
@@ -435,6 +506,7 @@ class InboundMediaMetaStore:
             claims=_claims_of(hashed),
             retiring=hashed["retiring"] == "1",
             let_go=hashed.get("let_go") == "1",
+            converted=_outcomes_of(hashed),
         )
 
     async def pending_states(self, media_ids: Sequence[str]) -> dict[str, bool]:
@@ -451,13 +523,28 @@ class InboundMediaMetaStore:
         async with client_ctx(RedisClient, self.settings.redis) as r:
             return await awaited(r.zscore(self.expiry_key, media_id))
 
-    async def delete(self, media_id: str) -> None:
-        """DEL the metadata hash AND ZREM the expiry member (the reaper deletes the blob first)."""
+    async def delete(self, media_id: str) -> tuple[str, ...]:
+        """Delete the metadata hash AND its expiry member atomically (the reaper deletes the blob first).
+
+        Returns the media ids of the results the deleted record named, an outcome written up to the delete included.
+        """
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            await awaited(r.delete(self.meta_key(media_id)))
-            await awaited(r.zrem(self.expiry_key, media_id))
+            pipe = r.pipeline(transaction=True)
+            pipe.hgetall(self.meta_key(media_id))
+            pipe.delete(self.meta_key(media_id))
+            pipe.zrem(self.expiry_key, media_id)
+            hashed, _, _ = await pipe.execute()
+        return _result_ids(_outcomes_of(hashed))
 
     async def due_expiry_ids(self, now: float, *, limit: int = 500) -> list[str]:
         """Up to ``limit`` ``media_id``s whose expiry horizon is at or before ``now`` (the reaper's work list)."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
             return await awaited(r.zrangebyscore(self.expiry_key, 0, now, start=0, num=limit))
+
+
+async def file_names_result(file_id: str, media_id: str) -> bool:
+    """Whether a conversion outcome of the file ``file_id`` names ``media_id`` as its result; a gone file names none."""
+    from tai42_skeleton.conversations.cache import get_conversations_manager
+
+    meta = await get_conversations_manager().media_meta.get(file_id)
+    return meta is not None and media_id in meta.result_ids

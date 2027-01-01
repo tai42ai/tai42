@@ -1,6 +1,7 @@
-"""Always-bridge rich content: inbound media, location, contacts, and reactions.
+"""Rich content that never answers a pending ask: inbound media, location, contacts, and reactions.
 
-None of these can answer a pending ask — each bridges as a fresh conversation turn.
+Media, a location and contacts each bridge as a fresh conversation turn; a reaction goes to the
+platform's reaction door.
 
 INBOUND MEDIA: WhatsApp media arrives as a Graph media ``id``. The channel looks up the object's
 short-lived, Bearer-authenticated lookaside url (:func:`~tai42_channel_whatsapp.media_download.fetch_media_metadata`),
@@ -25,7 +26,8 @@ import logging
 from typing import Any
 
 from tai42_contract.app import tai42_app
-from tai42_contract.conversations import InboundMediaKind, InboundRejectionReason
+from tai42_contract.channels import MessageReactionIn
+from tai42_contract.conversations import InboundMediaKind, InboundRejectionReason, ReactionRateLimitedError
 from tai42_contract.interactions import (
     IngestedMedia,
     MediaOrigin,
@@ -283,26 +285,22 @@ async def handle_contacts(
 async def handle_reaction(
     message: dict[str, Any], number: SendingNumber, wa_id: str, wamid: str, context: MessageContext
 ) -> None:
-    """Bridge an inbound emoji reaction as a fresh turn.
+    """Hand an inbound emoji reaction, or its removal, to the platform's reaction door.
 
-    The reaction rides ``params`` (``reaction_emoji`` + ``reaction_message_id``, the ``wamid``
-    it was applied to); an empty emoji is a REMOVED reaction (``reaction_emoji`` omitted). The
-    turn text is the emoji, or a ``[reaction removed]`` placeholder. A reaction never answers a
-    pending ask.
+    A payload with no ``emoji`` is a removal. A reaction with no route or no thread, and one over the
+    rate cap, is logged and dropped; any other failure propagates, so Meta redelivers. A reaction never
+    answers a pending ask.
     """
-    reaction = message.get("reaction")
-    reaction = reaction if isinstance(reaction, dict) else {}
-    emoji = reaction.get("emoji")
-    text = emoji.strip() if isinstance(emoji, str) and emoji.strip() else "[reaction removed]"
-
-    reaction_params: dict[str, str] = {}
-    put_entry_param(reaction_params, "reaction_emoji", emoji, door=CHANNEL_DOOR_NAME)
-    put_entry_param(reaction_params, "reaction_message_id", reaction.get("message_id"), door=CHANNEL_DOOR_NAME)
-    await bridge_inbound(
-        number.phone_number_id,
-        wa_id,
-        text,
-        wamid,
-        params=merged_params(context.params, reaction_params),
-        reply_to_medium_message_id=context.reply_to_medium_message_id,
+    payload = message["reaction"]
+    emoji = payload.get("emoji")
+    reaction = MessageReactionIn(
+        event_id=wamid,
+        emoji=emoji,
+        removed=emoji is None,
+        participant=wa_id,
+        medium_message_id=payload["message_id"],
     )
+    try:
+        await tai42_app.conversations.accept_reaction("whatsapp", number.phone_number_id, wa_id, wa_id, reaction)
+    except (LookupError, ReactionRateLimitedError) as exc:
+        logger.warning("whatsapp reaction %s dropped: %s", wamid, exc)

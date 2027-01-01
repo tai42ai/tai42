@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Final
 
-from .protocol import Attachment, TurnInput, UnseenLine
+from .protocol import ABSENT, Attachment, TurnInput, UnseenLine
 
 _IMAGE: Final = "image"
 
@@ -20,20 +20,23 @@ UNSEEN_HEADING: Final = (
 def input_message(turn_input: TurnInput, *, uuid: str, workspace: Path) -> dict[str, Any]:
     """The message of ``turn_input`` under ``uuid``: its unseen lines, the lines' images and its own, then its text.
 
+    A file's conversion result that is an image follows the file's own.
+
     Raises:
         OSError: an image's file cannot be read.
     """
     line_files = [attachment for line in turn_input.unseen for attachment in line.attachments]
     images = [
-        _image_block(attachment, workspace)
+        _image_block(file, workspace)
         for attachment in [*line_files, *turn_input.attachments]
-        if _is_image(attachment)
+        for file in _with_result(attachment)
+        if _is_image(file)
     ]
     lines = [turn_input.text] if turn_input.text else []
     lines += [
         f"Attached file: {_named_file(attachment, workspace)}"
         for attachment in turn_input.attachments
-        if not _is_image(attachment)
+        if not _is_image(attachment) or _has_outcome(attachment)
     ]
     # Claude Code runs a slash command only where the text is the message's last block.
     content = [*_unseen_blocks(turn_input.unseen, workspace), *images]
@@ -63,7 +66,21 @@ def _unseen_entry(line: UnseenLine, workspace: Path) -> dict[str, Any]:
 
 
 def _named_file(attachment: Attachment, workspace: Path) -> str:
-    return f"{workspace / attachment.path} ({attachment.media_type})"
+    """The file by its path and type, with its conversion's result or why it could not be converted."""
+    named = f"{workspace / attachment.path} ({attachment.media_type})"
+    if attachment.converted is not ABSENT:
+        named += f", converted to {_named_file(attachment.converted, workspace)}"
+    if attachment.conversion_error is not ABSENT:
+        named += f", which could not be converted: {attachment.conversion_error}"
+    return named
+
+
+def _with_result(attachment: Attachment) -> list[Attachment]:
+    return [attachment] if attachment.converted is ABSENT else [attachment, attachment.converted]
+
+
+def _has_outcome(attachment: Attachment) -> bool:
+    return attachment.converted is not ABSENT or attachment.conversion_error is not ABSENT
 
 
 def _is_image(attachment: Attachment) -> bool:

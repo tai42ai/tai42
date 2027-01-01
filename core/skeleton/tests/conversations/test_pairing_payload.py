@@ -13,8 +13,8 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.turn import keys as keys_module
-from tai42_skeleton.conversations.turn import pairing as pairing_module
 
 from .conftest import (
     FakeChannel,
@@ -293,6 +293,6 @@ async def test_api_door_concurrent_double_redeem_has_exactly_one_winner(conversa
         (r.answer.answer or "") for r in (first, second) if r.answer is not None and r.answer.answer is not None
     )
     linked = [a for a in answers if "linked" in a.lower()]
-    invalid = [a for a in answers if a == pairing_module._INVALID_CODE_TEXT]
+    invalid = [a for a in answers if a == built_in_text("pairing_code_invalid")]
     assert len(linked) == 1
     assert len(invalid) == 1

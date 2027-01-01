@@ -15,7 +15,7 @@ from pydantic import Field
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS, ToolRetryPolicy
+from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS
 from tai42_kit.clients import current_client_epoch
 from tai42_kit.settings import KeyMaterial, TaiBaseSettings
 
@@ -92,6 +92,23 @@ async def e2e_worker_info() -> dict:
     }
 
 
+def _holders_of_retired_generation(number: int) -> list[str]:
+    """The referrer chains that keep the serving surface of the retired generation ``number`` reachable.
+
+    A plain function, so the surface it reads is in no local of the tool's own coroutine.
+    """
+    from tai42_kit.referrer_testing import referrer_chains
+    from tai42_skeleton.app import retired_generations
+
+    armed = retired_generations._pending[number].peek()
+    if armed is None:
+        return []
+    surface = armed[0]
+    # The tuple refers to the surface too.
+    del armed
+    return referrer_chains(surface)
+
+
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_settings_snapshot() -> dict:
     """Report this process's live settings-epoch posture — the observable the profile
@@ -104,7 +121,9 @@ async def e2e_settings_snapshot() -> dict:
     process counter (``current_client_epoch``). ``retired_generations_alive`` are the
     retired serving generations whose serving surface is still reachable (a task, timer,
     transport or stream of the runtime still carries one of their requests' contexts, an
-    open inbox stream among them) — such a generation is not judged. ``stale_holders`` is
+    open inbox stream among them) — such a generation is not judged;
+    ``retired_generation_holders`` names, by generation number, the referrer chains that
+    keep each one's surface reachable. ``stale_holders`` is
     the sanctioned :func:`sweep_stale_settings` run over every other RETIRED epoch — a
     settings instance of a retired epoch a holder still keeps alive once nothing a request
     left behind reaches it; a clean flip leaves ZERO. ``stale_pool_epochs`` are retired
@@ -186,6 +205,9 @@ async def e2e_settings_snapshot() -> dict:
         "settings_epoch": current,
         "client_pool_epoch": current,
         "retired_generations_alive": retired_generations_alive,
+        "retired_generation_holders": {
+            str(number): _holders_of_retired_generation(number) for number in retired_generations_alive
+        },
         "stale_holder_count": len(stale_holders),
         "stale_holders": stale_holders,
         "pool_leases_by_epoch": {str(epoch): count for epoch, count in sorted(leases_by_epoch.items())},
@@ -218,7 +240,8 @@ async def e2e_record(key: str, value: str) -> str:
     return "recorded"
 
 
-async def _fail_until(key: str, failures: int) -> int:
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_fail_until(key: str, failures: int) -> int:
     """Count this call on ``e2e:count:{key}``; raise ``ConnectionError`` while the count is at or
     below ``failures``, else RPUSH ``{count, idempotency_key, pid}`` onto ``e2e:rec:{key}``."""
     from collections.abc import Awaitable
@@ -241,20 +264,6 @@ async def _fail_until(key: str, failures: int) -> int:
         )
         await cast(Awaitable[int], client.rpush(f"e2e:rec:{key}", record))
     return count
-
-
-@tai42_app.tools.tool(tags={"e2e"})
-async def e2e_fail_until(key: str, failures: int) -> int:
-    """Raise ``ConnectionError`` on the first ``failures`` calls under ``key`` (counted on
-    ``e2e:count:{key}``), then record ``{count, idempotency_key, pid}`` on ``e2e:rec:{key}``.
-    Declares no retry policy, so the tool seam runs it once per call."""
-    return await _fail_until(key, failures)
-
-
-@tai42_app.tools.tool(tags={"e2e"}, retry=ToolRetryPolicy(max_attempts=3, idempotent=True))
-async def e2e_fail_until_retried(key: str, failures: int) -> int:
-    """The same counted failure, declared with a three-attempt retry policy the tool seam applies."""
-    return await _fail_until(key, failures)
 
 
 @tai42_app.tools.tool(tags={"e2e"})

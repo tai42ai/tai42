@@ -27,7 +27,7 @@ from tai42_e2e.manifests.connectors import (
     open_installed_connector,
     packaged_installed_connector,
 )
-from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_env
+from tai42_e2e.manifests.feature_env import PUBLICATIONS_DOMAIN, _base_env, _memory_checkpoint_env
 from tai42_e2e.manifests.marketplace import stack_plugins_dir
 from tai42_e2e.manifests.sessions import (
     CONNECT_ASK_STEP_MODULE,
@@ -218,6 +218,8 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     # (app_origin_env_keys below): the browser opens the callback form page at that URL, so it
     # must resolve back on this single-port stack, not an off-host placeholder.
     env.update(_memory_checkpoint_env())
+    # The stack's own origin is an IP address, under which nothing can be published.
+    env["TAI_PUBLICATIONS_DOMAIN"] = PUBLICATIONS_DOMAIN
     if res.llm_base_url is not None:
         env["LLM_BASE_URL"] = res.llm_base_url
         env["LLM_API_KEY"] = "e2e-test"

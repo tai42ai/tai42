@@ -13,7 +13,7 @@ from tai42_kit.accounts import registry as accounts_registry
 from tai42_kit.clients.base import current_client_epoch
 from tai42_kit.settings import cache_registry
 from tai42_kit.settings.cache_registry import register_settings_reset
-from tests._fakes.rebuild import no_rebuild
+from tests._fakes.rebuild import empty_manifest, no_rebuild
 
 from tai42_skeleton.app import applied_env, instance, registry_staging
 from tai42_skeleton.app import epoch as epoch_mod
@@ -79,7 +79,11 @@ async def _assert_restored_after(proposed: dict[str, str], error: type[Exception
 
     with pytest.raises(error):
         await build_and_swap_epoch(
-            proposed, rebuild=no_rebuild, build_serving_app=_never_built, ownership=DeploymentOwnership()
+            proposed,
+            rebuild=no_rebuild,
+            build_serving_app=_never_built,
+            ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
     assert dict(os.environ) == env_before

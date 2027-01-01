@@ -433,7 +433,7 @@ async def test_answer_door_submitted_rejection_refuses_and_keeps_pending(wired, 
         _reacting_form(wired.store, reactions=_SUBMITTED_REACTIONS, schema=_REACTING_FORM_SCHEMA),
         idle_ttl=86400,
     )
-    with pytest.raises(BadRequestError, match="submission rejected"):
+    with pytest.raises(BadRequestError, match=r"^slot: taken$"):
         await ops.answer_interaction("rf", {"slot": "9am"})
     # The server RAN the submit check with the answer, on the submitted event.
     assert captured["event"] == {"kind": "submitted"}

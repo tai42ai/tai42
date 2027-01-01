@@ -744,7 +744,7 @@ class EchoTool(DeclaresNoRunKind):
         """The tool's answer to ``message``."""
         return f"echo: {message}" if self._reply is None else self._reply
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None) -> str:
         context = current_state_context()
         self.calls.append((arguments["message"], context.thread if context is not None else None))
         return await self.answer(arguments["message"])
@@ -1161,10 +1161,12 @@ class _FakeTools(DeclaresNoRunKind):
         self.calls: list[dict] = []
         # The extras mapping each dispatch carried, in call order (a door's ``extras_expr`` result).
         self.extras: list = []
+        self.retries: list = []
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None):
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None):
         self.calls.append({"key": key, "arguments": arguments, "offload_sync": offload_sync})
         self.extras.append(extras)
+        self.retries.append(retry)
         result = self.fn(arguments)
         return await result if inspect.isawaitable(result) else result
 
@@ -1539,7 +1541,7 @@ class MemoryTool(DeclaresNoRunKind):
     def __init__(self) -> None:
         self.threads: dict[str, list[str]] = {}
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None) -> str:
         context = current_state_context()
         history = self.threads.setdefault(context.thread if context is not None and context.thread else "", [])
         history.append(arguments["message"])
@@ -1571,7 +1573,7 @@ class BlockingTool(DeclaresNoRunKind):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None) -> str:
         text = arguments["message"]
         self.calls.append(text)
         self.entered.set()

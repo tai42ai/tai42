@@ -40,6 +40,7 @@ from .._fakes.bus import FakeBus
 from .._fakes.local_storage import install_local_storage
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
@@ -169,7 +170,7 @@ async def test_a_worker_stamp_that_is_no_worker_count_fails_the_choice_and_choos
 
     monkeypatch.setattr(lifespan, "_require_deployment_invariants", lambda _manifest: None)
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
-    with pytest.raises(RuntimeError, match=f"^{SERVE_WORKERS_VAR}='two' is not a positive worker count.$"):
+    with pytest.raises(RuntimeError, match=f"^{SERVE_WORKERS_VAR} is not a positive worker count.$"):
         async with instance.app.app_context(Manifest()):
             pytest.fail("the boot ran past its choice")
     assert ownership_module._choice is None
@@ -272,6 +273,8 @@ def provider_installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
         ),
     )

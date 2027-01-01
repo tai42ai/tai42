@@ -25,6 +25,7 @@ from tai42_contract.interactions.models import (
     Wording,
     check_form_tag,
     check_media_list,
+    media_as_sent,
 )
 from tai42_contract.time_zone import normalize_optional_time_zone
 
@@ -188,6 +189,7 @@ with warnings.catch_warnings():
             # REQUEST — the channel refuses anything beyond its own native envelope.
             if value is not None:
                 check_media_list(value)
+                return [media_as_sent(item) for item in value]
             return value
 
         @field_validator("options")

@@ -21,8 +21,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterable, Sequence
 from typing import Any
 
 from tai42_contract.sandbox import (
@@ -58,6 +59,7 @@ with sandbox_registration_taken():
     from tai42_sandbox_docker.environment_image import environment_tag
     from tai42_sandbox_docker.installed_filter import run_helper
     from tai42_sandbox_docker.netfilter import (
+        BRIDGE_CHAIN,
         HOST_OWN_CHAIN,
         JUMPS_SCRIPT,
         OWN_CHAIN,
@@ -194,11 +196,19 @@ _QUERY_SCRIPTS = {
     "tcp": f'[ "$(printf \'\\000\\031{_QUERY}\' | nc -w {_DIAL_SECONDS} "$1" 53 | wc -c)" -gt 0 ]',
 }
 
+# A server at the session's address on its tier's bridge. ``httpd`` listens before it leaves for the background,
+# where it takes every connection and holds none of the command's output.
+_LISTEN_SCRIPT = """\
+address=$(ip -4 -o addr show scope global | awk '{split($4, a, "/"); print a[1]; exit}')
+httpd -p "$address:$1" && echo "$address"
+"""
+
 NETWORK_PROBE = NetworkProbe(
     connect=lambda endpoint: ["sh", "-c", _CONNECT_SCRIPT, "sh", endpoint.host, str(endpoint.port)],
     query=lambda resolver, protocol: ["sh", "-c", _QUERY_SCRIPTS[protocol], "sh", resolver],
     # The A record alone: the topology's names have no AAAA record, whose miss fails a lookup of both.
     resolve=lambda name: ["nslookup", "-type=a", name],
+    listen=lambda port: ["sh", "-c", _LISTEN_SCRIPT, "sh", str(port)],
     timeout_seconds=8.0,
     loopback=Endpoint("127.0.0.1", 9),
     resolver=SESSION_RESOLVER,
@@ -221,6 +231,13 @@ async def reaches(session: SandboxSession, endpoint: Endpoint) -> bool:
         list(NETWORK_PROBE.connect(endpoint)), timeout_seconds=NETWORK_PROBE.timeout_seconds + 20
     )
     return result.exit_code == 0
+
+
+async def listens(session: SandboxSession, port: int) -> Endpoint:
+    """Where ``session`` takes connections to ``port`` from now on: its own address on its tier's bridge."""
+    started = await session.exec(list(NETWORK_PROBE.listen(port)), timeout_seconds=NETWORK_PROBE.timeout_seconds + 20)
+    assert started.exit_code == 0, started
+    return Endpoint(started.stdout.strip(), port)
 
 
 async def default_gateway(session: SandboxSession) -> str:
@@ -251,6 +268,10 @@ for command in iptables-nft iptables-legacy ip6tables-nft ip6tables-legacy; do
   done
 done
 """
+
+# Lists the bridge family's chain, which holds one drop per tier bridge, each rule with its packet count.
+_BRIDGE_DROPS_SCRIPT = f"ebtables-nft -t filter -L {BRIDGE_CHAIN} --Lc"
+_BRIDGE_DROP = re.compile(r"^--logical-in (\S+) -j DROP , pcnt = (\d+) ", re.MULTILINE)
 
 
 async def _compose(*arguments: str) -> str:
@@ -287,8 +308,22 @@ async def own_accepts(sandbox: DockerSandbox) -> list[str]:
     return [line for line in listing.splitlines() if line.startswith((f"-A {OWN_CHAIN} ", f"-A {HOST_OWN_CHAIN} "))]
 
 
+async def bridge_drops(sandbox: DockerSandbox) -> dict[str, int]:
+    """The frames dropped between two ports of each bridge the engine's bridge chain names."""
+    docker = await sandbox._engine.client()
+    listing = await run_helper(docker, sandbox._engine, sandbox._settings().netfilter_image, _BRIDGE_DROPS_SCRIPT)
+    return {bridge: int(packets) for bridge, packets in _BRIDGE_DROP.findall(listing)}
+
+
+async def bridge_subnets(sandbox: DockerSandbox, tiers: Iterable[SandboxNetwork]) -> list[str]:
+    """The subnets of the networks of ``tiers``, each of which a session was created on."""
+    docker = await sandbox._engine.client()
+    networks = [await (await docker.networks.get(TIER_NETWORKS[tier].name)).show() for tier in dict.fromkeys(tiers)]
+    return [config["Subnet"] for network in networks for config in network["IPAM"]["Config"]]
+
+
 async def filter_stands(sandbox: DockerSandbox) -> bool:
-    """Whether the engine's filter holds the provider's jumps to its tier chains, in each family."""
+    """Whether the engine's filter stands, by the provider's own reading of it."""
     docker = await sandbox._engine.client()
     return jumps_stand(await run_helper(docker, sandbox._engine, sandbox._settings().netfilter_image, JUMPS_SCRIPT))
 
@@ -330,6 +365,8 @@ __all__ = [
     "ManagedSandbox",
     "SandboxSession",
     "apply_settings_reach",
+    "bridge_drops",
+    "bridge_subnets",
     "container_of",
     "default_gateway",
     "engine_settings",
@@ -337,6 +374,7 @@ __all__ = [
     "filter_stands",
     "home_volume_name",
     "label_filter",
+    "listens",
     "mac_address_of",
     "open_sandbox",
     "own_accepts",

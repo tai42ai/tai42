@@ -17,6 +17,7 @@ from tai42_kit.clients.base import PooledClient, is_loop_bound_runtime_error, re
 from tai42_kit.clients.error_kinds import stamp_mcp_error_kind
 from tai42_kit.clients.impl.mcp_lost_request import (
     DEAD_SESSION_ERROR_MARKERS,
+    is_credential_refusal,
     is_session_terminated,
     request_was_not_run,
 )
@@ -135,6 +136,8 @@ class FastMCPClient(PooledClient[Client]):
         # timeout, which means slow, not dead: evicting on it would churn the pool
         # into reconnects under load.
         if isinstance(exc, httpx.TransportError) and not isinstance(exc, httpx.TimeoutException):
+            return True
+        if is_credential_refusal(exc):
             return True
         # An MCP protocol error carrying the connection-closed code, or the stale
         # session-terminated shape after an upstream restart, is a dead session;

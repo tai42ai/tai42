@@ -337,7 +337,12 @@ async def test_a_channel_delivery_suspended_in_its_send_holds_no_retired_setting
             "subject_members",
             [],
         ),
-        (lambda: reaction_module.react("i-1", {"kind": "change"}, {}), InteractionStore, "get_state", None),
+        (
+            lambda: reaction_module.react("i-1", {"kind": "change"}, {}, locale=None),
+            InteractionStore,
+            "get_state",
+            None,
+        ),
         (lambda: authorization_module._stored_run_delivery_id("i-1"), InteractionStore, "get_state", None),
         (
             lambda: checkpoint_liveness_module.threads_with_live_parks("memory", None, ["th-1"]),

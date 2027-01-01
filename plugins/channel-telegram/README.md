@@ -182,13 +182,15 @@ plugin's `settle` drops what it kept for it: the correlation, the option records
 and the anchor (`channel:telegram:ask:{interaction_id}`). A later reply or tap on
 that message enters the conversation as the person's message.
 
-The parked correlation record also carries the ask's `on_mismatch` policy and its
-per-send `wording`, both read by the shared answer ladder when a reply lands
-off-format: under the `retry` policy the human is told what's expected in the
-caller's `wording.answer.rejected` sentence (`wording.answer.rejected_final` when a
-refusal also closes the question), each in the end-user's language with an optional
-`{reason}` token filled by the platform's reason; under the `bridge` policy the reply is
-bridged as a fresh turn and no notice is sent.
+The parked correlation record also carries the ask's `on_mismatch` policy, read by the
+shared answer ladder when a reply lands off-format: under the `retry` policy the human is
+told what's expected in the platform's reply `answer_rejected` (`answer_rejected_final`
+when a refusal also closes the question); under the `bridge` policy the reply is bridged as
+a fresh turn and no notice is sent.
+
+The channel words no refusal or notice of its own. Each is a reply of the platform with a
+code, and the conversation route's `reply_texts` sets its text per code and language;
+`tai conversations reply-codes --door channel:telegram` lists the codes.
 
 Telegram redelivers an update until it gets a 2xx, so the inbound status code
 is the retry contract:
@@ -199,10 +201,13 @@ is the retry contract:
 | Header missing or mismatched | 401 (one constant deny body) |
 | Body over the cap / not a JSON object | 413 / 400 |
 | No served connection for the bot in the path | 200 "ignored", nothing written (reason logged) |
-| No integer `update_id`, or a message with no integer `message_id` | 400 |
+| No integer `update_id`, or a message or reaction with no integer `message_id` | 400 |
 | Update id already handled for this bot | 200 "ignored", nothing handled again |
 | Update id still being handled by an earlier delivery | 503, so Telegram repeats it once that delivery has finished |
-| Update out of scope (no message, or no conversation route for it) | 200 "ignored" (reason logged) |
+| Update out of scope (no message and no reaction, or no conversation route for it) | 200 "ignored" (reason logged) |
+| Reaction: emoji put on or taken off a message | 200 "accepted", one `reaction` event per emoji; one over the hourly limit is lost (a warning in the log), the other emoji of the update still go in |
+| Reaction in a chat with no conversation route or no thread | 200 "ignored" (a warning in the log) |
+| Any other failure while a reaction is handed over | exception → 500; Telegram's redelivery hands every emoji of the update over again, and one already taken in starts no second turn |
 | Message whose text is blank | 200 "ignored", one "could not be read" notice and an `unreadable` event (kind `text`); a pending question stays open |
 | Content the channel has no reader for (a poll, a venue, any content member it does not read) | 200 "ignored", one "not supported" notice and an `unsupported_type` event |
 | Service message the channel lists (a chat event of the Bot API `Message` object, such as a member joining) | 200 "ignored", no reply |
@@ -222,7 +227,7 @@ is the retry contract:
 `ChannelNotification`. Each shape maps onto a native Bot API affordance; the channel
 advertises the matching capability flags (`supports_media_notifications`,
 `supports_location_notifications`, `supports_interactive_notifications`,
-`supports_form_delivery`) and honestly declines the rest.
+`supports_form_delivery`, `supports_message_reactions`) and honestly declines the rest.
 
 | Shape | Bot API mapping |
 | --- | --- |
@@ -282,6 +287,18 @@ to the message holding the keyboard. A forum-topic message whose `reply_to_messa
 topic's own first message (`message_id == message_thread_id`) is not a reply, and
 `external_reply` (a message of another chat) is not read.
 
+### Reactions
+
+The update `message_reaction` holds a person's whole lists of emoji on a message before and
+after a change. The channel hands each emoji that changed to `conversations.accept_reaction`,
+with the `event_id` `<update_id>:<emoji>:added` or `:removed`. A custom emoji is its id; a paid
+reaction has no emoji (`null`), and `paid` stands in its `event_id`. The participant is the
+`user`'s id, else the `actor_chat`'s. A reaction answers no pending question.
+
+`react_to_message` puts one emoji on a participant's message with `setMessageReaction`. An emoji
+Telegram refuses raises `ChannelInputError` with Telegram's own words, any other failure
+`ChannelDeliveryError`.
+
 ## Setup
 
 1. Generate a webhook secret (1-256 chars of `[A-Za-z0-9_-]`) for
@@ -300,8 +317,10 @@ topic's own first message (`message_id == message_thread_id`) is not a reply, an
      bot's chat, and it connects by itself.
 
    Connecting points the bot's webhook at
-   `{TAI_PUBLIC_BASE_URL}/api/channels/telegram/inbound/<bot id>`. A reconnect sets it
-   again, which each bot needs after a change of the public address or the secret.
+   `{TAI_PUBLIC_BASE_URL}/api/channels/telegram/inbound/<bot id>` and asks for the updates
+   `message`, `callback_query` and `message_reaction`. A reconnect sets it again, which each
+   bot needs after a change of the public address or the secret, and to receive reactions
+   where its webhook does not ask for `message_reaction`.
 4. To answer messages, create a route that names the connection:
    `tai conversations create <name> --door channel:telegram --connection <connection id> …`.
    One bot answers through one route.

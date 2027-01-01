@@ -41,7 +41,14 @@ def test_core_sections_restore_the_store_before_every_section_naming_a_stored_id
     registry = BackupRegistry()
     register_core_sections(registry)
     names = [info.name for info in registry.sections()]
-    assert names[:5] == ["manifest", "storage", "env", "jq_library", "access_control"]
+    assert names[:5] == ["env", "manifest", "storage", "jq_library", "access_control"]
+
+
+def test_core_sections_restore_the_persons_limits_right_after_the_principals():
+    registry = BackupRegistry()
+    register_core_sections(registry)
+    names = [info.name for info in registry.sections()]
+    assert names[names.index("access_control") + 1] == "person_limits"
 
 
 def test_core_sections_restore_the_connectors_before_every_section_naming_a_connection():
@@ -56,7 +63,7 @@ def test_core_sections_restore_the_connectors_before_every_section_naming_a_conn
         "connector_oauth_clients",
         "sub_mcp",
         "states",
-        "webhooks",
+        "versioned_documents",
     ]
 
 
@@ -67,6 +74,24 @@ def test_core_sections_restore_the_sandbox_profiles_before_the_records_that_name
     profiles = names.index("sandbox_profiles")
     assert profiles < names.index("connectors")
     assert profiles < names.index("versioned_documents")
+
+
+def test_core_sections_restore_the_documents_before_every_section_naming_an_agent_or_preset():
+    registry = BackupRegistry()
+    register_core_sections(registry)
+    names = [info.name for info in registry.sections()]
+    documents = names.index("versioned_documents")
+    assert names.index("states") < documents
+    assert names.index("sandbox_profiles") < documents
+    for naming in ("webhooks", "conversations", "conversation_target_config", "schedules"):
+        assert documents < names.index(naming), naming
+
+
+def test_core_sections_restore_the_publications_settings_right_after_the_documents():
+    registry = BackupRegistry()
+    register_core_sections(registry)
+    names = [info.name for info in registry.sections()]
+    assert names[names.index("versioned_documents") + 1] == "publication_settings"
 
 
 def test_register_duplicate_name_raises():

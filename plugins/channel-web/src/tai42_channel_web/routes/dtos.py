@@ -209,16 +209,37 @@ class FormSubmissionBody(IdentityBody):
         return _validated_retry_key(value)
 
 
+class MessageReactionBody(IdentityBody):
+    """A visitor's emoji on a message of the chat, or its removal."""
+
+    emoji: str
+    removed: bool
+
+
 # -- response bodies (the inner payload each door wraps in ``{"data": ...}``) ----
 
 
 class MessageAcceptedResponse(BaseModel):
-    """Ack of a bridged inbound turn — the id the transcript keys the message on.
+    """Ack of a bridged inbound turn.
+
+    ``message_id`` is the id the transcript keys the message on, ``visitor_id`` the visitor
+    id of the conversation it entered.
 
     Shared by the messages door and the form-submission door (same wire shape).
     """
 
     message_id: str
+    visitor_id: str
+
+
+class MessageReactedResponse(BaseModel):
+    """Ack of a visitor's emoji on a message, or of its removal.
+
+    ``visitor_id`` is the visitor id of the conversation the reaction entered.
+    """
+
+    reacted: Literal[True]
+    visitor_id: str
 
 
 class UploadAcceptedResponse(BaseModel):
@@ -313,12 +334,6 @@ class CodeRevokedResponse(BaseModel):
     """Ack of an entry code revocation."""
 
     status: Literal["revoked"]
-
-
-class WordsClearedResponse(BaseModel):
-    """Ack of a web route's words being cleared."""
-
-    status: Literal["cleared"]
 
 
 class SettingsClearedResponse(BaseModel):

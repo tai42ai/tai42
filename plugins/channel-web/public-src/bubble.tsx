@@ -11,6 +11,8 @@
 import { AlertTriangleIcon, Button, CheckIcon, Markdown, PendingIcon } from '@tai42/studio-sdk';
 import type { ReactElement } from 'react';
 
+import { replyText } from '@/words';
+
 /** The delivery state of a message the visitor sent from this page. `null` on
  * anything that came off the transcript stream — that is already durable. `failed`
  * is a send that may land on a retry; `rejected` is a refusal no retry can change,
@@ -76,7 +78,7 @@ export function Bubble({
       {failed ? (
         <div className="tcw-send-error" role="alert">
           <AlertTriangleIcon aria-hidden="true" />
-          <span>{error ?? "That didn't send."}</span>
+          <span>{error ?? replyText('failed')}</span>
           {onRetry ? (
             <Button type="button" variant="ghost" onClick={onRetry}>
               Retry

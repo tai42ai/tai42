@@ -14,9 +14,9 @@ The drive resumes the run, DELIVERS its terminal through the one platform ladder
 out-of-band address, else park a waiting outcome on its subject, else drop), and clears the continuation-due record
 only after the terminal is delivered. A record still present past a healthy drive's window
 is the reaper's signal to redeliver. Delivery is at-least-once — a redelivery (or a
-slow-but-healthy drive the reaper laps) may re-drive the same run — so every ladder rung is
+slow-but-healthy drive the reaper laps) may tell the same end — so every ladder rung is
 IDEMPOTENT, keyed by the run's per-run ``completion_id``: an address fire dedupes, a waiting
-outcome writes once, and re-driving is harmless.
+outcome writes once, and telling an end again is harmless.
 """
 
 from __future__ import annotations
@@ -506,8 +506,8 @@ async def drive_and_deliver(
       nothing is delivered, as for a re-park;
     * any other raise, a cancel included, delivers nothing of this run and goes on, to a live receiver where
       there is one, whose due record is made due at once; receiver-less, the record stands at the backoff the
-      reaper's claim gave it. The reaper then redelivers the answer with no receiver, which goes on from
-      the end the drive recorded, or drives again where it recorded none;
+      reaper's claim gave it. The reaper then redelivers the answer with no receiver, which tells the end
+      the drive recorded, drives the run where its drive had not begun, and ends it where it had;
     * a park identity the builder refuses (:class:`IdentityBindError`) runs nothing of the run, which ends failed as
       any run does: its driver ends its park and the runs that wait for it are told (:func:`_give_up_unbound_run`). A
       live receiver that reads none of theirs is raised the refusal; receiver-less nothing is fired to the run's

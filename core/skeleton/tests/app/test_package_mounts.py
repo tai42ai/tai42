@@ -15,7 +15,7 @@ from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec, Route
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.http import HttpSurface
-from tai42_skeleton.app.mount_map import bind_module, build_mount_map, package_mounts
+from tai42_skeleton.app.mount_map import MountMapError, bind_module, build_mount_map, package_mounts
 from tai42_skeleton.app.route_registry import RouteRegistry
 
 _MODULE = "synthetic_pkg.routes"
@@ -137,7 +137,7 @@ async def test_a_failed_build_keeps_the_previous_generation(registry: RouteRegis
 async def test_two_bases_for_one_item_in_one_generation_raise(registry: RouteRegistry) -> None:
     await _register_pass({})
     await _register_pass({"acme/synthetic": {"synthetic": "synthetic-alt"}})
-    with pytest.raises(RuntimeError, match=r"route item 'synthetic' of acme/synthetic is served under two bases"):
+    with pytest.raises(MountMapError, match=r"route item 'synthetic' of acme/synthetic is served under two bases"):
         package_mounts(_PACKAGE, registry.live_routes())
 
 

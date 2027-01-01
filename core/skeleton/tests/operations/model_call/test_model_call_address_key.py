@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from tai42_contract.tools import RetryLevel
 from tai42_kit.llm import call_model, models
 from tai42_kit.llm.settings import LLMSettings, llm_settings
 from tai42_kit.net.testing import RoutedReplyServer, StubReply, routed_reply_server
@@ -63,6 +64,7 @@ def _fields(llm_kwargs: dict[str, str], llm_provider: str = "openai") -> LoopFie
         response_format=None,
         tools=None,
         presets=[],
+        retry=RetryLevel.NEVER_REACHED,
         stop_after_tools=[],
         structured_output_retries=None,
         max_steps=1,

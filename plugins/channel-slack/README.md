@@ -104,24 +104,27 @@ then connected. All links: https://docs.slack.dev
    `CHANNEL_SLACK_SIGNING_SECRET`. Start the deployment, so that Slack's signed
    check of the two addresses below succeeds.
 2. OAuth & Permissions → give the bot the scopes `chat:write`, `users:read`,
-   `files:read`, and the history scope of each kind of conversation it is to
-   hear: `channels:history` (public channels), `groups:history` (private
-   channels), `im:history` (direct messages), `mpim:history` (group direct
-   messages). Without `files:read` every file a person shares is refused.
+   `files:read`, `reactions:read`, `reactions:write`, and the history scope of
+   each kind of conversation it is to hear: `channels:history` (public
+   channels), `groups:history` (private channels), `im:history` (direct
+   messages), `mpim:history` (group direct messages). Without `files:read` every
+   file a person shares is refused.
    `users:read` lets a form write a date and time in the person's own time zone;
    without it a form uses the question's `time_zone`, and the server log names
-   the missing scope.
+   the missing scope. `reactions:read` brings the emoji people put on messages,
+   and `reactions:write` puts one.
 3. Event Subscriptions → enable, Request URL =
    `{TAI_PUBLIC_BASE_URL}/api/channels/slack/inbound`, and subscribe to the bot
    events `message.channels`, `message.groups`, `message.im` and `message.mpim`
-   (those that match the history scopes) and to `tokens_revoked`.
+   (those that match the history scopes), to `reaction_added` and
+   `reaction_removed`, and to `tokens_revoked`.
 4. Interactivity & Shortcuts → enable, Request URL =
    `{TAI_PUBLIC_BASE_URL}/api/channels/slack/interactive`. Every button needs
    this second address: a tap on an answer option, the button that opens a form,
    and the form itself (same signing secret, verified the same way).
 5. Install the app to the workspace and copy its Bot User OAuth Token
-   (`xoxb-…`). Install it again after adding a scope. Invite the bot to every
-   channel it is to read or post in.
+   (`xoxb-…`). After adding a scope, install it again in each workspace.
+   Invite the bot to every channel it is to read or post in.
 6. Connect the bot: **Slack bot** on the Connectors screen, or
    `tai connections connect slack_bot --way paste --field-file bot_token=-`,
    which reads the token from stdin. The token is tried with `auth.test`; the
@@ -194,13 +197,12 @@ again.
 6. The platform validates the answer against the question's stored
    format and records it; the blocked `ask` returns it.
 
-When a question ends elsewhere — answered in the Studio inbox, or withdrawn — the
-plugin's `settle` drops what it kept for it: the correlation, the question's record
-and the forms open on it. A later thread reply is the conversation's next message. A
-tap on the question's option button or on its **Fill form** button shows the person
-alone *This question is no longer available.*, or, for a form, the caller's
-`wording.status.unavailable` when set. A tap on a notification's reply option enters the
-conversation as the person's message.
+When a question ends elsewhere — answered in the Studio inbox, or withdrawn — the plugin's
+`settle` drops what it kept for it: the correlation, the question's record and the forms open
+on it. A later thread reply is the conversation's next message. A tap on the question's option
+button or on its **Fill form** button shows the person alone the reply `question_unavailable`
+(see [Refusals and notices](#refusals-and-notices)). A tap on a notification's reply option
+enters the conversation as the person's message.
 
 ### What a message shows
 
@@ -235,6 +237,17 @@ when the reply answers an ask) as `reply_to_medium_message_id`, and the platform
 into the turn's — or the asker's — typed `reply_to` (`{message_id, status, text}`). An
 option-button tap is a reply to the message holding the buttons; a form modal submission
 quotes nothing. A tap's `reply_id` entry parameter reaches the asker as `params`.
+
+### Reactions
+
+An emoji a person puts on a message or takes off one (`reaction_added`, `reaction_removed`)
+goes to `conversations.accept_reaction` and runs a turn as a conversation event of kind
+`reaction`: `emoji` is Slack's name of it, `participant` the Slack user id, `event_id` the
+envelope's. The door answers `accepted` when it is taken in, and `ignored` for a workspace with
+no usable connection or no route, a conversation with no thread yet, a reaction over the hourly
+limit (which is lost), the bot's own, and an emoji on anything but a message or on one whose
+conversation Slack does not name. An emoji goes out by `reactions.add`; a name Slack does not
+know (`invalid_name`) is refused as the caller's input.
 
 ## Form capabilities
 
@@ -322,9 +335,9 @@ and no change still being worked on, is answered with its outcome at once: accep
 closes. A form that runs a check on submit, or one submitted while a change is still being
 worked on, first shows *Sending your answer…* (the caller's `wording.status.sending` when set)
 and then what came of it: *Your answer was sent.*, the review page where it was not shown yet,
-the fields again with what is wrong and every entry kept, or the line that the question is no
-longer available. A field that the submitted values bring into view is shown before anything is
-sent, and the person submits again.
+the fields again with what is wrong and every entry kept, or the reply `question_unavailable`.
+A field that the submitted values bring into view is shown before anything is sent, and the
+person submits again.
 
 **Conditional fields.** A property's `visibleWhen` predicate is evaluated **by the platform**
 (never a call to the form's consumer). It holds from the moment the form opens. The controlling
@@ -334,27 +347,27 @@ applied again on submit, which is when a multi-line field's counts. A field whos
 field is hidden is hidden with it, and a hidden field is dropped from the answer, so a value
 left behind for it is never submitted.
 
-**Reacting forms.** When a form's ask names a reaction handler and declares
-`reactions` triggers, a reacting field dispatches a `block_actions` on change. The door
-acknowledges it at once, runs the handler through the platform's one reaction seam and
-redraws the form by `views.update` with the returned update — setting or clearing values,
-replacing a field's choice list, showing a per-field error, and filling a display slot (a
-computed total shows as a `section`). The acts on one open form are worked one at a time, in
-the order they arrive, and its state is kept in the plugin's store. A value the form sets
-or clears replaces what the person entered in that field; every other entry stays. A new
-choice list keeps the person's pick where it still offers it and clears it where it does not.
-The `submitted` trigger runs the handler as the consumer's final check: its errors keep the
-form open, each under its field; a clean check lets the answer through. An answer the form
-wrote into is checked again before it is sent, and a broken shape keeps the form open with each
-failing field's sentence (the caller's `wording.form.fields.<field>.required` or `invalid`
-when set). A handler failure surfaces loudly — a notice to the person plus a logged error —
-never a stale or silent value. The notice reads `wording.form.update_failed` when set (its
+**Reacting forms.** When a form's ask names a reaction handler and declares `reactions`
+triggers, a reacting field dispatches a `block_actions` on change. The door acknowledges it at
+once, runs the handler through the platform's one reaction seam and redraws the form by
+`views.update` with the returned update — setting or clearing values, replacing a field's
+choice list, showing a per-field error, and filling a display slot (a computed total shows as a
+`section`). The acts on one open form are worked one at a time, in the order they arrive, and
+its state is kept in the plugin's store. A value the form sets or clears replaces what the
+person entered in that field; every other entry stays. A new choice list keeps the person's
+pick where it still offers it and clears it where it does not. The `submitted` trigger runs the
+handler as the consumer's final check: its errors keep the form open, each under its field; a
+clean check lets the answer through. An answer the form wrote into is checked again before it
+is sent, and a broken shape keeps the form open with each failing field's sentence (the
+caller's `wording.form.fields.<field>.required` or `invalid` when set, else the `field_*` reply
+of the broken shape). A handler failure surfaces loudly — a notice to the person plus a logged
+error — never a stale or silent value. The notice is the reply `form_update_failed` (its
 optional `{reason}` token takes the reason a reaction raised as `FormReactionError`, empty for
-any other failure or for an update the modal cannot draw), else the platform's line. A
-`page_advanced` trigger has no Slack event (the input pages are one view, with no page-advance
-step), so only `field_changed` and `submitted` fire here.
+any other failure or for an update the modal cannot draw). A `page_advanced` trigger has no
+Slack event (the input pages are one view, with no page-advance step), so only `field_changed`
+and `submitted` fire here.
 
-**Field errors.** The modal shows errors per field and draws no `wording.form.error_line`;
+**Field errors.** The modal shows errors per field and no line over the whole form;
 a missing required value is the Slack client's own check.
 
 **Form buttons and title.** The modal's chrome carries the sender's own words, the platform's
@@ -382,22 +395,33 @@ radio options read `wording.form.fields[name].true_label` / `false_label` (else 
 *No*), each capped at Slack's **75**-character option-text limit and refused loudly at
 send over it; the review readback shows the same words.
 
-**Message lines and the refusal sentence.** A Tier-1 (`confirm`/`external`) ask's link and
+**Message lines.** A Tier-1 (`confirm`/`external`) ask's link and
 deadline lines read `wording.lines.answer_link` (`{url}` → the callback URL) and
 `wording.lines.deadline` (`{deadline}` → the date and time in each reader's own zone); a Tier-2
 (`text`/`select`) ask composes `wording.lines.reply` and the deadline line and, where its
 choices do not fit as buttons, lists them through `wording.lines.options` (`{options}` → the
 joined list); a form's message carries the deadline line alone. Each is a plain substitution,
-the platform's own line when absent. When the platform refuses a submitted answer, the line
-under the field reads `wording.answer.rejected` (its optional `{reason}` token → the platform's
-reason, empty when there is none), else that reason, else a generic line; the thread-reply
-rejection notice draws the same caller sentence through the shared answer ladder, which also
-honours the ask's `on_mismatch` digression policy carried on the correlation record. When the
-form's question has ended, the open form is replaced at the person's next act by
-`wording.status.unavailable`, else by the platform's line. The caller's line travels with the
-open button and the modal, so it reaches the person after the records are gone; together with
-the question's id it must fit Slack's 2000 characters for a button's value, and a longer one is
-refused at send.
+the platform's own line when absent.
+
+### Refusals and notices
+
+The channel words no refusal of its own. Each is a reply of the platform with a code, drawn at the
+moment the person reads it from the conversation route's `reply_texts`, in the conversation's
+language, else in its built-in text; `tai conversations reply-codes --door channel:slack` lists the codes.
+
+| Moment | Reply |
+|---|---|
+| A tap on a button, or an act on an open form, of a question that has ended | `question_unavailable` |
+| A form that could not update itself, or whose answer could not be passed on | `form_update_failed` |
+| A submitted form's answer the platform refuses, under the field | `answer_rejected`, its `{reason}` the platform's own, else `no_reason_retry` |
+| A field whose value breaks its shape after the form wrote into the answer | the `field_*` reply of the shape |
+| A thread reply that does not fit its question | `answer_rejected`, or `answer_rejected_final` when the refusal closes the question; none under the ask's `bridge` policy |
+
+A message's button and an open form stay after their question's records are gone. The button's
+value is the question's id, and the form's `private_metadata` that id and the conversation's: the
+text itself is the route's of today, however old the message is. In a conversation shared between
+workspaces, a person's Submit of a form whose question has ended names the person's own workspace,
+so a person of another workspace reads the built-in text there.
 
 Operational notes: answers must be typed in-thread; non-answer traffic (edits,
 bot echoes, top-level messages, threads with no pending

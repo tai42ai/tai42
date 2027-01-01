@@ -45,6 +45,7 @@ from tai42_e2e.media_references import MEDIA_REFERENCE
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.recording_proxy import TargetServer
+from tai42_e2e.route_reply_texts import form_refused_text
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
@@ -54,6 +55,7 @@ from ._bridge_support import (
     wait_failed_records,
     wait_send_to,
     whatsapp_flow_action_request,
+    worded_route,
 )
 
 # The FakeWhatsApp legs are the whatsapp seam's mock legs; the web + capability legs have no
@@ -390,9 +392,9 @@ async def test_whatsapp_notify_form_sends_namespaced_flow_and_reply_bridges_coer
     assert len(bridge.fake_whatsapp.flows) == 1
     assert bridge.fake_whatsapp.published_flows == [bridge.fake_whatsapp.flows[0]["id"]]
     flow_token = interactive["action"]["parameters"]["flow_token"]
-    assert flow_token.startswith("tai42-nf:")
-    # The caller-set tag rides the token as its 4th ``:``-delimited segment, not the Flow.
-    assert flow_token.split(":") == ["tai42-nf", *flow_token.split(":")[1:3], form_tag]
+    # The caller-set tag rides the token as its last ``:``-delimited segment, not the Flow.
+    kind, sent_from, sent_to, _schema_hash, _nonce, tag = flow_token.split(":")
+    assert (kind, sent_from, sent_to, tag) == ("tai42-nf", BRIDGE_WHATSAPP_PHONE_ID, wa_id, form_tag)
     assert _stack_redis_get(bridge, _whatsapp_pending_key(BRIDGE_WHATSAPP_PHONE_ID, wa_id)) is None
     # The image block's link was fetched once at send and its picture embedded in the Flow as base64.
     flow_json = json.loads(bridge.fake_whatsapp.flows[0]["flow_json"])
@@ -574,7 +576,7 @@ async def test_whatsapp_notify_form_schema_sidecar_miss_degrades_reply_to_raw_va
     send = await wait_one_send(bridge.fake_whatsapp, prompt)
     flow_token = send["payload"]["interactive"]["action"]["parameters"]["flow_token"]
     assert flow_token.startswith("tai42-nf:")
-    schema_hash = flow_token.split(":", 2)[1]
+    schema_hash = flow_token.split(":")[3]
 
     # Flush the durable schema sidecar the send wrote (the delete count proves the send
     # DID write it): the reply carries only the hash, so the entry cannot be repopulated.
@@ -666,7 +668,7 @@ async def test_whatsapp_notify_form_refuses_a_bad_email_inside_the_form_then_bri
             "email__init": "dhdhdh",
             "topic__err": "",
             "email__err": "Enter your full address",
-            "error_message": "Email address: Enter your full address",
+            "error_message": form_refused_text("Email address: Enter your full address"),
         },
     }
 
@@ -701,7 +703,7 @@ async def test_whatsapp_notify_form_refuses_a_bad_email_inside_the_form_then_bri
     "setting:seeded-access-control",
     "store:redis",
 )
-async def test_whatsapp_notify_form_refuses_in_the_callers_error_line_and_carries_its_could_not_update_line(
+async def test_whatsapp_notify_form_refuses_in_the_text_of_the_route_it_was_sent_from(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity = _fresh_phone_id()
@@ -709,8 +711,7 @@ async def test_whatsapp_notify_form_refuses_in_the_callers_error_line_and_carrie
     wa_id = _fresh_wa_id()
     prompt = uniq("l27-wa-lines-prompt")
     marker = uniq("l27-wa-lines-a")
-    error_line = "Some answers need a second look"
-    update_failed = "No update ({reason})"
+    refused_text = "Some answers need a second look"
     schema = {
         "type": "object",
         "description": f"{uniq('l27-wa-lines')} answer form",
@@ -721,40 +722,42 @@ async def test_whatsapp_notify_form_refuses_in_the_callers_error_line_and_carrie
         "required": ["topic", "email"],
     }
 
-    await bridge.api().post(
-        "/api/notifications",
-        json={
-            "message": prompt,
-            "channel": "whatsapp",
-            "recipient": wa_id,
-            "schema": schema,
-            "wording": {"form": {"error_line": error_line, "update_failed": update_failed}},
-        },
-    )
-
-    send = await wait_one_send(bridge.fake_whatsapp, prompt)
-    parameters = send["payload"]["interactive"]["action"]["parameters"]
-    flow_token = parameters["flow_token"]
-    created = next(flow for flow in bridge.fake_whatsapp.flows if flow["id"] == parameters["flow_id"])
-    flow_json = json.loads(created["flow_json"])
-    screen_data = parameters["flow_action_payload"]["data"]
-    # An ask-less form has no sidecar of its own lines: the Flow's data carries both, and its submit
-    # forwards them to the data endpoint.
-    assert screen_data["tai42_error_line"] == error_line
-    assert screen_data["tai42_update_failed"] == update_failed
-
-    refused = await bridge.whatsapp_flow_exchange(
-        whatsapp_flow_action_request(
-            flow_json,
-            screen="SCREEN_A",
-            flow_token=flow_token,
-            form={"topic": marker, "email": "dhdhdh"},
-            data=screen_data,
+    async with worded_route(
+        bridge,
+        uniq,
+        channel="whatsapp",
+        our_identity=BRIDGE_WHATSAPP_PHONE_ID,
+        reply_texts={"form_refused": {"en": refused_text}},
+    ):
+        await bridge.api().post(
+            "/api/notifications",
+            json={
+                "message": prompt,
+                "channel": "whatsapp",
+                "recipient": wa_id,
+                "schema": schema,
+            },
         )
-    )
-    assert refused["screen"] == "SCREEN_A", refused
-    assert refused["data"]["email__err"] == "Use name@example.com"
-    assert refused["data"]["error_message"] == error_line
+
+        send = await wait_one_send(bridge.fake_whatsapp, prompt)
+        parameters = send["payload"]["interactive"]["action"]["parameters"]
+        flow_token = parameters["flow_token"]
+        created = next(flow for flow in bridge.fake_whatsapp.flows if flow["id"] == parameters["flow_id"])
+        flow_json = json.loads(created["flow_json"])
+        screen_data = parameters["flow_action_payload"]["data"]
+
+        refused = await bridge.whatsapp_flow_exchange(
+            whatsapp_flow_action_request(
+                flow_json,
+                screen="SCREEN_A",
+                flow_token=flow_token,
+                form={"topic": marker, "email": "dhdhdh"},
+                data=screen_data,
+            )
+        )
+        assert refused["screen"] == "SCREEN_A", refused
+        assert refused["data"]["email__err"] == "Use name@example.com"
+        assert refused["data"]["error_message"] == refused_text
 
 
 @_whatsapp_mock_leg

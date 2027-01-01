@@ -19,6 +19,7 @@ from tai42_skeleton.config.service.resolution import _environ
 from tai42_skeleton.config.service.selection_holders import SelectionChange, refuse_unpicks
 from tai42_skeleton.connectors.providers.registry import get_connector
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings, write_mounted_settings
+from tai42_skeleton.manifest import union_tool_extensions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -105,8 +106,11 @@ class _MountedSettingsMixin(_ConfigServiceBase):
             before=before.config,
             after=after.config,
         )
-        extensions = {**self._typed_projection(manifest, env).tool_extensions, **change.after.extensions}
-        await refuse_unpicks([change], extensions, self._admin.served_mcp_names, env)
+        of_manifest = self._typed_projection(manifest, env).tool_extensions
+        stored = union_tool_extensions([of_manifest, change.before.extensions], {})
+        await refuse_unpicks(
+            [change], stored, {**of_manifest, **change.after.extensions}, self._admin.served_mcp_names, env
+        )
 
 
 def _document(settings: MountedServerSettings) -> dict[str, Any]:

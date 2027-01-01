@@ -198,8 +198,8 @@ class AccessControlSettings(TaiBaseSettings):
     spa_shell_public: bool = Field(
         default=True,
         description=(
-            "Whether an unmatched GET outside the API and reserved paths serves the public web app shell, so a deep "
-            "link in the studio loads; turn off for an API-only deployment."
+            "Whether an unmatched GET outside the API and reserved paths is public, so a deep link in the studio "
+            "loads the web app shell; turn off for an API-only deployment."
         ),
     )
 
@@ -219,6 +219,7 @@ class AccessControlSettings(TaiBaseSettings):
             "/trigger/{token}",
             "/oauth/client-metadata.json",
             "/.well-known/oauth-protected-resource/{endpoint_path:path}",
+            "/.well-known/oauth-authorization-server",
             "/{spa_path:path}",
         ),
         description=(

@@ -59,25 +59,33 @@ from tai42_kit.settings.reader_descriptions import (
     env_readers,
     on_env_reader_described,
 )
+from tai42_kit.settings.registrations import (
+    SettingsRegistrations,
+    restore_settings_registrations,
+    settings_registrations,
+)
 from tai42_kit.settings.registry import (
-    RespawnClassBindings,
     SettingsClassInfo,
     SettingsFieldInfo,
-    bind_respawn_class_env,
-    bind_unbound_respawn_class_env,
-    changes_only_by_respawn,
     on_settings_registered,
+    register_settings_again,
     registered_settings,
-    respawn_class_bindings,
-    respawn_class_env_drift,
-    restore_respawn_class_bindings,
-    unbind_respawn_class_env,
 )
 from tai42_kit.settings.require import (
     NotConfiguredError,
     not_configured_message,
     require,
     require_secret,
+    unset_required_settings,
+)
+from tai42_kit.settings.respawn_class_env import (
+    RespawnClassBindings,
+    bind_respawn_class_env,
+    changes_only_by_respawn,
+    respawn_class_bindings,
+    respawn_class_env_drift,
+    restore_respawn_class_bindings,
+    unbind_respawn_class_env,
 )
 from tai42_kit.settings.value_refusals import SettingValueRefusal, settings_value_refusals
 
@@ -99,11 +107,11 @@ __all__ = [
     "SettingsClassInfo",
     "SettingsFieldInfo",
     "SettingsFieldRef",
+    "SettingsRegistrations",
     "StaleHolder",
     "TaiBaseSettings",
     "UnknownOwnedSettingError",
     "bind_respawn_class_env",
-    "bind_unbound_respawn_class_env",
     "changes_only_by_respawn",
     "declare_env_reader",
     "decode_env_readers",
@@ -126,6 +134,7 @@ __all__ = [
     "owned_env_prefixes",
     "present_env_value",
     "refuse_unknown_owned_env",
+    "register_settings_again",
     "register_settings_reset",
     "registered_settings",
     "require",
@@ -135,13 +144,16 @@ __all__ = [
     "respawn_class_env_drift",
     "restamp_settings_born_after",
     "restore_respawn_class_bindings",
+    "restore_settings_registrations",
     "settings_birth_mark",
     "settings_cache",
     "settings_env",
     "settings_field_env_value",
     "settings_fields_set_by",
+    "settings_registrations",
     "settings_value_refusals",
     "sweep_stale_settings",
     "unbind_respawn_class_env",
     "unknown_owned_env_keys",
+    "unset_required_settings",
 ]

@@ -39,7 +39,7 @@ from tai42_channel_slack.blocks import (
 from tai42_channel_slack.channel import SlackChannel
 from tai42_channel_slack.correlation import get_question, get_view, open_view
 from tai42_channel_slack.form_blocks import slack_instant
-from tai42_channel_slack.forms import decode_open_value, start_view
+from tai42_channel_slack.forms import start_view
 
 from .conftest import (
     TEST_ALLOWED_RECIPIENT,
@@ -388,13 +388,10 @@ async def test_deliver_form_posts_blocks_and_stores_record(http_script, fake_red
     deadline = slack_instant(delivery.timeout_at, delivery.time_zone)
     assert payload["text"] == _drawn(payload) == f"{delivery.question}\nDeadline: {deadline}"
     (button,) = payload["blocks"][-1]["elements"]
-    assert decode_open_value(button["value"]) == (delivery.interaction_id, None)
+    assert button["value"] == delivery.interaction_id
     question = await get_question(delivery.interaction_id)
     assert question is not None
     assert (question.question, question.schema) == (delivery.question, _FORM_SCHEMA)
-    # Where the message stands is the response's, the conversation a refused answer is bridged to.
-    assert question.conversation == TEST_DEFAULT_RECIPIENT
-    assert question.thread_key == f"{TEST_WORKSPACE_ID}:{TEST_DEFAULT_RECIPIENT}:1.1"
     assert fake_redis.ttls[_FORM_KEY] == seconds_until(delivery.timeout_at)
     # The form path never writes a thread correlation (its answer comes via the modal).
     assert not [key for key in fake_redis.store if key.startswith("channel:slack:corr:")]
@@ -547,20 +544,6 @@ async def test_deliver_form_field_choice_label_over_150_refused_before_any_io(ht
         wording=Wording.model_validate({"form": {"fields": {"colour": {"choice_label": "x" * 151}}}}),
     )
     with pytest.raises(ChannelInputError, match=r"placeholder|150"):
-        await SlackChannel().deliver(delivery)
-    assert _FORM_KEY not in fake_redis.store
-    assert http_script.requests == []
-
-
-async def test_deliver_form_unavailable_line_past_its_carriers_cap_refused_before_any_io(http_script, fake_redis):
-    # The caller's ``status.unavailable`` rides the open button's value and the modal's
-    # private_metadata, so a line past either cap is refused at the send, never at the click.
-    delivery = make_delivery(
-        answer_format="form",
-        schema=_FORM_SCHEMA,
-        wording=Wording.model_validate({"status": {"unavailable": "x" * 2990}}),
-    )
-    with pytest.raises(ChannelInputError):
         await SlackChannel().deliver(delivery)
     assert _FORM_KEY not in fake_redis.store
     assert http_script.requests == []
@@ -856,7 +839,9 @@ async def test_settle_releases_a_form_question_and_the_views_open_on_it(http_scr
     await channel.deliver(delivery)
     question = await get_question(delivery.interaction_id)
     assert question is not None
-    await open_view(start_view(question, view_id="V1", workspace_id=TEST_WORKSPACE_ID, time_zone=None))
+    await open_view(
+        start_view(question, view_id="V1", workspace_id=TEST_WORKSPACE_ID, conversation="C1", time_zone=None)
+    )
     assert await get_view("V1") is not None
 
     await channel.settle(_settlement(delivery))

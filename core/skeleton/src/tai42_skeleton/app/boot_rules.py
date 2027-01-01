@@ -66,10 +66,11 @@ import os
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
+from tai42_contract.errors import CallerFacingError
 from tai42_kit.settings import fold_env_name
 
 from tai42_skeleton.app.bus_settings import bus_settings, fleet_env_names
-from tai42_skeleton.app.epoch_retire import retire_drain_floor_seconds
+from tai42_skeleton.app.epoch_retire import RETIRE_DRAIN_STEPS, retire_drain_floor_seconds
 from tai42_skeleton.config.config_mode import ConfigMode, config_mode
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.sub_mcp.settings import sub_mcp_settings
@@ -92,7 +93,7 @@ _DEFAULT_REDIS_VAR = "TAI_DEFAULT_REDIS_URL"
 SERVE_WORKERS_VAR = "TAI_SERVE_WORKERS"
 
 
-class ConfigInvariantError(RuntimeError):
+class ConfigInvariantError(RuntimeError, CallerFacingError):
     """A resolved config breaks an invariant that relates the worker bus or a shared store to the rest of the config.
 
     A ``RuntimeError`` so a boot-time or reload-time refusal fails loudly; a mutate-time door
@@ -204,7 +205,7 @@ def serve_workers() -> int:
     except ValueError:
         workers = 0
     if workers < 1:
-        raise RuntimeError(f"{SERVE_WORKERS_VAR}={raw!r} is not a positive worker count.")
+        raise ConfigInvariantError(f"{SERVE_WORKERS_VAR} is not a positive worker count.")
     return workers
 
 
@@ -259,7 +260,7 @@ def check_workers_need_bus(*, workers: int, bus_configured: bool) -> None:
     """
     if workers > 1 and not bus_configured:
         raise WorkersNeedBusError(
-            f"Refusing a config that serves {workers} workers with no worker bus: sibling workers would "
+            f"Refusing a config that serves more than one worker with no worker bus: sibling workers would "
             f"serve stale config after a reload, with no channel to converge on. Set {_BUS_VAR} to enable "
             "the bus, or run a single worker."
         )
@@ -274,7 +275,7 @@ def check_workers_need_sub_mcp_store(*, workers: int, sub_mcp_store_shared: bool
     """
     if workers > 1 and not sub_mcp_store_shared:
         raise WorkersNeedSubMcpStoreError(
-            f"Refusing a config that serves {workers} workers over an in-memory sub-MCP registration "
+            f"Refusing a config that serves more than one worker over an in-memory sub-MCP registration "
             "store: the store is per-process, so a sub-MCP app registered through one worker is not "
             f"served by its siblings. Set {_SUB_MCP_STORE_VAR} (or {_DEFAULT_REDIS_VAR}), or run a "
             "single worker."
@@ -290,7 +291,7 @@ def check_workers_need_hooks_store(*, workers: int, hooks_store_shared: bool) ->
     """
     if workers > 1 and not hooks_store_shared:
         raise WorkersNeedHooksStoreError(
-            f"Refusing a config that serves {workers} workers over an in-memory hooks registry: the "
+            f"Refusing a config that serves more than one worker over an in-memory hooks registry: the "
             "registry is per-process, so a hook registered through one worker is not seen by its "
             f"siblings, which accept its events and never run it. Set {_HOOKS_STORE_VAR} (or "
             f"{_DEFAULT_REDIS_VAR}), or run a single worker."
@@ -334,7 +335,7 @@ def require_bus_for_shared_config() -> None:
     converge on a reload and one instance cannot see how many siblings share the config.
     """
     if config_mode() != ConfigMode.file and not _bus_configured():
-        raise RuntimeError(
+        raise ConfigInvariantError(
             f"Refusing to start in {config_mode()!r} config mode without the worker bus: an external "
             f"config provider serves shared config that every instance must converge on after a reload, "
             f"and the instance count is undetectable from inside one instance. Set {_BUS_VAR}."
@@ -372,14 +373,12 @@ def check_apply_window_covers_drain(*, bus_enabled: bool, apply_timeout: float, 
     """
     if not bus_enabled:
         return
-    floor = retire_drain_floor_seconds(drain_budget)
-    if apply_timeout < floor:
+    if apply_timeout < retire_drain_floor_seconds(drain_budget):
         raise ApplyWindowBelowDrainError(
-            f"Refusing a config whose fleet apply window is below the retire's drain floor: "
-            f"{_APPLY_WINDOW_VAR}={apply_timeout:g} s, but a reload's retire may legally spend {floor:g} s "
-            f"(three drains of the declared drain budget {_DRAIN_BUDGET_VAR}={drain_budget:g} s). "
-            f"Set {_APPLY_WINDOW_VAR} to at least {floor:g} s plus the reload's own build and post-apply time, "
-            "or lower the drain budget."
+            "Refusing a config whose fleet apply window is below the retire's drain floor: a reload's retire "
+            f"may legally spend {RETIRE_DRAIN_STEPS} drains of the declared drain budget. "
+            f"Set {_APPLY_WINDOW_VAR} to at least {RETIRE_DRAIN_STEPS} times {_DRAIN_BUDGET_VAR} plus the reload's own "
+            "build and post-apply time, or lower the drain budget."
         )
 
 

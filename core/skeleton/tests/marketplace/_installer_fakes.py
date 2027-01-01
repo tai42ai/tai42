@@ -23,9 +23,11 @@ from tai42_contract.plugins import PluginSpec
 from tai42_kit.utils.data import dump_manifest, parse_manifest_expanded
 from tests._fakes.plugin_environment_dists import lay_layer_requirements, lay_server_requirement
 
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerResult
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
+from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.service import ApplyResult, PersistedChange
+from tai42_skeleton.config.service.results import BuiltGeneration
 from tai42_skeleton.config.service.validation import validated_manifest
 from tai42_skeleton.marketplace.environments import build as build_module
 from tai42_skeleton.marketplace.environments.layout import EnvironmentDir, layer_dir, read_build_record, server_dir
@@ -66,6 +68,12 @@ def layer_inputs(h: Harness) -> list[str] | None:
     """The plugins the harness's current plugin layer build was made from."""
     assert h.plugins_dir is not None
     return current_inputs(layer_dir(h.plugins_dir))
+
+
+def layer_builds(h: Harness) -> list[str]:
+    """The names of the builds the harness's plugin layer holds."""
+    assert h.plugins_dir is not None
+    return sorted(build.name for build in layer_dir(h.plugins_dir).builds.iterdir())
 
 
 def server_inputs(h: Harness, package: str) -> list[str] | None:
@@ -260,6 +268,11 @@ def _fleet_report() -> FleetResult:
     return FleetResult(op="reload_config", local_only=True, results=[])
 
 
+def _unconfirmed_report() -> FleetResult:
+    """A reload one sibling refused at its own build."""
+    return FleetResult(op="reload_config", results=[WorkerResult(name="serve-2", outcome=OpOutcome.failed)])
+
+
 def _unreachable_report() -> FleetResult:
     """The honest bus-unreachable report shape ConfigService now attaches when a
     broadcast raises after the persist committed — no origin list, only the error."""
@@ -278,26 +291,29 @@ class FakeConfigService:
     injects an invariant failure the pipeline would raise in that same gate (e.g. a
     backend-needs-bus refusal).
 
-    ``fail_persist_on`` raises BEFORE the persist lands (a transaction/write failure
-    — nothing persisted, no reload). ``fail_reload_on`` raises a
-    :class:`FleetBroadcastError` AFTER the persist lands (the local reload failed once
-    the change had committed and the broadcast went out). ``fail_broadcast_on`` models
-    the third post-persist outcome: the persist committed and the local reload
-    succeeded, but the FLEET BROADCAST then raised — ConfigService wraps that raw
+    ``refuse_build_on`` raises the :class:`UnstartableConfigError` of a config the server cannot
+    start with, BEFORE the persist lands. ``fail_persist_on`` raises there too (a
+    transaction/write failure — nothing persisted, no broadcast). ``fail_reload_on`` raises a
+    :class:`FleetBroadcastError` AFTER the persist lands (the change committed, its broadcast
+    went out and its propagation failed). ``fail_broadcast_on`` models the other post-persist
+    outcome: the FLEET BROADCAST itself raised — ConfigService wraps that raw
     broadcast fault as a :class:`FleetBroadcastError` carrying the honest
     bus-unreachable report, so it too surfaces as a landed-but-propagation-failed
-    change. Like the real pipeline, ``apply_change`` is ``converge(persist_change(...))``:
+    change. ``unconfirmed_on`` answers a report in which a sibling did not apply the reload, nothing
+    raised. Like the real pipeline, ``apply_change`` is ``converge(persist_change(...))``:
     ``persist_change`` appends ``cm:write`` to the shared event log and increments ``calls``,
-    ``converge`` appends ``reload``, mirroring the pipeline's persist-then-reload order."""
+    ``converge`` appends ``reload``, mirroring the pipeline's persist-then-broadcast order."""
 
     def __init__(self, events: list[str], cm: FakeCM) -> None:
         self._events = events
         self._cm = cm
         self.writes: list[dict[str, Any]] = []
         self.calls = 0
+        self.refuse_build_on: set[int] = set()
         self.fail_persist_on: set[int] = set()
         self.fail_reload_on: set[int] = set()
         self.fail_broadcast_on: set[int] = set()
+        self.unconfirmed_on: set[int] = set()
         self.raise_on_validate: Exception | None = None
 
     def read_manifest_document(self) -> dict[str, Any]:
@@ -307,6 +323,11 @@ class FakeConfigService:
 
     async def apply_change(self, mutator: Any) -> ApplyResult:
         return await self.converge(await self.persist_change(mutator))
+
+    async def apply_env_and_change(self, prepare: Any, *, judge_setting_values: bool = True) -> ApplyResult:
+        """The combined write over a store that holds no env."""
+        _changes, mutator = await prepare({})
+        return await self.apply_change(mutator)
 
     async def persist_change(self, mutator: Any) -> PersistedChange:
         document = copy.deepcopy(self._cm._manifest)
@@ -339,12 +360,14 @@ class FakeConfigService:
     def _write(self, document: dict[str, Any]) -> PersistedChange:
         idx = self.calls
         self.calls += 1
+        if idx in self.refuse_build_on:
+            raise UnstartableConfigError(f"build refused at call {idx}")
         if idx in self.fail_persist_on:
             raise RuntimeError(f"manifest persist failed at call {idx}")
         self._events.append("cm:write")
         self._cm._manifest = copy.deepcopy(document)
         self.writes.append(copy.deepcopy(document))
-        return PersistedChange(document=document)
+        return PersistedChange(document=document, built=BuiltGeneration(None, None, None))
 
     def _reload(self, persisted: PersistedChange) -> ApplyResult:
         # The persist this convergence follows is the latest one.
@@ -357,7 +380,8 @@ class FakeConfigService:
             raise FleetBroadcastError(
                 "reload_config", _unreachable_report(), RuntimeError(f"broadcast failed at call {idx}")
             )
-        return ApplyResult(fleet=_fleet_report(), local={"reloaded": True}, document=document)
+        fleet = _unconfirmed_report() if idx in self.unconfirmed_on else _fleet_report()
+        return ApplyResult(fleet=fleet, local={"reloaded": True}, document=document)
 
 
 class FakeFleetHold:

@@ -35,7 +35,7 @@ def test_scopes_public_list(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_scopes_public_list_prints_one_row_per_url(monkeypatch: pytest.MonkeyPatch) -> None:
     result = run_cli(monkeypatch, lambda _: data_response(["/metrics", "/open"]), ["scopes", "public-list"])
     assert result.exit_code == 0, result.output
-    assert [line.strip() for line in result.output.splitlines()] == ["value", "--------", "/metrics", "/open"]
+    assert [line.strip() for line in result.output.splitlines()] == ["value", "-----", "/metrics", "/open"]
 
 
 def test_scopes_public_pin_sends_url_and_pattern(monkeypatch: pytest.MonkeyPatch) -> None:

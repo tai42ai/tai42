@@ -19,6 +19,7 @@ from tai42_contract.interactions import CallerAskNoLanding, binds_caller_ask, cu
 from tai42_contract.presets import PresetSpec
 from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, input_is_empty
 from tai42_contract.template import TemplatedText, TemplateRenderError
+from tai42_contract.tools import RetryLevel
 from tai42_kit.llm.call_model import chat_model_for_call
 from tai42_kit.llm.checkpoint import (
     UnknownCheckpointProviderError,
@@ -72,6 +73,7 @@ class LoopFields(BaseModel):
     response_format: dict[str, Any] | None
     tools: ToolsReach | None
     presets: list[PresetSpec]
+    retry: RetryLevel
     stop_after_tools: list[str]
     structured_output_retries: int | None
     max_steps: int
@@ -130,7 +132,7 @@ async def build_loop_parts(fields: LoopFields) -> LoopParts:
     summarizes = "summarization" in context_overflow.context_overflow.methods
     if summarizes and (summary_name := context_overflow.summarization.model):
         _, summary_llm = await chat_model_for_call(provider, _with_model(provider, fields.llm_kwargs, summary_name))
-    tools = await model_tools(fields.tools, fields.presets)
+    tools = await model_tools(fields.tools, fields.presets, fields.retry)
     rail = (
         structured_output_rail(
             llm,
@@ -281,6 +283,7 @@ async def prepare_call(arguments: ModelCallArguments) -> PreparedCall:
         response_format=await _resolved_response_format(arguments),
         tools=arguments.tools,
         presets=list(arguments.presets or []),
+        retry=arguments.retry,
         stop_after_tools=list(arguments.stop_after_tools or []),
         structured_output_retries=arguments.structured_output_retries,
         max_steps=arguments.max_steps or model_call_settings().default_max_steps,

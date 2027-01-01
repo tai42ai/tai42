@@ -109,6 +109,25 @@ for _ in range(count):
 """
 
 
+# A listener at the address the session sends from, in a process that outlives the command and holds none of its
+# output; the address is printed once it listens. Connecting a datagram socket picks that address and sends nothing.
+_LISTEN = f"""\
+import os, socket, sys
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sending:
+    sending.connect(("{RESOLVER}", 53))
+    address = sending.getsockname()[0]
+listening = socket.create_server((address, int(sys.argv[1])))
+if os.fork():
+    print(address)
+    sys.exit()
+null = os.open(os.devnull, os.O_RDWR)
+for output in range(3):
+    os.dup2(null, output)
+while True:
+    listening.accept()[0].close()
+"""
+
+
 def python_argv(code: str, *arguments: str) -> list[str]:
     """``code`` run with ``arguments`` by this process's interpreter, which a session reads on the host."""
     return [sys.executable, "-c", code, *arguments]
@@ -133,6 +152,7 @@ class Coordinates:
             connect=lambda endpoint: python_argv(_CONNECT, endpoint.host, str(endpoint.port)),
             query=lambda resolver, protocol: python_argv(_QUERY, resolver, protocol),
             resolve=lambda name: python_argv(_RESOLVE, name),
+            listen=lambda port: python_argv(_LISTEN, str(port)),
             timeout_seconds=_DIAL_SECONDS + 2,
             loopback=Endpoint("127.0.0.1", _LOOPBACK_PORT),
             resolver=RESOLVER,

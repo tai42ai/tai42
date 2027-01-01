@@ -29,6 +29,10 @@ class MyLimits(BaseModel):
     network_reach: NetworkReach
     environment_reach: EnvironmentReach
     share_with_everyone: bool
+    max_publications: CountedLimitFigure
+    max_apps: CountedLimitFigure
+    max_publication_version_bytes: int
+    publish_not_live: bool
 
 
 class PersonLimits(BaseModel):

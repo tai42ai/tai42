@@ -8,6 +8,7 @@ from tai42_contract.access_control import acting_principal
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states import StateSubject
+from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.clients.impl.redis import RedisClient
 
 import tai42_skeleton.operations.tool_runs as _pkg
@@ -17,7 +18,6 @@ from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundE
 from tai42_skeleton.operations.response_models.tool_runs import RunSubmitted, ToolRunListResponse, ToolRunView
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
 from tai42_skeleton.tools.dispatch_gate import own_view
-from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 from . import reconcile, supervisor, views
 from .models import _NOT_CONFIGURED_CODE, _NOT_CONFIGURED_MESSAGE, _RUNNING, ToolRunsListQuery, ToolRunSubmission
@@ -40,7 +40,12 @@ from .store import ToolRunStore
     request_model=ToolRunSubmission,
     response_model=RunSubmitted,
 )
-async def submit_run(tool_name: str, arguments: dict[str, object], subject: StateSubject | None = None) -> dict:
+async def submit_run(
+    tool_name: str,
+    arguments: dict[str, object],
+    subject: StateSubject | None = None,
+    retry: ToolRetry = RetryLevel.NEVER_REACHED,
+) -> dict:
     """Submit a tool for background execution — returns ``202 {run_id}`` at once.
 
     Runs the tool through the same seam the sync door uses.
@@ -52,7 +57,7 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
     ``subject`` names the addressed subject the detached run's async parks index under: it is
     handed to the spawned supervisor, which deposits it with the door the submit entered
     through as the run's ``StateContext`` so a park is findable and resumable by a later run on
-    the same subject.
+    the same subject. ``retry`` is the choice the detached run's call is made at.
     """
     # OFF gate — before ANY side effect (the concurrency slot, the authorize
     # decision, the registry read): with no store configured the surface is cleanly
@@ -90,8 +95,8 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
         )
 
     # The run's principal and the key it acts as are the bound identity's — each key its own
-    # island: stamped on the record, the key the per-key index is built on and the crash-resume
-    # re-drive rebuilds from. With no key acting only the shared index is written.
+    # island: stamped on the record, the key the per-key index is built on. With no key acting only
+    # the shared index is written.
     principal, key = acting_principal(), acting_key()
     owning_identity, _restricted = _pkg.request_identity()
 
@@ -110,29 +115,15 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
 
     # The detached run's context: the door this submit entered through, the submitted
     # ``StateSubject`` (``None`` when it named none) and the acting principal — the SAME context the
-    # supervisor deposits around the run — so a crash-resume re-drive replays the run under it
-    # and its park indexes where the original's would have.
+    # supervisor deposits around the run.
     from tai42_skeleton.states.api_context import api_state_context_value, entered_door
 
     submit_context = api_state_context_value(entered_door(), subject, principal)
 
     try:
         async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
-            run_id = await reconcile.create_recorded_run(
-                r,
-                store,
-                tool_name,
-                principal=principal,
-                key=key,
-                arguments=arguments,
-                extras=None,
-                state_context=submit_context,
-                crash_resume_eligible=True,
-            )
-        supervisor._spawn_supervisor(run_id, tool_name, arguments, submit_context)
-    except NonFiniteNumberError as exc:
-        supervisor.release_active_slot()
-        raise BadRequestError(str(exc)) from exc
+            run_id = await reconcile.create_recorded_run(r, store, tool_name, principal=principal, key=key)
+        supervisor._spawn_supervisor(run_id, tool_name, arguments, submit_context, retry)
     except Exception:
         # The record never became a live run (no supervisor owns the slot), so
         # return the reserved slot here and re-raise loudly.

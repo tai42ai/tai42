@@ -10,12 +10,14 @@ from typing import Any
 import httpx
 import pytest
 from pydantic import SecretStr
+from tai42_contract.channels import ChannelInputError
 from tai42_contract.connectors.service import ConnectionConflictError
 
 from tai42_channel_slack import client
 from tai42_channel_slack.client import (
     PostedMessage,
     SlackCallError,
+    add_reaction,
     auth_revoke,
     auth_test,
     file_info,
@@ -64,6 +66,14 @@ def _sent(request: httpx.Request) -> tuple[str, str, str]:
             _answer(message_ts="1.2"),
             None,
             id="post-ephemeral-names-no-thread",
+        ),
+        pytest.param(
+            lambda: add_reaction(make_bot(), "C1", "1.2", "thumbsup"),
+            "reactions.add",
+            {"channel": "C1", "name": "thumbsup", "timestamp": "1.2"},
+            _answer(),
+            None,
+            id="add-reaction",
         ),
         pytest.param(
             lambda: open_modal_view(make_bot(), "trg-1", _VIEW),
@@ -204,6 +214,23 @@ async def test_any_other_error_writes_nothing(http_script, connectors, error):
 
     assert raised.value.error == error
     assert connectors.errors == []
+
+
+async def test_a_reaction_name_slack_does_not_take_is_an_input_refusal_in_slacks_words(http_script):
+    http_script.results.append(_refusal("invalid_name"))
+
+    with pytest.raises(ChannelInputError, match=r"reactions\.add failed: error='invalid_name'"):
+        await add_reaction(make_bot(), "C1", "1.2", "no_such_emoji")
+
+
+@pytest.mark.parametrize("error", ["already_reacted", "message_not_found", "missing_scope"])
+async def test_any_other_refusal_of_a_reaction_stays_a_failed_call(http_script, error):
+    http_script.results.append(_refusal(error))
+
+    with pytest.raises(SlackCallError) as raised:
+        await add_reaction(make_bot(), "C1", "1.2", "thumbsup")
+
+    assert raised.value.error == error
 
 
 async def test_a_refusal_on_a_revoked_connection_stays_the_calls_answer(http_script, connectors):

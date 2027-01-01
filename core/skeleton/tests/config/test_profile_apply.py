@@ -5,8 +5,8 @@ dedicated response builder
 
 The pipeline is env-write-LAST: a failed build leaves the STORE untouched and the old
 surface serving, so ordering + failure discipline is the load-bearing contract. These
-drive the service against the shared fakes, with the ``build_and_swap`` / ``orchestrate``
-seams injected so the ordering / drain / recycle / self-exit contract is asserted without
+drive the service against the shared fakes, the build the fake admin's and the ``orchestrate``
+seam injected so the ordering / drain / recycle / self-exit contract is asserted without
 booting a server. One test uses the REAL :func:`build_and_swap_epoch` (its own injectable
 ``build_serving_app`` failing) to prove the os.environ restore + store-untouched invariant.
 """
@@ -24,7 +24,7 @@ from typing import Any, cast
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
-from tests._fakes.rebuild import no_rebuild
+from tests._fakes.rebuild import empty_manifest, no_rebuild
 
 # ``bus_settings`` is imported for its registration side effect — the apply's recycle
 # classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
@@ -48,8 +48,11 @@ from tai42_skeleton.app.recycle import (
 )
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, published_env_readers
+from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.recycle_policy import RecycleDecision, RecycleReason, ReportedKeys
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
+from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations._broadcast import SELF_DEFERRED, FleetBroadcastError, profile_apply_response
 from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
@@ -79,15 +82,20 @@ def _service(
     store: FakeConfigStore,
     bus: FakeBus | None = None,
     *,
+    build: Callable[..., Awaitable[object]] | None = None,
+    result: dict[str, Any] | None = None,
     orchestrate: Callable[..., Awaitable[RecycleReport]] = orchestrate_recycle,
     live_surface_checks: FakeLiveSurfaceChecks | None = None,
 ) -> ConfigService:
-    """The config service over ``store``, its change admitted by the stand-in edge (:func:`admit_change`)."""
+    """The config service over ``store``, its change admitted by the stand-in edge (:func:`admit_change`).
+
+    ``build`` stands in for the epoch build and ``result`` is what it answers.
+    """
     bus = bus or FakeBus()
     admit_change(bus)
     return ConfigService(
         config_manager=store,
-        admin=FakeReloadAdmin(),
+        admin=FakeReloadAdmin(build=build, result=result),
         bus=cast("Any", bus),
         live_surface_checks=live_surface_checks or FakeLiveSurfaceChecks(),
         orchestrate=orchestrate,
@@ -104,22 +112,11 @@ class _PrevSpy:
         self.saved = dict(stored_env)
 
 
-def _swap_spy() -> tuple[Callable[..., Awaitable[Epoch]], dict[str, Any]]:
-    """A ``build_and_swap`` seam that records its call and swaps nothing."""
+def _swap_spy() -> tuple[Callable[..., Awaitable[None]], dict[str, Any]]:
+    """A build that records its call and builds nothing."""
     calls: dict[str, Any] = {}
 
-    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
-        calls["env"] = dict(env)
-        return Epoch(number=0)
-
-    return spy, calls
-
-
-def _discard_spy() -> tuple[Callable[..., Awaitable[None]], dict[str, Any]]:
-    """A ``build_and_discard`` seam that records its call and builds nothing."""
-    calls: dict[str, Any] = {}
-
-    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership) -> None:
+    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         calls["env"] = dict(env)
 
     return spy, calls
@@ -128,19 +125,12 @@ def _discard_spy() -> tuple[Callable[..., Awaitable[None]], dict[str, Any]]:
 _MOVED = {"status": "ok", "env_keys": 1, "awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"]}
 
 
-def _writer_moved(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The applier's own swap states the recycle-class key moved off the value it bound it under."""
-    from tai42_skeleton.app.lifecycle import config_reload
-
-    monkeypatch.setattr(config_reload, "awaiting_respawn", lambda: ["TAI_BUS_HEARTBEAT_TTL"])
-
-
 # ---------------------------------------------------------------------------
 # Ordering / failure — env-write-LAST
 # ---------------------------------------------------------------------------
 
 
-class _BuildBoomError(RuntimeError):
+class _BuildBoomError(CorePluginBootError):
     pass
 
 
@@ -156,22 +146,22 @@ async def test_failed_build_leaves_store_untouched_and_restores_env(monkeypatch:
     async def _noop() -> None:
         return None
 
-    async def real_build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def real_build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         # Drive the REAL primitive with a failing build_serving_app seam so its
         # os.environ restore-on-failure + staged-abort actually run.
-        return await build_and_swap_epoch(
+        await build_and_swap_epoch(
             env,
             rebuild=no_rebuild,
             build_serving_app=_fail_serve,
             run_post_swap_handlers=_noop,
             ownership=ownership,
+            read_manifest=empty_manifest,
         )
 
-    with pytest.raises(_BuildBoomError):
-        await _service(store).apply_replace_env(
+    with pytest.raises(UnstartableConfigError, match=r"^the server cannot start with this config: deliberate build"):
+        await _service(store, build=real_build).apply_replace_env(
             {"APP_KEY": "proposed", "NEW_KEY": "x"},
             save_previous=prev,
-            build_and_swap=real_build,
         )
 
     # env-write-LAST: the store never saw ``replace_env`` (the persist step is unreached).
@@ -209,7 +199,7 @@ async def test_profile_apply_changing_the_default_database_retargets_the_states_
 
     seen: dict[str, str | None] = {}
 
-    async def _read_during_build(_epoch: Epoch) -> None:
+    async def _read_during_build(_epoch: Epoch, _manifest: Manifest) -> None:
         seen["during"] = states_store_settings().pg_db
 
     async def _fail_serve(_epoch: Epoch) -> Any:
@@ -218,20 +208,20 @@ async def test_profile_apply_changing_the_default_database_retargets_the_states_
     async def _noop() -> None:
         return None
 
-    async def real_build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
-        return await build_and_swap_epoch(
+    async def real_build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
+        await build_and_swap_epoch(
             env,
             rebuild=_read_during_build,
             build_serving_app=_fail_serve,
             run_post_swap_handlers=_noop,
             ownership=ownership,
+            read_manifest=empty_manifest,
         )
 
-    with pytest.raises(_BuildBoomError):
-        await _service(store).apply_replace_env(
+    with pytest.raises(UnstartableConfigError, match=r"^the server cannot start with this config: deliberate build"):
+        await _service(store, build=real_build).apply_replace_env(
             {**stored, "TAI_DATABASE_DEFAULT_PG_DB": "second"},
             save_previous=_PrevSpy(),
-            build_and_swap=real_build,
         )
 
     assert seen == {"during": "second"}
@@ -255,17 +245,14 @@ async def test_apply_records_its_own_request_as_the_swaps_driver(monkeypatch: py
     request = Admission(epoch=serving, kind="served_request")
     driving_at_swap: list[bool] = []
 
-    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def spy(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         # The retire reads the generation's own record: the apply's request drives it and
         # has left the in-flight count, so the drain budget never waits on it.
         driving_at_swap.append(request in serving.driving and serving.in_flight == 0)
-        return Epoch(number=0)
 
     token = admission_mod._admission.set(request)
     try:
-        outcome = await _service(store).apply_replace_env(
-            {"MY_APP_FLAG": "new"}, save_previous=_PrevSpy(), build_and_swap=spy
-        )
+        outcome = await _service(store, build=spy).apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy())
     finally:
         admission_mod._admission.reset(token)
     assert driving_at_swap == [True]
@@ -285,13 +272,12 @@ async def test_apply_holds_the_fork_gate_across_the_build(monkeypatch: pytest.Mo
     store = FakeConfigStore(env={"MY_APP_FLAG": "old"})
     seen: dict[str, Any] = {}
 
-    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         seen["blocked"] = fork_gate.blocked
         seen["owner"] = fork_gate._owner
-        return Epoch(number=0)
 
     assert not fork_gate.blocked
-    await _service(store).apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy(), build_and_swap=_build)
+    await _service(store, build=_build).apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy())
     assert seen["blocked"] is True
     # Ownership sits on the façade's dedicated holder thread, never the serving loop's.
     assert seen["owner"] is not None
@@ -307,15 +293,14 @@ async def test_apply_driven_from_a_job_loop_builds_on_the_serving_loop_under_the
     store = FakeConfigStore(env={"MY_APP_FLAG": "old"})
     seen: dict[str, Any] = {}
 
-    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         seen["loop"] = asyncio.get_running_loop()
         seen["blocked"] = fork_gate.blocked
-        return Epoch(number=0)
 
     with owner_loop() as serving, job_loop() as job:
         monkeypatch.setattr(instance, "_app", SimpleNamespace(serving_loop=lambda: serving))
         await job.run_awaited(
-            _service(store).apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy(), build_and_swap=_build)
+            _service(store, build=_build).apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy())
         )
     assert seen["loop"] is serving
     assert seen["blocked"] is True
@@ -362,8 +347,8 @@ async def test_a_tool_surface_change_before_the_build_retakes_the_bases_on_the_s
     with owner_loop() as serving, job_loop() as job:
         monkeypatch.setattr(instance, "_app", SimpleNamespace(serving_loop=lambda: serving))
         await job.run_awaited(
-            _service(store, live_surface_checks=checks).apply_replace_env(
-                {"MY_APP_FLAG": "new"}, save_previous=save_previous, build_and_swap=build
+            _service(store, live_surface_checks=checks, build=build).apply_replace_env(
+                {"MY_APP_FLAG": "new"}, save_previous=save_previous
             )
         )
     assert [base for _tool, _combo, base in checks.calls] == [before, after]
@@ -376,11 +361,11 @@ async def test_apply_releases_the_fork_gate_when_the_build_raises(monkeypatch: p
     job child for the process lifetime."""
     store = FakeConfigStore(env={"MY_APP_FLAG": "old"})
 
-    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         raise _BuildBoomError("deliberate build failure")
 
     with pytest.raises(_BuildBoomError):
-        await _service(store).apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy(), build_and_swap=_build)
+        await _service(store, build=_build).apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy())
     assert not fork_gate.blocked
     assert not reload_gate.reloading
 
@@ -413,8 +398,8 @@ async def test_a_store_change_before_the_gates_is_refused_before_the_build(monke
     swap, swapped = _swap_spy()
 
     with pytest.raises(ValueError, match=r"markers dangling .*PROFILE_GONE"):
-        await _service(store, _StoreChangingBus(store)).apply_replace_env(
-            {"MY_APP_FLAG": "new"}, save_previous=prev, build_and_swap=swap
+        await _service(store, _StoreChangingBus(store), build=swap).apply_replace_env(
+            {"MY_APP_FLAG": "new"}, save_previous=prev
         )
 
     assert prev.saved == {"MY_APP_FLAG": "old"}
@@ -432,15 +417,13 @@ async def test_a_store_change_before_the_gates_is_refused_before_the_build(monke
 async def test_a_recycle_class_diff_restarts_every_worker_reporting_it_and_defers_the_applier(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _writer_moved(monkeypatch)
     store = FakeConfigStore(env={"TAI_BUS_HEARTBEAT_TTL": "5"})
     bus = MovedBus(_MOVED, origin="serve-applier", remotes=["serve-b"])
     spy, _ = _swap_spy()
     orch, seen = _orchestrate_spy()
-    outcome = await _service(store, bus, orchestrate=orch).apply_replace_env(
+    outcome = await _service(store, bus, orchestrate=orch, build=spy, result=_MOVED).apply_replace_env(
         {"TAI_BUS_HEARTBEAT_TTL": "7"},
         save_previous=_PrevSpy(),
-        build_and_swap=spy,
     )
     # Every worker reports TAI_BUS_HEARTBEAT_TTL off its bound value: the recycle rolls over
     # serve-b, and the applier's own restart is deferred to its exit.
@@ -465,10 +448,9 @@ async def test_an_applier_whose_swap_stated_no_drift_keeps_running_when_its_broa
     bus = UnreachableBus(origin="serve-applier", remotes=["serve-b"])
     spy, _ = _swap_spy()
     orch, seen = _orchestrate_spy(RecycleReport())
-    outcome = await _service(store, bus, orchestrate=orch).apply_replace_env(
+    outcome = await _service(store, bus, orchestrate=orch, build=spy).apply_replace_env(
         {"TAI_BUS_HEARTBEAT_TTL": "7"},
         save_previous=_PrevSpy(),
-        build_and_swap=spy,
     )
 
     assert outcome.fleet.reachable is False
@@ -498,10 +480,9 @@ async def test_an_applier_whose_swap_stated_no_drift_keeps_running_when_its_broa
     orch, seen = _orchestrate_spy(RecycleReport())
 
     with pytest.raises(FleetBroadcastError, match="WRONGTYPE") as exc:
-        await _service(store, bus, orchestrate=orch).apply_replace_env(
+        await _service(store, bus, orchestrate=orch, build=spy).apply_replace_env(
             {"TAI_BUS_HEARTBEAT_TTL": "7"},
             save_previous=_PrevSpy(),
-            build_and_swap=spy,
         )
 
     assert exc.value.report.reachable is False
@@ -526,8 +507,8 @@ async def test_apply_refuses_the_bus_url_upfront() -> None:
     spy, calls = _swap_spy()
     prev = _PrevSpy()
     with pytest.raises(ValueError, match="TAI_BUS_REDIS_URL"):
-        await _service(store).apply_replace_env(
-            {"TAI_BUS_REDIS_URL": "redis://localhost:6379/5"}, save_previous=prev, build_and_swap=spy
+        await _service(store, build=spy).apply_replace_env(
+            {"TAI_BUS_REDIS_URL": "redis://localhost:6379/5"}, save_previous=prev
         )
     # Aborted BEFORE the census / @previous snapshot / build / persist.
     assert store.env_writes == []
@@ -544,8 +525,8 @@ async def test_apply_refuses_a_profile_setting_a_key_the_deployment_sets(monkeyp
     spy, calls = _swap_spy()
     prev = _PrevSpy()
     with pytest.raises(ValueError, match=r"set by the deployment.*DEPLOYED_KEY"):
-        await _service(store).apply_replace_env(
-            {"DEPLOYED_KEY": "from-profile", "MY_APP_FLAG": "on"}, save_previous=prev, build_and_swap=spy
+        await _service(store, build=spy).apply_replace_env(
+            {"DEPLOYED_KEY": "from-profile", "MY_APP_FLAG": "on"}, save_previous=prev
         )
     assert store.env_writes == []
     assert prev.saved is None
@@ -561,8 +542,8 @@ async def test_apply_drops_or_carries_a_stored_copy_of_a_key_the_deployment_sets
     recapture_deployment_env()
     store = FakeConfigStore(env={"DEPLOYED_KEY": "stale", "DEPLOYED_OTHER": "kept"})
     spy, _calls = _swap_spy()
-    await _service(store).apply_replace_env(
-        {"DEPLOYED_OTHER": "kept", "MY_APP_FLAG": "on"}, save_previous=_PrevSpy(), build_and_swap=spy
+    await _service(store, build=spy).apply_replace_env(
+        {"DEPLOYED_OTHER": "kept", "MY_APP_FLAG": "on"}, save_previous=_PrevSpy()
     )
     assert store.env == {"DEPLOYED_OTHER": "kept", "MY_APP_FLAG": "on"}
 
@@ -577,14 +558,14 @@ async def test_applying_the_previous_snapshot_undoes_an_apply_that_removed_a_dea
     store = FakeConfigStore(env={"DEPLOYED_KEY": "stale", "MY_APP_FLAG": "one"})
     spy, _calls = _swap_spy()
     prev = _PrevSpy()
-    await _service(store).apply_replace_env({"MY_APP_FLAG": "two"}, save_previous=prev, build_and_swap=spy)
+    await _service(store, build=spy).apply_replace_env({"MY_APP_FLAG": "two"}, save_previous=prev)
     snapshot = prev.saved
     assert snapshot is not None
     assert snapshot == {"MY_APP_FLAG": "one"}
     assert store.env == {"MY_APP_FLAG": "two"}
 
     revert_spy, revert_calls = _swap_spy()
-    await _service(store).apply_replace_env(snapshot, save_previous=_PrevSpy(), build_and_swap=revert_spy)
+    await _service(store, build=revert_spy).apply_replace_env(snapshot, save_previous=_PrevSpy())
     assert store.env == {"MY_APP_FLAG": "one"}
     assert revert_calls["env"] == {"MY_APP_FLAG": "one"}
 
@@ -598,9 +579,7 @@ async def test_apply_rolls_no_recycle_for_a_removed_dead_copy(monkeypatch: pytes
     bus = FakeBus(origin="serve-applier", remotes=["serve-b"])
     spy, _calls = _swap_spy()
     orch, seen = _orchestrate_spy()
-    outcome = await _service(store, bus, orchestrate=orch).apply_replace_env(
-        {}, save_previous=_PrevSpy(), build_and_swap=spy
-    )
+    outcome = await _service(store, bus, orchestrate=orch, build=spy).apply_replace_env({}, save_previous=_PrevSpy())
     assert outcome.hot == []
     assert outcome.recycle is None
     assert outcome.decision is not None
@@ -622,9 +601,9 @@ async def test_apply_refuses_a_drain_budget_past_the_apply_window(monkeypatch: p
     spy, calls = _swap_spy()
     prev = _PrevSpy()
     try:
-        with pytest.raises(ApplyWindowBelowDrainError, match="270"):
-            await _service(store).apply_replace_env(
-                {"TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS": "90"}, save_previous=prev, build_and_swap=spy
+        with pytest.raises(ApplyWindowBelowDrainError, match="TAI_BUS_APPLY_TIMEOUT"):
+            await _service(store, build=spy).apply_replace_env(
+                {"TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS": "90"}, save_previous=prev
             )
     finally:
         reset_all_settings()
@@ -647,8 +626,8 @@ async def test_apply_report_carries_names_never_values(monkeypatch: pytest.Monke
     # the pipeline through that same bus, installed as ``instance.app.bus``.
     monkeypatch.setattr(instance.app, "_bus", bus)
     spy, _ = _swap_spy()
-    outcome = await _service(store, bus).apply_replace_env(
-        {"APP_SECRET": sentinel}, save_previous=_PrevSpy(), build_and_swap=spy
+    outcome = await _service(store, bus, build=spy).apply_replace_env(
+        {"APP_SECRET": sentinel}, save_previous=_PrevSpy()
     )
     response = profile_apply_response(outcome)
     blob = json.dumps(response)
@@ -887,15 +866,13 @@ async def test_expected_membership_is_censused_before_the_swap(monkeypatch: pyte
     bus = FakeBus(origin="serve-applier", remotes=["serve-b"])
     sibling = next(row for row in bus.rows if row.name == "serve-b")
 
-    async def fading_swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def fading_swap(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         sibling.pttl_ms = 0
-        return Epoch(number=0)
 
     orch, _seen = _orchestrate_spy()
-    await _service(store, bus, orchestrate=orch).apply_replace_env(
+    await _service(store, bus, orchestrate=orch, build=fading_swap).apply_replace_env(
         {"TAI_BUS_HEARTBEAT_TTL": "7"},
         save_previous=_PrevSpy(),
-        build_and_swap=fading_swap,
     )
 
     assert sibling.pttl_ms == 0
@@ -941,17 +918,15 @@ async def test_a_roll_that_stops_returns_the_partial_report(
     detail: str,
     make_error: Callable[[RecycleReport], RecycleError],
 ) -> None:
-    _writer_moved(monkeypatch)
     store = FakeConfigStore(env={"TAI_BUS_HEARTBEAT_TTL": "5"})
     bus = MovedBus(_MOVED, origin="serve-applier", remotes=["serve-b"])
     spy, _ = _swap_spy()
     partial = _stopped(status, detail)
     orch, _seen = _orchestrate_spy(raises=make_error(partial))
     with caplog.at_level(logging.ERROR):
-        outcome = await _service(store, bus, orchestrate=orch).apply_replace_env(
+        outcome = await _service(store, bus, orchestrate=orch, build=spy, result=_MOVED).apply_replace_env(
             {"TAI_BUS_HEARTBEAT_TTL": "7"},
             save_previous=_PrevSpy(),
-            build_and_swap=spy,
         )
     assert outcome.recycle is partial
     assert outcome.decision is not None
@@ -975,12 +950,12 @@ async def test_a_stop_without_a_row_for_the_target_escapes(monkeypatch: pytest.M
         "recycle: worker 'backend-1' did not apply the recycle op (no reply from the target)", RecycleReport()
     )
     orch, _seen = _orchestrate_spy(raises=error)
-    _writer_moved(monkeypatch)
     with pytest.raises(FleetBroadcastError) as raised:
-        await _service(store, FakeBus(origin="serve-applier"), orchestrate=orch).apply_replace_env(
+        await _service(
+            store, FakeBus(origin="serve-applier"), orchestrate=orch, build=spy, result=_MOVED
+        ).apply_replace_env(
             {"TAI_BUS_HEARTBEAT_TTL": "7"},
             save_previous=_PrevSpy(),
-            build_and_swap=spy,
         )
 
     assert raised.value.__cause__ is error
@@ -1025,15 +1000,13 @@ async def test_the_recycle_targets_are_pinned_before_the_swap(monkeypatch: pytes
     events: list[str] = []
     bus = _OrderedBus(events)
 
-    async def swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
+    async def swap(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         events.append("swap")
-        return Epoch(number=0)
 
     orch, seen = _orchestrate_spy()
-    await _service(store, bus, orchestrate=orch).apply_replace_env(
+    await _service(store, bus, orchestrate=orch, build=swap).apply_replace_env(
         {"TAI_BUS_HEARTBEAT_TTL": "7"},
         save_previous=_PrevSpy(),
-        build_and_swap=swap,
     )
     # Every census row of a target kind except the applier — gap rows included.
     assert seen["expected"] == {
@@ -1053,12 +1026,12 @@ async def test_a_stop_with_no_target_in_hand_is_reported_not_re_raised(
     detail = "bus unreachable while reading the census at the start of the backend roll: ConnectionError: Error 111"
     partial = RecycleReport(stopped=RecycleStop(kind="backend", name=None, detail=detail))
     orch, _seen = _orchestrate_spy(raises=RecycleError(f"recycle: {detail}", partial))
-    _writer_moved(monkeypatch)
     with caplog.at_level(logging.ERROR):
-        outcome = await _service(store, FakeBus(origin="serve-applier"), orchestrate=orch).apply_replace_env(
+        outcome = await _service(
+            store, FakeBus(origin="serve-applier"), orchestrate=orch, build=spy, result=_MOVED
+        ).apply_replace_env(
             {"TAI_BUS_HEARTBEAT_TTL": "7"},
             save_previous=_PrevSpy(),
-            build_and_swap=spy,
         )
     assert outcome.recycle is partial
     assert outcome.self_exit_armed is False
@@ -1086,8 +1059,8 @@ async def test_a_converged_profile_roll_leaves_nobody_awaiting_a_respawn(
     with caplog.at_level(logging.ERROR):
         bus = MovedBus(_MOVED, origin="serve-applier", remotes=["serve-b"])
         monkeypatch.setattr(instance.app, "_bus", bus)
-        outcome = await _service(store, bus, orchestrate=orch).apply_replace_env(
-            {"TAI_BUS_HEARTBEAT_TTL": "7"}, save_previous=_PrevSpy(), build_and_swap=spy
+        outcome = await _service(store, bus, orchestrate=orch, build=spy).apply_replace_env(
+            {"TAI_BUS_HEARTBEAT_TTL": "7"}, save_previous=_PrevSpy()
         )
     assert outcome.awaiting_respawn == []
     assert profile_apply_response(outcome)["awaiting_respawn"] == []
@@ -1116,8 +1089,8 @@ async def test_a_stopped_profile_roll_leaves_the_unreached_awaiting(
     bus = MovedBus(_MOVED, origin="serve-applier", remotes=["serve-b", "serve-c"])
     monkeypatch.setattr(instance.app, "_bus", bus)
     with caplog.at_level(logging.ERROR):
-        outcome = await _service(store, bus, orchestrate=orch).apply_replace_env(
-            {"TAI_BUS_HEARTBEAT_TTL": "7"}, save_previous=_PrevSpy(), build_and_swap=spy
+        outcome = await _service(store, bus, orchestrate=orch, build=spy).apply_replace_env(
+            {"TAI_BUS_HEARTBEAT_TTL": "7"}, save_previous=_PrevSpy()
         )
     assert [w.name for w in outcome.awaiting_respawn] == ["serve-b", "serve-c"]
     assert profile_apply_response(outcome)["awaiting_respawn"] == [
@@ -1130,26 +1103,22 @@ async def test_a_stopped_profile_roll_leaves_the_unreached_awaiting(
 async def test_a_profile_apply_in_a_forked_job_child_proves_the_build_swaps_nothing_and_acts_for_its_member(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    # A non-member job child has no serving surface: it builds the epoch and discards it (the
-    # proof the env builds), swaps nothing, persists the profile, publishes with no local
-    # result, and the member parent converges as a sibling.
+    # A non-member job child has no serving surface: it builds, persists the profile, publishes
+    # with no local result, and the member parent converges as a sibling.
     # The applier is that member: excluded from the roll at its generation, reported
     # self-deferred, never left awaiting a respawn.
     store = FakeConfigStore(env={"TAI_BUS_HEARTBEAT_TTL": "5"})
-    spy, swapped = _swap_spy()
-    discard, discarded = _discard_spy()
+    spy, built = _swap_spy()
     orch, seen = _orchestrate_spy(
         RecycleReport(rows=[RecycleRow(name="serve-1", kind="serve", generation_before=1, status=RECYCLED)])
     )
     bus = ForkChildBus(_MOVED)
     monkeypatch.setattr(instance.app, "_bus", bus)
     with caplog.at_level(logging.ERROR):
-        outcome = await _service(store, bus, orchestrate=orch).apply_replace_env(
-            {"TAI_BUS_HEARTBEAT_TTL": "7"}, save_previous=_PrevSpy(), build_and_swap=spy, build_and_discard=discard
+        outcome = await _service(store, bus, orchestrate=orch, build=spy).apply_replace_env(
+            {"TAI_BUS_HEARTBEAT_TTL": "7"}, save_previous=_PrevSpy()
         )
-    # The child proves the env builds and discards the build; it swaps nothing.
-    assert discarded == {"env": {"TAI_BUS_HEARTBEAT_TTL": "7"}}
-    assert swapped == {}
+    assert built == {"env": {"TAI_BUS_HEARTBEAT_TTL": "7"}}
     assert store.env == {"TAI_BUS_HEARTBEAT_TTL": "7"}
     assert [call[2] for call in bus.publish_calls] == [None]
     assert seen["decision"].writer.name == "backend-1"
@@ -1177,34 +1146,20 @@ async def test_a_failed_build_in_a_forked_job_child_leaves_the_store_untouched(m
     store = FakeConfigStore(env={"TAI_BUS_HEARTBEAT_TTL": "5"})
     built: list[dict[str, str]] = []
 
-    async def failing_discard(env: dict[str, str], *, ownership: DeploymentOwnership) -> None:
+    async def failing_build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> None:
         built.append(dict(env))
         raise _BuildBoomError("the proposed env does not build")
 
-    swap, swapped = _swap_spy()
     orch, seen = _orchestrate_spy()
     bus = ForkChildBus(_MOVED)
     prev = _PrevSpy()
     with pytest.raises(_BuildBoomError):
-        await _service(store, bus, orchestrate=orch).apply_replace_env(
-            {"TAI_BUS_HEARTBEAT_TTL": "7"}, save_previous=prev, build_and_swap=swap, build_and_discard=failing_discard
+        await _service(store, bus, orchestrate=orch, build=failing_build).apply_replace_env(
+            {"TAI_BUS_HEARTBEAT_TTL": "7"}, save_previous=prev
         )
     assert built == [{"TAI_BUS_HEARTBEAT_TTL": "7"}]
-    assert swapped == {}
     assert store.env == {"TAI_BUS_HEARTBEAT_TTL": "5"}
     assert store.env_writes == []
     assert bus.publish_calls == []
     assert seen == {}
     assert prev.saved == {"TAI_BUS_HEARTBEAT_TTL": "5"}
-
-
-async def test_a_member_builds_and_swaps_and_never_discards(monkeypatch: pytest.MonkeyPatch) -> None:
-    store = FakeConfigStore(env={"TAI_BUS_HEARTBEAT_TTL": "5"})
-    swap, swapped = _swap_spy()
-    discard, discarded = _discard_spy()
-    orch, _seen = _orchestrate_spy()
-    await _service(store, FakeBus(origin="serve-applier"), orchestrate=orch).apply_replace_env(
-        {"TAI_BUS_HEARTBEAT_TTL": "7"}, save_previous=_PrevSpy(), build_and_swap=swap, build_and_discard=discard
-    )
-    assert swapped == {"env": {"TAI_BUS_HEARTBEAT_TTL": "7"}}
-    assert discarded == {}

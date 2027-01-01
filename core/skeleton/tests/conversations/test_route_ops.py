@@ -14,8 +14,10 @@ from tai42_contract.conversations import (
     ConversationRouteCreate,
     ReplyTexts,
 )
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._fakes.reply_texts import reply_texts_in
 
@@ -192,6 +194,58 @@ async def test_a_refused_own_setting_leaves_the_stored_row(wired, name: str):
     assert wired.rows["chat"] == stored
 
 
+@pytest.mark.parametrize("retry", list(RetryLevel))
+async def test_a_route_create_stores_the_body_s_retry_choice(wired, retry: RetryLevel):
+    tool = {"target_kind": "tool", "target_name": "echo-tool"}
+    await _create_through_the_http_door("chat", **tool, retry=retry.value)
+    assert wired.rows["chat"].retry is retry
+
+
+_PDF_TO_TEXT = {"from_format": "application/pdf", "to_format": "text/plain"}
+
+
+async def test_every_read_of_a_route_gives_its_conversions_and_a_save_without_them_clears_them(wired):
+    # No conversion is declared for either pair: a save asks the lines' form alone.
+    lines = [_PDF_TO_TEXT, {"from_format": "application/x-acme", "to_format": "image/x-acme"}]
+    await _create_through_the_http_door("chat", conversions=lines)
+    assert [line.model_dump() for line in wired.rows["chat"].conversions] == lines
+    assert (await ops.get_conversation_route("chat"))["conversions"] == lines
+    assert [item["conversions"] for item in (await ops.list_conversation_routes())["items"]] == [lines]
+
+    await _create_through_the_http_door("chat")
+    assert wired.rows["chat"].conversions == []
+    assert (await ops.get_conversation_route("chat"))["conversions"] == []
+    assert [item["conversions"] for item in (await ops.list_conversation_routes())["items"]] == [[]]
+
+
+async def test_a_save_with_two_lines_of_one_from_format_is_refused_and_leaves_the_stored_row(wired):
+    await _create_through_the_http_door("chat", conversions=[_PDF_TO_TEXT])
+    stored = wired.rows["chat"]
+    with pytest.raises(BadRequestError) as refused:
+        await _create_through_the_http_door(
+            "chat", conversions=[_PDF_TO_TEXT, {"from_format": "application/pdf", "to_format": "image/png"}]
+        )
+    assert str(refused.value) == (
+        "invalid conversation route: application/pdf is converted by two lines: a place has one line per from-format"
+    )
+    assert wired.rows["chat"] == stored
+
+
+async def test_the_operation_stores_the_conversions_of_a_direct_call(wired):
+    # The MCP tool and a direct call bypass the HTTP extractor.
+    line = ConversionLine.model_validate(_PDF_TO_TEXT)
+    result = await ops.create_conversation_route(
+        route_name="chat",
+        door="api:conversations-messages",
+        target_kind="agent",
+        target_name="relay",
+        runs_as="svc",
+        conversions=[line],
+    )
+    assert result["route"]["conversions"] == [_PDF_TO_TEXT]
+    assert wired.rows["chat"].conversions == [line]
+
+
 async def test_route_create_seam_persists_reply_texts(wired):
     """The same extractor -> operation -> store seam carries ``reply_texts``: a body that sets
     the catalogue lands it on the stored row, and a body that omits it stores ``None`` (the
@@ -256,11 +310,14 @@ async def test_the_operation_stores_and_refuses_reply_texts_on_a_direct_call(wir
         route_name="chat", reply_texts=cast(Any, {"slow_down": {"es": "Más despacio."}}), **fields
     )
     assert wired.rows["chat"].reply_texts == reply_texts_in("es", slow_down="Más despacio.")
-    with pytest.raises(BadRequestError, match="invalid conversation route") as caught:
+    with pytest.raises(BadRequestError, match=r"reply_texts\.pairing_code\.en: must carry {pairing_code}"):
         await ops.create_conversation_route(
             route_name="other", reply_texts=cast(Any, {"pairing_code": {"en": "no code"}}), **fields
         )
-    assert "reply_texts" in str(caught.value)
+    with pytest.raises(BadRequestError, match=r"reply_texts\.eror: api:conversations-messages has no such reply"):
+        await ops.create_conversation_route(
+            route_name="other", reply_texts=cast(Any, {"eror": {"en": "Sorry."}}), **fields
+        )
     assert "other" not in wired.rows
 
 
@@ -273,7 +330,7 @@ async def test_the_operation_refuses_a_route_body_with_the_http_door_text(wired)
         "target_kind": "agent",
         "target_name": "relay",
         "runs_as": "svc",
-        "reply_texts": {"pairing_code": {"en": sent}},
+        "reply_texts": {"error": {"en": {"one": sent}}},
     }
     with pytest.raises(BadRequestError) as at_http:
         await _extract_route_create(cast(Any, _FakeRouteRequest(fields, "chat")))

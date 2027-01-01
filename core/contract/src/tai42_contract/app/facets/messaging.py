@@ -13,6 +13,7 @@ from tai42_contract.channels import (
     CorrelationStore,
     InboundAnswerResult,
     InboundBridge,
+    MessageReactionIn,
     ReactionClaim,
     SendOutcome,
 )
@@ -21,6 +22,7 @@ from tai42_contract.conversations import (
     ConversationTargetKind,
     DeliveryReceipt,
     InboundRejectionReason,
+    ResolvedReplyTexts,
     TargetBindValidator,
 )
 from tai42_contract.interactions.models import (
@@ -164,6 +166,7 @@ class AppChannels(Protocol):
         *,
         medium_message_id: str | None,
         params: dict[str, str] | None,
+        locale: str | None,
     ) -> AnswerClaim:
         """Claim ``answer`` for the question ``callback_url`` names, and say how the claim ended.
 
@@ -172,14 +175,17 @@ class AppChannels(Protocol):
         that resolves to nothing is ``GONE``. The claim is made in this process and does every
         check the public callback door does. ``medium_message_id`` is the id the medium gave the
         reply (``None`` when it gave none) and ``params`` the opaque channel enrichment, bounded by
-        :func:`~tai42_contract.entry_params.validate_entry_params`.
+        :func:`~tai42_contract.entry_params.validate_entry_params`. ``locale`` is the reply's language
+        hint, as :meth:`AppConversations.accept` takes it, by which a refusal is told; ``None`` where the
+        medium carries none.
         """
         ...
 
-    async def react(self, callback_url: str, event: Any, values: Any) -> ReactionClaim:
+    async def react(self, callback_url: str, event: Any, values: Any, *, locale: str | None) -> ReactionClaim:
         """Run the open form's reaction for ``event`` with the ``values`` filled so far.
 
-        ``callback_url`` is the question's, as :meth:`claim_answer` takes it. Nothing is recorded.
+        ``callback_url`` is the question's and ``locale`` the language hint of the person's request, as
+        :meth:`claim_answer` takes them. Nothing is recorded.
         """
         ...
 
@@ -232,9 +238,9 @@ class PendingMessage(BaseModel):
 class AppConversations(Protocol):
     """The conversation bridge's entry surface for medium adapters.
 
-    Inbound messages arrive via ``accept``, out-of-band delivery receipts via
-    ``record_delivery_status``. Routing-row CRUD, the turn engine and the API
-    door are not part of this facet.
+    Inbound messages arrive via ``accept``, a participant's emoji on a message via
+    ``accept_reaction``, out-of-band delivery receipts via ``record_delivery_status``.
+    Routing-row writes, the turn engine and the API door are not part of this facet.
     """
 
     async def accept(
@@ -282,9 +288,8 @@ class AppConversations(Protocol):
         :func:`~tai42_contract.conversations.validate_entry_params` before accept.
         ``params`` is ALSO the opaque-enrichment seam for the channel-specific inbound
         context that has no shared shape — a tapped reply/list id, a template button
-        payload, a referral, a contact card or a reaction — which a channel adapter encodes as
-        string entries a
-        route reads deliberately; the platform adds no typed field for those.
+        payload, a referral or a contact card — which a channel adapter encodes as string
+        entries a route reads deliberately; the platform adds no typed field for those.
 
         ``form`` is an optional structured participant submission (an ask-less form's answers)
         riding WITH the required rendered ``text`` — the text stays the whole turn every
@@ -316,6 +321,25 @@ class AppConversations(Protocol):
         inbound carried one). It REQUIRES ``form`` — a tag without a submission is refused — and
         the platform bounds it as transport (:func:`~tai42_contract.interactions.models.check_form_tag`)
         but never interprets the value. ``None`` means the channel carried none.
+        """
+        ...
+
+    async def accept_reaction(
+        self, channel: str, our_identity: str, client_address: str, cap_key: str, reaction: MessageReactionIn
+    ) -> None:
+        """Run a participant's emoji on a message, or its removal, as an event of kind ``reaction`` on their thread.
+
+        The route and the thread are found as :meth:`accept` finds them; a target's answer is delivered to the
+        participant as any answer is. The event's payload holds ``emoji``, ``removed`` and ``participant`` as
+        ``reaction`` gives them, and ``message``, the reacted-to message in the shape of a quoted one
+        (:class:`~tai42_contract.conversations.ReplyTo`) under the medium's id. Idempotent on the reaction's
+        ``event_id`` within the route: a redelivery starts no second turn.
+
+        ``cap_key`` is the accountable party, as :meth:`accept` takes it. Its reactions are counted apart from its
+        messages, each at the route's hourly rate; over it
+        :class:`~tai42_contract.conversations.ReactionRateLimitedError` is raised, with nothing recorded, the
+        ``event_id`` left free and the participant told nothing. Raises a ``LookupError`` when no route matches or
+        the address has no thread on it: a reaction starts no thread.
         """
         ...
 
@@ -387,16 +411,35 @@ class AppConversations(Protocol):
         type, a body it could not read, or a tap on a choice it can no longer read. Sends a single
         participant notice back over ``channel_id`` to ``recipient`` from ``sender_identity`` (the
         receiving identity, the conversation route's key), and records a platform event naming the generic ``kind``
-        refused and the ``reason``, so the drop is operator-visible. The notice is the route's
-        ``reply_texts`` member for ``reason`` (``rejected_<reason>``) in the conversation's
-        language, else the built-in notice. ``locale`` is the refused inbound's language hint, as
-        :meth:`accept` takes it.
+        refused and the ``reason``, so the drop is operator-visible. The notice is the reply
+        ``rejected_<reason>``, in the route's text for the conversation's language, else the
+        built-in one. ``locale`` is the refused inbound's language hint, as :meth:`accept` takes it.
         ``kind`` is a generic, domain-neutral label (e.g. an
         :class:`~tai42_contract.conversations.InboundMediaKind` value or a channel's neutral
         content word); it names WHAT was refused, never a participant value. ``reason`` selects the
         notice the platform sends. A readable message whose address no conversation route serves
         is a different fault with its own handling — this seam is for content that cannot become
         a turn, whether or not a route serves the receiving identity.
+        """
+        ...
+
+    async def reply_texts(
+        self,
+        *,
+        channel: str,
+        our_identity: str | None,
+        client_address: str | None,
+        inbound_locale: str | None,
+    ) -> ResolvedReplyTexts:
+        """The replies of the conversation ``client_address`` has with ``our_identity`` on ``channel``.
+
+        They hold the platform's codes and the channel's own, each in the text the route serving
+        ``our_identity`` sets for the conversation's language, else the built-in one. The key is the
+        conversation, never a question, so a question long gone changes nothing. A channel asks at the moment it
+        shows a text and keeps none. ``client_address`` is ``None`` before a person is known: the languages are then
+        ``inbound_locale``, the hint of what the person sent (``None`` where the medium carries none), and the
+        route's. ``our_identity`` is ``None`` where the medium's own data names none; it, an identity no route
+        serves and a deployment with no conversations store give the built-in texts. A store fault raises.
         """
         ...
 
@@ -415,6 +458,13 @@ class AppConversations(Protocol):
         :class:`~tai42_contract.conversations.TurnSupersededError`) before an expensive or
         irreversible step. Outside a turn there is no lead message to ask by. An ``after``
         naming no record reads as an empty list; a record already left ``accepted`` is not pending.
+        """
+        ...
+
+    async def reads_route(self, channel: str, our_identity: str, *, principal: str) -> bool:
+        """Whether ``principal`` reads the conversation route bound to ``our_identity`` on ``channel``.
+
+        ``False`` where none is bound to it or it is out of the principal's reach.
         """
         ...
 

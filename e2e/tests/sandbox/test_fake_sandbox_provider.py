@@ -128,6 +128,7 @@ def _network_probe(root: str) -> NetworkProbe:
         connect=lambda endpoint: [*probe, "connect", root, str(endpoint)],
         query=lambda resolver, protocol: [*probe, "query", root, resolver, protocol],
         resolve=lambda name: [*probe, "resolve", root, name],
+        listen=lambda port: [*probe, "listen", root],
         timeout_seconds=5.0,
         loopback=Endpoint("127.0.0.1", 9),
         resolver=resolvers[0],

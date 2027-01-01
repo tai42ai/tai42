@@ -20,12 +20,14 @@ from tai42_contract.plugins import PluginSpec
 from tai42_skeleton.app.mount_map import MountMapError
 from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
 from tai42_skeleton.app.route_shapes import parse_shape
-from tai42_skeleton.config.service import ApplyResult, PersistedChange
+from tai42_skeleton.config.errors import UnstartableConfigError
+from tai42_skeleton.config.service import PersistedChange
 from tai42_skeleton.marketplace import candidate as candidate_module
 from tai42_skeleton.marketplace.errors import (
     ConnectorDeclarationError,
     InstallStateError,
     ManifestCollisionError,
+    ManifestRefusedError,
     PipUnavailableError,
     PluginsDirError,
     PublicRoutesNotAcceptedError,
@@ -40,7 +42,6 @@ from tai42_skeleton.marketplace.routes import (
     resolve_mounts,
     resolved_routes,
 )
-from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from ._installer_fakes import Harness
 from ._specs import make_resolved, make_spec, mcp_server_item, router_item, tool_item
@@ -545,18 +546,17 @@ async def test_an_update_preview_refuses_the_installed_version_and_another_deliv
 # -- the reload mounts where the operator said --------------------------------
 
 
-def _mounting_reload(h: Harness, spec: PluginSpec, owned: list[OwnedRoute]) -> list[str]:
-    """Make each reload mount ``spec``'s routes as a rebuild does; returns the paths the last one served.
+def _mounting_build(h: Harness, spec: PluginSpec, owned: list[OwnedRoute]) -> list[str]:
+    """Make each write's build mount ``spec``'s routes as a rebuild does; returns the paths the last one served.
 
     A route-carrying item mounts at the base its stored row names, else at its declared one. A
     public route under a reserved prefix, a route another owner holds and two items on one path
-    each fail the reload, the paths served before it standing.
+    each refuse the build with nothing written, the paths served before it standing.
     """
     served: list[str] = []
-    reload = h.svc._reload
+    write = h.svc._write
 
-    def _reload(persisted: PersistedChange) -> ApplyResult:
-        result = reload(persisted)
+    def _write(document: dict[str, Any]) -> PersistedChange:
         row = h.store.rows.get(spec.ref)
         mounts = resolve_mounts(spec, None, prior=None if row is None else row.route_mounts)
         mounted = resolved_routes(spec, mounts)
@@ -566,11 +566,12 @@ def _mounting_reload(h: Harness, spec: PluginSpec, owned: list[OwnedRoute]) -> l
         elif find_collisions(mounted, owned, exclude_ref=spec.ref):
             refused = CrossOwnerRouteCollisionError("one owner per route shape")
         if refused is not None:
-            raise FleetBroadcastError("reload_config", result.fleet, refused) from refused
+            raise UnstartableConfigError(str(refused)) from refused
+        persisted = write(document)
         served[:] = [route.full_path for route in mounted]
-        return result
+        return persisted
 
-    h.svc._reload = _reload  # type: ignore[method-assign]
+    h.svc._write = _write  # type: ignore[method-assign]
     return served
 
 
@@ -582,7 +583,7 @@ async def test_an_install_remapped_off_an_unusable_declared_base_lands(base: str
     spec = _router_spec(base=base, paths=[{"path": "/status", "methods": ["GET"], "public": public}])
     h.registry.resolved = make_resolved(spec)
     owned = [_owned("/api/taken/status", ["GET"])]
-    served = _mounting_reload(h, spec, owned)
+    served = _mounting_build(h, spec, owned)
     inst = h.installer(owned_routes=lambda: owned, reserved_prefixes=_reserved)
 
     result = await inst.install("acme/relay", route_mounts={"relay": "free"}, accept_public_routes=public)
@@ -608,7 +609,7 @@ async def test_an_update_whose_new_route_is_remapped_off_a_taken_base_lands() ->
     )
     h.registry.resolved = make_resolved(new, version="2.0.0")
     owned = [_owned("/api/taken/status", ["GET"])]
-    served = _mounting_reload(h, new, owned)
+    served = _mounting_build(h, new, owned)
     inst = h.installer(owned_routes=lambda: owned, reserved_prefixes=_reserved)
 
     result = await inst.update("acme/relay", route_mounts={"extra": "free"})
@@ -632,7 +633,7 @@ async def test_a_remap_that_cannot_mount_is_refused_and_the_routes_served_before
     def spec(version: str) -> PluginSpec:
         return make_spec(namespace="acme", name="relay", package="acme-relay", version=version, provides=items)
 
-    served = _mounting_reload(h, spec("2.0.0"), [_owned("/api/one/status", ["GET"])])
+    served = _mounting_build(h, spec("2.0.0"), [_owned("/api/one/status", ["GET"])])
     inst = h.installer(owned_routes=list, reserved_prefixes=_reserved)
     if installed:
         h.registry.resolved = make_resolved(spec("1.0.0"), version="1.0.0")
@@ -640,7 +641,7 @@ async def test_a_remap_that_cannot_mount_is_refused_and_the_routes_served_before
     h.registry.resolved = make_resolved(spec("2.0.0"), version="2.0.0")
     before = dict(h.store.rows)
 
-    with pytest.raises(FleetBroadcastError):
+    with pytest.raises(ManifestRefusedError, match="one owner per route shape"):
         await (inst.update if installed else inst.install)("acme/relay", route_mounts={"relay": "one"})
 
     assert h.store.rows == before

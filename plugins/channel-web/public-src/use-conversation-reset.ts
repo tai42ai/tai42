@@ -12,7 +12,7 @@
 import type { RefObject } from 'react';
 import { useCallback, useRef, useState } from 'react';
 
-import { rotateSession } from '@/api';
+import { rotateSession, visitorMessage } from '@/api';
 
 export interface ConversationReset {
   /** Restarts the transcript stream from empty; also the `Transcript` key. */
@@ -23,13 +23,14 @@ export interface ConversationReset {
   readonly sessionEnded: boolean;
   /** End the conversation (a door reported the session gone). */
   readonly endConversation: () => void;
-  /** Re-open the stream without rotating (the reachable-error retry). */
+  /** Re-open the stream from empty without rotating: the reachable-error retry, and a
+   * send or a reaction that entered another conversation than the stream's. */
   readonly restartStream: () => void;
   readonly confirmingReset: boolean;
   readonly openReset: () => void;
   readonly closeReset: () => void;
   readonly resetting: boolean;
-  readonly resetError: Error | null;
+  readonly resetError: string | null;
   readonly confirmReset: () => void;
 }
 
@@ -43,7 +44,7 @@ export function useConversationReset(params: {
   const [sessionEnded, setSessionEnded] = useState(false);
   const [confirmingReset, setConfirmingReset] = useState(false);
   const [resetting, setResetting] = useState(false);
-  const [resetError, setResetError] = useState<Error | null>(null);
+  const [resetError, setResetError] = useState<string | null>(null);
   const generationRef = useRef(0);
 
   const endConversation = useCallback(() => {
@@ -76,7 +77,7 @@ export function useConversationReset(params: {
       },
       (err: unknown) => {
         setResetting(false);
-        setResetError(err instanceof Error ? err : new Error(String(err)));
+        setResetError(visitorMessage(err));
       },
     );
   }, [identity, entryCode, resetLocalStateRef]);

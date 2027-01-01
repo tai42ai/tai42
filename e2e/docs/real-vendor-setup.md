@@ -83,11 +83,14 @@ public host. No API automates the registration.
 
 - Dashboard: https://api.slack.com/apps → your app → **Event Subscriptions** →
   enable, Request URL = `{E2E_PUBLIC_BASE_URL}/api/channels/slack/inbound`, bot
-  events `message.channels`, `message.groups`, `message.im`, `message.mpim` and
-  `tokens_revoked`; **Interactivity & Shortcuts** → enable, Request URL =
+  events `message.channels`, `message.groups`, `message.im`, `message.mpim`,
+  `reaction_added`, `reaction_removed` and `tokens_revoked`;
+  **Interactivity & Shortcuts** → enable, Request URL =
   `{E2E_PUBLIC_BASE_URL}/api/channels/slack/interactive`.
-- Bot token scopes: `chat:write`, `users:read`, `files:read`, `channels:history`,
-  `groups:history`, `im:history`, `mpim:history`.
+- Bot token scopes: `chat:write`, `users:read`, `files:read`, `reactions:read`,
+  `reactions:write`, `channels:history`, `groups:history`, `im:history`,
+  `mpim:history`. An app installed without one of them takes it by having it
+  added and being installed again in the workspace.
 - Template vars: `CHANNEL_SLACK_BOT_TOKEN` (xoxb-, installed with those scopes;
   the harness connects the bot with it), `CHANNEL_SLACK_SIGNING_SECRET`,
   `CHANNEL_SLACK_TEST_CHANNEL_ID` (C…, a test channel the bot is invited to —

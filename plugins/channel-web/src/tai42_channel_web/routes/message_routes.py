@@ -1,12 +1,12 @@
-"""The inbound-message doors: send one visitor message, and submit one ask-less form.
+"""The inbound-message doors: send one visitor message, submit one ask-less form, and react to one message.
 
-Both bridge a participant message into the conversation through the shared bridge.
+The first two bridge a participant message into the conversation through the shared bridge; the
+third hands the visitor's emoji to the platform's reaction door.
 """
 
 from __future__ import annotations
 
 import hashlib
-import logging
 from typing import Any
 from uuid import uuid4
 
@@ -14,66 +14,52 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
-from tai42_contract.conversations import BlankInboundTextError, ThreadQueueOverflowError, validate_bounded_object
+from tai42_contract.channels import MessageReactionIn
+from tai42_contract.conversations import (
+    BlankInboundTextError,
+    ReactionRateLimitedError,
+    ThreadQueueOverflowError,
+    validate_bounded_object,
+)
 from tai42_contract.interactions import (
     IngestedMedia,
     MediaNotFoundError,
     MediaOrigin,
 )
-from tai42_contract.locale import InvalidLocaleError, normalize_optional_locale
+from tai42_contract.locale import accept_language_locale
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
 from tai42_kit.interactions import entered_form
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_channel_web.channel import _media_frame_item
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.chat_settings import chat_settings
+from tai42_channel_web.routes.door_body import door_body
 from tai42_channel_web.routes.dtos import (
     FormSubmissionBody,
     MessageAcceptedResponse,
     MessageBody,
+    MessageReactedResponse,
+    MessageReactionBody,
 )
-from tai42_channel_web.routes.envelope import _body_refusal, _error, _json_body, _ok
+from tai42_channel_web.routes.envelope import _error, _ok
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.session_access import (
-    _CROSS_ORIGIN,
-    _CROSS_ORIGIN_CODE,
     _client_bucket,
     _serves,
     _session,
-    _store_off,
 )
-from tai42_channel_web.session import is_cross_origin
-from tai42_channel_web.settings import WebSettings, web_settings
+from tai42_channel_web.settings import WebSettings
 from tai42_channel_web.store.forms import read_form_record
 from tai42_channel_web.store.registrations import SessionRegistration
-from tai42_channel_web.store.transcript import append_message, transcript_order
+from tai42_channel_web.store.transcript import append_message, append_message_reaction, transcript_order
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
-
-logger = logging.getLogger(__name__)
 
 # ONE wording for a form token that is unknown, expired, or another conversation's:
 # no response may differ by which, or the refusal becomes a token/ownership oracle.
 _FORM_NOT_FOUND = "form not found (unknown, expired, or already gone)"
-
-
-def _inbound_locale(request: Request) -> str | None:
-    """The visitor's BCP 47 locale from the request's ``Accept-Language`` header.
-
-    The browser's top-ranked language range, canonicalized. A wildcard (``*``), an absent
-    header or a malformed range is dropped to ``None`` (no locale hint), so the turn still
-    runs; the platform never guesses a language from nothing.
-    """
-    header = request.headers.get("accept-language", "")
-    top = header.split(",", 1)[0].split(";", 1)[0].strip()
-    if not top or top == "*":
-        return None
-    try:
-        return normalize_optional_locale(top)
-    except InvalidLocaleError:
-        logger.warning("web inbound: dropping malformed Accept-Language %r", top)
-        return None
 
 
 def _provider_message_id(identity: str, address: str, client_message_id: str | None) -> str:
@@ -237,7 +223,7 @@ async def _bridge_inbound_message(
                 reply_to_medium_message_id=reply_to_medium_message_id,
                 params=params,
                 attachments=[item.item for item in bound] or None,
-                locale=_inbound_locale(request),
+                locale=accept_language_locale(request.headers),
                 form=form,
                 form_tag=form_tag,
             )
@@ -256,10 +242,11 @@ async def _bridge_inbound_message(
             text,
             entry_id=message_id,
             client_message_id=client_message_id,
+            medium_message_id=pmid,
             media=[_media_frame_item(item.item) for item in bound] or None,
             settings=settings,
         )
-    return _ok({"message_id": message_id})
+    return _ok({"message_id": message_id, "visitor_id": address})
 
 
 @tai42_app.http.custom_route(
@@ -289,18 +276,9 @@ async def web_messages(request: Request) -> Response:
     case it is derived from that key and the caller's address so a retried POST
     resolves to the first attempt's turn.
     """
-    if is_cross_origin(request):
-        return _error(_CROSS_ORIGIN, 403, _CROSS_ORIGIN_CODE)
-    off = _store_off()
-    if off is not None:
-        return off
-    raw, refusal = await _json_body(request, web_settings())
-    if refusal is not None:
-        return refusal
-    try:
-        body = MessageBody.model_validate(raw)
-    except ValidationError as exc:
-        return _error(_body_refusal(MessageBody, exc), 422)
+    body = await door_body(request, MessageBody)
+    if isinstance(body, Response):
+        return body
     settings = await chat_settings(body.identity)
     # The per-message attachment COUNT is the chat's setting, enforced here before any
     # bind (the pure wire layer bounds only each id's shape); an over-count list is the
@@ -374,18 +352,9 @@ async def web_form_submit(request: Request) -> Response:
     consumer sees is rendered HERE from the STORED schema's labels — the client
     contributes values only.
     """
-    if is_cross_origin(request):
-        return _error(_CROSS_ORIGIN, 403, _CROSS_ORIGIN_CODE)
-    off = _store_off()
-    if off is not None:
-        return off
-    raw, refusal = await _json_body(request, web_settings())
-    if refusal is not None:
-        return refusal
-    try:
-        body = FormSubmissionBody.model_validate(raw)
-    except ValidationError as exc:
-        return _error(_body_refusal(FormSubmissionBody, exc), 422)
+    body = await door_body(request, FormSubmissionBody)
+    if isinstance(body, Response):
+        return body
     try:
         validate_bounded_object(body.values, what="values")
     except ValueError as exc:
@@ -420,3 +389,64 @@ async def web_form_submit(request: Request) -> Response:
         # body — a client-supplied form_tag is not a FormSubmissionBody field and is ignored.
         form_tag=record.form_tag,
     )
+
+
+@tai42_app.http.custom_route(
+    "/messages/{message_id}/reaction",
+    door=CHANNEL_DOOR_NAME,
+    methods=["POST"],
+    summary="Put the visitor's emoji on a web chat message, or take it off",
+    tags=["channels"],
+    response_model=MessageReactedResponse,
+    declared=DeclaredRouteMetadata(
+        reload_gated=False,
+        reads_body=True,
+        error_statuses=(400, 401, 403, 404, 413, 422, 501, 503),
+        success_status=200,
+        rate_limit_family=CHAT_RATE_LIMIT_FAMILY,
+        rate_limit_budget=CHAT_RATE_LIMIT_BUDGET,
+    ),
+)
+async def web_message_reaction(request: Request) -> Response:
+    """Hand one visitor emoji on a message of their own conversation to the platform, and show it on their page.
+
+    ``message_id`` is the medium message id of the message. The session and the accountable
+    network bucket are the messages door's. Every POST is a reaction of its own, under an
+    ``event_id`` minted here. The visitor's own frame is appended only once
+    ``accept_reaction`` returned, so a refused reaction never shows; both are held under the
+    conversation's write-order gate, so an answer to the reaction cannot land ahead of it.
+    The answer names the conversation the reaction entered, so a page whose stream is on another
+    follows it there.
+    """
+    body = await door_body(request, MessageReactionBody)
+    if isinstance(body, Response):
+        return body
+    settings = await chat_settings(body.identity)
+    registration = await _session(request, settings, body.identity)
+    if isinstance(registration, JSONResponse):
+        return registration
+    address = registration.visitor_id
+    message_id = request.path_params["message_id"]
+    try:
+        reaction = MessageReactionIn(
+            event_id=uuid4().hex,
+            emoji=body.emoji,
+            removed=body.removed,
+            participant=address,
+            medium_message_id=message_id,
+        )
+    except ValidationError as exc:
+        return _error(refusals_text(MessageReactionIn, exc), 422)
+    async with transcript_order(body.identity, address):
+        try:
+            await tai42_app.conversations.accept_reaction(
+                "web", body.identity, address, _client_bucket(request), reaction
+            )
+        except LookupError as exc:
+            return _error(str(exc), 404)
+        except (ReactionRateLimitedError, ThreadQueueOverflowError) as exc:
+            return _error(str(exc), 503)
+        await append_message_reaction(
+            body.identity, address, message_id, "in", body.emoji, removed=body.removed, settings=settings
+        )
+    return _ok({"reacted": True, "visitor_id": address})

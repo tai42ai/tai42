@@ -1,9 +1,9 @@
 """HTML pages and response-header sets for the unauthenticated interactions callback surface.
 
 The confirm/done/awaiting pages interpolate only the caller's contract-validated per-send
-``wording`` (headings, sentences and the confirm button, each escaped); absent, each shows the
-platform's own word. The form page interpolates only its escaped schema/page-derived markup and
-the caller's words through escaped ``data-*`` attributes its constant script reads. No
+``wording`` (headings, sentences and the confirm button, each escaped) and the conversation's reply
+texts; absent, each shows the platform's own word. The form page interpolates only its escaped
+schema/page-derived markup and those same words through escaped ``data-*`` attributes its constant script reads. No
 request-derived value (query, ticket, path) is interpolated on any page.
 """
 
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import html
 
+from tai42_contract.conversations import ResolvedReplyTexts
 from tai42_contract.interactions.models import Wording
 from tai42_kit.page_style import CENTERED_PAGE_STYLE
 
@@ -43,10 +44,6 @@ _FORM_HTML_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
 }
-
-
-#: What a person reads, absent the caller's own words, where another answer already stands.
-ALREADY_ANSWERED_TEXT = "This interaction has already been answered."
 
 
 def _answer_page_copy(wording: Wording | None, page: str) -> tuple[str | None, str | None]:
@@ -88,15 +85,15 @@ def _render_confirm_page(wording: Wording | None) -> str:
     )
 
 
-def _render_done_page(wording: Wording | None) -> str:
+def _render_done_page(wording: Wording | None, texts: ResolvedReplyTexts) -> str:
     """The done page served on GET for an already-answered interaction of any format.
 
     Its ``<title>``/``<h1>`` read ``wording.answer_page.done.heading`` (else "Done") and its
-    sentence ``.text`` (else :data:`ALREADY_ANSWERED_TEXT`), escaped.
+    sentence ``.text`` (else the reply ``question_already_answered`` of ``texts``), escaped.
     """
     heading, body = _answer_page_copy(wording, "done")
     title = html.escape(heading) if heading else "Done"
-    sentence = html.escape(body) if body else ALREADY_ANSWERED_TEXT
+    sentence = html.escape(body or texts.text("question_already_answered"))
     return (
         "<!doctype html>\n"
         f'<html><head><meta charset="utf-8"><title>{title}</title>\n'

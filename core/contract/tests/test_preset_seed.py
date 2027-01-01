@@ -43,6 +43,7 @@ def test_preset_seed_required_fields_and_defaults():
     assert seed.input_schema is None
     assert seed.output_schema is None
     assert seed.tool_meta is None
+    assert seed.conversions == []
 
 
 def test_preset_seed_constructs_with_all_optional_fields():
@@ -62,6 +63,16 @@ def test_preset_seed_constructs_with_all_optional_fields():
     assert seed.output_schema == {"type": "object", "properties": {"summary": {"type": "string"}}}
     assert seed.tool_meta is not None
     assert seed.tool_meta.display_name == "Summarize"
+
+
+def test_preset_seed_carries_its_conversions():
+    from tai42_contract.media_formats import ConversionLine
+    from tai42_contract.presets.models import PresetSeed
+
+    line = ConversionLine(from_format="application/pdf", to_format="text/plain")
+    seed = PresetSeed(name="summarize", description="d", base_tool="agent", conversions=[line])
+    assert seed.conversions == [line]
+    assert PresetSeed(**seed.model_dump()) == seed
 
 
 def test_preset_seed_round_trips_through_model_dump():

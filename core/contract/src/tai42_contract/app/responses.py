@@ -144,7 +144,7 @@ class AwaitingWorker(BaseModel):
 
 
 class ApplyResponse(BaseModel):
-    """The standard mutation-op response: this worker's local reload result merged with the fleet fan-out summary.
+    """The standard mutation-op response: this worker's build of the change merged with the fleet fan-out summary.
 
     ``env_keys`` is the count of env keys the reload loaded. ``recycle`` is the fleet recycle roll
     the change ran — ``null`` when it had no worker to visit: every worker's reload confirmed no

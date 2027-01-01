@@ -39,6 +39,7 @@ from tai42_kit.backend.worker_fire import backend_fire, pop_job_signals
 from tai42_kit.ownership.testing import AccessOffOwnership
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_DOOR_ARG,
+    SCHEDULE_RETRY_ARG,
     SCHEDULE_RUNS_AS_ARG,
     SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_TARGET_KIND_ARG,
@@ -67,7 +68,7 @@ class _Tools:
         self.frames_seen: list[tuple[RecordFrame, ...]] = []
         self.acting_seen: list[str | None] = []
 
-    async def run_tool(self, name: str, arguments: Any, *, offload_sync: bool = False) -> str:
+    async def run_tool(self, name: str, arguments: Any, *, offload_sync: bool = False, retry: Any = None) -> str:
         self.runs.append((name, get_execution_identity(), current_state_context()))
         self.secret_capability_seen.append(caller_may_read_secrets())
         self.frames_seen.append(tai42_app.interactions.current_record_frames())
@@ -217,7 +218,12 @@ def test_gate_on_a_schedule_job_with_no_pair_is_refused_as_the_schedule_door_ont
             ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
         )
     )
-    kwargs: dict[str, Any] = {SCHEDULE_DOOR_ARG: "nightly", SCHEDULE_TARGET_KIND_ARG: "tool", "m": "hi"}
+    kwargs: dict[str, Any] = {
+        SCHEDULE_DOOR_ARG: "nightly",
+        SCHEDULE_TARGET_KIND_ARG: "tool",
+        SCHEDULE_RETRY_ARG: "never_reached",
+        "m": "hi",
+    }
 
     async def run() -> None:
         with (

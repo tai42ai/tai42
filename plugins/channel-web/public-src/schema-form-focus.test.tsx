@@ -190,7 +190,7 @@ describe('the submit button of a form keeps the focus', () => {
     expect(onAnswer).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      answer.reject(new Error('That answer was not accepted.'));
+      answer.reject(new ChatApiError('That answer was not accepted.', 400, null));
     });
     expect(submit).toHaveFocus();
     expect(submit).not.toHaveAttribute('aria-disabled');
@@ -232,7 +232,7 @@ describe('the submit button of a form keeps the focus', () => {
       <FormCard item={formItem()} onSubmitForm={onSubmitForm} locked={false} />,
     );
     await user.click(screen.getByRole('button', { name: 'Send' }));
-    expect(await screen.findByText('This form is no longer available.')).toBeInTheDocument();
+    expect(await screen.findByText('This question is no longer available.')).toBeInTheDocument();
     await waitFor(() => expect(container.querySelector('.tcw-form')).toHaveFocus());
   });
 });

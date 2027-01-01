@@ -25,7 +25,7 @@
  *    masked key-reference chip. The honest observable of a paste is the generated key
  *    (asserted through the API) and the masked chip.
  */
-import { expect, type APIRequestContext, type Page, type Request } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Page, type Request } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   apiHeaders,
@@ -35,7 +35,6 @@ import {
   uniq,
   waitForReloadSettle,
 } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('mutable', 'setting:mcp-host-command') }, () => {
   /** The env-map key on the seeded MCP entry whose value is the secret reference. */

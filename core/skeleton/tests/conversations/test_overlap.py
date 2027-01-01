@@ -575,7 +575,7 @@ class _BlockingTools(DeclaresNoRunKind):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None) -> str:
         self.calls.append({"key": key, "arguments": arguments})
         self.entered.set()
         await park_until(self.release)

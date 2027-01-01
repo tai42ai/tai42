@@ -46,7 +46,6 @@ from tai42_skeleton.tools import (
     ToolPauseRegistry,
     ToolRefsRegistry,
     ToolRegistry,
-    ToolRetryRegistry,
     ToolRunKindRegistry,
     ToolTierRegistry,
 )
@@ -310,10 +309,6 @@ class ServingCore:
 
         # Per-tool declared template-references registry, reset each start() likewise.
         self._template_refs_registry = TemplateRefsRegistry()
-
-        # Per-tool declared retry-policy registry (@app.tools.tool(retry=...)),
-        # reset each start() for the same reload reason.
-        self._tool_retry_registry = ToolRetryRegistry()
 
         # Per-tool declared door-extras registry (@app.tools.tool(extras_keys=...)),
         # reset each start() for the same reload reason.

@@ -50,10 +50,11 @@ STUDIO_SPA_ROUTER = "tai42_skeleton.routers.plugins"
 # regardless of ``default_routers``/``routers_modules``, for a deployment-invariant
 # answer that must be reachable even where no management surface is mounted. The
 # presence read ``GET /api/storage`` ("is a storage provider installed?"), the
-# OAuth client-identity document ``GET /oauth/client-metadata.json`` and the MCP
+# OAuth client-identity document ``GET /oauth/client-metadata.json``, the MCP
 # endpoints' protected-resource metadata documents, which a 401 from any MCP
-# endpoint points at, live here so they survive a lean ``"none"`` boot. Disjoint
-# from ``DEFAULT_API_ROUTERS`` and never contains the SPA catch-all.
+# endpoint points at, and the deployment's own authorization-server metadata
+# document live here so they survive a lean ``"none"`` boot. Disjoint from
+# ``DEFAULT_API_ROUTERS`` and never contains the SPA catch-all.
 CORE_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.client_identity",
     "tai42_skeleton.routers.storage_presence",
@@ -86,6 +87,7 @@ DEFAULT_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.manifest",
     "tai42_skeleton.routers.marketplace",
     "tai42_skeleton.routers.media",
+    "tai42_skeleton.routers.media_formats",
     "tai42_skeleton.routers.member_actions",
     "tai42_skeleton.routers.members",
     "tai42_skeleton.routers.metrics",
@@ -95,6 +97,7 @@ DEFAULT_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.ownership",
     "tai42_skeleton.routers.presets",
     "tai42_skeleton.routers.principals",
+    "tai42_skeleton.routers.publications",
     "tai42_skeleton.routers.resources",
     "tai42_skeleton.routers.runs",
     "tai42_skeleton.routers.sandbox",

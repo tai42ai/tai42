@@ -174,6 +174,29 @@ async def test_input_map_reads_fixed_in_its_stored_form(monkeypatch: pytest.Monk
     assert out.structured_content == {"payload": {"img": "!ENV ${P_IMAGE}"}, "image": "resolved-image"}
 
 
+async def test_input_map_reads_the_converted_files_and_null_for_one_with_no_outcome():
+    schema = {"type": "object", "properties": {"documents": {"type": "array", "items": {"type": "string"}}}}
+    input_map = "{payload: {read: [.documents[] | $converted[.] | [.text, .url, .error]]}}"
+    tool = await preset_bind(_app(_runner()), "runner", {}, name="p", input_schema=schema, input_map=input_map)
+    converted = {
+        "a": {"format": "text/plain", "tool": "reader", "url": "/a", "text": "Total 12", "error": None},
+        "b": {"format": "text/plain", "tool": "reader", "url": None, "text": None, "error": "the file is locked"},
+    }
+    made = await tool.base_arguments({"documents": ["a", "b", "c"]}, converted)
+    assert made == {
+        "payload": {"read": [["Total 12", "/a", None], [None, None, "the file is locked"], [None, None, None]]}
+    }
+
+
+async def test_input_map_composes_in_the_view_of_the_owner_it_is_given(stored_presets: StoredPresets):
+    serve_owner_views(deployment="def whose: 0;", alice='def whose: "alice";')
+    tool = await preset_bind(
+        _app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map="{payload: {whose: whose}}"
+    )
+    stored_presets.remove("p")
+    assert await tool.base_arguments({"place": "xy"}, {}, "alice") == {"payload": {"whose": "alice"}}
+
+
 async def test_input_map_validates_the_caller_object_first():
     tool = await preset_bind(
         _app(_runner()), "runner", {}, name="p", input_schema=_PLACE_SCHEMA, input_map="{payload: .}"

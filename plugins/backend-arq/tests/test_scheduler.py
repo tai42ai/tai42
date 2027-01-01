@@ -18,7 +18,12 @@ from tai42_kit.backend.stored_schedules import stored_schedule_records
 from tai42_kit.backend.testing import schedule_store_on
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
+from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_DOOR_ARG,
+    SCHEDULE_RETRY_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
+    platform_schedule_write,
+)
 
 from tai42_backend_arq import schedule_store, scheduler, tasks
 from tai42_backend_arq.records import ScheduleStoreFormatError
@@ -628,7 +633,7 @@ async def _store_due(name: str, every: float, inputs: dict[str, Any] | None = No
             name=name,
             target_kind="tool",
             target_name=name,
-            kwargs=inputs or {},
+            kwargs={SCHEDULE_RETRY_ARG: "never_reached", **(inputs or {})},
             cadence=IntervalCadence(every=every),
             paused=False,
             ownership=SCHEDULE_OWNERSHIP,
@@ -1131,7 +1136,12 @@ async def test_a_fire_s_outcome_lands_where_the_watchdog_cleared_its_later_error
         return "done"
 
     stub_app.tools.reply = watchdog_clears_meanwhile
-    job = {arq_settings().tool_name_arg: "t", SCHEDULE_DOOR_ARG: "s1", SCHEDULE_TARGET_KIND_ARG: "tool"}
+    job = {
+        arq_settings().tool_name_arg: "t",
+        SCHEDULE_DOOR_ARG: "s1",
+        SCHEDULE_TARGET_KIND_ARG: "tool",
+        SCHEDULE_RETRY_ARG: "never_reached",
+    }
     with (
         schedule_store_on(ArqScheduleStore(), arq_settings),
         pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext(),
@@ -1168,7 +1178,12 @@ async def test_a_fire_s_outcome_is_its_schedule_s_error_once_the_watchdog_s_fail
         return "done"
 
     stub_app.tools.reply = watchdog_looks_meanwhile
-    job = {arq_settings().tool_name_arg: "t", SCHEDULE_DOOR_ARG: "s1", SCHEDULE_TARGET_KIND_ARG: "tool"}
+    job = {
+        arq_settings().tool_name_arg: "t",
+        SCHEDULE_DOOR_ARG: "s1",
+        SCHEDULE_TARGET_KIND_ARG: "tool",
+        SCHEDULE_RETRY_ARG: "never_reached",
+    }
     with (
         schedule_store_on(store, arq_settings),
         pytest.raises(RuntimeError, match="the target is down") if fails else nullcontext(),

@@ -20,6 +20,7 @@ import type {
   LocationPoint,
   MediaItem,
   MediaKind,
+  MessageReaction,
   OptionSection,
   QuestionFacet,
   ReplyOption,
@@ -273,6 +274,23 @@ export function mediaOf(raw: unknown): readonly MediaItem[] | null | undefined {
 export function clientMessageIdOf(raw: unknown): string | null | undefined {
   if (typeof raw === 'string') return raw;
   return raw === undefined ? null : undefined;
+}
+
+/** The id a reaction names a message by: a non-blank string. `undefined` says malformed. */
+export function messageIdOf(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.trim() !== '' ? raw : undefined;
+}
+
+/** One reaction: the message it sits on, whose it is, a non-blank emoji, and whether it was
+ * taken off. `undefined` on anything off-shape. */
+export function messageReactionOf(payload: Record<string, unknown>): MessageReaction | undefined {
+  const { direction, emoji, removed } = payload;
+  const messageId = messageIdOf(payload.message_id);
+  if (messageId === undefined) return undefined;
+  if (direction !== 'in' && direction !== 'out') return undefined;
+  if (typeof emoji !== 'string' || emoji.trim() === '') return undefined;
+  if (typeof removed !== 'boolean') return undefined;
+  return { messageId, direction, emoji, removed };
 }
 
 /** An optional option member that a JSON dump may carry as `null`: `null` and absent

@@ -54,7 +54,7 @@ class _StandInManager(ConfigManager):
     def read_manifest_preserved(self) -> dict[str, Any]:
         raise NotImplementedError
 
-    def read_defaults_manifest(self) -> dict[str, Any]:
+    def read_defaults_manifest_preserved(self) -> dict[str, Any]:
         raise NotImplementedError
 
     def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
@@ -92,6 +92,9 @@ def test_the_owning_modules_are_listed() -> None:
         "tai42_skeleton.conversations.settings",
         "tai42_skeleton.plugins.settings",
         "tai42_skeleton.settings.public_base_url",
+        "tai42_skeleton.publications.settings",
+        "tai42_skeleton.operations.limits.defaults",
+        "tai42_skeleton.backup.settings",
     )
 
 
@@ -307,3 +310,30 @@ def test_a_config_reload_refuses_an_unknown_name_read_from_a_non_file_store(
             assert epoch_mod.current_epoch() is live
 
     asyncio.run(run())
+
+
+def test_the_publishing_and_backup_settings_pass_boot(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAI_PUBLICATIONS_DOMAIN", "pages.example.net")
+    monkeypatch.setenv("TAI_PUBLICATIONS_START_TIMEOUT_SECONDS", "60")
+    monkeypatch.setenv("TAI_BACKUP_MAX_ARCHIVE_BYTES", "1024")
+    require_known_owned_settings()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "TAI_PUBLICATIONS_MAX_PER_PERSON",
+        "TAI_PUBLICATIONS_MAX_APPS_PER_PERSON",
+        "TAI_PUBLICATIONS_MAX_VERSION_BYTES",
+        "TAI_PUBLICATIONS_NOT_LIVE_PER_PERSON",
+    ],
+)
+def test_the_per_person_publishing_defaults_pass_the_audit_of_the_publishing_prefix(name: str) -> None:
+    refuse_unknown_owned_env_write([name])
+
+
+@pytest.mark.parametrize("name", ["TAI_PUBLICATIONS_DOMAIM", "TAI_BACKUP_MAX_ARCHIVE_BYTE"])
+def test_an_unknown_publishing_or_backup_name_refuses_boot(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    monkeypatch.setenv(name, "1")
+    with pytest.raises(UnknownOwnedSettingError, match=name):
+        require_known_owned_settings()

@@ -1,19 +1,22 @@
-"""Capture the maintained docs screenshots of the channel-web media UI.
+"""Capture the maintained docs screenshots of the channel-web chat page: media, attachments and reactions.
 
 Path A (maintained): the channel-web doc page pulls its images from the PLUGIN's own
 ``docs/images/`` tree, so these captures write committed plugin assets —
 ``src/tai42_channel_web/docs/images/media-card.png`` (the agent-sent media card) plus the
 visitor's inbound-attachment shots ``inbound-attachment-tray-light.png`` (the
 composer with a ready attachment in the tray) and ``inbound-attachment-row-light.png``
-(a transcript row carrying an inbound image and a document) — rather than one-offs. The
+(a transcript row carrying an inbound image and a document), and the message-reaction shots
+``message-reaction-choices-<theme>.png`` (the row of emoji open under the agent's answer) and
+``message-reactions-<theme>.png`` (the emoji of both sides) — rather than one-offs. The
 recapture workflow (``.github/workflows/channel-web-media-card-screenshot.yml``) runs this
-script and opens a PR with the refreshed PNGs whenever the media UI source changes.
+script and opens a PR with the refreshed PNGs whenever the chat page's source changes.
 
 The media card is captured over ``build_channel_stack`` through the ``/api/notifications``
-door; the inbound-attachment shots drive the composer's real upload + send over the
-``build_web_media_stack`` profile (the upload door + the redis conversations backend + the
-storage-local blob provider), so a visitor attaches, uploads, and sends exactly as in a
-browser, in the light theme the docs page shows.
+door; the visitor's shots run over the ``build_web_media_stack`` profile (the upload door +
+the redis conversations backend + the storage-local blob provider). A visitor attaches,
+uploads, and sends exactly as in a browser, in the light theme; and, in each theme, sends a
+message, taps an emoji under its answer, and gets one on their own message through the
+conversation's reaction route.
 
 What the media-card capture does, all through the plugin's own public routes and the proven e2e harness:
 
@@ -47,6 +50,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import http.server
+import json
 import secrets
 import shutil
 import ssl
@@ -58,7 +62,7 @@ from typing import Literal
 
 import httpx
 import trustme
-from playwright.sync_api import Page, sync_playwright
+from playwright.sync_api import FloatRect, Page, ViewportSize, sync_playwright
 from tai42_e2e import Infra, diagnostics, manifests
 from tai42_e2e.booting import allocate_and_build, connector_keys
 from tai42_e2e.channel_stubs import TINY_PDF, TINY_PNG, FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
@@ -80,9 +84,22 @@ _DEFAULT_OUT = _DOCS_IMAGES / "media-card.png"
 _INBOUND_IMAGE_NAME = "photo.png"
 _INBOUND_DOC_NAME = "document.pdf"
 
-# The colour scheme the inbound-attachment shots are taken in — the theme the docs page shows.
+# The window the media card and the inbound-attachment shots are taken in.
+_VIEWPORT: ViewportSize = {"width": 900, "height": 720}
+
+# The colour scheme the media card and the inbound-attachment shots are taken in.
 # Playwright emulates it through the media query the stylesheet keys its palette off.
 _THEME: Literal["light"] = "light"
+
+# The reaction shots: both themes, in a window narrow enough that the two sides of the chat stand
+# close together. One emoji the visitor puts on the answer, one put on the visitor's message.
+_REACTION_THEMES: tuple[Literal["light", "dark"], ...] = ("light", "dark")
+_REACTION_VIEWPORT: ViewportSize = {"width": 480, "height": 720}
+_VISITOR_EMOJI = "👍"
+_ANSWERING_EMOJI = "❤️"
+
+_VISITOR_MESSAGE = "Can you check the status?"
+_ANSWER = "All systems are up."
 
 # Domain-agnostic card content (platform rule: no business-domain words, no client/product
 # names anywhere). A neutral caption and two generic option chips.
@@ -166,66 +183,83 @@ def _channel_stack(infra: Infra, root: Path):
         fake_telegram.stop()
 
 
-def _capture(stack: TaiStack, image_url: str, out_path: Path, *, headed: bool) -> None:
-    """Open the visitor page, drive the media-card notification, and screenshot the card."""
-    identity = manifests.WEB_IDENTITY
-    page_url = f"http://{stack.host}:{stack.port_b}/api/channels/web/chat/{identity}"
+@contextlib.contextmanager
+def _visitor_page(
+    stack: TaiStack,
+    identity: str,
+    *,
+    headed: bool,
+    theme: Literal["light", "dark"] = _THEME,
+    viewport: ViewportSize = _VIEWPORT,
+    ignore_https_errors: bool = False,
+) -> Iterator[Page]:
+    """Open the chat page of ``identity`` as a first-time visitor and yield it, ready to type in.
 
+    The 2x scale gives a crisp shot on a HiDPI docs page.
+    """
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=not headed)
-        # ignore_https_errors accepts the placeholder server's self-signed cert; a 2x scale
-        # gives a crisp shot on a HiDPI docs page.
         context = browser.new_context(
-            ignore_https_errors=True,
-            viewport={"width": 900, "height": 720},
+            color_scheme=theme,
+            viewport=viewport,
             device_scale_factor=2,
+            ignore_https_errors=ignore_https_errors,
         )
-        page = context.new_page()
         try:
-            page.goto(page_url, wait_until="domcontentloaded")
+            page = context.new_page()
+            page.goto(
+                f"http://{stack.host}:{stack.port_b}/api/channels/web/chat/{identity}", wait_until="domcontentloaded"
+            )
             # The composer renders only once the bundle has a live registered session, so
             # its presence is the "page is ready, cookie is set" barrier.
             page.wait_for_selector(".tcw-composer", timeout=20000)
-
-            cookie = session_cookie_name(identity)
-            token = next((c.get("value") for c in context.cookies() if c.get("name") == cookie), None)
-            if token is None:
-                raise RuntimeError(f"the chat page minted no {cookie} cookie")
-            visitor_id = registered_visitor_id(stack.resources.redis_url, token)
-            recipient = f"{identity}:{visitor_id}"
-
-            notify_url = f"http://{stack.host}:{stack.port_a}/api/notifications"
-            body = {
-                "message": "Your request is being processed.",
-                "channel": "web",
-                "recipient": recipient,
-                "media": [{"kind": "image", "url": image_url, "caption": _CAPTION}],
-                "options": _OPTIONS,
-            }
-            response = httpx.post(notify_url, json=body, timeout=15.0)
-            if response.status_code != 200:
-                raise RuntimeError(f"notify door refused (HTTP {response.status_code}): {response.text[:500]}")
-
-            # The card, its image actually loaded, and both option chips present, before the shot.
-            page.wait_for_selector(".tcw-media", timeout=20000)
-            page.wait_for_function(
-                "() => { const i = document.querySelector('.tcw-media-image');"
-                " return !!i && i.complete && i.naturalWidth > 0; }",
-                timeout=20000,
-            )
-            page.wait_for_function(
-                f"() => document.querySelectorAll('.tcw-media-options button').length >= {len(_OPTIONS)}",
-                timeout=20000,
-            )
-
-            card = page.query_selector(".tcw-media")
-            if card is None:
-                raise RuntimeError("the media card element (.tcw-media) never appeared")
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            card.screenshot(path=str(out_path))
+            yield page
         finally:
             context.close()
             browser.close()
+
+
+def _capture(stack: TaiStack, image_url: str, out_path: Path, *, headed: bool) -> None:
+    """Open the visitor page, drive the media-card notification, and screenshot the card."""
+    identity = manifests.WEB_IDENTITY
+    # ignore_https_errors accepts the placeholder server's self-signed cert.
+    with _visitor_page(stack, identity, headed=headed, ignore_https_errors=True) as page:
+        cookie = session_cookie_name(identity)
+        token = next((c.get("value") for c in page.context.cookies() if c.get("name") == cookie), None)
+        if token is None:
+            raise RuntimeError(f"the chat page minted no {cookie} cookie")
+        visitor_id = registered_visitor_id(stack.resources.redis_url, token)
+        recipient = f"{identity}:{visitor_id}"
+
+        notify_url = f"http://{stack.host}:{stack.port_a}/api/notifications"
+        body = {
+            "message": "Your request is being processed.",
+            "channel": "web",
+            "recipient": recipient,
+            "media": [{"kind": "image", "url": image_url, "caption": _CAPTION}],
+            "options": _OPTIONS,
+        }
+        response = httpx.post(notify_url, json=body, timeout=15.0)
+        if response.status_code != 200:
+            raise RuntimeError(f"notify door refused (HTTP {response.status_code}): {response.text[:500]}")
+
+        # The card, its image actually loaded, and both option chips present, before the shot.
+        page.wait_for_selector(".tcw-media", timeout=20000)
+        page.wait_for_function(
+            "() => { const i = document.querySelector('.tcw-media-image');"
+            " return !!i && i.complete && i.naturalWidth > 0; }",
+            timeout=20000,
+        )
+        page.wait_for_function(
+            f"() => document.querySelectorAll('.tcw-media .tcw-buttons button').length >= {len(_OPTIONS)}",
+            timeout=20000,
+        )
+
+        card = page.query_selector(".tcw-media")
+        if card is None:
+            raise RuntimeError("the media card element (.tcw-media) never appeared")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        card.screenshot(path=str(out_path))
 
 
 @contextlib.contextmanager
@@ -236,7 +270,7 @@ def _web_media_stack(infra: Infra, root: Path) -> Iterator[tuple[TaiStack, str]]
     into, and storage-local as the blob provider.
     Unlike the channel stack the media-card capture uses, this one can ingest an upload and bridge a
     message that references it, so the composer's real upload + send drive the inbound-attachment
-    captures end to end. twilio/whatsapp ride their in-process stubs to satisfy the profile.
+    and reaction captures end to end. twilio/whatsapp ride their in-process stubs to satisfy the profile.
     """
     fake_twilio = FakeTwilio()
     fake_whatsapp = FakeWhatsApp()
@@ -269,11 +303,11 @@ def _web_media_stack(infra: Infra, root: Path) -> Iterator[tuple[TaiStack, str]]
         fake_twilio.stop()
 
 
-def _create_capture_web_route(stack: TaiStack, root_token: str) -> str:
-    """Mint a runs_as key and a tool-target web route on a fresh identity, returning that identity.
+def _create_capture_web_route(stack: TaiStack, root_token: str) -> tuple[str, str]:
+    """Mint a runs_as key and a tool-target web route on a fresh identity, returning the route's name and the identity.
 
     The visitor's send bridges to this route; the tool target dispatches deterministically (no LLM),
-    replying ``ok`` — the capture reads only the visitor's own inbound frame, not the reply.
+    answering a message with ``_ANSWER`` and an event, as a reaction is, with nothing.
     """
     suffix = secrets.token_hex(4)
     identity = f"capture-web-{suffix}"
@@ -295,17 +329,17 @@ def _create_capture_web_route(stack: TaiStack, root_token: str) -> str:
         json={
             "door": "channel:web",
             "target_kind": "tool",
-            "target_name": "e2e_record",
+            "target_name": "e2e_echo",
             "runs_as": exec_key,
             "our_identity": identity,
-            "start_expr": {"content": '{key: "capture", value: "noop"}'},
-            "reply_expr": {"content": '"ok"'},
+            "start_expr": {"content": f'{{payload: (if .event then "" else {json.dumps(_ANSWER)} end)}}'},
+            "reply_expr": {"content": 'if . == "" then null else . end'},
         },
         timeout=15.0,
     )
     if route.status_code != 200:
         raise RuntimeError(f"creating the capture web route failed (HTTP {route.status_code}): {route.text[:500]}")
-    return identity
+    return route_name, identity
 
 
 def _settle(page: Page) -> None:
@@ -331,34 +365,22 @@ def _capture_composer_tray(stack: TaiStack, identity: str, out_path: Path, *, he
     composer (the tray above the attach button, the input and the send control) once the item uploads
     to ``ready``.
     """
-    page_url = f"http://{stack.host}:{stack.port_b}/api/channels/web/chat/{identity}"
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=not headed)
-        context = browser.new_context(
-            color_scheme=_THEME, viewport={"width": 900, "height": 720}, device_scale_factor=2
+    with _visitor_page(stack, identity, headed=headed) as page:
+        page.set_input_files(
+            'input[type="file"]',
+            files=[{"name": _INBOUND_IMAGE_NAME, "mimeType": "image/png", "buffer": TINY_PNG}],
         )
-        page = context.new_page()
-        try:
-            page.goto(page_url, wait_until="domcontentloaded")
-            page.wait_for_selector(".tcw-composer", timeout=20000)
-            page.set_input_files(
-                'input[type="file"]',
-                files=[{"name": _INBOUND_IMAGE_NAME, "mimeType": "image/png", "buffer": TINY_PNG}],
-            )
-            # The item uploads through the real door; its tray card flips to ready when the upload returns.
-            page.wait_for_selector('[data-testid="attach-item"][data-status="ready"]', timeout=20000)
-            # A ready attachment enables the send control; wait for that state and for its
-            # colour transition to end before shooting.
-            page.wait_for_selector("button.tcw-send:not([disabled])", timeout=20000)
-            _settle(page)
-            composer = page.query_selector(".tcw-composer")
-            if composer is None:
-                raise RuntimeError("the composer element (.tcw-composer) never appeared")
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            composer.screenshot(path=str(out_path))
-        finally:
-            context.close()
-            browser.close()
+        # The item uploads through the real door; its tray card flips to ready when the upload returns.
+        page.wait_for_selector('[data-testid="attach-item"][data-status="ready"]', timeout=20000)
+        # A ready attachment enables the send control; wait for that state and for its
+        # colour transition to end before shooting.
+        page.wait_for_selector("button.tcw-send:not([disabled])", timeout=20000)
+        _settle(page)
+        composer = page.query_selector(".tcw-composer")
+        if composer is None:
+            raise RuntimeError("the composer element (.tcw-composer) never appeared")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        composer.screenshot(path=str(out_path))
 
 
 def _capture_inbound_row(stack: TaiStack, identity: str, out_path: Path, *, headed: bool) -> None:
@@ -367,77 +389,144 @@ def _capture_inbound_row(stack: TaiStack, identity: str, out_path: Path, *, head
     Opens the visitor page, attaches an image AND a document through the composer, sends, and shoots
     the inbound row once it renders with the image loaded and the doc card present.
     """
-    page_url = f"http://{stack.host}:{stack.port_b}/api/channels/web/chat/{identity}"
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=not headed)
-        context = browser.new_context(
-            color_scheme=_THEME, viewport={"width": 900, "height": 720}, device_scale_factor=2
+    with _visitor_page(stack, identity, headed=headed) as page:
+        page.set_input_files(
+            'input[type="file"]',
+            files=[
+                {"name": _INBOUND_IMAGE_NAME, "mimeType": "image/png", "buffer": TINY_PNG},
+                {"name": _INBOUND_DOC_NAME, "mimeType": "application/pdf", "buffer": TINY_PDF},
+            ],
         )
-        page = context.new_page()
-        try:
-            page.goto(page_url, wait_until="domcontentloaded")
-            page.wait_for_selector(".tcw-composer", timeout=20000)
-            page.set_input_files(
-                'input[type="file"]',
-                files=[
-                    {"name": _INBOUND_IMAGE_NAME, "mimeType": "image/png", "buffer": TINY_PNG},
-                    {"name": _INBOUND_DOC_NAME, "mimeType": "application/pdf", "buffer": TINY_PDF},
-                ],
-            )
-            page.wait_for_function(
-                '() => document.querySelectorAll(\'[data-testid="attach-item"][data-status="ready"]\').length >= 2',
-                timeout=20000,
-            )
-            # Send with no caption: the message rides only its attachments and renders as a media-only
-            # inbound row.
+        page.wait_for_function(
+            '() => document.querySelectorAll(\'[data-testid="attach-item"][data-status="ready"]\').length >= 2',
+            timeout=20000,
+        )
+        # Send with no caption: the message rides only its attachments and renders as a media-only
+        # inbound row.
+        page.click("button.tcw-send")
+        page.wait_for_selector(".tcw-media-in", timeout=20000)
+        # The served image has actually loaded and the document card is present before the shot.
+        # The DURABLE row, not the optimistic one: the visitor's own frame replaces the
+        # optimistic bubble (whose image is the client data: preview) with the served
+        # reference, so the shot waits for an image sourced from the served route.
+        page.wait_for_function(
+            "() => { const i = document.querySelector('.tcw-media-in .tcw-media-image');"
+            " return !!i && i.src.includes('/api/interactions/media/') && i.complete && i.naturalWidth > 0; }",
+            timeout=20000,
+        )
+        page.wait_for_selector(".tcw-media-in .tcw-doc-card", timeout=20000)
+        _settle(page)
+        row = page.query_selector(".tcw-media-in")
+        if row is None:
+            raise RuntimeError("the inbound media row (.tcw-media-in) never appeared")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        row.screenshot(path=str(out_path))
+
+
+def _shoot_conversation(page: Page, out_path: Path) -> None:
+    """Screenshot every entry of the conversation, cropped to them and to the emoji under them."""
+    # A pointer left on a control, or a transition under way, would show in the shot.
+    page.mouse.move(0, 0)
+    _settle(page)
+    boxes = [box for box in (group.bounding_box() for group in page.query_selector_all(".tcw-group")) if box]
+    if not boxes:
+        raise RuntimeError("no entry of the conversation (.tcw-group) is on the page")
+    # Narrower than the space the transcript leaves around its entries, or the composer below shows.
+    margin = 6
+    left = min(box["x"] for box in boxes) - margin
+    top = min(box["y"] for box in boxes) - margin
+    clip: FloatRect = {
+        "x": left,
+        "y": top,
+        "width": max(box["x"] + box["width"] for box in boxes) + margin - left,
+        "height": max(box["y"] + box["height"] for box in boxes) + margin - top,
+    }
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(out_path), clip=clip)
+
+
+def _capture_reactions(
+    stack: TaiStack,
+    root_token: str,
+    route_name: str,
+    identity: str,
+    theme: Literal["light", "dark"],
+    *,
+    headed: bool,
+) -> list[Path]:
+    """Screenshot the row of emoji open under an answer, then the emoji of both sides; return the PNG paths.
+
+    Opens the visitor page, sends one message, taps an emoji under its answer and opens the row again
+    for the first shot; closes it and puts an emoji on the visitor's message through the conversation's
+    reaction route for the second.
+    """
+    choices_out = _DOCS_IMAGES / f"message-reaction-choices-{theme}.png"
+    both_sides_out = _DOCS_IMAGES / f"message-reactions-{theme}.png"
+    with _visitor_page(stack, identity, headed=headed, theme=theme, viewport=_REACTION_VIEWPORT) as page:
+        # The time above an entry is the capture's own moment: shown, it would make every recapture a new image.
+        # The colour font is named, since a host may hold another font that draws some emoji as outlines.
+        page.add_style_tag(
+            content=".tcw-time { display: none; } .tcw-reaction { font-family: 'Noto Color Emoji', sans-serif; }"
+        )
+        page.fill(".tcw-composer textarea", _VISITOR_MESSAGE)
+        with page.expect_response(lambda response: response.url.endswith("/api/channels/web/messages")) as sent:
             page.click("button.tcw-send")
-            page.wait_for_selector(".tcw-media-in", timeout=20000)
-            # The served image has actually loaded and the document card is present before the shot.
-            # The DURABLE row, not the optimistic one: the visitor's own frame replaces the
-            # optimistic bubble (whose image is the client data: preview) with the served
-            # reference, so the shot waits for an image sourced from the served route.
-            page.wait_for_function(
-                "() => { const i = document.querySelector('.tcw-media-in .tcw-media-image');"
-                " return !!i && i.src.includes('/api/interactions/media/') && i.complete && i.naturalWidth > 0; }",
-                timeout=20000,
-            )
-            page.wait_for_selector(".tcw-media-in .tcw-doc-card", timeout=20000)
-            _settle(page)
-            row = page.query_selector(".tcw-media-in")
-            if row is None:
-                raise RuntimeError("the inbound media row (.tcw-media-in) never appeared")
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            row.screenshot(path=str(out_path))
-        finally:
-            context.close()
-            browser.close()
+        if sent.value.status != 200:
+            raise RuntimeError(f"the message door refused (HTTP {sent.value.status}): {sent.value.text()[:500]}")
+        message_id = sent.value.json()["data"]["message_id"]
+
+        page.get_by_text(_ANSWER, exact=True).wait_for(timeout=40000)
+        react = page.get_by_role("button", name="React", exact=True)
+        choices = page.get_by_role("group", name="React to this message")
+        react.click()
+        choices.get_by_role("button", name=_VISITOR_EMOJI).click()
+        page.get_by_role("button", name=f"Remove your reaction {_VISITOR_EMOJI}").wait_for(timeout=20000)
+        react.click()
+        choices.wait_for(timeout=20000)
+        _shoot_conversation(page, choices_out)
+
+        react.click()
+        choices.wait_for(state="hidden", timeout=20000)
+        response = httpx.post(
+            f"http://{stack.host}:{stack.port_b}/api/conversations/{route_name}/messages/{message_id}/reaction",
+            headers={"Authorization": f"Bearer {root_token}"},
+            json={"emoji": _ANSWERING_EMOJI},
+            timeout=15.0,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"the reaction route refused (HTTP {response.status_code}): {response.text[:500]}")
+        page.get_by_role("img", name=f"Reaction {_ANSWERING_EMOJI}").wait_for(timeout=20000)
+        _shoot_conversation(page, both_sides_out)
+    return [choices_out, both_sides_out]
 
 
-def _capture_inbound_attachments(infra: Infra, root: Path, *, headed: bool) -> list[Path]:
-    """Capture the composer tray + the inbound transcript row; return the PNG paths.
+def _capture_visitor_shots(infra: Infra, root: Path, *, headed: bool) -> list[Path]:
+    """Capture the composer tray, the inbound transcript row and the reactions; return the PNG paths.
 
-    Boots the web-media stack once and drives the composer for both shots.
+    Boots the web-media stack once and drives the chat page for every shot.
     """
     written: list[Path] = []
     with _web_media_stack(infra, root) as (stack, root_token):
-        identity = _create_capture_web_route(stack, root_token)
+        route_name, identity = _create_capture_web_route(stack, root_token)
         tray_out = _DOCS_IMAGES / f"inbound-attachment-tray-{_THEME}.png"
         _capture_composer_tray(stack, identity, tray_out, headed=headed)
         written.append(tray_out)
         row_out = _DOCS_IMAGES / f"inbound-attachment-row-{_THEME}.png"
         _capture_inbound_row(stack, identity, row_out, headed=headed)
         written.append(row_out)
+        for theme in _REACTION_THEMES:
+            written.extend(_capture_reactions(stack, root_token, route_name, identity, theme, headed=headed))
     return written
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Capture the media-card screenshot to a PNG, returning the process exit code."""
+    """Capture every screenshot to a PNG, returning the process exit code."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--out",
         type=Path,
         default=_DEFAULT_OUT,
-        help="Where to write the captured PNG (default: the plugin's docs/images/media-card.png).",
+        help="Where to write the media card's PNG (default: the plugin's docs/images/media-card.png).",
     )
     parser.add_argument(
         "--headed",
@@ -453,23 +542,23 @@ def main(argv: list[str] | None = None) -> int:
     settings = HarnessSettings()
     infra = connect_infra(settings)
     tmp_root = Path(tempfile.mkdtemp(prefix="channel-web-media-card-"))
-    tmp_root_inbound = Path(tempfile.mkdtemp(prefix="channel-web-inbound-media-"))
-    inbound_paths: list[Path] = []
+    tmp_root_visitor = Path(tempfile.mkdtemp(prefix="channel-web-visitor-"))
+    visitor_paths: list[Path] = []
     try:
         with _https_image_server(image_bytes) as image_url, _channel_stack(infra, tmp_root) as stack:
             _capture(stack, image_url, args.out, headed=args.headed)
-        inbound_paths = _capture_inbound_attachments(infra, tmp_root_inbound, headed=args.headed)
+        visitor_paths = _capture_visitor_shots(infra, tmp_root_visitor, headed=args.headed)
     finally:
         infra.redis.close()
         if infra.checkpoint_redis is not None:
             infra.checkpoint_redis.close()
         shutil.rmtree(tmp_root, ignore_errors=True)
-        shutil.rmtree(tmp_root_inbound, ignore_errors=True)
+        shutil.rmtree(tmp_root_visitor, ignore_errors=True)
 
     size = args.out.stat().st_size
     print(f"captured media card -> {args.out} ({size} bytes)")
-    for path in inbound_paths:
-        print(f"captured inbound attachment -> {path} ({path.stat().st_size} bytes)")
+    for path in visitor_paths:
+        print(f"captured visitor shot -> {path} ({path.stat().st_size} bytes)")
     return 0
 
 

@@ -3,8 +3,8 @@
 Three thin adapters over operations in ``tai42_skeleton.operations.tool_runs`` — no
 run/supervisor/store logic lives here:
 
-* ``POST /api/tool-runs`` — body ``{tool_name, arguments, subject}`` (parsed by the same
-  helper the sync door uses, at the HTTP edge here); returns ``202 {"data":
+* ``POST /api/tool-runs`` — body ``{tool_name, arguments, subject, retry}`` (parsed by the
+  same helper the sync door uses, at the HTTP edge here); returns ``202 {"data":
   {"run_id": ...}}`` at once and executes the tool as an in-process background
   task through the ``tai42_app.tools.run_tool`` seam.
 * ``GET /api/tool-runs/{run_id}`` — the run record; an unknown/expired id is a
@@ -14,7 +14,7 @@ run/supervisor/store logic lives here:
   first; a restricted caller reads its own per-identity slice, an unrestricted
   caller the full shared window.
 
-The submit body's ``{tool_name, arguments, subject}`` shape and the list's required
+The submit body's ``{tool_name, arguments, subject, retry}`` shape and the list's required
 ``tool_name`` query param are validated here at the HTTP edge with typed 400s
 (producing the operation's flat arguments) rather than by the adapter's plain
 request-model parse. Success bodies are ``{"data": ...}``; failures are
@@ -31,22 +31,8 @@ from tai42_skeleton.operations.tool_runs import get_run as _get_run_op
 from tai42_skeleton.operations.tool_runs import list_tool_runs as _list_tool_runs_op
 from tai42_skeleton.operations.tool_runs import submit_run as _submit_run_op
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
-from tai42_skeleton.routers._tool_call import ToolCallRequestError, read_tool_call
+from tai42_skeleton.routers._tool_call import read_tool_call
 from tai42_skeleton.routers.paths import TOOL_RUNS_PATH
-
-
-async def _extract_submission(request: Request) -> dict:
-    """Parse the tool-call body into the operation's flat ``tool_name``/``arguments``/``subject`` arguments.
-
-    Maps the shared parser's loud ``ToolCallRequestError`` to the same explicit 400 (the adapter's plain
-    parse would yield 422). ``subject`` is the validated
-    :class:`~tai42_contract.states.StateSubject` (or ``None``) the detached run indexes an async park under.
-    """
-    try:
-        tool_name, arguments, subject = await read_tool_call(request)
-    except ToolCallRequestError as exc:
-        raise BadRequestError(exc.message) from exc
-    return {"tool_name": tool_name, "arguments": arguments, "subject": subject}
 
 
 async def _extract_list_query(request: Request) -> dict:
@@ -66,7 +52,7 @@ submit_run = register_operation_route(
     door=API_TOOLS_DOOR.name,
     path=TOOL_RUNS_PATH,
     method="POST",
-    context_extractor=_extract_submission,
+    context_extractor=read_tool_call,
     success_status=202,
     action="write",
 )

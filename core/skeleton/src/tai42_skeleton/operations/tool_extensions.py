@@ -6,7 +6,7 @@ mounted server, is the single source of truth for which clip-on powers
 (selection). These operations read and write that map through the single
 :class:`~tai42_skeleton.config.service.ConfigService` pipeline: the mutator upserts the
 providing config's ``extensions`` entry on the PRESERVED document, then ConfigService
-validates, persists, reloads locally, and broadcasts the reload — so the map, the bound
+validates, builds, persists, and broadcasts the reload — so the map, the bound
 branch tools, and the whole-fleet surface stay in sync automatically (every worker
 re-reads the persisted manifest and rebinds). A mounted server's settings are stored
 apart from the manifest: their write is judged the same, and re-mounts the connector's
@@ -339,14 +339,14 @@ async def get_tool_extensions(name: str) -> dict:
     response_model=ApplyResponse,
 )
 async def set_tool_extensions(name: str, combos: list[list[ExtensionElement]]) -> object:
-    """Author all of a tool's extension combos through the pipeline (persist, reload, broadcast).
+    """Author all of a tool's extension combos through the pipeline (build, persist, broadcast).
 
     Owner resolution, the consolidation-conflict check, the contract's combo rules and the
     registry combo validation all run BEFORE the pipeline (nothing persisted on a reject). The
     mutator then upserts the providing config's ``extensions`` entry, and
-    ConfigService validates the whole document, persists, reloads locally, and
+    ConfigService validates the whole document, builds it, persists, and
     broadcasts the reload so every worker rebinds; the per-worker fleet report rides
-    the response as its ``fanout`` summary. The persist + local reload have already
+    the response as its ``fanout`` summary. The build and the persist have already
     landed, so re-running the apply (or a ``reload_config``) is the recovery for a
     sibling that did not converge. A tool of a connector's mounted server has its combos
     written to the server's settings, judged the same, and the connector's servers re-mounted;

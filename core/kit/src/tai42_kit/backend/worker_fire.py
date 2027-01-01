@@ -36,6 +36,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend.scheduling import SCHEDULE_KIND, ScheduleRowError
 from tai42_contract.interactions import follow_up_scope
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
+from tai42_contract.tools import RetryLevel
 
 from tai42_kit.backend.schedule_fire import fire_schedule_door, fire_schedule_input
 from tai42_kit.backend.schedule_writes import owned_schedule
@@ -51,6 +52,7 @@ from tai42_kit.utils.schedule_subject import (
     pop_schedule_door,
     pop_schedule_execution_identity,
     pop_schedule_input,
+    pop_schedule_retry,
     pop_schedule_state_binding,
     pop_schedule_subject,
     pop_schedule_target_kind,
@@ -73,8 +75,9 @@ class JobSignals:
     """The door signals one dequeued job carries.
 
     ``schedule`` is the schedule door's signal, the name of the schedule the job fires, ``None`` on a
-    job that fires none; ``target_kind``, ``schedule_input``, ``subject``, ``state_binding`` and ``contract`` ride a
-    schedule's job alone (its input a ``session`` or ``agent`` target's),
+    job that fires none; ``target_kind``, ``schedule_input``, ``subject``, ``state_binding``, ``contract`` and
+    ``retry`` ride a schedule's job alone (its input a ``session`` or ``agent`` target's, its retry choice a
+    ``tool`` target's),
     ``context`` and ``record_frames`` (the records the job runs under, outermost first) a task's or a callback's
     job alone, and ``follow_up``, what follows a run that pauses, and ``waiting``, the run that waits for the job, a
     task's. ``runs_as`` and ``fingerprint``
@@ -89,6 +92,7 @@ class JobSignals:
     subject: StateSubject | None
     state_binding: StateBinding | None
     contract: ParkableDoorMixin | None
+    retry: RetryLevel | None
     context: StateContext | None
     record_frames: tuple[RecordFrame, ...]
     follow_up: RunFollowUp | None
@@ -113,6 +117,7 @@ def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
         subject=pop_schedule_subject(kwargs),
         state_binding=pop_schedule_state_binding(kwargs),
         contract=pop_schedule_contract(kwargs),
+        retry=pop_schedule_retry(kwargs),
         context=pop_forwarded_state_context(kwargs),
         record_frames=pop_forwarded_record_frames(kwargs),
         follow_up=pop_follow_up(kwargs),
@@ -134,9 +139,11 @@ def pop_job_signals(kwargs: dict[str, Any]) -> JobSignals:
         or signals.contract is not None
         or signals.target_kind is not None
         or signals.schedule_input is not None
+        or signals.retry is not None
     ):
         raise TypeError(
-            "a job without the schedule door's signal carries a schedule's subject, binding, contract, target or input"
+            "a job without the schedule door's signal carries a schedule's subject, binding, contract, target, "
+            "input or retry choice"
         )
     if signals.schedule is not None and signals.target_kind is None:
         raise TypeError("a schedule's job carries no target kind")
@@ -177,13 +184,15 @@ async def job_frame(signals: JobSignals) -> AsyncIterator[None]:
             yield
 
 
-async def fire_in_job_frame(tool_name: str, arguments: Any, signals: JobSignals) -> Any:
-    """Run ``tool_name`` with ``arguments`` inside the task job's open :func:`job_frame`."""
+async def fire_in_job_frame(
+    tool_name: str, arguments: Any, signals: JobSignals, *, retry: RetryLevel = RetryLevel.NEVER_REACHED
+) -> Any:
+    """Run ``tool_name`` with ``arguments`` at ``retry`` inside the task job's open :func:`job_frame`."""
     if signals.context is None:
-        return await tai42_app.tools.run_tool(tool_name, arguments, offload_sync=True)
+        return await tai42_app.tools.run_tool(tool_name, arguments, offload_sync=True, retry=retry)
 
     async def _start(extras: Mapping[str, Any]) -> Any:
-        return await tai42_app.tools.run_tool(tool_name, arguments, offload_sync=True, extras=extras)
+        return await tai42_app.tools.run_tool(tool_name, arguments, offload_sync=True, extras=extras, retry=retry)
 
     outcome = await tai42_app.interactions.visit(
         target_name=tool_name,
@@ -254,6 +263,8 @@ async def _fire_schedule_target(
     target's the input a session holds for it, ``None`` where its start program built none.
     """
     if signals.target_kind == "tool":
+        if signals.retry is None:
+            raise TypeError(f"schedule {schedule!r}'s job at a tool target carries no retry choice")
         return visit_return(
             await fire_schedule_door(
                 target_name,
@@ -262,6 +273,7 @@ async def _fire_schedule_target(
                 state_binding=signals.state_binding,
                 binding_owner=owner,
                 contract=signals.contract,
+                retry=signals.retry,
                 receives_outcome=False,
             )
         )

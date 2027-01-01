@@ -7,7 +7,14 @@ import { EMPTY_MODEL } from '@/transcript-model';
 /** An inbound message frame spelled as the wire spells it: the visitor's own
  * attachments ride `media`, present only when the case is about them. */
 function inboundMessage(extra: Record<string, unknown> = {}) {
-  return frame('chat.message', { id: 'm1', direction: 'in', text: '', ts: TS, ...extra });
+  return frame('chat.message', {
+    id: 'm1',
+    direction: 'in',
+    medium_message_id: 'wm-1',
+    text: '',
+    ts: TS,
+    ...extra,
+  });
 }
 
 /** The same-origin served-media reference the server mints for a bound attachment:

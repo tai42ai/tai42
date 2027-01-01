@@ -47,6 +47,7 @@ from tai42_skeleton.template.settings import TemplateCacheSettings
 from tai42_skeleton.template.stored_uses import TextHolder
 
 from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
@@ -371,6 +372,8 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     renders: list[str] = []
     real_render = ResourceManager.render_held_text
@@ -440,6 +443,8 @@ def test_two_managers_built_in_sequence_carry_different_epochs() -> None:
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
         ),
         ResourceManager(
             None,
@@ -447,6 +452,8 @@ def test_two_managers_built_in_sequence_carry_different_epochs() -> None:
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
         ),
     )
     assert second.epoch > first.epoch

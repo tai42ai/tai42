@@ -8,7 +8,8 @@ from typing import Any
 import fakeredis
 import pytest
 from rq.job import Job, JobStatus
-from tai42_contract.backend import TaskWaitTimeoutError
+from rq.registry import StartedJobRegistry
+from tai42_contract.backend import TaskRunCutError, TaskWaitTimeoutError
 from tai42_kit.backend import CallbackSchema
 
 from tai42_backend_rq.queue import TaskBudgetQueue
@@ -50,6 +51,29 @@ async def test_wait_on_a_failed_job_raises_with_the_stored_traceback(conn: Any) 
     job = failed_job(conn, "Traceback ...\nValueError: boom")
     with pytest.raises(RuntimeError, match=rf"^Job {job.id} failed: Traceback ...\nValueError: boom$"):
         await RqTaskDoor().wait(job, timeout=5)
+
+
+async def test_a_job_whose_work_horse_died_inside_it_is_told_as_a_cut_run(conn: Any) -> None:
+    job = failed_job(conn, "Work-horse terminated unexpectedly; waitpid returned 9 (signal 9); ")
+    with pytest.raises(TaskRunCutError, match=rf"^Job {job.id} failed: Work-horse terminated unexpectedly; "):
+        await RqTaskDoor().wait(job, timeout=5)
+
+
+async def test_a_job_whose_whole_worker_died_inside_it_is_told_as_a_cut_run(conn: Any) -> None:
+    job = job_in(conn, JobStatus.STARTED)
+    registry = StartedJobRegistry(job.origin, connection=conn)
+    # What a worker that died inside the job leaves: its execution, whose heartbeat ran out.
+    conn.zadd(registry.key, {f"{job.id}:execution": 1})
+    registry.cleanup()
+    with pytest.raises(TaskRunCutError, match=rf"^Job {job.id} failed: Moved to FailedJobRegistry, "):
+        await RqTaskDoor().wait(job, timeout=5)
+
+
+async def test_a_tool_s_own_failure_that_quotes_a_cut_run_is_no_cut_run(conn: Any) -> None:
+    job = failed_job(conn, "Traceback ...\nRuntimeError: Work-horse terminated unexpectedly; ")
+    with pytest.raises(RuntimeError) as raised:
+        await RqTaskDoor().wait(job, timeout=5)
+    assert not isinstance(raised.value, TaskRunCutError)
 
 
 async def test_wait_on_a_vanished_job_raises(conn: Any) -> None:

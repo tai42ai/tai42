@@ -338,7 +338,7 @@ async def test_whatsapp_is_sent_the_form_as_a_published_flow(vendors: _Vendors, 
         assert interactive["type"] == "flow"
         assert interactive["body"]["text"] == asked.question
         parameters = interactive["action"]["parameters"]
-        assert parameters["flow_token"] == asked.ask_id
+        assert parameters["flow_token"].rpartition(":")[2] == asked.ask_id
         assert parameters["flow_id"] in vendors.whatsapp.published_flows
         assert await _delivery_attempts(vendors.api, asked) == 1
         await _answered(vendors, uniq, "whatsapp", asked)

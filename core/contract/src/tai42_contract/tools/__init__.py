@@ -42,7 +42,6 @@ from tai42_contract.tools.meta import (
     DECLARABLE_RUN_KINDS,
     TOOL_EXTRA_IDEMPOTENCY_KEY,
     TOOL_META_BADGES,
-    TOOL_META_CRASH_RESUME,
     TOOL_META_HIDDEN,
     TOOL_META_PAUSES,
     TOOL_META_RUN_KIND,
@@ -53,12 +52,25 @@ from tai42_contract.tools.meta import (
     declared_run_kind,
 )
 from tai42_contract.tools.name_limit import TOOL_NAME_MAX_LEN
+from tai42_contract.tools.person_wait import (
+    PersonWait,
+    carried_person_wait,
+    current_person_wait,
+    note_person_waited,
+    person_wait_scope,
+)
 from tai42_contract.tools.retry import (
-    DEFAULT_RETRYABLE_KINDS,
-    MAX_ATTEMPTS_CEILING,
-    NEVER_RETRYABLE_KINDS,
-    ToolRetryBackoff,
-    ToolRetryPolicy,
+    FailureState,
+    RetryLevel,
+    ToolRetry,
+    caller_stop,
+    caller_stopped,
+    failure_state,
+    failure_state_scope,
+    note_failure_state,
+    note_retry_in_vain,
+    raised_state,
+    retry_in_vain,
 )
 
 if TYPE_CHECKING:
@@ -320,10 +332,7 @@ class AppTools(Protocol):
     # the manifest includes the tool). ``template_refs`` is the optional declared
     # :data:`TemplateRefsExtractor`, with the same calling contract, answering one
     # :class:`TemplateRef` per stored template id the blob names (likewise registered only
-    # when the manifest includes the tool). ``retry`` is the optional declared :class:`ToolRetryPolicy` the host
-    # dispatch seam retries transient failures of this tool under (likewise
-    # registered only when the manifest includes the tool; no declaration = one
-    # attempt, exactly). ``tier`` is the optional declared registration tier (a
+    # when the manifest includes the tool). ``tier`` is the optional declared registration tier (a
     # :data:`RouteAction`): ``fenced``/``secret`` gates both AUTHORING a preset over the
     # tool AND RUNNING it (admin-only); ``read``/``write`` carry no execution gate. It is
     # the declarative form of :meth:`register_tier` and, like the two above, registers
@@ -342,7 +351,6 @@ class AppTools(Protocol):
         force: bool = False,
         tool_refs: ToolRefsExtractor | None = None,
         template_refs: TemplateRefsExtractor | None = None,
-        retry: ToolRetryPolicy | None = None,
         tier: RouteAction | None = None,
         extras_keys: frozenset[str] | None = None,
         **kwargs: Any,
@@ -369,8 +377,13 @@ class AppTools(Protocol):
         """Return every assembled tool keyed by name."""
         ...
 
-    async def get_client_tools(self, names: list[str] | None = None) -> list[ClientTool]:
-        """The tools named in ``names`` (all when ``None``) as framework-neutral handles; an unknown name raises."""
+    async def get_client_tools(
+        self, names: list[str] | None = None, *, retry: RetryLevel = RetryLevel.NEVER_REACHED
+    ) -> list[ClientTool]:
+        """The tools named in ``names`` (all when ``None``) as framework-neutral handles; an unknown name raises.
+
+        Every call a handle makes is dispatched at ``retry``.
+        """
         ...
 
     async def run_tool(
@@ -382,6 +395,7 @@ class AppTools(Protocol):
         continues_chain: Sequence[str] | None = None,
         extras: Mapping[str, Any] | None = None,
         raise_failed_result: bool = False,
+        retry: RetryLevel = RetryLevel.NEVER_REACHED,
     ) -> Any:
         """Execute the tool registered under ``key`` with ``arguments`` and return its result.
 
@@ -402,6 +416,9 @@ class AppTools(Protocol):
         ``raise_failed_result`` raises a failed call's result as
         :class:`~tai42_contract.errors.FailedCallResultError` once the call has settled, for a caller
         no live receiver reads the value of; without it the result is returned as its MCP envelope.
+
+        ``retry`` says after which failures the call is made once more, at once, inside the one
+        dispatch; the second call's outcome is final. A dispatch inherits no other's choice.
         """
         ...
 
@@ -622,13 +639,9 @@ class AppTools(Protocol):
 
 __all__ = [
     "DECLARABLE_RUN_KINDS",
-    "DEFAULT_RETRYABLE_KINDS",
-    "MAX_ATTEMPTS_CEILING",
-    "NEVER_RETRYABLE_KINDS",
     "TOOLS_REFEREE_KIND",
     "TOOL_EXTRA_IDEMPOTENCY_KEY",
     "TOOL_META_BADGES",
-    "TOOL_META_CRASH_RESUME",
     "TOOL_META_HIDDEN",
     "TOOL_META_PAUSES",
     "TOOL_META_RUN_KIND",
@@ -639,8 +652,11 @@ __all__ = [
     "ClientToolError",
     "ComposedToolRef",
     "ExtensionToolRefsExtractor",
+    "FailureState",
     "NestedDoorFrameError",
+    "PersonWait",
     "ReferenceHolder",
+    "RetryLevel",
     "RunDelivery",
     "StateTemplateDetachReferee",
     "TemplateDeleteReferee",
@@ -655,21 +671,32 @@ __all__ = [
     "ToolRefsExtractor",
     "ToolRenameCascade",
     "ToolRenameReferee",
-    "ToolRetryBackoff",
-    "ToolRetryPolicy",
+    "ToolRetry",
     "ToolRunKind",
     "UndeclarableRunKindError",
     "UndeclaredPauseError",
+    "caller_stop",
+    "caller_stopped",
+    "carried_person_wait",
     "collect_dispatch_usage",
     "collect_nested_dispatch_usage",
     "current_call_chain",
     "current_extras",
+    "current_person_wait",
     "current_tool_invocation",
     "declared_run_kind",
+    "failure_state",
+    "failure_state_scope",
     "get_run_delivery",
     "get_run_delivery_id",
+    "note_failure_state",
+    "note_person_waited",
+    "note_retry_in_vain",
+    "person_wait_scope",
+    "raised_state",
     "report_dispatch_usage",
     "reset_current_tool_invocation",
+    "retry_in_vain",
     "run_delivery",
     "set_current_tool_invocation",
     "tool_call_frame",

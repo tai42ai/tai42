@@ -131,7 +131,8 @@ from files, by default on the canonical `/certs/client` mount
 `ca.pem`); the environment carries only those file paths, never the certificate or key
 material. `SANDBOX_DOCKER_NETFILTER_IMAGE` is required too: the image, pinned by digest, of
 the one-shot container that programs the engine's packet filter, the engine's own image,
-which carries `iptables` and `ip6tables`. Resource-cap fallbacks (`SANDBOX_DOCKER_DEFAULT_CPU` /
+which must carry `ebtables-nft` beside `iptables` and `ip6tables` (the
+`docker:<version>-dind` images do). Resource-cap fallbacks (`SANDBOX_DOCKER_DEFAULT_CPU` /
 `SANDBOX_DOCKER_DEFAULT_MEMORY_MB`), sent only where the engine holds the cap and refused
 where it does not, the image `SANDBOX_DOCKER_PULL_POLICY`, and the shared reap interval
 (`SANDBOX_DOCKER_REAP_INTERVAL_SECONDS`) round out the group.
@@ -165,7 +166,8 @@ cache's hit; a failed build raises with its last output lines.
   and `tai-sbx-egress` (bridges `tai-sbx-none0`, `tai-sbx-int0`, `tai-sbx-egr0`); a session
   joins its tier's alone and resolves through the engine's embedded resolver.
 - The provider's own packet filter, programmed by the netfilter helper (a one-shot container of
-  `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's network namespace): two chains per tier,
+  `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's network namespace): one chain of the bridge
+  family, below, and two chains per tier,
   reached by the tier's bridge, one from `DOCKER-USER` for what a session sends through the
   engine host and one from `INPUT` for what it sends to the engine host's own addresses. The
   chain `INPUT` jumps to only refuses: what the tier reaches goes on to the engine host's own rules. Every tier reaches
@@ -175,6 +177,9 @@ cache's hit; a failed build raises with its last output lines.
   `TAI_SANDBOX_EGRESS_ALLOW`'s addresses. A reload rewrites the chains in one transaction per
   address family and reaches running sessions at once; a reload whose helper run fails ends every
   running session.
+- No tier reaches another session: the first rules of every tier's `DOCKER-USER` chain drop what
+  leaves by any tier bridge, and the chain `TAI-SBX-BRIDGES` of the bridge family's filter table
+  drops every frame a tier bridge forwards from one session to another.
 - A session's own way hosts are accepted in the chains `TAI-SBX-OWN` and `TAI-SBX-OWN-IN`, one
   of each path, by its container's MAC address, written before the container starts and removed once it is gone.
 - The filter is installed at registration, at every reload, and again by the next create or

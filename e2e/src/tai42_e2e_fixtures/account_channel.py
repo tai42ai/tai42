@@ -123,7 +123,6 @@ class AccountChannel:
                 interaction_id=delivery.interaction_id,
                 ttl_deadline=delivery.timeout_at,
                 on_mismatch=delivery.on_mismatch,
-                wording=delivery.wording,
             ),
         )
         try:

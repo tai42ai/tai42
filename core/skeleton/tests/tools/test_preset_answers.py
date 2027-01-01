@@ -20,9 +20,8 @@ from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel
-from tai42_contract.errors import ErrorKind
 from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import ClientToolError, ToolRetryPolicy
+from tai42_contract.tools import ClientToolError, RetryLevel
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.instance import app
@@ -34,7 +33,7 @@ from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 from .._fakes.mcp_surface import clean_server
-from .conftest import client_tool_handle, retry_policy
+from .conftest import client_tool_handle
 
 pytestmark = pytest.mark.usefixtures(
     "process_app_bound",
@@ -52,9 +51,6 @@ _LONE = "a\ud83d"
 _IMAGE = Image(data=b"image-bytes", format="png")
 _RESULT = ToolResult(structured_content={"k": "v"})
 _FAILED = CallToolResult(content=[TextContent(type="text", text="upstream down")], isError=True)
-
-#: A policy that fires an attempt again on the failure an encoder raises of a value it cannot render.
-_RETRIES_BAD_INPUT: ToolRetryPolicy = retry_policy(retryable=(ErrorKind.BAD_INPUT,))
 
 _TEXT_K = {"type": "object", "properties": {"k": {"type": "string"}}, "required": ["k"]}
 
@@ -76,7 +72,7 @@ def _over_tool(tool: Callable[..., Any], body: Callable[[], Awaitable[Any]], **p
 
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({"extensions_modules": ["tests.presets._ext_fixtures"]})):
-            app.tools.tool(force=True, name=_BASE, retry=_RETRIES_BAD_INPUT)(tool)
+            app.tools.tool(force=True, name=_BASE)(tool)
             await app.preset_manager.register(_PRESET, _BASE, {}, preset.pop("extensions", []), "d", **preset)
             return await body()
 
@@ -231,7 +227,6 @@ def test_a_call_a_body_makes_runs_a_plain_function_where_its_own_door_runs_it() 
     _over_tool(answering, body, extensions=[["exta"]])
 
 
-@pytest.mark.usefixtures("sleeps")
 @pytest.mark.parametrize(
     ("answer", "path"),
     [
@@ -248,19 +243,18 @@ def test_an_answer_no_encoder_renders_is_refused_by_its_place_after_one_run_of_t
         for name in (_BASE, _PRESET):
             runs.clear()
             with pytest.raises(ToolResultEncodingError) as refused:
-                await app.tools.run_tool(name, {})
+                await app.tools.run_tool(name, {}, retry=RetryLevel.RETURNED_FAILURE)
             assert str(refused.value) == f"tool {name!r} produced a result that cannot be JSON-encoded at {path}"
             assert len(runs) == 1
 
     _over(answer, body)
 
 
-@pytest.mark.usefixtures("sleeps")
 @pytest.mark.parametrize("stage", [{"output_schema": _TEXT_K}, {"output_map": ".k"}], ids=["schema", "map"])
 def test_an_answer_no_encoder_renders_is_refused_before_an_output_stage_reads_it(stage: dict[str, Any]) -> None:
     async def body(runs: list[int]) -> None:
         with pytest.raises(ToolResultEncodingError, match=r"at \$\.k$"):
-            await app.tools.run_tool(_PRESET, {})
+            await app.tools.run_tool(_PRESET, {}, retry=RetryLevel.RETURNED_FAILURE)
         assert len(runs) == 1
 
     _over(lambda: {"k": _LONE}, body, **stage)
@@ -269,7 +263,7 @@ def test_an_answer_no_encoder_renders_is_refused_before_an_output_stage_reads_it
 def test_an_output_schemas_refusal_is_the_stages_words_after_one_run_of_the_body() -> None:
     async def body(runs: list[int]) -> None:
         with pytest.raises(ToolError) as refused:
-            await app.tools.run_tool(_PRESET, {})
+            await app.tools.run_tool(_PRESET, {}, retry=RetryLevel.RETURNED_FAILURE)
         assert str(refused.value) == (
             f"preset {_PRESET!r} output does not match its output_schema: value does not match schema at $: "
             "'z' is a required property"
@@ -430,11 +424,10 @@ def test_a_return_no_stage_reads_reaches_an_extension_as_it_is() -> None:
     _over(lambda: None, body)
 
 
-@pytest.mark.usefixtures("sleeps")
 def test_a_branch_over_a_preset_refuses_what_no_encoder_renders_after_one_run_of_the_body() -> None:
     async def body(runs: list[int]) -> None:
         with pytest.raises(ToolResultEncodingError, match=r"at \$\.k$"):
-            await app.tools.run_tool(f"{_PRESET}_exta", {})
+            await app.tools.run_tool(f"{_PRESET}_exta", {}, retry=RetryLevel.RETURNED_FAILURE)
         assert len(runs) == 1
 
     _over(lambda: {"k": _LONE}, body, extensions=[["exta"]])

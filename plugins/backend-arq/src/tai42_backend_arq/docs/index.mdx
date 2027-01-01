@@ -234,7 +234,8 @@ works; the row carries the later of the two failures.
 - A dispatched tool runs once. A job cut by a worker death or a cold stop is
   never run again: arq's next pickup ends it failed, and its result reads back
   as `TaskFailedError` with the type `JobRunCutError` and the detail
-  `JobRunCutError('the run was cut (its worker died or was stopped mid-run) and is not run again')`.
+  `JobRunCutError('the run was cut (its worker died or was stopped mid-run) and is not run again')`;
+  a `sync_task` wait raises `TaskRunCutError` from it.
   A cut schedule run is never fired again; its schedule moves on to the next run.
 - `ARQ_JOB_COMPLETION_WAIT` must cover the longest job, and the deployment's
   termination grace period must be at least as long, or a drain still severs

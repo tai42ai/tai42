@@ -2,9 +2,10 @@
 
 A script's literal ``expected`` is the barrier field that stands while the barrier does, its literal ``deadlines`` the
 field holding each entry id's deadline, its literal ``waiters`` the field listing who waits for the step's end, its
-literal ``under`` the chain key the step's run was dispatched under, empty for none. A waiter's pointer names the step
-that lists it as that step's thread and id (JSON); its key is the prefix the script is given and the waiter's chain key,
-since which waiters a step has is read inside the script.
+literal ``under`` the chain key the step's run was dispatched under, empty for none, its literal ``begun`` the moment a
+drive of the step began, missing until one does. A waiter's pointer names the step that lists it as that step's thread
+and id (JSON); its key is the prefix the script is given and the waiter's chain key, since which waiters a step has is
+read inside the script.
 """
 
 from __future__ import annotations
@@ -27,6 +28,28 @@ end
 return 0
 """
 
+# What `BEGIN_SCRIPT` returns where it marked the step, and where it wrote nothing for a lost lease or a gone barrier.
+DRIVE_BEGINS: Final[int] = 1
+BEGIN_LEASE_LOST: Final[int] = 0
+BEGIN_BARRIER_GONE: Final[int] = -1
+
+# Mark a step as begun, once, while the caller's lease holds it. KEYS: lease, barrier. ARGV: token, the moment. Returns
+# the moment an earlier drive of the step began where it is marked already.
+BEGIN_SCRIPT: Final[str] = f"""
+if redis.call('get', KEYS[1]) ~= ARGV[1] then
+    return {BEGIN_LEASE_LOST}
+end
+if redis.call('hexists', KEYS[2], 'expected') == 0 then
+    return {BEGIN_BARRIER_GONE}
+end
+local begun = redis.call('hget', KEYS[2], 'begun')
+if begun then
+    return begun
+end
+redis.call('hset', KEYS[2], 'begun', ARGV[2])
+return {DRIVE_BEGINS}
+"""
+
 # What a script that ends a step returns where it wrote nothing.
 STEP_END_LEASE_LOST: Final[int] = 0
 STEP_END_FIELDS_UNREAD: Final[int] = 2
@@ -38,7 +61,7 @@ if redis.call('get', KEYS[1]) ~= ARGV[1] then
     return {STEP_END_LEASE_LOST}
 end
 if ARGV[10] ~= '' then
-    local read = {{expected = true, deadlines = true, waiters = true, under = true, hands_on = true}}
+    local read = {{expected = true, deadlines = true, waiters = true, under = true, hands_on = true, begun = true}}
     for _, name in ipairs(cjson.decode(ARGV[10])) do
         read[name] = true
     end
@@ -170,7 +193,7 @@ end
 # the deadlines (JSON), `under` for a step that takes on none, the prefix of the waiters' pointers, the step as a
 # pointer names it, each entry's value and TTL, then the barrier's other field, value pairs. The barrier and the live
 # set last at least `depended_ttl`. An entry that waits for another step takes that step's latest deadline, read here,
-# and lasts as long.
+# and lasts as long. A step just written has had no drive, whatever stood under its id.
 _WRITE_STEP: Final[str] = """
 local barrier, live = KEYS[keys_before + 1], KEYS[keys_before + 2]
 local barrier_ttl = math.max(tonumber(ARGV[args_before + 2]), depended_ttl)
@@ -196,6 +219,7 @@ for i = keys_before + 3, other_keys do
 end
 local listed = with_waiter(waiters, ARGV[args_before + 3], ARGV[args_before + 4])
 redis.call('hset', barrier, 'deadlines', cjson.encode(deadlines), 'waiters', listed, 'under', under)
+redis.call('hdel', barrier, 'begun')
 point_waiters(listed, ARGV[args_before + 7], ARGV[args_before + 8], barrier_ttl)
 for i = at, #ARGV - 1, 2 do
     redis.call('hset', barrier, ARGV[i], ARGV[i + 1])

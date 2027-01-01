@@ -142,6 +142,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "target_kind",
             "target_name",
             "reply_expr",
+            "retry",
             "initial_mode",
             "turns_per_hour_override",
             "answer_retention_ttl_seconds",
@@ -153,6 +154,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "reply_texts",
             "locale",
             "overlap",
+            "conversions",
             "door",
             "connection_id",
             "our_identity",
@@ -377,6 +379,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "target_name",
             "tool_kwargs",
             "input",
+            "retry",
             "run_max_attempts",
             "subject",
             "state_binding",
@@ -433,6 +436,25 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ),
     ("GET", "/api/mcp-status/failed"): RouteShape(
         items_key="results", columns=("name", "outcome", "payload", "error", "detail")
+    ),
+    ("GET", "/api/media-formats"): RouteShape(items_key="items", columns=("format", "label", "kind")),
+    ("GET", "/api/media-formats/conversions"): RouteShape(
+        items_key="items",
+        columns=(
+            "from_format",
+            "to_format",
+            "owner",
+            "tool",
+            "file_argument",
+            "is_default",
+            "declared_by",
+            "declared_at",
+            "loaded",
+            "in_reach",
+        ),
+    ),
+    ("GET", "/api/media-formats/places"): RouteShape(
+        items_key="items", columns=("kind", "name", "owner", "owner_display_name", "conversions", "editable", "target")
     ),
     ("GET", "/api/notifications"): RouteShape(
         items_key="notifications",
@@ -503,6 +525,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
             "input_map",
             "output_map",
             "state_binding",
+            "conversions",
             "conflicted",
             "conflicted_reason",
             "displaced_from",
@@ -519,6 +542,29 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("GET", "/api/presets/{name}/versions/{version}"): RouteShape(
         items_key=None, columns=("version", "body", "tags", "created_at", "is_current")
     ),
+    ("GET", "/api/publications"): RouteShape(
+        items_key="items",
+        columns=(
+            "name",
+            "kind",
+            "owner",
+            "owner_display_name",
+            "visibility",
+            "shared_with",
+            "enabled",
+            "address",
+            "domain",
+            "live_version",
+            "files",
+            "test_version",
+            "app_state",
+        ),
+    ),
+    ("GET", "/api/publications/{name}/versions"): RouteShape(
+        items_key=None,
+        columns=("version", "created_at", "body", "is_live", "is_test", "preview_answers", "preview_address"),
+    ),
+    ("GET", "/api/publishing"): RouteShape(items_key="kinds", columns=("name", "label", "target_help")),
     ("GET", "/api/runs"): RouteShape(
         items_key="items",
         columns=(
@@ -825,6 +871,7 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("POST", "/api/auth/roles/{name}/rollback"): RouteShape(
         items_key=None, columns=("condition", "name", "description", "scopes", "base_tier", "allow_all", "grants")
     ),
+    ("POST", "/api/backup/publication-files"): RouteShape(items_key=None, columns=("written", "skipped", "refused")),
     ("POST", "/api/config/env"): RouteShape(items_key="awaiting_respawn", columns=("name", "keys")),
     ("POST", "/api/hook-runs/{id}/retry"): RouteShape(
         items_key=None,
@@ -1117,8 +1164,14 @@ ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
     ("PUT", "/api/mcp-config/entries/{title}/tool-filter"): RouteShape(
         items_key="awaiting_respawn", columns=("name", "keys")
     ),
+    ("PUT", "/api/media-formats/places/{kind}/{name}"): RouteShape(
+        items_key="conversions", columns=("from_format", "to_format", "tool", "loaded")
+    ),
     ("PUT", "/api/presets/{name}/versions/{version}/tags"): RouteShape(
         items_key=None, columns=("name", "version", "tags")
+    ),
+    ("PUT", "/api/publications/{name}/settings"): RouteShape(
+        items_key=None, columns=("tools", "sandbox_profile", "target", "domain", "runs_as")
     ),
     ("PUT", "/api/state-templates/{name}"): RouteShape(items_key="regimes", columns=("path", "regime")),
     ("PUT", "/api/states/{name}"): RouteShape(

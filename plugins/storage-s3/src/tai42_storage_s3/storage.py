@@ -33,6 +33,8 @@ from tai42_storage_s3.settings import s3_settings
 
 logger = logging.getLogger(__name__)
 
+_BUCKET_VAR: Final = "STORAGE_S3_BUCKET"
+
 # S3 error codes for a missing key across get/head operations.
 _NOT_FOUND_CODES = frozenset({"NoSuchKey", "404", "NotFound"})
 
@@ -127,7 +129,7 @@ def _bucket() -> str:
     """The configured target bucket; raises a clear config error when unset."""
     bucket = s3_settings().bucket
     if not bucket:
-        raise NotConfiguredError("S3 storage is not configured: set STORAGE_S3_BUCKET to the target bucket.")
+        raise NotConfiguredError(f"S3 storage is not configured: set {_BUCKET_VAR} to the target bucket.")
     return bucket
 
 
@@ -149,6 +151,10 @@ def _checksum_kwargs() -> dict[str, str]:
 @tai42_app.storage.register_storage
 class S3Storage(Storage):
     """S3-backed :class:`Storage` provider — objects are flat keys in the configured bucket."""
+
+    def missing_settings(self) -> tuple[str, ...]:
+        """``STORAGE_S3_BUCKET`` while the bucket is unset."""
+        return () if s3_settings().bucket else (_BUCKET_VAR,)
 
     async def load(self, path: str) -> str:
         """Load ``path`` as UTF-8 text, raising ``FileNotFoundError`` when absent."""

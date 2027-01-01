@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import CallerFacingError, ErrorKind
 
 
 class TaiMCPServerError(Exception):
     """Base error for this MCP server's exception hierarchy."""
 
 
-class TaiValidationError(TaiMCPServerError):
+class TaiValidationError(TaiMCPServerError, CallerFacingError):
     """Raised when validating tool/extension parameters or return values fails."""
 
     # A parameter/return-value validation failure is a rejected input.

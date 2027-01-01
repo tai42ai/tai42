@@ -33,7 +33,7 @@ import { useConversationReset } from '@/use-conversation-reset';
 import { useOutbox } from '@/use-outbox';
 import { useTypingIndicator } from '@/use-typing-indicator';
 import { useViewportFit } from '@/use-viewport-fit';
-import { transportWords } from '@/words';
+import { replyText } from '@/words';
 
 export interface ChatAppProps {
   /** The web route this page talks to, read from the shell's `data-identity`. */
@@ -111,6 +111,20 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
   const ended = reset.sessionEnded || stream.sessionExpired;
   const streamHealthy = stream.connected && stream.error === null;
 
+  // A send or a reaction that entered a conversation the stream is not known to be on: the
+  // browser's cookie changed under this page (the link loaded twice, a new conversation
+  // started in another tab). The stream reopens on the conversation the cookie now names;
+  // after a send, its replay carries the message just sent and the reply that follows.
+  const streamVisitorIdRef = useRef<string | null>(null);
+  streamVisitorIdRef.current = stream.visitorId;
+  const { restartStream } = reset;
+  const onEnteredConversation = useCallback(
+    (visitorId: string) => {
+      if (visitorId !== streamVisitorIdRef.current) restartStream();
+    },
+    [restartStream],
+  );
+
   const typing = useTypingIndicator({ working: stream.working, ended, streamHealthy });
   const outbox = useOutbox({
     identity,
@@ -119,11 +133,13 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
     generationRef: reset.generationRef,
     composerRef,
     onSessionEnded: reset.endConversation,
+    onEnteredConversation,
   });
   const answer = useAnswerSubmit({
     identity,
     generationRef: reset.generationRef,
     onSessionEnded: reset.endConversation,
+    onEnteredConversation,
   });
   const maxAttachments = useMemo(() => readAttachmentCap(), []);
   const uploads = useUploads({
@@ -167,8 +183,8 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
   const dropZone = useDropZone(uploads.addFiles, !ended);
 
   const entries = useMemo(
-    () => buildTranscriptEntries(items, outbox.pending),
-    [items, outbox.pending],
+    () => buildTranscriptEntries(items, stream.reactions, outbox.pending),
+    [items, stream.reactions, outbox.pending],
   );
 
   const { reconnecting, bodyIsBroken, frameDropped, loading } = deriveChatBodyFlags({
@@ -189,7 +205,7 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
       />
       {ended ? <EndedBanner /> : null}
       {bodyIsBroken ? (
-        <BrokenBody disabled={stream.disabled} onRetry={reset.restartStream} />
+        <BrokenBody disabled={stream.disabled} onRetry={restartStream} />
       ) : (
         <div
           className={dropZone.active ? 'tcw-drop-zone tcw-drop-active' : 'tcw-drop-zone'}
@@ -215,6 +231,7 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
             onRetry={outbox.onRetry}
             onSend={send}
             onSubmitForm={answer.onSubmitForm}
+            onReact={answer.onReact}
             pinToken={outbox.pinToken}
           />
         </div>
@@ -225,7 +242,7 @@ export function ChatApp({ identity, title }: ChatAppProps): ReactElement {
         onChange={setDraft}
         onSend={onSend}
         disabled={ended}
-        placeholder={ended ? transportWords().session_ended : 'Write a message…'}
+        placeholder={ended ? replyText('session_ended') : 'Write a message…'}
         inputRef={composerRef}
         attachments={uploads.items}
         onAddFiles={uploads.addFiles}

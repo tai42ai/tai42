@@ -5,10 +5,9 @@
  * (the same idiom `login.spec.ts` proves for a bad key at sign-in). A DISPOSABLE
  * key is used so the shared stack's root key is never revoked.
  */
-import { expect } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { loginViaUi, mintKey, revokeKey, uniq } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('kind:identity') }, () => {
   test('a revoked session bounces to /login?redirect on the next navigation', async ({

@@ -4,7 +4,9 @@ when the body (chunked or declared) is over cap, passes an under-cap body throug
 byte-identical, ignores non-http scopes, re-raises an over-cap that arrives after
 the response has started, and — the load-bearing regression — its escape is NOT a
 ``ValueError`` subclass, so a route wrapping ``request.json()`` in
-``except ValueError`` (the backup import door) answers 413, not 400."""
+``except ValueError`` (the backup import door) answers 413, not 400. The bound under it,
+``call_with_body_bound``, holds a caller's own app to the caller's cap and answers the
+caller's own refusal."""
 
 from __future__ import annotations
 
@@ -16,14 +18,14 @@ import pytest
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import Receive, Scope, Send
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.raw_path_route import RawPathRoute
 from tai42_skeleton.app.route_registry import RouteMetadata
 from tai42_skeleton.middleware import body_limit
-from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware, _BodyTooLargeError
+from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware, _BodyTooLargeError, call_with_body_bound
 from tai42_skeleton.settings.body_limit import BodyLimitSettings
 
 
@@ -462,3 +464,60 @@ async def test_over_cap_413_inside_server_error_middleware(monkeypatch):
     )
     sent = await _run(app, _scope(), [(b"x" * 20, False)])
     assert _status(sent) == 413
+
+
+# -- the bound under a caller's own cap and refusal ---------------------------
+
+
+def _own_refusal() -> Response:
+    return PlainTextResponse("too much", status_code=413)
+
+
+async def _run_bounded(inner, scope: Scope, chunks: list[tuple[bytes, bool]]) -> list[dict]:
+    """Drive ``inner`` under a 10-byte cap answered by ``_own_refusal``."""
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await call_with_body_bound(inner, scope, receive, send, cap=10, refusal=_own_refusal)
+
+    return await _run(app, scope, chunks)
+
+
+@pytest.mark.parametrize(
+    ("content_length", "inner_called"), [(b"20", False), (None, True)], ids=["declared", "counted"]
+)
+async def test_an_over_cap_body_is_answered_with_the_callers_refusal(content_length, inner_called):
+    inner = _Recorder()
+    sent = await _run_bounded(inner, _scope_for("/x", content_length), [(b"x" * 8, True), (b"y" * 12, False)])
+    assert _status(sent) == 413
+    assert sent[-1]["body"] == b"too much"
+    assert inner.called is inner_called
+    assert inner.completed is False
+
+
+@pytest.mark.usefixtures("boxes_surface")
+async def test_the_callers_cap_holds_on_a_path_spelled_like_a_route_with_its_own_bound():
+    # The route allows 40 bytes; the caller's cap is 10.
+    inner = _Recorder()
+    assert _status(await _run_bounded(inner, _scope_for("/boxes/large"), [(b"x" * 11, False)])) == 413
+    assert _status(await _run_bounded(inner, _scope_for("/boxes/large"), [(b"x" * 10, False)])) == 200
+    assert inner.body.endswith(b"x" * 10)
+    assert inner.completed is True
+
+
+async def test_a_refusal_is_not_made_for_a_body_within_the_cap():
+    def refusal() -> Response:
+        raise AssertionError("a refusal was made")
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await call_with_body_bound(_Recorder(), scope, receive, send, cap=10, refusal=refusal)
+
+    assert _status(await _run(app, _scope(), [(b"x" * 10, False)])) == 200
+
+
+async def test_an_over_cap_body_after_the_callers_response_started_raises():
+    async def inner(scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await receive()
+
+    with pytest.raises(_BodyTooLargeError):
+        await _run_bounded(inner, _scope(), [(b"x" * 11, False)])

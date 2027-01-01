@@ -125,7 +125,9 @@ class _ModelCall(DeclaresNoRunKind):
     async def get_tool(self, key: str) -> SimpleNamespace:
         return SimpleNamespace(parameters={"type": "object", "properties": self._properties})
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str | None:
+    async def run_tool(
+        self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None
+    ) -> str | None:
         turn = current_conversation_turn()
         assert turn is not None
         record = await _store().get_record(turn.message_id)

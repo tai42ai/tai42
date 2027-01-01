@@ -8,14 +8,12 @@ naming the key, before anything is persisted.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from tai42_skeleton.app.bus_settings import fleet_env_names
-from tai42_skeleton.app.epoch import Epoch
-from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
 from .._deployment_env import recapture_deployment_env
 from .fake_pipeline import FakeConfigStore, _service
@@ -78,24 +76,18 @@ async def test_the_env_and_manifest_write_refuses_it(key: str, value: str) -> No
 @pytest.mark.parametrize(("key", "value"), sorted(_BUS_LOCATING.items()))
 async def test_the_profile_apply_refuses_it(key: str, value: str) -> None:
     store = FakeConfigStore(env={})
-    service, _admin, _bus = _service(store)
-    swapped: list[dict[str, str]] = []
+    service, admin, _bus = _service(store)
     saved: list[dict[str, str]] = []
-
-    async def build_and_swap(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
-        swapped.append(dict(env))
-        return Epoch(number=0)
 
     async def save_previous(stored_env: dict[str, str]) -> None:
         saved.append(dict(stored_env))
 
-    swap: Callable[..., Awaitable[Epoch]] = build_and_swap
     with pytest.raises(ValueError, match=f"bus-reaching key\\(s\\): {key}\\."):
-        await service.apply_replace_env({key: value}, save_previous=save_previous, build_and_swap=swap)
+        await service.apply_replace_env({key: value}, save_previous=save_previous)
 
     assert store.env_writes == []
     assert saved == []
-    assert swapped == []
+    assert admin.calls == 0
 
 
 def test_the_refusal_names_what_the_key_reaches() -> None:

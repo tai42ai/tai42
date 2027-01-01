@@ -26,6 +26,7 @@ from tai42_contract.conversations import ConversationRoute, door_channel
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext
+from tai42_contract.tools import FailureState, note_failure_state, note_person_waited
 
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.conversations import working_signal
@@ -297,6 +298,8 @@ def call_answer(ask_id: str, outcome: AskOutcome, budget: float, *, sensitive: b
             return outcome.answer.model_copy(update={"answer": SecretValue(outcome.answer.answer)})
         return outcome.answer
     if isinstance(outcome, AskExpired):
+        # Its kind says nobody answered, but the tool ran: it asked.
+        note_failure_state(FailureState.RAN)
         raise InteractionTimeoutError(no_answer_text(budget, ask_id))
     raise ToolError(ask_withdrawn_text(ask_id, outcome.cause))
 
@@ -342,6 +345,7 @@ class CallAsker:
         if raised.waiter is None:
             raise AssertionError(f"the bridge call {self.call_id}'s ask {raised.ask_id} was raised with no waiter")
         try:
+            await note_person_waited()
             outcome = await raised.waiter
         finally:
             held.ask_waiters.pop(raised.ask_id, None)

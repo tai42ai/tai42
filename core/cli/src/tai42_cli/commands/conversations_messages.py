@@ -1,4 +1,4 @@
-"""``tai conversations`` answer-record commands — read one record, search a route's records, list the failed ones."""
+"""``tai conversations`` message commands — answer records read, searched and listed, and an emoji put on a message."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import Annotated
 import typer
 
 from tai42_cli.commands._common import PageCursor, app_context, covers, emit_records, emit_result, seg
+from tai42_cli.render import write_text
 
 app = typer.Typer()
 
@@ -31,6 +32,29 @@ def get_message(
     with ctx_obj.client() as client:
         data = client.get(f"/api/conversations/{seg(route_name)}/messages/{seg(message_id)}")
     emit_result(ctx_obj, data)
+
+
+@app.command("react")
+@covers(("POST", "/api/conversations/{route_name}/messages/{message_id}/reaction"))
+def react_to_message(
+    ctx: typer.Context,
+    route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
+    message_id: Annotated[str, typer.Argument(help="Answer record message id (uuid4).")],
+    emoji: Annotated[str, typer.Argument(help="The emoji, a character or a name as the route's channel takes it.")],
+) -> None:
+    """Put an emoji on the participant's message.
+
+    Example: ``tai conversations react chat-line 4f1c... 👍``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.post(
+            f"/api/conversations/{seg(route_name)}/messages/{seg(message_id)}/reaction", json={"emoji": emoji}
+        )
+    if ctx_obj.json_output:
+        emit_result(ctx_obj, data)
+    else:
+        write_text("reacted")
 
 
 @app.command("search")

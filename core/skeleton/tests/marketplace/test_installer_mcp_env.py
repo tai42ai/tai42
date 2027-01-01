@@ -169,10 +169,11 @@ async def test_persist_failure_restores_prior_store_value_not_this_installs(monk
 
 
 def _the_reload_fails_after(h: Harness, another_door: Callable[[], Awaitable[object]]) -> None:
-    """The install's change lands, ``another_door`` writes, then the change's reload fails."""
+    """The install's change lands, ``another_door`` writes, then the change's propagation fails."""
     apply = h.svc.apply_env_and_change
 
     async def _apply(*args: Any, **kwargs: Any) -> Any:
+        h.svc.apply_env_and_change = apply  # type: ignore[method-assign]
         result = await apply(*args, **kwargs)
         await another_door()
         raise FleetBroadcastError("reload_config", result.fleet, RuntimeError("reload failed"))
@@ -193,6 +194,9 @@ async def test_an_install_env_revert_keeps_a_secret_mark_another_door_appended(m
     with pytest.raises(FleetBroadcastError, match="reload failed"):
         await h.installer().install(spec.ref, env={"GUARD_PG_PW": "s3cret"}, secret_keys=["GUARD_PG_PW"])
     assert h.cm._env == {"TAI_ENV_SECRET_KEYS": "OTHER_KEY,NEW_SECRET", "NEW_SECRET": "v"}
+    assert h.cm._manifest.get("mcp", []) == []
+    # The undo wrote the env and the manifest back as one unit: the one env change is the other door's.
+    assert h.svc.env_change_calls == 1
 
 
 async def test_an_install_env_revert_refuses_a_value_another_door_rewrote(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -205,7 +209,9 @@ async def test_an_install_env_revert_refuses_a_value_another_door_rewrote(monkey
     with pytest.raises(InstallUnwindError, match="GUARD_PG_PW") as raised:
         await h.installer().install(spec.ref, env={"GUARD_PG_PW": "s3cret"})
     assert isinstance(raised.value.step_error, FleetBroadcastError)
+    # The undo is one write, so the manifest entry that reads the rotated value stays with it.
     assert h.cm._env == {"GUARD_PG_PW": "rotated"}
+    assert [entry["title"] for entry in h.cm._manifest["mcp"]] == ["postgres"]
 
 
 async def test_pre_persist_refusal_writes_nothing_and_broadcasts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

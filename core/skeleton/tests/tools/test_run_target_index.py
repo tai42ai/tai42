@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
+from tests._fakes.rebuild import empty_manifest
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app import retired_generations as retired_mod
@@ -178,7 +179,7 @@ def test_two_coexisting_cores_each_answer_with_their_own_tool(asked: list[str]) 
         live_tool = await app.tools.get_tool("probe")
         seen: dict[str, Any] = {}
 
-        async def rebuild(epoch: Epoch) -> None:
+        async def rebuild(epoch: Epoch, _manifest: Manifest) -> None:
             epoch.core = app._build_serving_core()
             add_surface_tool(app._fast_mcp, _tool(second_probe))  # the building core's own "probe"
 
@@ -199,6 +200,7 @@ def test_two_coexisting_cores_each_answer_with_their_own_tool(asked: list[str]) 
             build_serving_app=build_serving_app,
             run_post_swap_handlers=no_handlers,
             ownership=DeploymentOwnership(),
+            read_manifest=empty_manifest,
         )
 
         assert seen["building"] is not seen["live"]
@@ -216,7 +218,7 @@ def test_a_discarded_build_never_answers_for_the_live_core(asked: list[str]) -> 
         add_surface_tool(app._fast_mcp, _tool(first_probe))
         live_tool = await app.tools.get_tool("probe")
 
-        async def rebuild(epoch: Epoch) -> None:
+        async def rebuild(epoch: Epoch, _manifest: Manifest) -> None:
             epoch.core = app._build_serving_core()
             add_surface_tool(app._fast_mcp, _tool(second_probe))
 
@@ -226,7 +228,11 @@ def test_a_discarded_build_never_answers_for_the_live_core(asked: list[str]) -> 
 
         with pytest.raises(RuntimeError, match="deliberate build failure"):
             await build_and_swap_epoch(
-                {}, rebuild=rebuild, build_serving_app=build_serving_app, ownership=DeploymentOwnership()
+                {},
+                rebuild=rebuild,
+                build_serving_app=build_serving_app,
+                ownership=DeploymentOwnership(),
+                read_manifest=empty_manifest,
             )
 
         assert await app.tools.get_tool("probe") is live_tool

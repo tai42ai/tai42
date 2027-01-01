@@ -6,11 +6,13 @@ Surfaced on the turn's payload and deposited around its target run.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from collections.abc import Mapping
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Final
 
 from tai42_contract.channels import ReplyWindow
 from tai42_contract.conversations import ConversationRoute, Person, ReplyTo, door_channel
-from tai42_contract.interactions import LocationElement, MediaItem
+from tai42_contract.interactions import ConvertedMedia, LocationElement, MediaItem
 from tai42_contract.monitoring import RunAttribution
 from tai42_contract.states import PERSON_KIND, StateContext, SubjectCandidates
 
@@ -18,6 +20,10 @@ from tai42_skeleton.conversations.models import ConversationRecord
 
 if TYPE_CHECKING:
     from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
+
+#: What the files a turn hands on were converted to, each outcome by its file's ``url``.
+type FileOutcomes = Mapping[str, ConvertedMedia]
+NOTHING_CONVERTED: Final[FileOutcomes] = MappingProxyType({})
 
 
 def _inbound_id_and_source(record: ConversationRecord) -> tuple[str | None, str | None]:
@@ -52,6 +58,12 @@ def _participant_text(record: ConversationRecord) -> str:
     return record.inbound_text
 
 
+def _file_entry(file: dict[str, Any], converted: FileOutcomes) -> dict[str, Any]:
+    """The dumped media item ``file`` with its outcome of ``converted``; as it is where it has none."""
+    outcome = converted.get(file["url"])
+    return file if outcome is None else file | {"converted": outcome.model_dump(mode="json")}
+
+
 def _inbound_fields(
     *,
     params: dict[str, str] | None,
@@ -60,8 +72,12 @@ def _inbound_fields(
     attachments: list[MediaItem] | None,
     location: LocationElement | None,
     reply_to: ReplyTo | None,
+    converted: FileOutcomes,
 ) -> dict[str, object]:
-    """The structured inbound a message carried beside its text, each key present only when carried."""
+    """The structured inbound a message carried beside its text, each key present only when carried.
+
+    Each attachment carries its outcome of ``converted``.
+    """
     fields: dict[str, object] = {}
     if params:
         fields["params"] = params
@@ -70,7 +86,7 @@ def _inbound_fields(
     if form_tag is not None:
         fields["form_tag"] = form_tag
     if attachments is not None:
-        fields["attachments"] = [a.model_dump(mode="json") for a in attachments]
+        fields["attachments"] = [_file_entry(a.model_dump(mode="json"), converted) for a in attachments]
     if location is not None:
         fields["location"] = location.model_dump(mode="json")
     if reply_to is not None:
@@ -78,8 +94,8 @@ def _inbound_fields(
     return fields
 
 
-def _record_inbound_fields(record: ConversationRecord) -> dict[str, object]:
-    """The :func:`_inbound_fields` of ``record``'s message, as the record stores them."""
+def _record_inbound_fields(record: ConversationRecord, converted: FileOutcomes) -> dict[str, object]:
+    """The :func:`_inbound_fields` of ``record``'s message: what the record stores, with ``converted``."""
     return _inbound_fields(
         params=record.inbound_params,
         form=record.inbound_form,
@@ -87,6 +103,7 @@ def _record_inbound_fields(record: ConversationRecord) -> dict[str, object]:
         attachments=record.inbound_attachments,
         location=record.inbound_location,
         reply_to=record.inbound_reply_to,
+        converted=converted,
     )
 
 
@@ -100,6 +117,7 @@ def _turn_block(
     thread_id: str,
     reply_window: ReplyWindow,
     unseen: ThreadUnseen,
+    converted: FileOutcomes = NOTHING_CONVERTED,
 ) -> dict[str, object]:
     """The generic ``turn`` block surfaced on a tool turn's payload.
 
@@ -111,8 +129,9 @@ def _turn_block(
     conversation's language, the first of ``locales`` (null when none is known), as the ambient
     state context carries them. ``reply_window`` is the pair's window as the
     channel reported it (``{state, closes_at}``; ``none`` where the channel or address has no window). ``unseen`` is the
-    thread's exchanges the target has not seen (:func:`read_unseen`), surfaced as its block, and ``lines`` the lines
-    of them the target neither said nor was handed, each ``{role, content, attachments}``, its files by media id.
+    thread's exchanges the target has not seen (:func:`read_unseen`), surfaced as its block, each file with its
+    outcome of ``converted``, and ``lines`` the lines of them the target neither said nor was handed, each
+    ``{role, content, attachments}``, its files by media id.
     """
     inbound_id, source = _inbound_id_and_source(record)
     return {
@@ -127,7 +146,7 @@ def _turn_block(
             "locale": locales[0] if locales else None,
         },
         "reply_window": reply_window.model_dump(mode="json"),
-        "unseen": unseen.block(),
+        "unseen": unseen.block(converted),
         "lines": unseen.lines_block(),
     }
 

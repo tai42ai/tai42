@@ -691,9 +691,8 @@ def build_form_flow(
     :func:`~tai42_channel_whatsapp.flows_send_data.build_flow_data` draws its send data by;
     ``reactions`` given with ``askless`` raise ``ValueError``. An ask-less endpoint-driven form has no
     per-send sidecar, so every shaped field's sentence rides its Flow as ``__invalid`` screen data,
-    every field the shape check can report missing carries a ``__required`` one, the caller's
-    form-level lines ride the form-line carriers, and every screen declares every date field's
-    bound carriers. ``boolean_words`` (property name → ``(true, false)`` words) are the words a
+    every field the shape check can report missing carries a ``__required`` one, and every screen declares every
+    date field's bound carriers. ``boolean_words`` (property name → ``(true, false)`` words) are the words a
     review page reads a boolean back with, baked into the Flow JSON (default ``Yes`` / ``No``).
     ``named_options`` are the ``option_fields`` whose per-send list names a choice otherwise than by its value
     (:func:`~tai42_channel_whatsapp.flows_readback.named_option_fields`), every one of them when absent.

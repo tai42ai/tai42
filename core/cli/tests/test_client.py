@@ -5,6 +5,7 @@ httpx transport, never a real network.
 
 from __future__ import annotations
 
+import io
 import json
 from collections.abc import Iterator
 
@@ -184,6 +185,23 @@ def test_request_raw_sends_an_iterated_body_chunk_by_chunk() -> None:
     assert transport.headers["transfer-encoding"] == "chunked"
     assert transport.headers["content-type"] == "application/x-tar"
     assert transport.headers["x-api-key"] == "secret-key"
+
+
+def test_request_raw_sends_a_form_with_its_fields_then_a_part_per_file() -> None:
+    log: list[str] = []
+    transport = _BodyReadingTransport(httpx.Response(200, json={"data": {}}), log)
+    files = [("file", ("a.txt", b"one")), ("file", ("below/b.txt", io.BytesIO(b"two")))]
+    with ApiClient("http://tai.test", "secret-key", transport=transport) as client:
+        client.request_raw("POST", "/api/files", files=files, fields={"live": "false"})
+
+    sent = "".join(entry.removeprefix("sent ") for entry in log)
+    named = [line for line in sent.split("\r\n") if line.startswith("Content-Disposition")]
+    assert named == [
+        'Content-Disposition: form-data; name="live"',
+        'Content-Disposition: form-data; name="file"; filename="a.txt"',
+        'Content-Disposition: form-data; name="file"; filename="below/b.txt"',
+    ]
+    assert transport.headers["content-type"].startswith("multipart/form-data; boundary=")
 
 
 def test_request_raw_raises_the_typed_error_on_a_refused_iterated_body() -> None:

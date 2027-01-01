@@ -25,12 +25,13 @@ import {
 import type { ReactElement, ReactNode, RefObject } from 'react';
 
 import { DisplayBlockView, ReviewReadback } from '@/form-display';
+import { formErrorWords } from '@/form-error-words';
 import { isRecord } from '@/guards';
 import { singleFieldSchema, toSdkFieldWording } from '@/schema-form-helpers';
 import type { DisplayText, FieldWording, FormOptionData, FormPage } from '@/transcript-model';
-import type { ReactingFormInput, ReactionError } from '@/use-reacting-form';
+import type { ReactingFormInput } from '@/use-reacting-form';
 import { useReactingForm } from '@/use-reacting-form';
-import { fillToken } from '@/words';
+import { fillToken, replyText } from '@/words';
 
 /** A LOUD inline notice for a structurally-malformed schema: a visible `alert`
  * rather than an empty or silently-dropped control. */
@@ -71,7 +72,11 @@ function FormField({
   // narrowed to this field; the answer facet drops a hidden field's value from the answer.
   if (!isFieldVisible(field, properties, isRecord(value) ? value : {})) return null;
   if (properties[field] === undefined) {
-    return <MalformedNotice message={`This form is malformed: it has no field "${field}".`} />;
+    return (
+      <MalformedNotice
+        message={replyText('form_malformed', { detail: `it has no field "${field}".` })}
+      />
+    );
   }
   const offered = schemaWithSendOptions(schemaWithRangeFloors(schema, value), options);
   return (
@@ -82,6 +87,7 @@ function FormField({
       errors={errors}
       idPrefix={`${idPrefix}-${field}`}
       fieldWording={toSdkFieldWording(fieldWording)}
+      errorWords={formErrorWords}
     />
   );
 }
@@ -123,7 +129,7 @@ function FormNav({
 }): ReactElement {
   const terminalLabel = stepped ? steppedSubmitLabel : submitLabel;
   return (
-    <div className="tcw-form-nav">
+    <div className="tcw-buttons tcw-buttons--row">
       {stepped && pageIndex > 0 ? (
         <Button type="button" variant="secondary" aria-disabled={busy} onClick={onBack}>
           {backLabel}
@@ -157,15 +163,6 @@ function stepProgress(line: string | null, step: number, steps: number): ReactNo
   return fillToken(fillToken(line, 'step', String(step)), 'steps', String(steps));
 }
 
-/** The line drawn when a mid-form reaction fails: the caller's line with the react
- * door's own reason filled into `{reason}` (nothing when the door gave none, never the
- * widget's English), else the widget's own line with the failure's message, in a `bdi` as the
- * step's is. */
-function updateFailed(line: string | null, error: ReactionError): ReactNode {
-  if (line === null) return <bdi>{`The form could not update: ${error.message}`}</bdi>;
-  return fillToken(line, 'reason', error.reason ?? '').trim();
-}
-
 /** The rendered form surface for the current step: the step marker, a loud reaction-error
  * banner, the page's elements in drawing order (each display block in its place among the
  * input fields), a review page's readback, and the Back / Next / Submit navigation. The
@@ -193,7 +190,6 @@ function FormSurface({
   sendingLabel,
   backLabel,
   fieldWording,
-  updateFailedLine,
   stepProgressLine,
   pageRef,
   headingRef,
@@ -214,7 +210,7 @@ function FormSurface({
   readonly slots: Readonly<Record<string, DisplayText>>;
   readonly imageSources: ReadonlyMap<string, string | null>;
   readonly idPrefix: string;
-  readonly reactionError: ReactionError | null;
+  readonly reactionError: string | null;
   readonly busy: boolean;
   readonly submitting: boolean;
   readonly fieldsHeld: boolean;
@@ -224,7 +220,6 @@ function FormSurface({
   readonly sendingLabel: string;
   readonly backLabel: string;
   readonly fieldWording: Readonly<Record<string, FieldWording>>;
-  readonly updateFailedLine: string | null;
   readonly stepProgressLine: string | null;
   readonly pageRef: RefObject<HTMLFieldSetElement | null>;
   readonly headingRef: RefObject<HTMLParagraphElement | null>;
@@ -236,7 +231,7 @@ function FormSurface({
   const objectValue = isRecord(value) ? value : {};
   const properties = isRecord(schema.properties) ? schema.properties : {};
   return (
-    <div className="tcw-question-actions tcw-question-form">
+    <div className="tcw-question-form">
       {stepped ? (
         <p className="tcw-form-progress" role="status" ref={headingRef} tabIndex={-1}>
           {stepProgress(stepProgressLine, pageIndex + 1, pageCount)} · {page.title}
@@ -244,7 +239,7 @@ function FormSurface({
       ) : null}
       {reactionError !== null ? (
         <p className="tcw-form-reaction-error" role="alert" data-testid="form-reaction-error">
-          {updateFailed(updateFailedLine, reactionError)}
+          {reactionError}
         </p>
       ) : null}
       <FormReadyScope value={hold}>
@@ -312,8 +307,6 @@ export function SchemaFormAnswer(
     readonly sendingLabel: string;
     /** The button that returns to the previous step of a stepped form. */
     readonly backLabel: string;
-    /** The caller's could-not-update line (`{reason}`), or `null` for the widget's own. */
-    readonly updateFailedLine: string | null;
     /** The caller's step-progress line (`{step}`, `{steps}`), or `null` for the widget's own. */
     readonly stepProgressLine: string | null;
   },
@@ -326,7 +319,6 @@ export function SchemaFormAnswer(
     sendingLabel,
     backLabel,
     fieldWording,
-    updateFailedLine,
     stepProgressLine,
   } = props;
   const form = useReactingForm(props);
@@ -354,7 +346,6 @@ export function SchemaFormAnswer(
       sendingLabel={sendingLabel}
       backLabel={backLabel}
       fieldWording={fieldWording}
-      updateFailedLine={updateFailedLine}
       stepProgressLine={stepProgressLine}
       pageRef={form.pageRef}
       headingRef={form.headingRef}

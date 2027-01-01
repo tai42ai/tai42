@@ -24,12 +24,12 @@ from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_codes import ConversationPairCodeStore, MintingConversation
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
-from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
@@ -248,7 +248,7 @@ async def test_invalid_code_is_an_answered_uniform_reply(conversations_env, monk
     record = await _store().get_record(mid)
     assert record is not None
     assert record.answer_status == "answered"
-    assert record.answer == pairing_module._INVALID_CODE_TEXT
+    assert record.answer == built_in_text("pairing_code_invalid")
 
 
 async def test_cross_target_redeem_is_an_answered_refusal(conversations_env, monkeypatch):
@@ -301,7 +301,7 @@ async def test_cross_target_redeem_is_an_answered_refusal(conversations_env, mon
     record = await _store().get_record(mid)
     assert record is not None
     assert record.answer_status == "answered"
-    assert record.answer == pairing_module._INVALID_CODE_TEXT
+    assert record.answer == built_in_text("pairing_code_invalid")
 
 
 async def test_a_store_fault_mid_redeem_is_a_loud_error_outcome_not_invalid_code(conversations_env, monkeypatch):
@@ -332,7 +332,7 @@ async def test_a_store_fault_mid_redeem_is_a_loud_error_outcome_not_invalid_code
     record = await _store().get_record(mid)
     assert record is not None
     assert record.answer_status == "error"
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert record.answer == built_in_text("error")
     assert record.error is not None
     assert "redis reset" in record.error
 
@@ -578,8 +578,8 @@ async def test_a_locked_source_does_not_burn_a_valid_code_and_leaks_no_oracle(co
     )
     await _settle()
     locked_reply = await answer_of(locked_mid)
-    assert locked_reply == pairing_module._INVALID_CODE_TEXT
-    assert set(replies) == {pairing_module._INVALID_CODE_TEXT}  # no oracle: every reply identical
+    assert locked_reply == built_in_text("pairing_code_invalid")
+    assert set(replies) == {built_in_text("pairing_code_invalid")}  # no oracle: every reply identical
 
     # ...and the valid code was NOT consumed — the lock refused before the code store.
     assert ConversationsSettings().keyspace.pair_code_key(hash_api_key(good_code)) in conversations_env._strings
@@ -609,15 +609,15 @@ async def test_a_code_sent_back_in_its_own_conversation_stays_open_and_counts_no
         return await answer_of(mid)
 
     # One guess counted: the refusals below neither lock the source nor clear its count.
-    assert await say("+1000", "LINK-QQQQQQQQ", "PID-0") == pairing_module._INVALID_CODE_TEXT
+    assert await say("+1000", "LINK-QQQQQQQQ", "PID-0") == built_in_text("pairing_code_invalid")
     for index in range(3):
         assert await say("+1000", f"here: {code}", f"PID-O{index}") == (
             "This code was sent to you here. Send it from your other conversation to link the two."
         )
-    assert await say("+1000", "LINK-QQQQQQQQ", "PID-1") == pairing_module._INVALID_CODE_TEXT
-    assert await say("+1000", code, "PID-L") == pairing_module._INVALID_CODE_TEXT  # locked by the second guess
+    assert await say("+1000", "LINK-QQQQQQQQ", "PID-1") == built_in_text("pairing_code_invalid")
+    assert await say("+1000", code, "PID-L") == built_in_text("pairing_code_invalid")  # locked by the second guess
 
-    assert await say("+2000", code, "PID-B") == pairing_module._LINKED_TEXT
+    assert await say("+2000", code, "PID-B") == built_in_text("pairing_linked")
 
 
 async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external_user_id(
@@ -647,7 +647,7 @@ async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external
         )
         await _settle()
         assert res.answer is not None
-        assert res.answer.answer == pairing_module._INVALID_CODE_TEXT
+        assert res.answer.answer == built_in_text("pairing_code_invalid")
 
     # The lock is now ARMED on the caller: a GENUINELY VALID redeem from mallory (under YET
     # another external_user_id) is refused with the SAME uniform reply and does NOT consume
@@ -657,7 +657,7 @@ async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external
     )
     await _settle()
     assert locked.answer is not None
-    assert locked.answer.answer == pairing_module._INVALID_CODE_TEXT
+    assert locked.answer.answer == built_in_text("pairing_code_invalid")
     assert ConversationsSettings().keyspace.pair_code_key(hash_api_key(good_code)) in conversations_env._strings
 
 
@@ -869,7 +869,7 @@ async def test_a_rate_shed_first_contact_creates_no_person_row(conversations_env
     await _settle()
     shed_record = await _store().get_record(shed)
     assert shed_record is not None
-    assert shed_record.answer == intake_module._SLOW_DOWN_TEXT
+    assert shed_record.answer == built_in_text("slow_down")
     # No person row for the shed first contact.
     person = await person_store().get_person(
         ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550001111", address="visitor-b"
@@ -925,8 +925,8 @@ async def test_greeting_due_first_contact_with_an_error_outcome_keeps_the_greeti
     record = await _store().get_record(mid)
     assert record is not None
     assert record.answer_status == "error"
-    assert record.answer == f"Welcome!\n\n{outcome_module._ERROR_ANSWER_TEXT}"
-    assert [p.message for p in record.answer_parts or []] == ["Welcome!", outcome_module._ERROR_ANSWER_TEXT]
+    assert record.answer == f"Welcome!\n\n{built_in_text('error')}"
+    assert [p.message for p in record.answer_parts or []] == ["Welcome!", built_in_text("error")]
     assert record.error is not None
     assert "tool blew up" in record.error
     assert await _store().read_owed_greeting(record.thread_id) is None
@@ -981,7 +981,7 @@ class _BlockingAssistant(DeclaresNoRunKind):
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None, retry=None) -> str:
         self.entered.set()
         await park_until(self.release)
         return f"echo: {arguments['message']}"

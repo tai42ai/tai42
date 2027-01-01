@@ -1,4 +1,8 @@
-"""The shapes a participant's inbound reply is claimed with: the ladder's, the answer's and the reaction's."""
+"""The shapes a channel hands a participant's inbound over with, and what the claim of a reply answers.
+
+A reply is claimed through the ladder, as an answer or as an open form's reaction; an emoji a
+participant puts on a message is a :class:`MessageReactionIn`.
+"""
 
 from __future__ import annotations
 
@@ -58,16 +62,18 @@ class AnswerClaim:
 
 @dataclass(frozen=True, slots=True)
 class ReactionClaim:
-    """The result of one reaction of an open form: exactly one of the three is set.
+    """The result of one reaction of an open form: exactly one of the four is set.
 
     ``update`` is the form update to apply; ``gone`` says the question is no longer an open
     reacting form; ``refused`` is the reason no update was made: the event or the values were
-    malformed, or the form's handler failed.
+    malformed; ``failed`` is the whole sentence the person is told where the form's handler failed,
+    never a reason to put into another.
     """
 
     update: dict[str, Any] | None = None
     gone: bool = False
     refused: str | None = None
+    failed: str | None = None
 
 
 class InboundBridge(BaseModel):
@@ -106,6 +112,10 @@ class InboundBridge(BaseModel):
     passed to ``accept`` as its ``params`` — so enrichment is never dropped on either arm. The
     SAME transport vocabulary (:func:`~tai42_contract.entry_params.validate_entry_params`) bounds
     it; the platform attaches no meaning and NO TRUST. ``None`` means no enrichment.
+
+    ``locale`` is the language hint of the message, as
+    :meth:`~tai42_contract.app.facets.AppConversations.accept` takes it: a refusal of the answer is
+    told by it, and a bridged turn enters with it.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -120,6 +130,7 @@ class InboundBridge(BaseModel):
     bridge_text: str
     owns_retry_notice: bool = False
     params: dict[str, str] | None = None
+    locale: str | None = None
 
     @field_validator("params")
     @classmethod
@@ -127,6 +138,31 @@ class InboundBridge(BaseModel):
         if value is None:
             return None
         return validate_entry_params(value)
+
+
+class MessageReactionIn(BaseModel):
+    """A participant's emoji on a message, or its removal, as the channel received it.
+
+    ``event_id`` is the channel's id of the reaction itself. ``emoji`` is the channel's value
+    unchanged, ``None`` where a removal names none. ``removed`` says the emoji was taken off.
+    ``participant`` is the channel's id of the person who reacted, ``None`` where the medium names
+    none. ``medium_message_id`` is the medium's id of the message reacted to.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    event_id: str
+    emoji: str | None
+    removed: bool
+    participant: str | None
+    medium_message_id: str
+
+    @field_validator("event_id", "emoji", "participant", "medium_message_id")
+    @classmethod
+    def _non_blank(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("must be non-blank")
+        return value
 
 
 class InboundAnswerResult(BaseModel):
@@ -139,7 +175,8 @@ class InboundAnswerResult(BaseModel):
     line. Both are populated when the claim refused the answer's content — on
     :attr:`InboundAnswerOutcome.RETRY_KEPT` (either ``notice_owner`` variant) and on a
     hard-mismatch :attr:`InboundAnswerOutcome.BRIDGED` — and are ``None`` on every other
-    outcome (no correlation, a recorded answer, the bridge of an ended ask). A channel that
+    outcome (no correlation, a recorded answer, the bridge of an ended ask). The sentence a
+    person reads is :func:`~tai42_contract.conversations.refused_answer_text`'s. A channel that
     renders no correction of its own simply ignores them and maps ``outcome``.
     """
 

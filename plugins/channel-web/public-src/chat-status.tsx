@@ -7,6 +7,8 @@
 import { Spinner } from '@tai42/studio-sdk';
 import type { ReactElement } from 'react';
 
+import { replyText } from '@/words';
+
 export function ConnectionStatus({
   reconnecting,
   frameDropped,
@@ -29,7 +31,7 @@ export function ConnectionStatus({
       <div role="status">
         {frameDropped ? (
           <p className="tcw-pill tcw-pill--warn">
-            <span>Part of this conversation couldn&apos;t be shown.</span>
+            <span>{replyText('partly_unavailable')}</span>
           </p>
         ) : null}
       </div>

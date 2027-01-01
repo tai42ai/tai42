@@ -12,7 +12,9 @@ depend on the counter store.
 Each request is matched against the registered surface and answered by the MOST
 SPECIFIC route that covers it (longest static path prefix first, so a concrete
 route always beats the Studio SPA catch-all). A request whose best match is authed,
-or that matches no registered route at all, is not the limiter's business.
+or that matches no registered route at all, is not the limiter's business. A surface
+that answers requests no registered route describes charges them itself, to the family
+it names (:func:`charge_family`).
 
 Routes are grouped into FAMILIES so their counters stay disjoint and a flood on one
 public route cannot exhaust another's budget. A family is the route's path stem
@@ -58,7 +60,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 from tai42_contract.app import RateLimitBudget
-from tai42_contract.errors import ErrorKind
+from tai42_contract.errors import CallerFacingError, ErrorKind
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.client_address import (
@@ -75,7 +77,7 @@ from tai42_skeleton.app.route_registry import (
     RouteMetadata,
     route_registry,
 )
-from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, emit_audit_line
+from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, UNMATCHED_ROUTE, emit_audit_line
 from tai42_skeleton.routers.paths import HEALTH_PATH, READY_PATH
 from tai42_skeleton.settings.audit_log import audit_log_settings
 from tai42_skeleton.settings.rate_limit import RateLimitSettings, rate_limit_settings
@@ -201,7 +203,7 @@ def _project_family(meta: RouteMetadata) -> _RouteLimitSpec:
     return _RouteLimitSpec(authed=meta.authed, family=_route_family(meta))
 
 
-class RateLimitFamilyConflictError(RuntimeError):
+class RateLimitFamilyConflictError(RuntimeError, CallerFacingError):
     """Two public routes of one rate-limit family declare different budgets."""
 
     __tai_error_kind__ = ErrorKind.CONFLICT
@@ -301,6 +303,17 @@ async def _retry_after(r: AsyncRedis, prefix: str, family: str, bucket: str, lim
     return None
 
 
+def _settings_with_counters() -> RateLimitSettings | None:
+    """The rate-limit settings, or ``None`` when no Redis is configured and rate limiting is OFF.
+
+    The counters then have nowhere to live, so every request flows straight through. The
+    once-per-process boot WARNING is where an operator learns the public routes are
+    unthrottled — never a boot refusal.
+    """
+    settings = rate_limit_settings()
+    return settings if settings.redis.redis_url else None
+
+
 async def _refusal(scope: Scope) -> JSONResponse | None:
     """The 429 response for an HTTP request over its route's budget, else ``None``.
 
@@ -308,12 +321,8 @@ async def _refusal(scope: Scope) -> JSONResponse | None:
     after it returns, so a request never keeps a settings instance alive across a config
     reload that retires it.
     """
-    settings = rate_limit_settings()
-    # No Redis configured → rate limiting is OFF for EVERY route: the counters have
-    # nowhere to live, so every request flows straight through. The
-    # once-per-process boot WARNING is where an operator learns the public routes
-    # are unthrottled — never a boot refusal.
-    if not settings.redis.redis_url:
+    settings = _settings_with_counters()
+    if settings is None:
         return None
     matcher = _matcher_for(scope)
     # An authed route is gated by its credential; an unrecognised path declares no
@@ -322,7 +331,25 @@ async def _refusal(scope: Scope) -> JSONResponse | None:
         return None
     if matcher.template in _HEALTH_PATHS:
         return None
-    family = matcher.payload.family
+    return await _charge(scope, settings, family=matcher.payload.family, route=matcher.template)
+
+
+async def charge_family(scope: Scope, family: str) -> JSONResponse | None:
+    """Charge an HTTP request that no registered route answers to ``family``, named in lower case.
+
+    The 429 response when the client is over the family's budget, else ``None``.
+    """
+    settings = _settings_with_counters()
+    if settings is None:
+        return None
+    return await _charge(scope, settings, family=family, route=UNMATCHED_ROUTE)
+
+
+async def _charge(scope: Scope, settings: RateLimitSettings, *, family: str, route: str) -> JSONResponse | None:
+    """Count the request against its client's budget of ``family``: the 429 response when it is over, else ``None``.
+
+    ``route`` is what the refusal's audit line names.
+    """
     budget = settings.budget_for(family, declared=_family_budgets_view.current().get(family))
     # A disabled family means pass through, not block: an off switch opens the
     # family it names, it never closes it.
@@ -332,21 +359,19 @@ async def _refusal(scope: Scope) -> JSONResponse | None:
     conn = HTTPConnection(scope)
     bucket = client_bucket(conn.client.host if conn.client else None, conn.headers.getlist(XFF_HEADER))
     async with client_ctx(RedisClient, settings.redis) as r:
-        retry_after = await _retry_after(
-            r, settings.key_prefix, matcher.payload.family, bucket, budget.limit, budget.burst
-        )
+        retry_after = await _retry_after(r, settings.key_prefix, family, bucket, budget.limit, budget.burst)
     if retry_after is None:
         return None
     # Refusal audit at the app's outer edge: the limiter rejects BEFORE the gate, so
-    # the caller is unauthenticated. The matched route's TEMPLATE is the whole
-    # of what the line may state — a path-borne token rides in a parameter and
-    # is never recorded. Duration is 0: rejected at the edge. Gated on the
+    # the caller is unauthenticated. The matched route's TEMPLATE, or that none matched,
+    # is the whole of what the line may state — a path-borne token rides in a parameter
+    # and is never recorded. Duration is 0: rejected at the edge. Gated on the
     # same audit switch.
     if audit_log_settings().enable:
         emit_audit_line(
             UNAUTHENTICATED,
             scope["method"],
-            matcher.template,
+            route,
             429,
             0,
             datetime.now(UTC).isoformat(),

@@ -9,6 +9,7 @@ import pytest
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import BackendNeedsBusError
+from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.marketplace.environments import build as build_module
 from tai42_skeleton.marketplace.environments.change import OperationChange
 from tai42_skeleton.marketplace.environments.settings import PLUGINS_DIR_UNSET
@@ -20,6 +21,7 @@ from tai42_skeleton.marketplace.errors import (
     MalformedRefError,
     ManifestCollisionError,
     ManifestComposeError,
+    ManifestRefusedError,
     PipFailedError,
     PluginsDirError,
     RegistryResponseError,
@@ -430,7 +432,7 @@ async def test_install_reload_failure_restores_manifest_and_swaps_the_layer_back
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
-    # The apply persists but its local reload fails afterwards (FleetBroadcastError):
+    # The apply persists but its propagation fails afterwards (FleetBroadcastError):
     # the change landed, so the unwind must restore the manifest through the pipeline.
     h.svc.fail_reload_on = {0}
     spec = make_spec()
@@ -446,12 +448,53 @@ async def test_install_reload_failure_restores_manifest_and_swaps_the_layer_back
     assert layer_inputs(h) is None
 
 
+async def test_the_undo_puts_the_environment_the_row_and_the_config_back_then_deletes_the_new_build(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.svc.fail_reload_on = {0}
+    h.registry.resolved = make_resolved(make_spec())
+
+    def _record(step: str, event: str) -> None:
+        run = getattr(OperationChange, step)
+
+        def _recorded(change: OperationChange) -> None:
+            h.events.append(event)
+            run(change)
+
+        monkeypatch.setattr(OperationChange, step, _recorded)
+
+    _record("point_back", "environment:point-back")
+    _record("delete_new", "environment:delete-new")
+    with pytest.raises(FleetBroadcastError, match="reload failed"):
+        await h.installer().install("tai42/toolbox")
+    steps = ("environment:point-back", "store:delete", "cm:write", "environment:delete-new")
+    undone = h.events[h.events.index("cm:write") + 1 :]
+    assert [event for event in undone if event in steps] == list(steps)
+
+
+async def test_an_install_refused_at_its_build_leaves_the_undo_nothing_to_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.svc.refuse_build_on = {0}
+    h.registry.resolved = make_resolved(make_spec())
+    with pytest.raises(ManifestRefusedError, match=r"^the server cannot start with this config: build refused"):
+        await h.installer().install("tai42/toolbox")
+    assert h.svc.calls == 1
+    assert h.svc.writes == []
+    assert h.store.rows == {}
+    assert layer_inputs(h) is None
+
+
 async def test_install_broadcast_failure_after_persist_restores_manifest_and_swaps_the_layer_back(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
-    # The apply persists and the local reload succeeds, but the FLEET BROADCAST then
+    # The apply persists, but the FLEET BROADCAST then
     # raises. ConfigService wraps that raw broadcast fault as a FleetBroadcastError with
     # the bus-unreachable report — so the change LANDED and the installer's persist
     # detector (persisted=True on a FleetBroadcastError) MUST restore the manifest. This
@@ -501,23 +544,25 @@ async def test_install_unwind_substep_failure_escalates(monkeypatch: pytest.Monk
     h = Harness()
     h.svc.fail_reload_on = {0}  # forward apply persists then its reload fails
 
-    def _swap_back_fails(self: OperationChange) -> None:
+    def _point_back_fails(self: OperationChange) -> None:
         raise OSError("current symlink not writable")
 
-    monkeypatch.setattr(OperationChange, "swap_back", _swap_back_fails)
+    monkeypatch.setattr(OperationChange, "point_back", _point_back_fails)
     spec = make_spec()
     h.registry.resolved = make_resolved(spec)
     with pytest.raises(InstallUnwindError) as exc:
         await h.installer().install("tai42/toolbox")
-    # The swap back runs first and fails, so it escalates before any manifest restore.
+    # Nothing else is undone while the environment cannot be.
     assert isinstance(exc.value.step_error, FleetBroadcastError)
     assert isinstance(exc.value.unwind_error, OSError)
-    assert h.svc.calls == 1
+    assert len(h.svc.writes) == 1
+    assert list(h.store.rows) == ["tai42/toolbox"]
+    assert "the environment was left partially changed" in str(exc.value)
 
 
 async def test_install_compose_failure_is_manifest_compose_error(monkeypatch: pytest.MonkeyPatch) -> None:
     # A composed manifest whose RESOLVED projection fails the schema is a registry-spec
-    # + local-manifest fault: the pipeline raises inside the transaction (nothing
+    # + local-manifest fault: the pipeline raises before its persist (nothing
     # persists) and the installer maps that ManifestSchemaError to the typed compose error
     # (a 500), then swaps the plugin layer back. Here a pre-existing api_tools entry carries
     # a non-bool literal, so the resolved compose fails Manifest.model_validate.
@@ -583,22 +628,24 @@ async def test_install_backend_needs_bus_maps_to_manifest_compose_error(monkeypa
 # -- install: unwind reload-back escalation ----------------------------------
 
 
-async def test_install_unwind_reload_back_failure_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The forward apply (call 0) persists then its reload fails, triggering the
-    # unwind; the layer is swapped back, then the unwind's restore apply (call 1) fails
-    # its reload too. That failed sub-step escalates to InstallUnwindError.
+async def test_an_install_undo_refused_at_its_build_escalates(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The forward apply (call 0) persists then its propagation fails, triggering the
+    # unwind, whose one restore write (call 1) is refused at its build. That failed sub-step
+    # escalates to InstallUnwindError, the install's own state standing whole.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
-    h.svc.fail_reload_on = {0, 1}  # forward apply AND the unwind restore apply both fail their reload
+    h.svc.fail_reload_on = {0}
+    h.svc.refuse_build_on = {1}
     spec = make_spec()
     h.registry.resolved = make_resolved(spec)
     with pytest.raises(InstallUnwindError) as exc:
         await h.installer().install("tai42/toolbox")
     assert isinstance(exc.value.step_error, FleetBroadcastError)
-    assert isinstance(exc.value.unwind_error, FleetBroadcastError)
-    # The layer build was the only pip call, and it was swapped back before the restore.
+    assert isinstance(exc.value.unwind_error, UnstartableConfigError)
+    assert len(h.svc.writes) == 1
     assert [c[0] for c in h.pip.calls] == ["install"]
-    assert layer_inputs(h) is None
+    assert layer_inputs(h) == ["tai42/toolbox 1.0.0"]
+    assert list(h.store.rows) == ["tai42/toolbox"]
 
 
 # -- install: a skill item's files --------------------------------------------

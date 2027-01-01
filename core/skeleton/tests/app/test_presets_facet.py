@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets.errors import PresetNotFoundError
 
 from tai42_skeleton.app import instance
@@ -183,5 +184,27 @@ def test_save_version_absent_name_raises(versioning_pg) -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(RecordOutOfReachError, match=r"^preset nope is not yours or does not exist$"):
                 await instance.app.presets.save_version("nope", fixed_kwargs={"units": "v"})
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("as_the_platform")
+def test_the_conversions_are_created_carried_replaced_and_cleared(versioning_pg) -> None:
+    pdf = ConversionLine(from_format="application/pdf", to_format="text/plain")
+    csv = ConversionLine(from_format="text/csv", to_format="text/plain")
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            presets = instance.app.presets
+            view = await presets.create("fp", "weather", "d", {"units": "v1"}, conversions=[pdf])
+            assert view["conversions"] == [pdf.model_dump()]
+
+            async def saved(**given) -> object:
+                row = await presets.save_version("fp", **given)
+                return row["body"]["conversions"]
+
+            assert await saved(fixed_kwargs={"units": "v2"}) == [pdf.model_dump()]
+            assert await saved(conversions=[csv]) == [csv.model_dump()]
+            assert await saved(conversions=[]) == []
 
     asyncio.run(run())

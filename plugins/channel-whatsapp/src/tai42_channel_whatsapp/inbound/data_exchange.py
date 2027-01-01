@@ -4,22 +4,21 @@ This module is a pure TRANSLATOR between Meta's decrypted step request and the p
 seams — the one form-shape check (``tai42_app.interactions.form_shape_errors``) and the one reaction
 chokepoint (``tai42_app.interactions.react``) — it holds no business logic:
 
-* recover the form from its ``flow_token`` (an ask's interaction id → its
-  :class:`~tai42_channel_whatsapp.endpoint_form_sidecar.EndpointForm` sidecar; an ask-less ``tai42-nf:``
-  token → the notify sidecar of its schema hash; an unknown or expired token raises
-  :class:`FlowTokenInvalidError`), read each per-case field's answer from its shown case, and
-  coerce the values filled so far (:mod:`~tai42_channel_whatsapp.inbound.step_values`, over the
-  form's screen geometry of :mod:`~tai42_channel_whatsapp.inbound.form_geometry`). A step advance
-  checks THIS screen's fields (nothing demanded), a submit the whole answer; a broken shape keeps
-  the person on the screen with each failing field's sentence bound to its ``error-message`` and a
-  ``Label: sentence`` snackbar. Only a clean check
-  runs a DECLARED consumer reaction, whose FORM UPDATE is translated into the vendor
-  ``{screen, data}`` response (per-field errors → the snackbar; values/options/display → the screen
-  data, a ``None`` value emptying its control). The ``data`` of a response becomes the screen's
-  state, so every answer carries a screen's whole data: one that keeps the person on the screen
-  starts from the whole data the action carried, each control holding the value the person left
-  in it; a clean advance names the next screen, built from the carriers the request carried; a
-  clean submit completes the Flow;
+* recover the form from its ``flow_token`` (an ask's holds the interaction id → its
+  :class:`~tai42_channel_whatsapp.endpoint_form_sidecar.EndpointForm` sidecar; an ask-less form's the
+  schema hash → its notify sidecar; a token whose form is not open raises
+  :class:`FlowTokenInvalidError`), read each per-case field's answer from its shown case, and coerce
+  the values filled so far (:mod:`~tai42_channel_whatsapp.inbound.step_values`, over the form's
+  screen geometry of :mod:`~tai42_channel_whatsapp.inbound.form_geometry`). A step advance checks
+  THIS screen's fields (nothing demanded), a submit the whole answer; a broken shape keeps the
+  person on the screen with each failing field's sentence bound to its ``error-message`` and the
+  refusal line as the snackbar. Only a clean check runs a DECLARED consumer reaction, whose FORM
+  UPDATE is translated into the vendor ``{screen, data}`` response (per-field errors → the snackbar;
+  values/options/display → the screen data, a ``None`` value emptying its control). The ``data`` of
+  a response becomes the screen's state, so every answer carries a screen's whole data: one that
+  keeps the person on the screen starts from the whole data the action carried, each control holding
+  the value the person left in it; a clean advance names the next screen, built from the carriers
+  the request carried; a clean submit completes the Flow;
 * anything a seam raises (closed/malformed/handler-fail/deadline) surfaces as the vendor's error
   surface (a screen ``error_message``) plus a LOUD log — never a stale or silent value.
 """
@@ -28,7 +27,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from typing import Any
+from typing import Any, NamedTuple
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelInputError
@@ -39,16 +38,18 @@ from tai42_contract.interactions import (
     FormReactionEvent,
     FormReactionEventKind,
     FormReactions,
-    FormShapeError,
     FormShapeKind,
     PageAdvancedEvent,
     QuestionFormat,
+    ShapeReply,
     SubmittedEvent,
+    shape_reply,
 )
 
-from tai42_channel_whatsapp.channel.forms import NOTIFY_FORM_TOKEN_PREFIX
+from tai42_channel_whatsapp.control_texts import control_code
 from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm, get_endpoint_form
 from tai42_channel_whatsapp.flow_form_sidecar import CachedFlowForm, get_cached_flow_form
+from tai42_channel_whatsapp.flow_token import FlowToken, NoticeFormToken, read_flow_token
 from tai42_channel_whatsapp.flows import FORM_ENTRY_SCREEN, SUCCESS_SCREEN, page_screen_id
 from tai42_channel_whatsapp.flows_components import (
     component_names,
@@ -64,14 +65,12 @@ from tai42_channel_whatsapp.flows_dates import (
     schema_with_sent_date_bounds,
 )
 from tai42_channel_whatsapp.flows_endpoint import (
-    FORM_LINE_MEMBERS,
     REACTION_EVENT_KEY,
     REACTION_FIELD_KEY,
     REACTION_PAGE_KEY,
     RESERVED_REACTION_KEYS,
     error_carriers,
     error_fields,
-    form_line_carrier,
     same_screen_floor_starts,
 )
 from tai42_channel_whatsapp.flows_resolve import (
@@ -81,11 +80,9 @@ from tai42_channel_whatsapp.flows_resolve import (
 )
 from tai42_channel_whatsapp.flows_screen_data import review_choices
 from tai42_channel_whatsapp.flows_send_data import compared_data, field_init_value
-from tai42_channel_whatsapp.flows_shapes import channel_word
 from tai42_channel_whatsapp.inbound.form_geometry import form_geometry, screen_fields
-from tai42_channel_whatsapp.inbound.form_lines import caller_sentence, error_line, form_line
+from tai42_channel_whatsapp.inbound.form_lines import caller_sentence, form_texts, refused_line
 from tai42_channel_whatsapp.inbound.form_update import drawn_update, update_data, with_dropped_picks
-from tai42_channel_whatsapp.inbound.forms import parse_notify_form_token
 from tai42_channel_whatsapp.inbound.step_values import (
     answer_with_update,
     filled_values,
@@ -95,31 +92,42 @@ from tai42_channel_whatsapp.inbound.step_values import (
 
 logger = logging.getLogger(__name__)
 
-# The generic notice shown to the participant (via a screen ``error_message``) when a reaction
-# or the shape check cannot be computed — the vendor's error surface, paired with a loud operator
-# log — unless the caller set the form's ``update_failed`` line. A broken shape is never this
-# notice: it names the field.
-_REACTION_FAILURE_NOTICE = "Sorry, this form could not be updated right now. Please try again."
-
 
 class FlowTokenInvalidError(Exception):
-    """The request's ``flow_token`` names no open endpoint-driven form (the HTTP door answers 427)."""
+    """The request's ``flow_token`` names no open endpoint-driven form (the HTTP door answers 427).
+
+    ``token`` is that token, which names the conversation whatever became of the form; ``None`` where the
+    request held none this channel makes.
+    """
+
+    def __init__(self, token: FlowToken | None) -> None:
+        """Hold the ``token`` whose form is not open."""
+        super().__init__("the flow token names no open endpoint-driven form")
+        self.token = token
 
 
-async def _resolve_form(flow_token: str) -> tuple[EndpointForm, CachedFlowForm | None]:
+class _BrokenField(NamedTuple):
+    """A field whose value is refused: the reply its control shows and the one the error line gives for it."""
+
+    field: str
+    missing: bool
+    control: str
+    line: ShapeReply
+
+
+async def _resolve_form(token: FlowToken) -> tuple[EndpointForm, CachedFlowForm | None]:
     """The endpoint-driven form a flow token names, with its ask-less sidecar (``None`` for an ask).
 
-    An ask's token is its interaction id, resolving its :class:`EndpointForm` sidecar; its reactions
-    may run. An ask-less form's ``tai42-nf:`` token carries its schema hash, resolving the notify
-    sidecar; such a form reacts to nothing, and its sentences, lines and
-    date bound values ride the request. Raises :class:`FlowTokenInvalidError` on a miss.
+    An ask's token carries its interaction id, resolving its :class:`EndpointForm` sidecar; its reactions
+    may run. An ask-less form's carries its schema hash, resolving the notify sidecar; such a form
+    reacts to nothing, and its sentences and date bound values ride the request. Raises
+    :class:`FlowTokenInvalidError` on a miss.
     """
-    if flow_token.startswith(NOTIFY_FORM_TOKEN_PREFIX):
-        schema_hash, _ = parse_notify_form_token(flow_token)
-        cached = await get_cached_flow_form(schema_hash)
+    if isinstance(token, NoticeFormToken):
+        cached = await get_cached_flow_form(token.schema_hash)
         if cached is None:
-            logger.warning("whatsapp flow endpoint: no form sidecar for notify token %s", flow_token)
-            raise FlowTokenInvalidError
+            logger.warning("whatsapp flow endpoint: no form sidecar for the ask-less form %s", token.name)
+            raise FlowTokenInvalidError(token)
         form = EndpointForm(
             schema=cached.schema,
             pages=cached.pages,
@@ -127,26 +135,26 @@ async def _resolve_form(flow_token: str) -> tuple[EndpointForm, CachedFlowForm |
             option_fields=cached.option_fields,
             invalid={},
             required={},
-            lines={},
         )
         return form, cached
-    endpoint_form = await get_endpoint_form(flow_token)
+    endpoint_form = await get_endpoint_form(token.interaction_id)
     if endpoint_form is None:
-        logger.warning("whatsapp flow endpoint: no open endpoint-driven form for flow token %s", flow_token)
-        raise FlowTokenInvalidError
+        logger.warning("whatsapp flow endpoint: no open endpoint-driven form for question %s", token.name)
+        raise FlowTokenInvalidError(token)
     return endpoint_form, None
 
 
 async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
     """Run one ``data_exchange``: check the shapes, run any declared reaction, and answer the vendor."""
-    flow_token = payload.get("flow_token")
+    token = read_flow_token(payload.get("flow_token"))
     screen = payload.get("screen")
     screen = screen if isinstance(screen, str) and screen else FORM_ENTRY_SCREEN
     data = payload.get("data")
     data = data if isinstance(data, dict) else {}
-    if not isinstance(flow_token, str) or not flow_token:
-        raise FlowTokenInvalidError
-    form, askless_sidecar = await _resolve_form(flow_token)
+    if token is None:
+        logger.warning("whatsapp flow endpoint: a request carried no flow token of this channel")
+        raise FlowTokenInvalidError(None)
+    form, askless_sidecar = await _resolve_form(token)
     # An ask-less endpoint-driven form declares every date field's bound carriers on every screen.
     every_screen = askless_sidecar is not None
     data = read_split_answers(form, screen, data)
@@ -165,11 +173,11 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
         shown = filled_values(partial)
         event = _build_event(data)
         if event is None:
-            logger.error("whatsapp flow request for %s carried no recognised event marker", flow_token)
-            return _error_response(form, screen, data, "", answer=shown)
+            logger.error("whatsapp flow request for %s carried no recognised event marker", token.name)
+            return await _error_response(token, form, screen, data, "", answer=shown)
         if isinstance(event, FieldChangedEvent):
-            return await _answer_field_change(event, reactions, screen, flow_token, form, partial, data)
-        refusal = _shape_refusal(form, screen, event, partial, data)
+            return await _answer_field_change(event, reactions, screen, token, form, partial, data)
+        refusal = await _shape_refusal(token, form, screen, event, partial, data)
         if refusal is not None:
             return refusal
         update: dict[str, Any] = {}
@@ -177,14 +185,12 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
             isinstance(event, PageAdvancedEvent) and event.page in reactions.page_advanced
         )
         if declared:
-            update = await _react(flow_token, event, partial, form, data)
-        return await _translate_update(
-            event, update, screen, flow_token, form, partial, data, every_screen=every_screen
-        )
+            update = await _react(token, event, partial, form, data)
+        return await _translate_update(event, update, screen, token, form, partial, data, every_screen=every_screen)
     except FormReactionError as exc:
-        # The reaction door refused or failed; its reason fills the caller's ``update_failed``.
-        logger.exception("whatsapp flow request for %s: the reaction failed; surfacing the vendor error", flow_token)
-        return _error_response(form, screen, data, exc.reason, answer=shown)
+        # The reaction door refused or failed; its reason fills the could-not-update line.
+        logger.exception("whatsapp flow request for %s: the reaction failed; surfacing the vendor error", token.name)
+        return await _error_response(token, form, screen, data, exc.reason, answer=shown)
     except ChannelInputError:
         # A date bound carrier the request lacks or echoes in a shape the send never gave it, or a reaction
         # result this channel cannot render (e.g. an option second line past Meta's cap), is the same
@@ -192,19 +198,19 @@ async def handle_data_exchange(payload: dict[str, Any]) -> dict[str, Any]:
         # channel's own vendor message, never shown to the person.
         logger.exception(
             "whatsapp flow request for %s carried a malformed date bound or an update WhatsApp cannot render",
-            flow_token,
+            token.name,
         )
-        return _error_response(form, screen, data, "", answer=shown)
+        return await _error_response(token, form, screen, data, "", answer=shown)
     except Exception:
-        logger.exception("whatsapp flow request for %s failed; surfacing the vendor error", flow_token)
-        return _error_response(form, screen, data, "", answer=shown)
+        logger.exception("whatsapp flow request for %s failed; surfacing the vendor error", token.name)
+        return await _error_response(token, form, screen, data, "", answer=shown)
 
 
 async def _answer_field_change(
     event: FieldChangedEvent,
     reactions: FormReactions,
     screen: str,
-    flow_token: str,
+    token: FlowToken,
     form: EndpointForm,
     partial: dict[str, Any],
     data: dict[str, Any],
@@ -218,20 +224,15 @@ async def _answer_field_change(
     reaction for is logged and answered with the vendor error.
     """
     if event.field in reactions.field_changed:
-        update = await _react(flow_token, event, partial, form, data)
+        update = await _react(token, event, partial, form, data)
     elif event.field in _floor_starts(form, screen):
         update = {}
     else:
-        logger.error("whatsapp flow request for %s names undeclared field trigger %r", flow_token, event.field)
-        return _error_response(form, screen, data, "", answer=filled_values(partial))
+        logger.error("whatsapp flow request for %s names undeclared field trigger %r", token.name, event.field)
+        return await _error_response(token, form, screen, data, "", answer=filled_values(partial))
     answer = answer_with_update(partial, update)
-    return _fitting(
-        form,
-        {
-            "screen": screen,
-            "data": _screen_answer(form, screen, data, await update_data(update, form, data, screen), answer=answer),
-        },
-    )
+    updated = await update_data(update, form, data, screen, token)
+    return _fitting(form, {"screen": screen, "data": _screen_answer(form, screen, data, updated, answer=answer)})
 
 
 def _floor_starts(form: EndpointForm, screen: str) -> set[str]:
@@ -265,7 +266,7 @@ def _with_sent_date_bounds(form: EndpointForm, declared: dict[str, list[str]], d
 
 
 async def _react(
-    flow_token: str, event: FormReactionEvent, partial: dict[str, Any], form: EndpointForm, data: dict[str, Any]
+    token: FlowToken, event: FormReactionEvent, partial: dict[str, Any], form: EndpointForm, data: dict[str, Any]
 ) -> dict[str, Any]:
     """Run the consumer's reaction; its FORM UPDATE (empty when it returned none) over the picks ``data`` holds.
 
@@ -276,7 +277,7 @@ async def _react(
     if isinstance(event, FieldChangedEvent):
         event = FieldChangedEvent(field=field_of(form.schema, event.field))
     values = joined_values(form.schema, partial, half=False)
-    update = drawn_update(await tai42_app.interactions.react(flow_token, event, values) or {}, form)
+    update = drawn_update(await tai42_app.interactions.react(token.name, event, values) or {}, form)
     return with_dropped_picks(update, form, data)
 
 
@@ -303,19 +304,24 @@ def _build_event(data: dict[str, Any]) -> FormReactionEvent | None:
     return None
 
 
-def _error_response(
-    form: EndpointForm, screen: str, data: dict[str, Any], reason: str, *, answer: dict[str, Any] | None
+async def _error_response(
+    token: FlowToken,
+    form: EndpointForm,
+    screen: str,
+    data: dict[str, Any],
+    reason: str,
+    *,
+    answer: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Keep the form on its current screen, as the person left it, and show the could-not-update notice.
 
-    The notice is the caller's ``update_failed`` line with each ``{reason}`` replaced by ``reason``
-    (the reaction door's own sentence, or empty when the failure carries none a person may read),
-    else the generic :data:`_REACTION_FAILURE_NOTICE`. ``answer`` is the person's values the
+    The notice is the conversation's could-not-update line, its ``{reason}`` the given ``reason`` (the
+    reaction door's own sentence, or empty when the failure carries none a person may read). A broken
+    shape is never this notice: it names the field. ``answer`` is the person's values the
     screen's END pickers floor from (:func:`_screen_answer`), ``None`` when the form's date bounds
     could not be read.
     """
-    template = form_line(form, data, "update_failed")
-    notice = template.replace("{reason}", reason) if template is not None else _REACTION_FAILURE_NOTICE
+    notice = (await form_texts(token)).text("form_update_failed", reason=reason)
     return {"screen": screen, "data": _screen_answer(form, screen, data, {"error_message": notice}, answer=answer)}
 
 
@@ -370,18 +376,23 @@ def _error_bindings(
     return error_fields(properties, required, set(form.option_fields), names, set(range_merges)), range_merges
 
 
-def _shape_refusal(
-    form: EndpointForm, screen: str, event: FormReactionEvent, partial: dict[str, Any], data: dict[str, Any]
+async def _shape_refusal(
+    token: FlowToken,
+    form: EndpointForm,
+    screen: str,
+    event: FormReactionEvent,
+    partial: dict[str, Any],
+    data: dict[str, Any],
 ) -> dict[str, Any] | None:
     """The same-screen refusal for a step or submit whose filled values break a declared shape, else ``None``."""
     answer = filled_values(partial)
     errors = _shape_errors(form, screen, event, answer, folded=False)
-    return _refusal(form, screen, data, errors, {}, answer) if errors else None
+    return await _refusal(token, form, screen, data, errors, {}, answer) if errors else None
 
 
 def _shape_errors(
     form: EndpointForm, screen: str, event: FormReactionEvent, answer: dict[str, Any], *, folded: bool
-) -> list[FormShapeError]:
+) -> list[_BrokenField]:
     """Each field of ``answer`` that breaks a declared shape, as a step or a submit is checked.
 
     A step advance checks THIS screen's fields: the person's own values (``folded`` False) with
@@ -402,40 +413,53 @@ def _shape_errors(
     else:
         this_fields = list(form.schema["properties"])
         errors = tai42_app.interactions.form_shape_errors(question, answer)
-    errors = [*errors, *_half_filled(form, answer, this_fields, {error.field for error in errors})]
-    return [error for error in errors if not (error.kind is FormShapeKind.ENUM and error.field in form.option_fields)]
+    half_filled = _half_filled(form, answer, this_fields, {error.field for error in errors})
+    broken = [
+        _BrokenField(
+            field=error.field,
+            missing=error.kind is FormShapeKind.REQUIRED,
+            control=control_code(error.kind, error.params),
+            line=shape_reply(error.kind, error.params),
+        )
+        for error in errors
+        if not (error.kind is FormShapeKind.ENUM and error.field in form.option_fields)
+    ]
+    return [*broken, *half_filled]
 
 
 def _half_filled(
     form: EndpointForm, answer: dict[str, Any], fields: list[str], failing: set[str]
-) -> list[FormShapeError]:
-    """The missing part of each date and time among ``fields`` of which ``answer`` fills only one, none ``failing``."""
-    errors: list[FormShapeError] = []
+) -> list[_BrokenField]:
+    """The missing part of each date and time among ``fields`` of which ``answer`` fills only one, none ``failing``.
+
+    The error line shows the control's own text for it: the shape that part must take.
+    """
+    errors: list[_BrokenField] = []
     for parts in split_parts(form.schema).values():
         missing = [name for name in parts if name not in answer and name in fields]
         if len(missing) != 1 or failing & set(parts):
             continue
-        params = {"format": form.schema["properties"][missing[0]]["format"]}
-        sentence = channel_word(FormShapeKind.FORMAT, params)
-        errors.append(FormShapeError(field=missing[0], kind=FormShapeKind.FORMAT, params=params, message=sentence))
+        code = control_code(FormShapeKind.FORMAT, {"format": form.schema["properties"][missing[0]]["format"]})
+        errors.append(_BrokenField(field=missing[0], missing=False, control=code, line=ShapeReply(code, {})))
     return errors
 
 
-def _refusal(
+async def _refusal(
+    token: FlowToken,
     form: EndpointForm,
     screen: str,
     data: dict[str, Any],
-    errors: list[FormShapeError],
+    errors: list[_BrokenField],
     updated: dict[str, Any],
     answer: dict[str, Any],
 ) -> dict[str, Any]:
     """Keep the form on ``screen`` with each of ``errors`` shown, over the screen data ``updated`` holds.
 
     Each failing field on the screen shows its sentence — the caller's ``required`` for a missing
-    value or ``invalid`` for any other shape, else this channel's word for the shape — in its
+    value or ``invalid`` for any other shape, else the conversation's text of the control's reply — in its
     ``error-message`` (a merged range end's on its own end of the pair's one error object); every
-    other field's is cleared; the snackbar is the caller's ``error_line``, else each failing field's
-    label and sentence (:func:`error_line`). The answer carries the screen's whole data
+    other field's is cleared; the snackbar is the conversation's refusal line, listing each failing
+    field's label and sentence (:func:`refused_line`). The answer carries the screen's whole data
     (:func:`_screen_answer`, its floors from the checked ``answer``) with ``updated`` (a
     reaction's update, :func:`update_data`) laid on before the sentences.
     """
@@ -448,14 +472,15 @@ def _refusal(
     bound, range_merges = _error_bindings(form, properties, names)
     shown: dict[str, str] = {}
     items: list[tuple[str, str]] = []
+    texts = await form_texts(token)
     for error in errors:
-        member = "required" if error.kind is FormShapeKind.REQUIRED else "invalid"
-        sentence = caller_sentence(form, data, names, error.field, member)
+        sentence = caller_sentence(form, data, names, error.field, "required" if error.missing else "invalid")
         if error.field in this_fields:
-            shown[error.field] = sentence or channel_word(error.kind, error.params)
-        items.append((labels.get(error.field, error.field), sentence or error.message))
+            shown[error.field] = sentence or texts.text(error.control)
+        line = sentence or texts.text(error.line.code, **error.line.tokens)
+        items.append((labels.get(error.field, error.field), line))
     out: dict[str, Any] = {**updated, **error_carriers(this_fields, names, bound, range_merges, shown)}
-    out["error_message"] = error_line(form, data, items)
+    out["error_message"] = refused_line(texts, items)
     return {"screen": screen, "data": _screen_answer(form, screen, data, out, answer=answer)}
 
 
@@ -463,7 +488,7 @@ async def _translate_update(
     event: FormReactionEvent,
     update: dict[str, Any],
     screen: str,
-    flow_token: str,
+    token: FlowToken,
     form: EndpointForm,
     partial: dict[str, Any],
     data: dict[str, Any],
@@ -488,28 +513,22 @@ async def _translate_update(
     if update.get("values") and not errors:
         refused = _shape_errors(form, screen, event, answer, folded=True)
         if refused:
-            refusal = _refusal(form, screen, data, refused, await update_data(update, form, data, screen), answer)
-            return _fitting(form, refusal)
+            updated = await update_data(update, form, data, screen, token)
+            return _fitting(form, await _refusal(token, form, screen, data, refused, updated, answer))
     if isinstance(event, SubmittedEvent) and not errors:
         properties, _, _, merges = form_geometry(form)
-        return _completion(flow_token, properties, payload_labels(properties), merges, answer)
+        return _completion(token, properties, payload_labels(properties), merges, answer)
     if isinstance(event, PageAdvancedEvent) and not errors:
-        advanced = await _advance_screen(screen, form, data, update, answer, every_screen)
+        advanced = await _advance_screen(token, screen, form, data, update, answer, every_screen)
         if advanced is not None:
             return _fitting(form, advanced)
-    return _fitting(
-        form,
-        {
-            "screen": screen,
-            "data": _screen_answer(
-                form, screen, data, await update_data(update, form, data, screen), answer=answer, clear_errors=True
-            ),
-        },
-    )
+    updated = await update_data(update, form, data, screen, token)
+    kept = _screen_answer(form, screen, data, updated, answer=answer, clear_errors=True)
+    return _fitting(form, {"screen": screen, "data": kept})
 
 
 def _completion(
-    flow_token: str,
+    token: FlowToken,
     properties: dict[str, Any],
     labels: dict[str, str],
     merges: dict[str, str],
@@ -519,15 +538,14 @@ def _completion(
 
     The completed answer rides ``extension_message_response.params``, keyed by the same
     human-readable labels the static Flow's completion uses, so the inbound ``nfm_reply`` decode
-    maps them back to the schema keys uniformly; ``params.flow_token`` is the request's own token
-    (an ask's interaction id, or an ask-less form's ``tai42-nf:`` token). ``answer`` is the values
-    filled with any the submit reaction set laid over them (:func:`answer_with_update`); a field the
-    reaction cleared is not in it. The label keys come in the Flow's drawing
-    order (:func:`form_drawing_order` over ``merges``, the form's ``END -> START`` range merges):
-    each ``timeOf`` time right after its date, and a merged range END with its time right after
-    the START's time.
+    maps them back to the schema keys uniformly; ``params.flow_token`` is the request's own token.
+    ``answer`` is the values filled with any the submit reaction set laid over them
+    (:func:`answer_with_update`); a field the reaction cleared is not in it. The label keys come in
+    the Flow's drawing order (:func:`form_drawing_order` over ``merges``, the form's ``END ->
+    START`` range merges): each ``timeOf`` time right after its date, and a merged range END with
+    its time right after the START's time.
     """
-    params: dict[str, Any] = {"flow_token": flow_token}
+    params: dict[str, Any] = {"flow_token": token.wire}
     for name in form_drawing_order(list(properties), properties, merges):
         if name in answer:
             params[labels[name]] = answer[name]
@@ -544,14 +562,13 @@ def _forwarded_carriers(
     bound_carriers: list[str],
 ) -> dict[str, Any]:
     # The carriers the next screen declares that the request carried — each later field's
-    # ``__init``/``__ds``/``__err``, every ``__invalid`` and ``__required``, the form-line carriers, the
+    # ``__init``/``__ds``/``__err``, every ``__invalid`` and ``__required``, the
     # ``__ds`` of each field a later review page draws, the later pages' display slots and the date
     # ``bound_carriers`` it declares — passed on verbatim. The rest of the screen's data (its own fields'
     # carriers, the ``__val`` carriers and compared values rebuilt for each screen, its own page's slots) is
     # not the next screen's.
     keys = {f"{names[name]}{suffix}" for name in later_fields for suffix in ("__init", "__ds", "__err")}
     keys |= {f"{cname}{suffix}" for cname in names.values() for suffix in ("__invalid", "__required")}
-    keys |= {form_line_carrier(member) for member in FORM_LINE_MEMBERS}
     keys |= {f"{names[name]}__ds" for name in review_lists}
     keys |= set(later_slots)
     keys |= set(bound_carriers)
@@ -559,6 +576,7 @@ def _forwarded_carriers(
 
 
 async def _advance_screen(
+    token: FlowToken,
     screen: str,
     form: EndpointForm,
     data: dict[str, Any],
@@ -571,7 +589,7 @@ async def _advance_screen(
     Stateless: the next screen's whole data is the carriers the step footer carried for it (each
     later field's ``__init``/``__ds``/``__err`` and the bound
     carriers its ``CalendarPicker`` binds — every date field's bound carriers when ``every_screen`` —
-    every ``__invalid`` and ``__required``, the form-line carriers, the lists a later review page draws, and the later
+    every ``__invalid`` and ``__required``, the lists a later review page draws, and the later
     pages' display slots — each as the send
     started it or a reaction since set it), the values the later fields' conditions compare with, each in the
     kind the next screen reads its controlling field in
@@ -622,5 +640,5 @@ async def _advance_screen(
             value = field_init_value(name, prop if isinstance(prop, dict) else {}, {})
         data_out[f"{names[name]}__val"] = value
     data_out.update(_floors(form, later, answer))
-    data_out.update(await update_data(update, form, data, next_screen))
+    data_out.update(await update_data(update, form, data, next_screen, token))
     return {"screen": next_screen, "data": data_out}

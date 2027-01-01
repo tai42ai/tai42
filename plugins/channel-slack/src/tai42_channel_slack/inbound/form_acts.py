@@ -15,11 +15,10 @@ from tai42_contract.interactions import FieldChangedEvent, FormReactionError
 from tai42_channel_slack.connection import SlackBot
 from tai42_channel_slack.correlation import QuestionRecord, ViewRecord, get_view, save_view
 from tai42_channel_slack.form_answer import split_block_id
-from tai42_channel_slack.inbound.form_paint import gone, paint, read_form, redrawn
+from tai42_channel_slack.inbound.form_paint import gone, paint, read_form, redrawn, update_failed_line
 from tai42_channel_slack.view_lock import ViewTurn, arrive, held
 from tai42_channel_slack.view_update import (
     answer_of,
-    failed_line,
     field_line,
     with_entries,
     with_lines,
@@ -51,7 +50,7 @@ async def _change(bot: SlackBot, payload: Mapping[str, Any], turn: ViewTurn) -> 
     async with held(turn):
         form = await read_form(turn.view_id)
         if form is None:
-            await paint(bot, shown, gone(shown))
+            await paint(bot, shown, await gone(bot.workspace_id, shown))
             return
         question = form.question
         view = with_entries(question, form.view, shown["state"]["values"], paints=turn.paints).view
@@ -70,14 +69,14 @@ async def _change(bot: SlackBot, payload: Mapping[str, Any], turn: ViewTurn) -> 
                     "slack interactive: the reaction of form %s to field %r failed", question.interaction_id, name
                 )
                 reason = exc.reason if isinstance(exc, FormReactionError) else ""
-                lines = [failed_line(question, reason=reason, about=name)]
+                lines = [await update_failed_line(view, reason=reason, about=name)]
 
         # A Submit may have written its stage while the reaction ran.
         standing = await get_view(turn.view_id)
         if standing is None:
-            await paint(bot, shown, gone(shown))
+            await paint(bot, shown, await gone(bot.workspace_id, shown))
             return
-        painting = redrawn(
+        painting = await redrawn(
             question,
             view,
             lambda before: with_lines(with_update(question, before, update), lines),
@@ -100,10 +99,10 @@ async def _back(bot: SlackBot, payload: Mapping[str, Any], turn: ViewTurn) -> No
     async with held(turn):
         form = await read_form(turn.view_id)
         if form is None:
-            await paint(bot, shown, gone(shown))
+            await paint(bot, shown, await gone(bot.workspace_id, shown))
             return
         # A Submit made meanwhile keeps the view.
         stage = "waiting" if form.view.stage == "waiting" else "fields"
         view = with_entries(form.question, form.view, {}, paints=turn.paints).view
-        painting = redrawn(form.question, view, lambda before: before, stage=stage, refused_stage=stage)
+        painting = await redrawn(form.question, view, lambda before: before, stage=stage, refused_stage=stage)
         await paint(bot, shown, painting)

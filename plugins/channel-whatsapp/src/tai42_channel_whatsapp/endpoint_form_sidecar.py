@@ -1,7 +1,7 @@
 """The endpoint-driven form sidecar: an :class:`EndpointForm` kept under its ask's ``interaction_id``.
 
-An endpoint-driven Flow's data-endpoint request carries only the ``flow_token`` (the interaction
-id), so the data endpoint reads the form's layout, reactions and the caller's sentences from this
+An endpoint-driven Flow's data-endpoint request names its form by the ``flow_token`` alone, which holds
+the interaction id, so the data endpoint reads the form's layout, reactions and the caller's sentences from this
 sidecar for as long as the ask's answer budget lasts.
 """
 
@@ -15,7 +15,6 @@ from typing import Any
 
 from tai42_kit.conversations.pending_reply import seconds_until
 
-from tai42_channel_whatsapp.flows_endpoint import FORM_LINE_MEMBERS
 from tai42_channel_whatsapp.redis_connection import whatsapp_redis
 
 logger = logging.getLogger(__name__)
@@ -32,9 +31,7 @@ class EndpointForm:
     ``schema`` and ``pages`` lay out its steps; ``reactions`` (the :class:`FormReactions` dump, or
     ``None``) names the consumer reactions to run after a clean shape check; ``option_fields`` the
     fields whose per-send option list replaced their schema enum; ``invalid`` and ``required`` the
-    caller's per-field ``wording.form.fields[<name>].invalid`` / ``.required`` sentences; ``lines``
-    the caller's form-level lines the endpoint draws, keyed by a member of
-    :data:`~tai42_channel_whatsapp.flows_endpoint.FORM_LINE_MEMBERS`.
+    caller's per-field ``wording.form.fields[<name>].invalid`` / ``.required`` sentences.
     """
 
     schema: dict[str, Any]
@@ -43,15 +40,14 @@ class EndpointForm:
     option_fields: list[str]
     invalid: dict[str, str]
     required: dict[str, str]
-    lines: dict[str, str]
 
 
 async def cache_endpoint_form(interaction_id: str, form: EndpointForm, timeout_at: datetime) -> None:
     """Store an endpoint-driven form ask's :class:`EndpointForm` under its ``interaction_id``, for the answer budget.
 
-    An endpoint-driven Flow's data-endpoint request carries only the ``flow_token`` (the interaction
-    id), never the schema, so this sidecar is the only place the endpoint can recover the schema
-    and pages (to coerce and check a step), the declared reactions (to run after a clean check) and
+    An endpoint-driven Flow's data-endpoint request carries only the ``flow_token`` (which holds
+    the interaction id), never the schema, so this sidecar is the only place the endpoint can recover
+    the schema and pages (to coerce and check a step), the declared reactions (to run after a clean check) and
     the caller's sentences (to word a refused field). Everything a screen carries forward rides the
     request itself. The entry expires with the ask's own deadline, so a stale token resolves to a
     clean miss. A record for a form past its deadline is not written (nothing left to check).
@@ -67,7 +63,6 @@ async def cache_endpoint_form(interaction_id: str, form: EndpointForm, timeout_a
             "option_fields": sorted(form.option_fields),
             "invalid": form.invalid,
             "required": form.required,
-            "lines": form.lines,
         }
     )
     async with whatsapp_redis() as redis:
@@ -79,8 +74,8 @@ async def get_endpoint_form(interaction_id: str) -> EndpointForm | None:
 
     A miss means the form's token is unknown or its budget has expired — the data endpoint
     treats it as a no-longer-valid flow token (never a crash on the endpoint path). A stored value
-    that is not a complete sidecar is a miss too, logged: the ``invalid``, ``required`` and ``lines``
-    maps must each be a string-to-string map, and ``lines`` may key only a form-line member.
+    that is not a complete sidecar is a miss too, logged: the ``invalid`` and ``required`` maps must
+    each be a string-to-string map.
     """
     async with whatsapp_redis() as redis:
         raw = await redis.get(_endpoint_form_key(interaction_id))
@@ -97,8 +92,6 @@ async def get_endpoint_form(interaction_id: str) -> EndpointForm | None:
         or not isinstance(parsed.get("option_fields"), list)
         or not _is_text_map(parsed.get("invalid"))
         or not _is_text_map(parsed.get("required"))
-        or not _is_text_map(parsed.get("lines"))
-        or not set(parsed["lines"]) <= set(FORM_LINE_MEMBERS)
     ):
         logger.warning("cached endpoint form for %s is not a complete form sidecar; treating as a miss", interaction_id)
         return None
@@ -109,7 +102,6 @@ async def get_endpoint_form(interaction_id: str) -> EndpointForm | None:
         option_fields=parsed["option_fields"],
         invalid=parsed["invalid"],
         required=parsed["required"],
-        lines=parsed["lines"],
     )
 
 

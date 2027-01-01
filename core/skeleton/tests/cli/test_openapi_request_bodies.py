@@ -10,6 +10,8 @@ import pytest
     [
         ("/api/media", "post", ["multipart/form-data"]),
         ("/api/sessions/{session_id}/files/{path}", "put", ["application/octet-stream", "application/x-tar"]),
+        ("/api/publications/{name}/versions", "post", ["application/json", "multipart/form-data"]),
+        ("/api/backup/publication-files", "post", ["application/x-tar"]),
         ("/api/sessions", "post", ["application/json"]),
     ],
 )
@@ -22,8 +24,8 @@ def test_a_request_body_is_published_under_the_content_types_its_route_reads(
 _RECORD = "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}"
 
 
-def _body(spec: dict, path: str, method: str) -> dict:
-    schema = spec["paths"][path][method]["requestBody"]["content"]["application/json"]["schema"]
+def _body(spec: dict, path: str, method: str, media_type: str = "application/json") -> dict:
+    schema = spec["paths"][path][method]["requestBody"]["content"][media_type]["schema"]
     return spec["components"]["schemas"][schema["$ref"].rsplit("/", 1)[1]]
 
 
@@ -62,10 +64,20 @@ def test_a_document_that_is_the_whole_body_is_published_as_an_open_object(spec: 
 
 
 def test_the_media_upload_publishes_its_one_file_part(spec: dict) -> None:
-    schema = spec["paths"]["/api/media"]["post"]["requestBody"]["content"]["multipart/form-data"]["schema"]
-    name = schema["$ref"].rsplit("/", 1)[1]
-    assert spec["components"]["schemas"][name]["properties"]["file"] == {
+    assert _body(spec, "/api/media", "post", "multipart/form-data")["properties"]["file"] == {
         "format": "binary",
         "title": "File",
         "type": "string",
     }
+
+
+def test_a_publish_publishes_each_of_its_two_bodies_with_its_own_fields(spec: dict) -> None:
+    path = "/api/publications/{name}/versions"
+    options = {"live", "kind", "start", "port"}
+    named_source = _body(spec, path, "post")
+    assert set(named_source["properties"]) == {"session", "path", "stored", *options}
+    upload = _body(spec, path, "post", "multipart/form-data")
+    assert set(upload["properties"]) == {"file", *options}
+    assert upload["required"] == ["file"]
+    assert upload["properties"]["file"]["type"] == "array"
+    assert upload["properties"]["file"]["items"] == {"format": "binary", "type": "string"}

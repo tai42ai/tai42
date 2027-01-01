@@ -50,6 +50,7 @@ import type {
   ReactionEvent,
   ReactionEventKind,
 } from '@/transcript-model';
+import { replyText } from '@/words';
 
 /** What the reaction door is addressed by: the chat's name and the question's interaction id. */
 export interface ReactionTarget {
@@ -85,7 +86,7 @@ export interface ReactingForm {
   readonly pageCount: number;
   readonly stepped: boolean;
   readonly isLast: boolean;
-  readonly reactionError: ReactionError | null;
+  readonly reactionError: string | null;
   /** A reaction or the submission is in flight, or a field still holds work its value does
    * not carry (a file being read). */
   readonly busy: boolean;
@@ -171,17 +172,18 @@ function useFormState(schema: JsonSchema, formData: FormPrefill | null): FormSta
   };
 }
 
-/** A failed reaction: the visitor-facing message, and the react door's own reason for
- * refusing when it gave one (`null` otherwise). */
-export interface ReactionError {
-  readonly message: string;
-  readonly reason: string | null;
+/** What the visitor reads for a failed reaction, with the react door's own reason for
+ * refusing when it gave one. A fault of another kind is logged. */
+function updateFailed(error: unknown): string {
+  const refused = error instanceof ChatApiError;
+  if (!refused) console.error('a form reaction failed', error);
+  return replyText('form_update_failed', { reason: (refused ? error.reason : null) ?? '' });
 }
 
 interface ReactionRunner {
   /** The event whose reaction is in flight, or `null`. */
   readonly reacting: ReactionEventKind | null;
-  readonly reactionError: ReactionError | null;
+  readonly reactionError: string | null;
   readonly clearError: () => void;
   readonly fireReaction: (
     event: ReactionEvent,
@@ -198,7 +200,7 @@ function useReactionRunner(
   applyUpdate: (update: FormUpdate) => void,
 ): ReactionRunner {
   const [reacting, setReacting] = useState<ReactionEventKind | null>(null);
-  const [reactionError, setReactionError] = useState<ReactionError | null>(null);
+  const [reactionError, setReactionError] = useState<string | null>(null);
   const seq = useRef(0);
   const fireReaction = async (
     event: ReactionEvent,
@@ -220,11 +222,7 @@ function useReactionRunner(
       applyUpdate(update);
       return update;
     } catch (error) {
-      if (mine === seq.current)
-        setReactionError({
-          message: error instanceof Error ? error.message : String(error),
-          reason: error instanceof ChatApiError ? error.reason : null,
-        });
+      if (mine === seq.current) setReactionError(updateFailed(error));
       return null;
     } finally {
       if (mine === seq.current) setReacting(null);

@@ -353,6 +353,112 @@
   }
 }
 
+/* -- Buttons --------------------------------------------------------------- */
+
+/* The one layout of a group of buttons: equal columns that fill the card, so the buttons'
+   edges meet whatever their labels. A group of choices is one column, which gives a long
+   label the card's whole width. */
+.tcw-buttons,
+.tcw-form-page .tai-row:has(> .tai-chip) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: var(--tai-space-2);
+}
+
+/* The one or two actions that end a card stand beside each other, in equal shares. */
+.tcw-buttons--row {
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+
+/* A form's chips are short words, so they stand two in a row. The width is what they ask of
+   a card that fits its content, never more than a phone's card has; the row itself is always
+   as wide as the fields around it. */
+.tcw-form-page .tai-row:has(> .tai-chip) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: min(20rem, 95vw - 3.5rem);
+  min-width: 100%;
+  max-width: 100%;
+}
+
+/* Inside a group of fields the room is narrower than the card. */
+.tcw-form-page .tai-card .tai-row:has(> .tai-chip) {
+  width: min(20rem, 60vw);
+}
+
+/* A button gives way between its words, never inside one, unless a single word is wider than
+   the room the button has. */
+.tai-btn {
+  min-width: auto;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+.tcw-buttons > .tai-btn,
+.tcw-form-page .tai-row > .tai-chip {
+  justify-content: center;
+  text-align: center;
+}
+
+/* Two-line choices read as a list, so every label of their card starts on one edge. */
+.tcw-media:has(.tcw-chip-stack) .tcw-buttons > .tai-btn {
+  justify-content: flex-start;
+  text-align: start;
+}
+
+/* -- Reactions ------------------------------------------------------------- */
+
+/* The emoji on an entry with its action, and the row of choices below them. */
+.tcw-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tai-space-1);
+  margin-top: var(--tai-space-1);
+}
+
+.tcw-reactions--in {
+  justify-content: flex-end;
+}
+
+.tcw-reaction,
+.tcw-react {
+  min-height: 1.75rem;
+  padding: 2px var(--tai-space-2);
+}
+
+/* The other side's emoji wears the chip's look and none of a control's. */
+.tcw-reaction--shown {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--tai-color-border);
+  border-radius: var(--tai-radius-md);
+  background: var(--tai-color-surface-raised);
+  color: var(--tai-color-text);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.tcw-reaction[aria-pressed='true'] {
+  border-color: var(--tai-color-accent);
+  background: var(--tai-color-accent-tint);
+}
+
+/* The entry's time, as a control: its size here, its muted colour the ghost button's. */
+.tcw-react {
+  font-size: var(--tai-text-xs);
+}
+
+@media (pointer: coarse) {
+  .tcw-reaction:not(.tcw-reaction--shown),
+  .tcw-react {
+    min-width: var(--tai-control-height-coarse);
+    min-height: var(--tai-control-height-coarse);
+  }
+}
+
 /* -- Questions ------------------------------------------------------------- */
 
 .tcw-question {
@@ -388,24 +494,22 @@
   gap: var(--tai-space-2);
 }
 
+/* The field takes a shared row's spare width; a button too wide to share it fills the next. */
 .tcw-question-actions .tai-input {
-  flex: 1 1 12rem;
+  flex: 999 1 12rem;
   min-width: 0;
 }
 
-/* The schema-driven form stacks its fields above the submit, rather than the
-   inline row the scalar widgets use. */
-.tcw-question-form {
-  flex-direction: column;
-  align-items: stretch;
+.tcw-question-actions .tai-btn {
+  flex: 1 1 auto;
 }
 
-/* The scalar-widget `flex: 1 1 12rem` above is for inputs sitting directly on
-   the row-direction actions bar. Inside the form the inputs live in
-   column-direction `.tai-field` wrappers, where that basis would read as a
-   12rem HEIGHT; reset each control to its natural size. */
-.tcw-question-form .tai-input {
-  flex: none;
+/* The schema-driven form stacks its fields above the submit, rather than the
+   inline row the text answer uses. */
+.tcw-question-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--tai-space-2);
 }
 
 .tcw-question-malformed {
@@ -414,6 +518,15 @@
   gap: var(--tai-space-2);
   color: var(--tai-color-err-text);
   font-size: var(--tai-text-sm);
+}
+
+.tcw-question-malformed > .tai-badge {
+  flex: none;
+}
+
+/* A field's error of more than one line stays beside its mark. */
+.tcw-form-page .tai-field-error {
+  flex-wrap: nowrap;
 }
 
 .tcw-countdown {
@@ -449,10 +562,119 @@
   padding: 0;
 }
 
-.tcw-form-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--tai-space-2);
+/* Fields that share a row share its lines: label, description, control, then what follows the
+   control. So the controls, and a Remove button beside them, stand level whatever one field
+   alone carries. The space between two parts is the part's own, so an unused line takes none. */
+.tcw-form-page .tai-row:has(> div > .tai-field) {
+  display: grid;
+  align-items: start;
+  gap: 0 var(--tai-space-3);
+}
+
+.tcw-form-page .tai-row > div:not(.tai-stack):has(> .tai-field) {
+  display: contents;
+}
+
+.tcw-form-page .tai-row:has(> div > .tai-field) > .tai-field,
+.tcw-form-page .tai-row > div > .tai-field:first-child {
+  display: grid;
+  grid-row: 1 / span 8;
+  grid-template-rows: subgrid;
+  align-items: start;
+  gap: 0;
+  min-width: 0;
+}
+
+.tcw-form-page .tai-row > .tai-field > * + *,
+.tcw-form-page .tai-row > div > .tai-field:first-child > * + * {
+  margin-top: var(--tai-space-2);
+}
+
+/* The design system sets a paragraph's margin on the element. */
+.tcw-form-page .tai-row > .tai-field > p,
+.tcw-form-page .tai-row > div > .tai-field:first-child > p {
+  padding-top: var(--tai-space-2);
+}
+
+.tcw-form-page .tai-row > .tai-field > .tai-field-label:not(:has(+ .tai-field-hint)),
+.tcw-form-page
+  .tai-row
+  > div
+  > .tai-field:first-child
+  > .tai-field-label:not(:has(+ .tai-field-hint)) {
+  grid-row: 1 / span 2;
+  align-self: end;
+}
+
+.tcw-form-page .tai-row > .tai-field > .tai-field-label + :not(.tai-field-hint),
+.tcw-form-page .tai-row > .tai-field > .tai-field-label + .tai-field-hint + *,
+.tcw-form-page .tai-row > div > .tai-field:first-child > .tai-field-label + :not(.tai-field-hint),
+.tcw-form-page .tai-row > div > .tai-field:first-child > .tai-field-label + .tai-field-hint + * {
+  grid-row: 3;
+}
+
+/* A list item: its field, and Remove beside the control. */
+.tcw-form-page .tai-row:has(> div:not(.tai-stack) > .tai-field) {
+  grid-template-columns: minmax(0, 1fr) fit-content(50%);
+}
+
+.tcw-form-page .tai-row > div:has(> .tai-field) + .tai-btn {
+  grid-area: 3 / 2;
+  margin-top: var(--tai-space-2);
+}
+
+/* A named value: its name, its value, and Remove beside the two. */
+.tcw-form-page .tai-row:has(> .tai-field):has(> div > .tai-field) {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+}
+
+.tcw-form-page .tai-row > .tai-field + div:has(> .tai-field) + .tai-btn {
+  grid-column: 3;
+}
+
+/* A narrow screen has no room for Remove beside a name and a value, nor beside a date, whose
+   picker sets the control a least width; there it stands under them. */
+@media (max-width: 40rem) {
+  .tcw-form-page .tai-row:has(> .tai-field):has(> div > .tai-field) {
+    grid-template-columns: minmax(0, 1fr) minmax(min-content, 1fr);
+  }
+
+  .tcw-form-page
+    .tai-row:has(> div:not(.tai-stack) > .tai-field > [type^='date']):not(:has(> .tai-field)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tcw-form-page .tai-row > .tai-field + div:has(> .tai-field) + .tai-btn,
+  .tcw-form-page .tai-row > div:has(> .tai-field > [type^='date']) + .tai-btn {
+    grid-area: 9 / 1 / auto / -1;
+    justify-self: start;
+    margin-top: var(--tai-space-3);
+  }
+}
+
+/* A date range: its two ends in equal shares, or under each other where two do not fit, each
+   with its time on the line after its date's. The width is what they ask of a card that fits
+   its content. */
+.tcw-form-page .tai-row:has(> .tai-stack > .tai-field) {
+  grid-template-columns: repeat(auto-fit, minmax(min(10.5rem, 100%), 1fr));
+  width: min(22rem, 60vw);
+  min-width: 100%;
+  max-width: 100%;
+  margin-bottom: calc(-1 * var(--tai-space-3));
+}
+
+.tcw-form-page .tai-row > .tai-stack {
+  display: grid;
+  grid-row: span 9;
+  grid-template-rows: subgrid;
+  gap: 0;
+  min-width: 0;
+  margin-bottom: var(--tai-space-3);
+}
+
+.tcw-form-page .tai-row > .tai-stack > .tai-field + * {
+  grid-row: 9;
+  margin-top: var(--tai-space-3);
 }
 
 /* -- Display blocks + review step ------------------------------------------- */
@@ -638,13 +860,6 @@
   font-size: var(--tai-text-sm);
 }
 
-.tcw-media-options {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  gap: var(--tai-space-2);
-}
-
 /* Sectioned reply lists: each titled group stacks its header above its chips. */
 .tcw-media-sections {
   display: flex;
@@ -778,12 +993,13 @@
 
 .tcw-pill {
   width: fit-content;
+  max-width: calc(100% - 2 * var(--tai-space-4));
   display: flex;
   align-items: center;
   gap: var(--tai-space-2);
   margin: 0 auto var(--tai-space-2);
   padding: var(--tai-space-1) var(--tai-space-3);
-  border-radius: var(--tai-radius-full);
+  border-radius: var(--tai-radius-lg);
   border: 1px solid var(--tai-color-border);
   background: var(--tai-color-surface-raised);
   color: var(--tai-color-text-muted);
@@ -861,6 +1077,14 @@
   font-size: 1rem;
 }
 
+/* One line of text is as tall as the buttons beside it. A disabled field keeps the taller
+   box, where its placeholder says why over several lines. */
+.tcw-composer-input:not(:disabled) {
+  --tcw-line-height: var(--tai-control-height);
+  --textarea-padding-block: max(0px, calc((var(--tcw-line-height) - 1lh) / 2 - 1px));
+  min-height: var(--tcw-line-height);
+}
+
 .tcw-send,
 .tcw-attach {
   flex: none;
@@ -881,6 +1105,10 @@
   .tcw-attach {
     width: var(--tai-control-height-coarse);
   }
+
+  .tcw-composer-input:not(:disabled) {
+    --tcw-line-height: var(--tai-control-height-coarse);
+  }
 }
 
 /* -- Compose tray ---------------------------------------------------------- */
@@ -888,6 +1116,8 @@
 /* The pending attachments, stacked on their own full-width row above the input. */
 .tcw-compose-tray {
   flex-basis: 100%;
+  /* A long file name is cut at the row's edge rather than widening the row. */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--tai-space-2);
@@ -963,6 +1193,7 @@
   padding: 0;
   color: var(--tai-color-err-text);
   font-size: var(--tai-text-xs);
+  text-align: start;
   text-decoration: underline;
 }
 

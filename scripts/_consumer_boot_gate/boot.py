@@ -84,8 +84,8 @@ def auth_providers(provides: Provides, identity: IdentityFixture) -> list[str]:
 _CORE_TOOLS = (
     "tai42_skeleton.tools.builtin.connections",
     "tai42_skeleton.tools.builtin.conversation_language",
+    "tai42_skeleton.tools.builtin.document_link_to_text",
     "tai42_skeleton.tools.builtin.doors",
-    "tai42_skeleton.tools.builtin.file_loader",
     "tai42_skeleton.tools.builtin.get_pairing_code",
     "tai42_skeleton.tools.builtin.interactions",
     "tai42_skeleton.tools.builtin.sandbox_exec",

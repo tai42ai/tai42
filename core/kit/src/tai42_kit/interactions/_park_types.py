@@ -37,7 +37,8 @@ class DriveInProgressError(ParkIndexError):
     """Another worker holds the step's drive lease.
 
     Raised (never a benign return) so the platform keeps the caller's durable retry ticket and
-    redelivers until the live drive completes or its lease expires.
+    redelivers until the live drive completes or its lease lapses, when the next delivery drives the
+    step, or ends it where its run had begun.
     """
 
     def __init__(self, thread_id: str, step: str) -> None:
@@ -55,6 +56,26 @@ class LeaseLostError(ParkIndexError):
         self.thread_id = thread_id
         self.step = step
         super().__init__(f"the drive lease of thread {thread_id!r} step {step!r} was lost")
+
+
+class DriveBegunError(ParkIndexError):
+    """An earlier drive of the step began and recorded no end, so what it started may have run.
+
+    Nothing of the run is started again; its driver ends it failed with this error.
+    """
+
+    __tai_error_kind__ = ErrorKind.CONFLICT
+
+    def __init__(self, thread_id: str, step: str, began_at: datetime) -> None:
+        """Name the step and the moment its drive began."""
+        self.thread_id = thread_id
+        self.step = step
+        self.began_at = began_at
+        super().__init__(
+            f"the run went on from its answer at {began_at:%Y-%m-%dT%H:%M:%SZ} and was cut off before its end was "
+            "recorded; what it started may have run, so it is not started again and the run ends failed "
+            f"(thread {thread_id!r}, step {step!r})"
+        )
 
 
 class BarrierNotFoundError(ParkIndexError):
@@ -289,7 +310,8 @@ class Barrier:
     ``deadlines`` is the deadline each entry of the step stands to, ``None`` for an entry that has none. ``waiters``
     are the runs that wait for the step's end, in the order they came. ``under`` is the chain key the step's run was
     dispatched under, ``None`` for the outermost run of its tree. ``hands_on`` are the members, each a call the step
-    waits for, whose questions the step's run passes to its caller.
+    waits for, whose questions the step's run passes to its caller. ``begun`` is when a drive of the step began,
+    ``None`` where none did.
     """
 
     expected: dict[str, Any]
@@ -299,6 +321,7 @@ class Barrier:
     waiters: tuple[Waiter, ...] = ()
     under: str | None = None
     hands_on: frozenset[str] = frozenset()
+    begun: datetime | None = None
 
     def fields_read(self) -> FieldsRead:
         """Every consumer field this read of the barrier held."""

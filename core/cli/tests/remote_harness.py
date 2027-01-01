@@ -57,11 +57,12 @@ def visible(text: str) -> str:
 
 def table_cell(output: str, column: str) -> str:
     """The cell of ``column`` in a rendered table's first record, read by the separator
-    line's dash runs so an empty cell keeps every later column in place."""
+    line's dash runs so an empty cell keeps every later column in place. The last column runs
+    to the line's end."""
     header, separator, first, *_ = output.splitlines()
     spans = {header[m.start() : m.end()].strip(): m.span() for m in re.finditer(r"-+", separator)}
     start, end = spans[column]
-    return first[start:end].strip()
+    return first[start : None if end == len(separator) else end].strip()
 
 
 def field_table(output: str) -> dict[str, str]:

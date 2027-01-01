@@ -132,8 +132,8 @@ an engine.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `SANDBOX_DOCKER_HOST` | required | The remote engine: a `unix:///var/run/...` socket path, a bare socket path, or a `tcp://host:port`, also written `http://` or `https://` (a network host naming no port is dialled on 2376 when dialled over TLS — under mTLS, or an `https://` host — and on 2375 when dialled plain). Any other form is refused. No default — a mis-wired deployment fails loudly at first use. |
-| `SANDBOX_DOCKER_NETFILTER_IMAGE` | required | The image of the one-shot container that programs the engine's packet filter: the engine's own image, which carries `iptables` and `ip6tables`, pinned by digest. Read at each run of that container. No default — an image named by a tag alone could change under the filter. |
+| `SANDBOX_DOCKER_HOST` | required | The remote engine: a `unix:///var/run/...` socket path, a bare socket path, or a `tcp://host:port`, also written `http://` or `https://` (a network host naming no port is dialled on 2376 when dialled over TLS — under mTLS, or an `https://` host — and on 2375 when dialled plain). Any other form is refused. No default: the kinds summary reports `sandbox` **off** naming it, and the first use fails loudly. |
+| `SANDBOX_DOCKER_NETFILTER_IMAGE` | required | The image of the one-shot container that programs the engine's packet filter: the engine's own image, which must carry `ebtables-nft` beside `iptables` and `ip6tables` (the `docker:<version>-dind` images do), pinned by digest. Read at each run of that container. No default, since an image named by a tag alone could change under the filter: the kinds summary reports `sandbox` **off** naming it, and the first use fails loudly. |
 | `SANDBOX_DOCKER_TLS_VERIFY` | `true` | Verify the engine over mTLS for a `tcp://` host. An unauthenticated `tcp://` endpoint is never the documented shape. |
 | `SANDBOX_DOCKER_TLS_CERT_PATH` | `/certs/client/cert.pem` | The mTLS client certificate that speaks the engine control API. |
 | `SANDBOX_DOCKER_TLS_KEY_PATH` | `/certs/client/key.pem` | The mTLS client key. |
@@ -209,6 +209,14 @@ created with the environment runs from its image, the environment's command dire
   A reload of the reach rewrites the tiers' chains in one transaction per address family, so a
   running session meets the new reach at once and no packet meets a chain half written. A reload
   whose helper run fails ends every running session, since what stands is no longer known.
+- **Two drops between sessions.** No tier reaches another session. A packet to a session of
+  another tier is routed between the tier bridges: the first rules of every tier's `DOCKER-USER`
+  chain drop what leaves by any tier bridge, whatever `TAI_SANDBOX_INTERNAL_CIDRS` names. A frame
+  to a session of the same tier is forwarded on the tier's one bridge, below IP: the chain
+  `TAI-SBX-BRIDGES` of the bridge family's filter table, written through `ebtables-nft`, drops
+  every frame a tier bridge forwards from one session to another. The engine host's kernel must
+  offer `nf_tables` with its bridge family; on an engine whose kernel does not, the filter's
+  install fails with the tool's error and no session starts.
 - **A session's own way hosts.** A session's way hosts are reached by that session alone, on
   any tier: their accepts sit in a chain of each path, `TAI-SBX-OWN` and `TAI-SBX-OWN-IN`,
   keyed by the container's MAC address; on the path to the engine host an accept, too, leaves

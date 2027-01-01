@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from tai42_contract.states.models import ApplyResult, StateBatchWrite, UnitCommitResult
+from tai42_contract.tools.retry import RetryLevel
 
 
 class StateUnitClosedError(RuntimeError):
@@ -102,8 +103,10 @@ class StateUnit(Protocol):
         """
         ...
 
-    async def defer_call(self, tool: str, arguments: dict[str, Any]) -> None:
-        """Stage a call of ``tool`` with ``arguments`` to run after the unit's pending save applies.
+    async def defer_call(
+        self, tool: str, arguments: dict[str, Any], *, retry: RetryLevel = RetryLevel.NEVER_REACHED
+    ) -> None:
+        """Stage a call of ``tool`` with ``arguments``, at ``retry``, to run after the unit's pending save applies.
 
         Captured with the caller's execution identity, state context, run attribution and the records it
         runs under; dropped with the unit on discard. Raises
@@ -112,7 +115,9 @@ class StateUnit(Protocol):
         """
         ...
 
-    async def defer_call_on_outcome(self, tool: str, arguments: dict[str, Any]) -> None:
+    async def defer_call_on_outcome(
+        self, tool: str, arguments: dict[str, Any], *, retry: RetryLevel = RetryLevel.NEVER_REACHED
+    ) -> None:
         """Capture ``tool`` with ``arguments`` to run when this turn's reply reaches its first announced status.
 
         That delivery status is handed in the arguments under ``status``

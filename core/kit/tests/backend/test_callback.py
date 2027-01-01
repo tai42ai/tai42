@@ -24,6 +24,7 @@ from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PRESET_KIND
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RetryLevel
 
 from tai42_kit.backend import CallbackSchema, callback_execution, carry_forwarded_fire, prepare_backend_kwargs
 from tai42_kit.backend.settings import BackendDispatchSettings
@@ -78,10 +79,17 @@ class _FakeTools:
         self.detached_seen: list[bool] = []
         self.bounded_seen: list[float | None] = []
         self.offloads: list[bool] = []
+        self.retries: list[Any] = []
         self.result: Any = "ran"
 
     async def run_tool(
-        self, key: str, arguments: Any, *, offload_sync: bool = False, raise_failed_result: bool = False
+        self,
+        key: str,
+        arguments: Any,
+        *,
+        offload_sync: bool = False,
+        raise_failed_result: bool = False,
+        retry: Any = None,
     ) -> Any:
         self.calls.append((key, arguments))
         self.ran_as.append(bound_identity())
@@ -89,6 +97,7 @@ class _FakeTools:
         bound = run_bound()
         self.bounded_seen.append(None if bound is None else round(bound.seconds_left()))
         self.offloads.append(offload_sync)
+        self.retries.append(retry)
         return self.result
 
 
@@ -216,6 +225,12 @@ async def test_without_expr_runs_tool_with_empty_args(bound_app) -> None:
     assert bound_app.tools.calls == [("next", {})]
 
 
+@pytest.mark.parametrize("level", list(RetryLevel))
+async def test_a_callback_runs_its_tool_at_its_retry_choice(bound_app, level: RetryLevel) -> None:
+    await callback_execution({"value": 4}, CallbackSchema(tool="next", retry=level), settings=_SETTINGS)
+    assert bound_app.tools.retries == [level]
+
+
 async def test_callback_runs_tool_detached(bound_app) -> None:
     # A worker executes a dequeued callback with no live caller and under its job budget, so the
     # follow-up tool runs detached and bounded by the backend's ``task_timeout``; neither leaks past
@@ -241,7 +256,9 @@ async def test_a_callback_is_cut_ahead_of_its_job_budget_whatever_its_expression
         await asyncio.sleep(1)
         return await render(text, locales)
 
-    async def hang(key: str, arguments: Any, *, offload_sync: bool = False, raise_failed_result: bool = False) -> None:
+    async def hang(
+        key: str, arguments: Any, *, offload_sync: bool = False, raise_failed_result: bool = False, retry: Any = None
+    ) -> None:
         bound = run_bound()
         assert bound is not None
         try:

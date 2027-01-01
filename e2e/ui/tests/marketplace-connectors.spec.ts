@@ -7,7 +7,7 @@
  * the connection is made before it, and leaving at a step keeps what was done. An uninstall says
  * whose connections it ends before it ends them.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   accountCell,
@@ -22,13 +22,11 @@ import {
   ownConnections,
   provisionAdminSession,
   secretField,
-  sendRepeatable,
   sharedCell,
   signIn,
   uniq,
   waitForReloadSettle,
 } from './helpers';
-import { test } from './test';
 
 const declared = needs(
   'kind:marketplace_store',
@@ -54,7 +52,7 @@ test.describe('', { tag: declared }, () => {
   });
 
   test.afterEach(async ({ request }) => {
-    const read = await sendRepeatable(request, 'get', '/api/marketplace/installed', {
+    const read = await request.get('/api/marketplace/installed', {
       headers: apiHeaders(),
     });
     expect(read.ok(), await read.text()).toBe(true);

@@ -14,8 +14,8 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.interactions.answer_check import check_answer
-from tai42_skeleton.interactions.form_shape_words import shape_sentence
 from tai42_skeleton.interactions.form_shapes import form_shape_errors, scan_form_shapes
 
 
@@ -183,7 +183,9 @@ def test_range_order_and_the_one_sided_span_sentences():
 )
 def test_a_number_bound_reads_as_a_display_slot_writes_it(bound: float, text: str):
     # A float bound is written as the web widget writes a number; an integer bound keeps every digit.
-    assert shape_sentence(FormShapeKind.MINIMUM, {"minimum": bound}) == f"Enter a number of at least {text}"
+    schema = {"type": "object", "properties": {"n": {"type": "number", "minimum": bound}}}
+    (error,) = form_shape_errors(_form(schema), {"n": 0})
+    assert error.message == f"Enter a number of at least {text}"
 
 
 def test_singular_counts_read_as_one():
@@ -229,7 +231,7 @@ _EMPTIED = {
 
 def test_an_empty_text_or_list_leaves_a_required_field_unanswered():
     values = {"email": "", "tags": [], "agree": False, "count": 0, "note": "", "more": [], "extra": ""}
-    missing = (FormShapeKind.REQUIRED, {}, shape_sentence(FormShapeKind.REQUIRED, {}))
+    missing = (FormShapeKind.REQUIRED, {}, built_in_text("field_required"))
     assert _kinds(form_shape_errors(_form(_EMPTIED), values)) == {"email": missing, "tags": missing}
     assert _kinds(form_shape_errors(_form(_EMPTIED), values, fields=["tags", "note"])) == {"tags": missing}
 
@@ -288,15 +290,6 @@ def test_a_same_day_earlier_end_time_is_the_end_times_error_with_the_time_senten
     }
     errors = form_shape_errors(_form(_TIMED_RANGE), answer, fields=["end", "end_time"])
     assert [(error.field, error.kind) for error in errors] == [("end_time", FormShapeKind.RANGE_ORDER)]
-
-
-def test_shape_sentence_reads_the_order_by_date_or_by_time():
-    by_date = "The end date must be on or after the start date"
-    assert shape_sentence(FormShapeKind.RANGE_ORDER, {"by": "date"}) == by_date
-    assert (
-        shape_sentence(FormShapeKind.RANGE_ORDER, {"by": "time"}) == "The end time must be on or after the start time"
-    )
-    assert shape_sentence(FormShapeKind.RANGE_ORDER, {}) == by_date
 
 
 def test_a_hidden_field_is_neither_demanded_nor_checked():
@@ -396,14 +389,6 @@ def test_a_question_that_is_not_a_form_with_a_schema_is_refused():
         form_shape_errors(QuestionFormat(answer_format=AnswerFormat.FORM, format_payload={}), {})
 
 
-@pytest.mark.parametrize("kind", list(FormShapeKind))
-def test_every_kind_has_a_plain_sentence_even_without_its_bound(kind):
-    sentence = shape_sentence(kind, {})
-    assert isinstance(sentence, str)
-    assert sentence
-    assert "{" not in sentence
-
-
 class _StepSurface:
     """A neutral, test-only form surface: it holds a stepped form and asks the platform facet alone.
 
@@ -452,7 +437,7 @@ def test_a_neutral_surface_checks_a_stepped_form_through_the_facet_alone():
 
 def test_a_required_name_the_form_declares_no_property_for_is_demanded():
     schema = {"type": "object", "properties": {"size": {"type": "string"}}, "required": ["sizes", "size"]}
-    missing = (FormShapeKind.REQUIRED, {}, shape_sentence(FormShapeKind.REQUIRED, {}))
+    missing = (FormShapeKind.REQUIRED, {}, built_in_text("field_required"))
     assert _kinds(form_shape_errors(_form(schema), {})) == {"size": missing, "sizes": missing}
     assert _kinds(form_shape_errors(_form(schema), {"size": "m"})) == {"sizes": missing}
     allowed = {**schema, "additionalProperties": {"type": "string"}}
@@ -478,7 +463,7 @@ def test_a_draft_03_field_required_through_a_root_extends_is_demanded():
         "extends": {"properties": {"a": {**text, "required": True}}},
     }
     assert _kinds(form_shape_errors(_form(schema), {})) == {
-        "a": (FormShapeKind.REQUIRED, {}, shape_sentence(FormShapeKind.REQUIRED, {}))
+        "a": (FormShapeKind.REQUIRED, {}, built_in_text("field_required"))
     }
     assert form_shape_errors(_form(schema), {}, partial=True) == []
     assert form_shape_errors(_form(schema), {"a": "x"}) == []
@@ -571,7 +556,7 @@ def test_named_choices_are_judged_by_their_values(form: str):
     question = _form(_NAMED_FORMS[form])
     assert form_shape_errors(question, {"pick": "IL"}) == []
     assert _kinds(form_shape_errors(question, {"pick": "Israel"})) == {
-        "pick": (FormShapeKind.ENUM, {}, shape_sentence(FormShapeKind.ENUM, {}))
+        "pick": (FormShapeKind.ENUM, {}, built_in_text("field_enum"))
     }
 
 

@@ -69,6 +69,12 @@ def test_preset_map_params_carry_the_preset_map_annotations(fn: Any) -> None:
     assert _tool_annotation(fn, "output_map") == PRESET_OUTPUT_MAP_ANNOTATION
 
 
+@pytest.mark.parametrize("fn", [create_preset, save_version, validate_preset, validate_version])
+def test_preset_input_map_param_names_the_fixed_kwargs_and_the_converted_files(fn: Any) -> None:
+    variables = _tool_annotation(fn, "input_map")["variables"]
+    assert [variable["name"] for variable in variables] == ["fixed", "converted"]
+
+
 def test_create_conversation_route_params_carry_the_route_annotations() -> None:
     for param in ("start_expr", "cancel_expr", "resume_expr", "extras_expr", "reply_expr"):
         assert _tool_annotation(create_conversation_route, param) == _model_annotation(

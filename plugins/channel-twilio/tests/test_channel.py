@@ -16,7 +16,6 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions.models import (
     AnswerMismatchPolicy,
-    AnswerWording,
     ChoiceWording,
     LineWording,
     MediaItem,
@@ -176,26 +175,22 @@ async def test_tier1_link_line_uses_caller_wording_with_url_substituted(
     assert body == f"Deploy to prod?\n\nTap {delivery.callback_url} to reply."
 
 
-async def test_deliver_parks_correlation_with_on_mismatch_and_wording(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # The Tier-2 deliver path copies the ask's digression policy and per-send wording onto the
-    # parked correlation record, so the shared answer ladder reads the caller's refusal sentence
-    # and policy when a typed reply is rejected.
+async def test_deliver_parks_correlation_with_on_mismatch(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    # The Tier-2 deliver path copies the ask's digression policy onto the
+    # parked correlation record, so the shared answer ladder reads the policy when a typed reply
+    # is rejected.
     fake_httpx.responses.append(_accepted())
 
     await make_channel().deliver(
         make_delivery(
             answer_format="text",
             on_mismatch=AnswerMismatchPolicy.BRIDGE,
-            wording=Wording(answer=AnswerWording(rejected="Only yes or no, please. {reason}")),
         )
     )
 
     key = f"channel:twilio:pending:{correlation_key('+15550000001', '+15550000002')}"
     stored = Correlation.model_validate_json(fake_redis.store[key])
     assert stored.on_mismatch is AnswerMismatchPolicy.BRIDGE
-    assert stored.wording is not None
-    assert stored.wording.answer is not None
-    assert stored.wording.answer.rejected == "Only yes or no, please. {reason}"
 
 
 def test_channel_confirms_delivery_by_receipt():
@@ -205,9 +200,10 @@ def test_channel_confirms_delivery_by_receipt():
 
 def test_channel_advertises_media_only_and_no_other_capability():
     # MMS media is real, so media is advertised. SMS has no tappable buttons, native map
-    # pin, template component model, or fillable form — so EVERY other capability flag is
-    # absent. The platform guard reads these flags and refuses the matching shape (options,
-    # sections, location, template, form) before it reaches this channel: honest reachability.
+    # pin, template component model, or fillable form, and Twilio's API has no message
+    # reaction — so EVERY other capability flag is absent. The platform guard reads these flags
+    # and refuses the matching shape (options, sections, location, template, form, reaction)
+    # before it reaches this channel: honest reachability.
     assert TwilioChannel.supports_media_notifications is True
     for absent_flag in (
         "supports_interactive_notifications",
@@ -215,6 +211,7 @@ def test_channel_advertises_media_only_and_no_other_capability():
         "supports_template_notifications",
         "supports_form_notifications",
         "supports_form_delivery",
+        "supports_message_reactions",
     ):
         assert getattr(TwilioChannel, absent_flag, False) is False, absent_flag
 

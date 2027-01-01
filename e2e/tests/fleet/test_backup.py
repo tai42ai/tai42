@@ -101,6 +101,36 @@ async def test_backup_import_applies_manifest_and_env_fleet_wide(
     assert mcp_title in titles, f"the imported entry is not served: {titles}"
 
 
+@pytest.mark.needs("mutable", "process", "files", "setting:two-stacks")
+async def test_one_import_restores_a_manifest_with_the_secret_env_its_marker_reads(
+    fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
+) -> None:
+    """The manifest names a key by an ``!ENV`` marker with no default, and the key, marked secret, is in the same
+    backup: one import onto a stack holding neither restores both, the mark included."""
+    source = fresh_stack(build_backup_source_stack)
+    key = uniq("e2e_backup").upper()
+    env = {"env": {key: _UNREACHABLE_MCP["config"]["url"]}, "secret_keys": [key]}
+    await source.api().post("/api/config/env", json=env)
+    kept = yaml.safe_load(manifest_file(source).read_text())
+    kept.pop("mcp", None)
+    title = uniq("marked_mcp")
+    marked = f"mcp:\n  - title: {title}\n    config:\n      url: !ENV ${{{key}}}\n"
+    manifest_text = yaml.safe_dump(kept, sort_keys=False) + marked
+    await source.api().post("/api/manifest/replace", json={"manifest_text": manifest_text})
+    sections = ["env", "manifest"]
+    export = await source.api().request_raw("POST", "/api/backup/export", json={"sections": sections})
+    assert export.status_code == 200, export.text
+
+    api = fresh_stack(build_backup_source_stack).api()
+    result = await api.post("/api/backup/import", json={"document": export.json(), "sections": sections})
+
+    assert result["ok"], result
+    (ref,) = [row for row in await api.get("/api/manifest/mcp-env-refs") if row["var"] == key]
+    assert (ref["has_default"], ref["set"]) == (False, True), ref
+    assert title in [entry["title"] for entry in (await api.get("/api/manifest"))["mcp"]]
+    assert key in (await api.get("/api/config/env"))["secret_keys"]
+
+
 @pytest.mark.needs("probe-tools", "process")
 async def test_backup_sub_mcp_import_mode_matrix_on_populated_instance(
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
@@ -339,17 +369,17 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
     """One backup carries a state, a hook and a per-target conversation config that bind it,
-    and a preset the config targets; restored onto a FRESH stack in one import:
+    and a preset the config targets; restored onto a FRESH stack, the preset in a last import of its own:
 
     * ``states`` replays before ``webhooks``, so the hook whose binding names the restored
       state and the attachment the backup carries restores, finding the template attached;
     * imported first with the attachment dropped from the backup, the fresh stack refuses the
-      hook row ``template '<t>' is not attached on state '<s>'`` and lands the rest; the whole
-      backup imported again in ``overwrite`` mode lands the attachment on the state the first
+      hook row ``template '<t>' is not attached on state '<s>'`` and lands the rest; the
+      sections imported again whole in ``overwrite`` mode land the attachment on the state the first
       import landed, which ``skip`` keeps as stored with its attachments;
-    * the config restores although its target preset does not exist yet when the
-      ``conversation_target_config`` section replays (presets restore later, in
-      ``versioned_documents``): target existence is the set door's rule, never the restore's;
+    * the config restores although the stack does not hold its target preset, whose
+      ``versioned_documents`` section is imported in a call after it: target existence is the set
+      door's rule, never the restore's;
     * that door still refuses the same body on the fresh stack, whose live registry has not
       loaded the restored preset.
     """
@@ -397,8 +427,8 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
     )
     config_body = {"multichannel": False, "greeting_template": None, "state_binding": binding}
     await api.put(f"/api/conversation-configs/tool/{preset}", json=config_body)
-    sections = ["jq_library", "states", "webhooks", "conversation_target_config", "versioned_documents"]
-    export = await api.request_raw("POST", "/api/backup/export", json={"sections": sections})
+    sections = ["jq_library", "states", "webhooks", "conversation_target_config"]
+    export = await api.request_raw("POST", "/api/backup/export", json={"sections": [*sections, "versioned_documents"]})
     assert export.status_code == 200, export.text
     document = export.json()
     states_payload = document["sections"]["states"]
@@ -418,7 +448,7 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
         f"template {template!r} is not attached on state {state!r}" in error
         for error in dropped["sections"]["webhooks"]["errors"]
     ), dropped
-    # Then the whole backup, in overwrite mode: the attachment lands and the hook finds it.
+    # Then with the attachment, in overwrite mode: it lands and the hook finds it.
     result = await fresh.post(
         "/api/backup/import", json={"document": document, "sections": sections, "mode": "overwrite"}
     )
@@ -426,6 +456,8 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
     assert result["sections"]["webhooks"]["created"] == 1, result
     assert result["sections"]["conversation_target_config"]["created"] == 1, result
     assert all(result["sections"][name]["errors"] == [] for name in sections), result
+    presets = await fresh.post("/api/backup/import", json={"document": document, "sections": ["versioned_documents"]})
+    assert presets["ok"], presets
 
     served = await fresh.get(f"/api/states/{state}")
     assert [m["template"] for m in served["attachments"]] == [template], served

@@ -31,6 +31,7 @@ from tai42_skeleton.operations.limits.defaults import LIFETIME_SECONDS_MAX, pers
 from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.limits.person import PersonNotFoundError
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride
+from tai42_skeleton.operations.limits.usage import CountedLimit
 
 pytestmark = pytest.mark.usefixtures("active_auth_providers")
 
@@ -113,10 +114,19 @@ def admin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doors_module, "resolve_caller", _admin)
 
 
+#: How many of each counted limit's things the ``counts`` fixture answers for one principal.
+_PER_PRINCIPAL: dict[CountedLimit, int] = {
+    "max_open_sessions": 1,
+    "max_agents": 2,
+    "max_publications": 3,
+    "max_apps": 4,
+}
+
+
 @pytest.fixture
 def counts(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, ...]]]:
     """Registered counts that answer the number of principals counted over, recording each call."""
-    calls: dict[str, list[tuple[str, ...]]] = {"max_open_sessions": [], "max_agents": []}
+    calls: dict[str, list[tuple[str, ...]]] = {limit: [] for limit in _PER_PRINCIPAL}
 
     def _count(limit: str, per_principal: int):
         async def count(principal_ids: Sequence[str]) -> int:
@@ -126,8 +136,8 @@ def counts(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[tuple[str, ...]]]:
         return count
 
     monkeypatch.setattr(usage_module, "_COUNTS", {})
-    usage_module.register_usage_count("max_open_sessions", _count("max_open_sessions", 1))
-    usage_module.register_usage_count("max_agents", _count("max_agents", 2))
+    for limit, per_principal in _PER_PRINCIPAL.items():
+        usage_module.register_usage_count(limit, _count(limit, per_principal))
     return calls
 
 
@@ -146,6 +156,10 @@ async def test_a_member_s_principals_share_one_person_and_the_defaults(neutral: 
             "network_reach": "open",
             "environment_reach": "custom",
             "share_with_everyone": True,
+            "max_publications": 20,
+            "max_apps": 5,
+            "max_publication_version_bytes": 268435456,
+            "publish_not_live": False,
         }
 
 
@@ -170,6 +184,19 @@ async def test_the_defaults_are_read_at_each_use(monkeypatch: pytest.MonkeyPatch
     values = (await effective_limits("p-c")).values
     assert (values.network_reach, values.max_open_sessions) == ("tools-only", 9)
     assert values.environment_reach == "base"
+
+
+async def test_the_publication_defaults_are_read_from_their_settings(
+    monkeypatch: pytest.MonkeyPatch, neutral: _NeutralMembers
+) -> None:
+    monkeypatch.setenv("TAI_PUBLICATIONS_MAX_PER_PERSON", "8")
+    monkeypatch.setenv("TAI_PUBLICATIONS_MAX_APPS_PER_PERSON", "2")
+    monkeypatch.setenv("TAI_PUBLICATIONS_MAX_VERSION_BYTES", "1000")
+    monkeypatch.setenv("TAI_PUBLICATIONS_NOT_LIVE_PER_PERSON", "true")
+    reset_all_settings()
+    values = (await effective_limits("p-c")).values
+    assert (values.max_publications, values.max_apps) == (8, 2)
+    assert (values.max_publication_version_bytes, values.publish_not_live) == (1000, True)
 
 
 def test_a_default_environment_reach_the_setting_does_not_admit_is_refused_at_load(
@@ -231,7 +258,7 @@ async def test_my_limits_carry_the_person_s_counts_and_network_reach(
     counts: dict[str, list[tuple[str, ...]]],
 ) -> None:
     person_limits.rows["m-two"] = PersonLimitsOverride(
-        max_agents=7, network_reach="tools-only", share_with_everyone=False
+        max_agents=7, network_reach="tools-only", share_with_everyone=False, max_apps=9, publish_not_live=True
     )
     monkeypatch.setattr(doors_module, "acting_principal", lambda: "p-b")
     mine = await doors_module.get_my_limits()
@@ -242,8 +269,12 @@ async def test_my_limits_carry_the_person_s_counts_and_network_reach(
         "network_reach": "tools-only",
         "environment_reach": "custom",
         "share_with_everyone": False,
+        "max_publications": {"limit": 20, "used": 6},
+        "max_apps": {"limit": 9, "used": 8},
+        "max_publication_version_bytes": 268435456,
+        "publish_not_live": True,
     }
-    assert counts == {"max_open_sessions": [("p-a", "p-b")], "max_agents": [("p-a", "p-b")]}
+    assert counts == {limit: [("p-a", "p-b")] for limit in _PER_PRINCIPAL}
     assert neutral.asked == ["p-b"]
 
 
@@ -340,6 +371,40 @@ async def test_a_write_turns_sharing_with_everyone_off_and_clears_it(
     assert (cleared["override"], cleared["effective"]["share_with_everyone"]) == ({}, True)
 
 
+async def test_a_write_sets_and_clears_the_publication_limits(
+    admin: None, neutral: _NeutralMembers, person_limits: MemoryPersonLimits
+) -> None:
+    patch = {
+        "max_publications": 3,
+        "max_apps": 1,
+        "max_publication_version_bytes": 268435456,
+        "publish_not_live": True,
+    }
+    answer = await doors_module.set_person_limits(person="m-one", patch=patch)
+    assert answer["override"] == patch
+    assert answer["effective"] == {**answer["defaults"], **patch}
+    assert person_limits.rows["m-one"] == PersonLimitsOverride.model_validate(patch)
+    cleared = await doors_module.set_person_limits(person="m-one", patch=dict.fromkeys(patch))
+    assert (cleared["override"], cleared["effective"]) == ({}, cleared["defaults"])
+    assert "m-one" not in person_limits.rows
+
+
+@pytest.mark.parametrize("value", [1001, 2**63])
+async def test_a_version_size_above_the_deployment_s_largest_is_refused_and_writes_nothing(
+    value: int,
+    monkeypatch: pytest.MonkeyPatch,
+    admin: None,
+    neutral: _NeutralMembers,
+    person_limits: MemoryPersonLimits,
+) -> None:
+    monkeypatch.setenv("TAI_PUBLICATIONS_MAX_VERSION_BYTES", "1000")
+    reset_all_settings()
+    with pytest.raises(BadRequestError) as caught:
+        await doors_module.set_person_limits(person="m-one", patch={"max_publication_version_bytes": value})
+    assert str(caught.value) == ("max_publication_version_bytes must be at most 1000, the deployment's largest version")
+    assert person_limits.rows == {}
+
+
 async def test_the_longest_lifetime_a_write_takes_still_gives_a_session_an_end(
     admin: None, neutral: _NeutralMembers, person_limits: MemoryPersonLimits
 ) -> None:
@@ -370,6 +435,10 @@ async def test_the_read_and_the_write_answer_the_deployment_defaults_now(
         "network_reach": "tools-only",
         "environment_reach": "custom",
         "share_with_everyone": True,
+        "max_publications": 20,
+        "max_apps": 5,
+        "max_publication_version_bytes": 268435456,
+        "publish_not_live": False,
     }
     read = await doors_module.get_person_limits(person="m-two")
     assert read["defaults"] == defaults
@@ -410,6 +479,11 @@ async def test_an_unclaimed_human_s_override_is_written_by_its_principal_id(
         ({"environment_reach": "open"}, "environment_reach must be base or custom"),
         ({"share_with_everyone": "off"}, "share_with_everyone must be true or false"),
         ({"share_with_everyone": 0}, "share_with_everyone must be true or false"),
+        ({"max_publications": 0}, "max_publications must be a positive integer"),
+        ({"max_apps": 2**63}, "max_apps must be at most 9223372036854775807"),
+        ({"max_publication_version_bytes": 0}, "max_publication_version_bytes must be a positive integer"),
+        ({"max_publication_version_bytes": "1"}, "max_publication_version_bytes must be a positive integer"),
+        ({"publish_not_live": 1}, "publish_not_live must be true or false"),
         ({"mcp": None}, "mcp is not a per-person setting"),
         ({"mcp": False}, "mcp is not a per-person setting"),
     ],

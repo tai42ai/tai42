@@ -98,7 +98,7 @@ async def _misfits(args: dict[str, Any]) -> Any:
 
 async def _fails(interaction_id: str = "r1") -> None:
     with pytest.raises(FormReactionHandlerError):
-        await react(interaction_id, _CHANGED, {"name": _TYPED})
+        await react(interaction_id, _CHANGED, {"name": _TYPED}, locale=None)
 
 
 def _told(hooks: RecordingHooksManager) -> list[dict[str, Any]]:
@@ -139,13 +139,13 @@ async def test_a_program_that_works_a_declined_answer_and_a_refused_request_tell
     await forms.opened("r1")
     forms.program(declines)
 
-    assert await react("r1", _CHANGED, {"name": _TYPED}) == {"errors": {"name": "taken"}}
+    assert await react("r1", _CHANGED, {"name": _TYPED}, locale=None) == {"errors": {"name": "taken"}}
     with pytest.raises(SubmittedCheckRejectedError):
         await enforce_submitted_check("r1", AnswerFormat.FORM, _PAYLOAD, {"name": _TYPED})
     with pytest.raises(FormReactionRequestError):
-        await react("r1", _CHANGED, {"n": _TYPED})
+        await react("r1", _CHANGED, {"n": _TYPED}, locale=None)
     with pytest.raises(FormReactionClosedError):
-        await react("gone", _CHANGED, {"name": _TYPED})
+        await react("gone", _CHANGED, {"name": _TYPED}, locale=None)
     assert _told(hooks) == []
 
 
@@ -187,7 +187,7 @@ async def test_a_hooks_manager_that_fails_leaves_the_door_its_error(forms, monke
     await forms.opened("r1")
     forms.program(_raises)
     with pytest.raises(FormReactionHandlerError, match="'react_tool' failed"):
-        await react("r1", _CHANGED, {"name": _TYPED})
+        await react("r1", _CHANGED, {"name": _TYPED}, locale=None)
     assert manager.topics == [_TOPIC]
 
 
@@ -201,7 +201,7 @@ async def test_a_store_that_cannot_mark_the_window_leaves_the_door_its_error_and
     forms.program(_raises)
     monkeypatch.setattr(forms.redis, "set", unreachable)
     with caplog.at_level(logging.WARNING), pytest.raises(FormReactionHandlerError, match="'react_tool' failed"):
-        await react("r1", _CHANGED, {"name": _TYPED})
+        await react("r1", _CHANGED, {"name": _TYPED}, locale=None)
     assert _told(hooks) == []
     assert [logged.levelname for logged in caplog.records if logged.name == reaction_failed.__name__] == ["WARNING"]
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from tai42_contract.app.facets.routing import RouteAction
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets import (
     CARRY_FORWARD,
@@ -66,6 +67,7 @@ class AppPresets(Protocol):
         input_schema: TemplatedText | dict[str, Any] | None = None,
         input_map: TemplatedText | str | None = None,
         output_map: TemplatedText | str | None = None,
+        conversions: list[ConversionLine] | None = None,
     ) -> Tool:
         """Return a FastMCP tool transform of ``base_tool`` as a new named tool.
 
@@ -77,9 +79,10 @@ class AppPresets(Protocol):
         ``input_map`` (jq, which needs the ``input_schema``) maps the caller's object
         to the base tool's arguments, merged with ``fixed_kwargs``. An ``output_map``
         (jq) maps the base tool's result, and an ``output_schema`` (an object JSON
-        Schema) validates what the caller receives. ``bind`` is async because it must
-        resolve the base ``Tool`` object (via ``app.tools.get_tool(base_tool)``) to
-        feed the transform.
+        Schema) validates what the caller receives. ``conversions`` are the pairs of formats
+        the caller's files are converted by, their outcomes readable in the ``input_map`` as
+        ``$converted``. ``bind`` is async because it must resolve the base ``Tool`` object
+        (via ``app.tools.get_tool(base_tool)``) to feed the transform.
         """
         ...
 
@@ -96,6 +99,7 @@ class AppPresets(Protocol):
         output_map: TemplatedText | str | None = None,
         extensions: list[list[ExtensionElement]] | None = None,
         state_binding: StateBinding | None = None,
+        conversions: list[ConversionLine] | None = None,
         tags: list[str] | None = None,
     ) -> dict[str, Any]:
         """Create a versioned preset in-process and return its record view.
@@ -126,6 +130,7 @@ class AppPresets(Protocol):
         description: str | None = None,
         extensions: list[list[ExtensionElement]] | None = None,
         state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
+        conversions: list[ConversionLine] | None = None,
         tags: list[str] | None = None,
     ) -> dict[str, Any]:
         """Save a new version of an existing preset in-process and return the version row.
@@ -133,9 +138,10 @@ class AppPresets(Protocol):
         The in-process sibling of the HTTP save-version door, running the identical
         content path and returning the same shape. Omitted fields carry the active
         value forward (``input_schema``, ``input_map`` and ``output_map`` via the
-        ``CARRY_FORWARD`` sentinel). With ``output_schema_provided`` ``False`` the active
-        version's ``output_schema`` is kept, whatever ``output_schema`` holds; with it
-        ``True`` the given one is stored, ``None`` clearing it. A body that
+        ``CARRY_FORWARD`` sentinel); an empty ``conversions`` list clears the active one.
+        With ``output_schema_provided`` ``False`` the active version's ``output_schema`` is
+        kept, whatever ``output_schema`` holds; with it ``True`` the given one is stored,
+        ``None`` clearing it. A body that
         cannot bind is a loud error that commits nothing; the tier fence is OFF for the
         reason :meth:`create` states.
         """

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -18,13 +19,13 @@ from tai42_contract.conversations import (
     ChannelConversationRouteCreate,
     ConversationRouteBody,
     ConversationRouteCreateBody,
-    LocalizedReplyText,
     ReplyTexts,
     channel_door,
     conversation_door_kind,
     door_channel,
 )
 from tai42_contract.conversations.routes import _require_https_url  # pyright: ignore[reportPrivateUsage]
+from tai42_contract.media_formats import ConversionLine
 
 
 def _route_kwargs(**overrides: Any) -> dict[str, Any]:
@@ -359,120 +360,6 @@ def test_only_the_working_signal_takes_zero():
             _create(_route_kwargs(**{name: 0}))
 
 
-_REPLY_MEMBERS = (
-    "error",
-    "unavailable",
-    "slow_down",
-    "pairing_linked",
-    "pairing_unlinked",
-    "pairing_not_linked",
-    "pairing_code_invalid",
-    "pairing_code_own_conversation",
-    "pairing_code",
-    "pairing_link_unavailable",
-    "pairing_unlink_unavailable",
-    "rejected_unsupported_type",
-    "rejected_too_large",
-    "rejected_could_not_receive",
-    "rejected_unreadable",
-    "rejected_choice_unavailable",
-)
-
-
-def test_reply_texts_names_every_fixed_reply_member():
-    assert tuple(ReplyTexts.model_fields) == _REPLY_MEMBERS
-
-
-@pytest.mark.parametrize("member", _REPLY_MEMBERS)
-def test_reply_texts_admits_each_member_alone(member: str):
-    text = "Tu código es {pairing_code}" if member == "pairing_code" else "Lo sentimos, algo salió mal."
-    texts = ReplyTexts.model_validate({member: {"es": text}})
-    assert getattr(texts, member) == LocalizedReplyText({"es": text})
-    assert all(getattr(texts, other) is None for other in _REPLY_MEMBERS if other != member)
-
-
-@pytest.mark.parametrize("member", _REPLY_MEMBERS)
-@pytest.mark.parametrize("bad", ["", "   ", "x" * 2001, 5])
-def test_reply_texts_refuses_a_blank_over_long_or_non_string_member(member: str, bad: object):
-    with pytest.raises(ValidationError):
-        ReplyTexts.model_validate({member: {"en": "{pairing_code}", "es": bad}})
-
-
-@pytest.mark.parametrize("member", _REPLY_MEMBERS)
-def test_reply_texts_refuses_a_member_that_is_no_map_of_languages(member: str):
-    with pytest.raises(ValidationError) as caught:
-        ReplyTexts.model_validate({member: "{pairing_code}"})
-    assert _errors(caught) == [("dict_type", (member,))]
-    with pytest.raises(ValidationError) as caught:
-        ReplyTexts.model_validate({member: {}})
-    assert _errors(caught) == [("too_short", (member,))]
-
-
-def test_reply_texts_admits_a_member_at_the_bound():
-    assert ReplyTexts.model_validate({"error": {"en": "x" * 2000}}).text("error", ("en",)) == "x" * 2000
-
-
-def test_reply_texts_stores_each_language_in_its_canonical_spelling():
-    texts = ReplyTexts.model_validate({"error": {"pt-br": "Desculpe.", "DE": "Entschuldigung."}})
-    assert texts.model_dump(exclude_none=True) == {"error": {"pt-BR": "Desculpe.", "de": "Entschuldigung."}}
-
-
-def test_reply_texts_refuses_a_malformed_language_and_two_spellings_of_one():
-    with pytest.raises(ValidationError, match="not a well-formed BCP 47 language tag"):
-        ReplyTexts.model_validate({"error": {"not a locale": "Sorry."}})
-    with pytest.raises(ValidationError, match="two texts are given for the language 'de'"):
-        ReplyTexts.model_validate({"error": {"de": "Entschuldigung.", "DE": "Verzeihung."}})
-
-
-def test_reply_texts_text_is_the_first_language_the_member_holds():
-    texts = ReplyTexts.model_validate({"error": {"de": "Entschuldigung.", "fr": "Désolé."}})
-    assert texts.text("error", ("de-CH", "de", "fr")) == "Entschuldigung."
-    assert texts.text("error", ("fr", "de")) == "Désolé."
-    assert texts.text("error", ("it",)) is None
-    assert texts.text("error", ()) is None
-    assert texts.text("slow_down", ("de",)) is None
-    with pytest.raises(KeyError):
-        texts.text("slowdown", ("de",))
-
-
-def test_reply_texts_refuses_an_unknown_key_and_an_empty_catalogue():
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        ReplyTexts.model_validate({"bogus": "hello"})
-    with pytest.raises(ValidationError, match="reply_texts must set at least one member"):
-        ReplyTexts.model_validate({})
-
-
-def test_reply_texts_draws_a_brace_in_a_literal_member_as_written():
-    assert (
-        ReplyTexts.model_validate({"error": {"en": "Oops {not a token}"}}).text("error", ("en",))
-        == "Oops {not a token}"
-    )
-
-
-@pytest.mark.parametrize(
-    "template",
-    ["Code: {pairing_code}", "Code {pairing_code}, valid until {expires_at}", "{{literal}} {pairing_code}"],
-)
-def test_reply_texts_pairing_code_admits_its_two_fields(template: str):
-    assert ReplyTexts.model_validate({"pairing_code": {"en": template}}).text("pairing_code", ("en",)) == template
-
-
-@pytest.mark.parametrize(
-    ("template", "message"),
-    [
-        ("Valid until {expires_at}", "reply_texts.pairing_code must contain the {pairing_code} field"),
-        ("Code {pairing_code} {who}", "reply_texts.pairing_code may reference only"),
-        ("Code {pairing_code!r}", "reply_texts.pairing_code may reference only"),
-        ("Code {pairing_code:>10}", "reply_texts.pairing_code may reference only"),
-        ("Code {} {pairing_code}", "reply_texts.pairing_code may reference only"),
-        ("Code {pairing_code", "reply_texts.pairing_code is not a valid template"),
-    ],
-)
-def test_reply_texts_pairing_code_refuses_a_bad_template(template: str, message: str):
-    with pytest.raises(ValidationError, match=re.escape(message)):
-        ReplyTexts.model_validate({"pairing_code": {"en": "Code: {pairing_code}", "es": template}})
-
-
 def test_a_route_carries_no_reply_texts_by_default_and_round_trips_a_catalogue():
     assert _create(_route_kwargs()).reply_texts is None
     for kwargs in (_route_kwargs, _api_kwargs):
@@ -503,6 +390,31 @@ def test_route_locale_rejects_a_malformed_tag_loudly():
     # A malformed tag is rejected at the boundary — never silently dropped or guessed.
     with pytest.raises(ValidationError):
         _create(_route_kwargs(locale="not a locale"))
+
+
+@pytest.mark.parametrize("kwargs", [_api_kwargs, _route_kwargs])
+@pytest.mark.parametrize("target_kind", ["agent", "tool", "session"])
+def test_a_route_of_either_door_and_any_target_carries_its_conversions(
+    kwargs: Callable[..., dict[str, Any]], target_kind: str
+) -> None:
+    line = {"from_format": "application/pdf", "to_format": "text/plain"}
+    body = kwargs(target_kind=target_kind, conversions=[line])
+    stored = {**body, "owner": "alice", "runs_as_fingerprint": "fp"}
+    for route in (_create(body), ConversationRouteBody.model_validate(stored).root):
+        assert route.conversions == [ConversionLine(from_format="application/pdf", to_format="text/plain")]
+        assert route.model_dump(mode="json")["conversions"] == [line]
+
+
+@pytest.mark.parametrize("kwargs", [_api_kwargs, _route_kwargs])
+def test_a_route_without_conversions_reads_as_an_empty_list_and_never_null(
+    kwargs: Callable[..., dict[str, Any]],
+) -> None:
+    stored = {**kwargs(), "owner": "alice", "runs_as_fingerprint": "fp"}
+    for route in (_create(kwargs()), ConversationRouteBody.model_validate(stored).root):
+        assert route.model_dump(mode="json")["conversions"] == []
+    with pytest.raises(ValidationError) as caught:
+        _create(kwargs(conversions=None))
+    assert [(kind, loc[1:]) for kind, loc in _errors(caught)] == [("list_type", ("conversions",))]
 
 
 def test_channel_route_rejects_a_colon_in_the_channel_name():
@@ -568,11 +480,12 @@ def test_stored_route_adds_the_ownership_fields_and_the_two_server_derived_field
 _STORED_API_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":null,"extras_expr":null,"route_name":"relay-api",'
     '"door":"api:conversations-messages","target_kind":"tool","target_name":"echo","reply_expr":null,'
-    '"initial_mode":"agent","runs_as":"svc","connection_id":null,"our_identity":null,"callback_url":"https://host.example/hook",'
+    '"retry":"never","initial_mode":"agent","runs_as":"svc","connection_id":null,"our_identity":null,"callback_url":"https://host.example/hook",'
     '"answer_retention_ttl_seconds":86400,"sync_wait_max_seconds":30,"working_signal_max_seconds":0.0,'
     '"max_outbound_chunks":3,"pair_code_ttl_seconds":600,"owed_greeting_ttl_seconds":3600,'
     '"turns_per_hour_override":5,"reply_texts":null,"locale":"fr","overlap":{"running":"continue",'
-    '"deliver":"one","settle_seconds":0},"callback_secret":"s3cret",'
+    '"deliver":"one","settle_seconds":0},'
+    '"conversions":[{"from_format":"application/pdf","to_format":"text/plain"}],"callback_secret":"s3cret",'
     '"owner":"alice","visibility":"private","enabled":true,"shared_with":null,'
     '"transferred_by":null,"transferred_at":null,'
     '"runs_as_fingerprint":"fp-1"}'
@@ -580,18 +493,13 @@ _STORED_API_ROW = (
 _STORED_CHANNEL_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":{"content":".message"},"extras_expr":null,'
     '"route_name":"relay-sms","door":"channel:twilio","target_kind":"tool","target_name":"echo",'
-    '"reply_expr":null,"initial_mode":"agent","runs_as":"svc",'
+    '"reply_expr":null,"retry":"never","initial_mode":"agent","runs_as":"svc",'
     '"connection_id":null,"our_identity":"+15550001111","callback_url":null,"turns_per_hour_override":null,'
     '"answer_retention_ttl_seconds":null,"sync_wait_max_seconds":null,"working_signal_max_seconds":null,'
     '"max_outbound_chunks":null,"pair_code_ttl_seconds":null,"owed_greeting_ttl_seconds":null,'
-    '"reply_texts":{"error":{"en":"sorry"},"unavailable":null,"slow_down":null,"pairing_linked":null,"pairing_unlinked":null,'
-    '"pairing_not_linked":null,"pairing_code_invalid":null,'
-    '"pairing_code_own_conversation":null,"pairing_code":null,'
-    '"pairing_link_unavailable":null,"pairing_unlink_unavailable":null,'
-    '"rejected_unsupported_type":null,"rejected_too_large":null,"rejected_could_not_receive":null,'
-    '"rejected_unreadable":null,"rejected_choice_unavailable":null},'
+    '"reply_texts":{"error":{"en":"sorry"},"control_too_long":{"en":{"one":"1 over","other":"{max} over"}}},'
     '"locale":null,"overlap":{"running":"continue","deliver":"one",'
-    '"settle_seconds":0},"callback_secret":null,'
+    '"settle_seconds":0},"conversions":[],"callback_secret":null,'
     '"owner":"alice","visibility":"private","enabled":true,"shared_with":null,'
     '"transferred_by":null,"transferred_at":null,'
     '"runs_as_fingerprint":"fp-2"}'
@@ -631,15 +539,15 @@ def test_each_variant_publishes_its_door_rules():
     for variant in (api, channel):
         assert variant["properties"]["route_name"]["pattern"] == "^[a-z0-9-]+$"
         assert variant["properties"]["reply_texts"]["anyOf"][0] == {"$ref": "#/$defs/ReplyTexts"}
-    assert defs["ReplyTexts"]["properties"]["error"]["anyOf"][0] == {"$ref": "#/$defs/LocalizedReplyText"}
+    assert defs["ReplyTexts"]["additionalProperties"] == {"$ref": "#/$defs/LocalizedReplyText"}
+    assert defs["ReplyTexts"]["minProperties"] == 1
     localized = defs["LocalizedReplyText"]
     assert localized["minProperties"] == 1
-    assert localized["additionalProperties"] == {
-        "maxLength": 2000,
-        "minLength": 1,
-        "pattern": "\\S",
-        "type": "string",
-    }
+    assert localized["additionalProperties"]["anyOf"] == [
+        {"maxLength": 2000, "minLength": 1, "pattern": "\\S", "type": "string"},
+        {"$ref": "#/$defs/PluralForms"},
+    ]
+    assert defs["PluralForms"]["required"] == ["other"]
     assert api["properties"]["door"]["const"] == "api:conversations-messages"
     assert channel["properties"]["door"]["pattern"] == "^channel:[^:]*[^:\\s][^:]*$"
     assert api["properties"]["our_identity"]["type"] == "null"

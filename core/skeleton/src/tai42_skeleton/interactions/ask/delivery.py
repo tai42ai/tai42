@@ -212,9 +212,8 @@ def build_delivery_frame(
         # The question's display media rides the delivery too — the SAME stored items, made
         # ready for the channel's reader at the send. None when the ask carried no media.
         media=stored_media,
-        # The ladder's authoritative path: the channel copies this (with ``wording``) onto the
-        # ``Correlation`` it parks, and the shared inbound-answer ladder reads them when the ask refuses
-        # a reply (bridge the digression / send the caller's refusal sentence).
+        # The ladder's authoritative path: the channel copies this onto the ``Correlation`` it parks,
+        # and the shared inbound-answer ladder reads it when the ask refuses a reply.
         on_mismatch=on_mismatch,
         callback_url=fields["url"] if fmt is AnswerFormat.EXTERNAL else callback_url,
         timeout_at=timeout_at,

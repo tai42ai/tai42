@@ -199,10 +199,12 @@ file when it exits.
 ## Task execution
 
 The `sync_task` / `async_task` extension branches dispatch the wrapped tool to
-the queue via the `celery.tool_execution` task. A dispatched tool runs once;
-retries are declared per tool with a `ToolRetryPolicy` and applied by the
-platform, never by Celery (Celery still retries publishing the task message on
-connection loss, the `retry` option below). Every task — dispatched or fired by
+the queue via the `celery.tool_execution` task. A dispatched tool runs once:
+Celery never runs a tool body again (it still retries publishing the task message
+on connection loss, the `retry` option below). Trying a failed call once more is
+the platform's, by the `retry` choice of the record that names the tool; a
+dispatched tool runs at that choice's default, which tries again only where the
+tool was never reached. Every task — dispatched or fired by
 beat — is bounded by the dispatch job budget `CELERY_TASK_TIMEOUT`. Its run is cut
 shortly before the budget: unless it handles the cut it fails there with a
 `TimeoutError` naming the budget. A job that did not stop by then meets Celery's

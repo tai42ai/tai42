@@ -1,8 +1,8 @@
-"""Always-bridge rich content — inbound media, location, contacts, and reactions.
+"""Always-bridge rich content — inbound media, location, and contacts.
 
 Media is fetched from the vendor and ingested into the platform's served-media store, bridging
-as a turn carrying the typed ``attachments`` entry + parity ``media_*`` params; location, contacts,
-and reactions each bridge as a fresh turn. None of them ever answers a pending ask."""
+as a turn carrying the typed ``attachments`` entry + parity ``media_*`` params; location and
+contacts each bridge as a fresh turn. None of them ever answers a pending ask."""
 
 from __future__ import annotations
 
@@ -713,37 +713,3 @@ async def test_inbound_contacts_bridge_names_as_text_and_cards_in_params(
     assert call["text"] == "Jane Doe, John Roe"
     assert call["params"]["contacts_count"] == "2"
     assert json.loads(call["params"]["contacts"]) == contacts
-
-
-async def test_inbound_reaction_carries_emoji_and_target_params(
-    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
-    message = {
-        "id": _WAMID,
-        "from": WA_ID,
-        "type": "reaction",
-        "reaction": {"message_id": "wamid.TARGET", "emoji": "👍"},
-    }
-    result = await handler(signed_request(_params_envelope(message)))
-
-    assert result.status_code == 200
-    (call,) = stub_app.conversations.accept_calls
-    assert call["text"] == "👍"
-    assert call["params"] == {"reaction_emoji": "👍", "reaction_message_id": "wamid.TARGET"}
-
-
-async def test_inbound_removed_reaction_has_placeholder_text_and_no_emoji_param(
-    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
-    message = {
-        "id": _WAMID,
-        "from": WA_ID,
-        "type": "reaction",
-        "reaction": {"message_id": "wamid.TARGET", "emoji": ""},
-    }
-    result = await handler(signed_request(_params_envelope(message)))
-
-    assert result.status_code == 200
-    (call,) = stub_app.conversations.accept_calls
-    assert call["text"] == "[reaction removed]"
-    assert call["params"] == {"reaction_message_id": "wamid.TARGET"}  # empty emoji dropped

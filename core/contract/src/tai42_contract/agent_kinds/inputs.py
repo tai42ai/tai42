@@ -13,13 +13,19 @@ from tai42_contract.interactions.models.media import MediaKind
 
 
 class ResolvedAttachment(BaseModel):
-    """One attachment: its file under ``/workspace/.inbox/<turn>/``, its media type, the platform's kind of it."""
+    """One attachment: its file under ``/workspace/.inbox/<turn>/``, its media type, the platform's kind of it.
+
+    ``converted`` is the file's conversion result, placed as an attachment of its own; ``conversion_error`` says why
+    the file could not be converted. Both are ``None`` on a file no conversion was asked for.
+    """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     path: str = Field(min_length=1)
     media_type: str = Field(min_length=1)
     kind: MediaKind
+    converted: ResolvedAttachment | None = None
+    conversion_error: str | None = None
 
 
 #: Who said a thread line: the participant (``user``) or a line the participant read (``assistant``).

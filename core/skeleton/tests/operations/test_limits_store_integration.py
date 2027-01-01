@@ -44,6 +44,10 @@ async def test_a_person_s_row_is_written_read_cleared_and_removed(person: str) -
         network_reach="tools-only",
         environment_reach="base",
         share_with_everyone=False,
+        max_publications=3,
+        max_apps=1,
+        max_publication_version_bytes=3_000_000_000,
+        publish_not_live=True,
     )
     async with store.held(person) as held:
         assert held.override == PersonLimitsOverride()
@@ -52,13 +56,36 @@ async def test_a_person_s_row_is_written_read_cleared_and_removed(person: str) -
 
     async with store.held(person) as held:
         assert held.override == written
-        cleared = {"network_reach": None, "environment_reach": None, "share_with_everyone": None}
+        cleared = dict.fromkeys(("network_reach", "environment_reach", "share_with_everyone", "publish_not_live"))
         await held.put(held.override.model_copy(update={**cleared, "max_lifetime_seconds": 60}))
-    assert await store.get(person) == PersonLimitsOverride(max_open_sessions=2, max_lifetime_seconds=60)
+    assert await store.get(person) == PersonLimitsOverride(
+        max_open_sessions=2,
+        max_lifetime_seconds=60,
+        max_publications=3,
+        max_apps=1,
+        max_publication_version_bytes=3_000_000_000,
+    )
 
     await store.remove(person)
     assert await store.get(person) == PersonLimitsOverride()
     await store.remove(person)
+
+
+async def test_every_override_is_read_in_person_order(person: str) -> None:
+    store = PostgresPersonLimits()
+    written = {
+        f"{person}-a": PersonLimitsOverride(max_agents=3),
+        f"{person}-b": PersonLimitsOverride(network_reach="tools-only", share_with_everyone=False),
+    }
+    for name in reversed(written):
+        async with store.held(name) as held:
+            await held.put(written[name])
+
+    stored = await store.all_overrides()
+
+    assert [(name, override) for name, override in stored.items() if name in written] == list(written.items())
+    for name in written:
+        await store.remove(name)
 
 
 async def test_an_override_with_no_field_set_leaves_no_row(person: str) -> None:
@@ -127,7 +154,16 @@ async def test_a_write_waiting_for_the_one_that_clears_the_last_field_is_stored(
     assert await store.get(person) == PersonLimitsOverride(max_open_sessions=2, max_agents=2)
 
 
-@pytest.mark.parametrize("unadmitted", [{"max_agents": 0}, {"environment_reach": "open"}])
+@pytest.mark.parametrize(
+    "unadmitted",
+    [
+        {"max_agents": 0},
+        {"environment_reach": "open"},
+        {"max_publications": 0},
+        {"max_apps": 0},
+        {"max_publication_version_bytes": 0},
+    ],
+)
 async def test_the_table_refuses_a_value_no_setting_admits(person: str, unadmitted: dict[str, Any]) -> None:
     store = PostgresPersonLimits()
     with pytest.raises(psycopg.errors.CheckViolation):

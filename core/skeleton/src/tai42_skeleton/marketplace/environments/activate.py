@@ -17,6 +17,9 @@ drops from ``sys.modules`` every module loaded from the layer, so a plugin and i
 dependencies re-import together from the new build. A top-level package with a compiled module,
 or one the image provides a part of, stays loaded whole until this process restarts: a compiled
 module loads once in a process, and half a package reloaded holds two copies of its types.
+
+A config build given up puts the activation it changed back (:func:`restore_activated_layer`), so
+the generation that goes on serving imports from the layer build it was built from.
 """
 
 from __future__ import annotations
@@ -90,6 +93,26 @@ def activate_plugins_dir() -> None:
     logger.info("plugin layer activated: %s", target)
 
 
+def activated_layer() -> str | None:
+    """The layer build this process has activated, for :func:`restore_activated_layer` to put back."""
+    return _ACTIVE.target
+
+
+def restore_activated_layer(target: str | None) -> None:
+    """Make ``target`` the activated layer build again where another was activated, dropping that one's modules.
+
+    ``sys.path`` is not touched: the layer's site directories are on it through the ``current``
+    symlink, the same strings for every build.
+    """
+    plugins_dir = configured_plugins_dir()
+    if plugins_dir is None or _ACTIVE.target == target:
+        return
+    drop_layer_modules(layer_dir(plugins_dir).root)
+    importlib.invalidate_caches()
+    _ACTIVE.target = target
+    logger.info("plugin layer activation put back: %s", target)
+
+
 @dataclass(frozen=True)
 class DroppedModules:
     """How many layer modules left ``sys.modules``, and why each top-level package kept loaded was kept."""
@@ -123,8 +146,8 @@ def drop_layer_modules(layer_root: Path) -> DroppedModules:
     layer_modules: defaultdict[str, list[str]] = defaultdict(list)
     kept: dict[str, str] = {}
     for name, module in list(sys.modules.items()):
-        package = name.partition(".")[0]
         under = [_under(Path(path), root) for path in _module_paths(module)]
+        package = name.partition(".")[0]
         if any(under):
             layer_modules[package].append(name)
             if _is_compiled(module):

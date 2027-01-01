@@ -1,5 +1,5 @@
-"""The ``channel_web_words``, ``channel_web_gates`` and ``channel_web_settings`` backup sections: export every
-identity's record, import it back, refuse a document that is not an archive, and idempotent registration."""
+"""The ``channel_web_gates`` and ``channel_web_settings`` backup sections: export every identity's record,
+import it back, refuse a document that is not an archive, and idempotent registration."""
 
 from __future__ import annotations
 
@@ -19,10 +19,8 @@ from tai42_channel_web.backup import (
     ArchiveError,
     export_gates,
     export_settings,
-    export_words,
     import_gates,
     import_settings,
-    import_words,
 )
 from tai42_channel_web.store.chat_settings import WebChatSettings, get_chat_settings, set_chat_settings
 from tai42_channel_web.store.entry_gate import (
@@ -34,119 +32,8 @@ from tai42_channel_web.store.entry_gate import (
     mint_entry_code,
     set_gate,
 )
-from tai42_channel_web.store.words import get_words, set_words
-from tai42_channel_web.words import WebWords
 
 from .conftest import IDENTITY, OTHER_IDENTITY, FakeRedis
-
-_ONE = {"transport": {"busy": "Hold on a moment."}}
-_TWO = {"page": {"not_a_navigation": {"heading": "Open the link", "text": "Open the chat link directly."}}}
-
-
-async def test_export_carries_every_identity_words(web_env, fake_redis: FakeRedis):
-    await set_words(IDENTITY, WebWords.model_validate(_ONE))
-    await set_words(OTHER_IDENTITY, WebWords.model_validate(_TWO))
-    assert await export_words() == {"version": 1, "words": {IDENTITY: _ONE, OTHER_IDENTITY: _TWO}}
-
-
-async def test_export_is_empty_when_the_store_is_off(no_web_env):
-    assert await export_words() == {"version": 1, "words": {}}
-
-
-async def test_an_overwriting_import_replaces_the_words_set_and_adds_the_rest(web_env, fake_redis: FakeRedis):
-    await set_words(IDENTITY, WebWords.model_validate(_TWO))
-    with bound_import_mode("overwrite"):
-        report = await import_words({"version": 1, "words": {IDENTITY: _ONE, OTHER_IDENTITY: _TWO}})
-    assert await get_words(IDENTITY) == WebWords.model_validate(_ONE)
-    assert await get_words(OTHER_IDENTITY) == WebWords.model_validate(_TWO)
-    assert report == BackupSectionReport(created=1, updated=1, details={"skipped_existing": 0})
-
-
-async def test_a_skipping_import_leaves_the_words_set_and_adds_the_rest(web_env, fake_redis: FakeRedis):
-    await set_words(IDENTITY, WebWords.model_validate(_TWO))
-    with bound_import_mode("skip"):
-        report = await import_words({"version": 1, "words": {IDENTITY: _ONE, OTHER_IDENTITY: _TWO}})
-    assert await get_words(IDENTITY) == WebWords.model_validate(_TWO)
-    assert await get_words(OTHER_IDENTITY) == WebWords.model_validate(_TWO)
-    assert report == BackupSectionReport(created=1, details={"skipped_existing": 1})
-
-
-async def test_an_import_that_fails_part_way_keeps_the_count_of_the_words_it_stored(
-    web_env, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
-):
-    async def _set_words(identity: str, words: WebWords) -> None:
-        if identity == OTHER_IDENTITY:
-            raise ConnectionError("the store is down")
-        await set_words(identity, words)
-
-    monkeypatch.setattr(backup, "set_words", _set_words)
-    with keeping_report() as kept:
-        with pytest.raises(ConnectionError, match="the store is down"):
-            await import_words({"version": 1, "words": {IDENTITY: _ONE, OTHER_IDENTITY: _TWO}})
-        assert kept.report == BackupSectionReport(created=1, details={"skipped_existing": 0})
-    assert await get_words(IDENTITY) == WebWords.model_validate(_ONE)
-
-
-async def test_an_export_imports_back_unchanged(web_env, fake_redis: FakeRedis):
-    await set_words(IDENTITY, WebWords.model_validate(_ONE))
-    document = await export_words()
-    fake_redis.store.clear()
-    await import_words(document)
-    assert await export_words() == document
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"version": 1, "words": {IDENTITY: {"transport": {"busy": " "}}}},
-        {"version": 1, "words": {IDENTITY: {"transport": {"no_such_sentence": "x"}}}},
-        {"version": 1, "words": {IDENTITY: {}}},
-        {"version": 1, "words": {IDENTITY: {"page": {"link_invalid": {}}}}},
-        {"version": 1, "words": {"site:alpha": _ONE}},
-        {"version": 1, "words": ["not", "a", "map"]},
-        {"version": 1},
-        ["not", "a", "document"],
-    ],
-)
-async def test_a_document_that_is_not_a_valid_archive_is_refused_before_any_write(
-    web_env, fake_redis: FakeRedis, payload
-):
-    # A valid entry beside the broken one is not written either: the whole document is refused.
-    if isinstance(payload, dict) and isinstance(payload.get("words"), dict):
-        payload = {**payload, "words": {OTHER_IDENTITY: _TWO, **payload["words"]}}
-    with pytest.raises(ArchiveError):
-        await import_words(payload)
-    assert fake_redis.store == {}
-
-
-async def test_a_refused_words_entry_names_the_field_never_the_value(web_env, fake_redis: FakeRedis):
-    with pytest.raises(ArchiveError) as refused:
-        await import_words({"version": 1, "words": {IDENTITY: {"page": {"secret-key": "secret-value"}}}})
-    assert str(refused.value).endswith("are not valid: page: Extra inputs are not permitted")
-    assert "secret" not in str(refused.value)
-    assert await get_words(IDENTITY) is None
-
-
-@pytest.mark.parametrize("version", [2, True, None])
-async def test_a_document_of_a_version_this_plugin_does_not_read_is_refused_before_any_write(
-    web_env, fake_redis: FakeRedis, version
-):
-    payload = (
-        {"words": {OTHER_IDENTITY: _TWO}} if version is None else {"version": version, "words": {OTHER_IDENTITY: _TWO}}
-    )
-    with pytest.raises(BackupPayloadVersionError):
-        await import_words(payload)
-    assert fake_redis.store == {}
-
-
-async def test_import_with_words_refuses_when_the_store_is_off(no_web_env):
-    with pytest.raises(RuntimeError, match="store is not configured"):
-        await import_words({"version": 1, "words": {IDENTITY: _ONE}})
-
-
-async def test_an_empty_import_with_the_store_off_writes_nothing(no_web_env):
-    report = await import_words({"version": 1, "words": {}})
-    assert (report.created, report.updated) == (0, 0)
 
 
 def _code(raw: str, *, expires_at: datetime | None = None, label: str | None = None) -> dict[str, Any]:
@@ -367,6 +254,33 @@ async def test_a_settings_document_with_media_lists_a_rule_refuses_writes_nothin
     assert fake_redis.store == {}
 
 
+async def test_a_settings_import_that_fails_part_way_keeps_the_count_of_the_settings_it_stored(
+    web_env, fake_redis: FakeRedis, monkeypatch
+):
+    async def _set(identity: str, settings: WebChatSettings) -> None:
+        if identity == OTHER_IDENTITY:
+            raise ConnectionError("connection lost")
+        await set_chat_settings(identity, settings)
+
+    monkeypatch.setattr(backup, "set_chat_settings", _set)
+    with keeping_report() as kept, pytest.raises(ConnectionError, match="connection lost"):
+        await import_settings({"version": 1, "settings": {IDENTITY: _TITLED, OTHER_IDENTITY: _TITLED}})
+    assert kept.report == BackupSectionReport(created=1, details={"skipped_existing": 0})
+    assert await get_chat_settings(IDENTITY) == WebChatSettings.model_validate(_TITLED)
+
+
+async def test_a_refused_settings_entry_names_the_field_never_the_value(web_env, fake_redis: FakeRedis):
+    with pytest.raises(ArchiveError) as refused:
+        await import_settings({"version": 1, "settings": {IDENTITY: {"max_answer_retries": "secret-value"}}})
+    assert "max_answer_retries" in str(refused.value)
+    assert "secret-value" not in str(refused.value)
+
+
+async def test_an_empty_settings_import_with_the_store_off_writes_nothing(no_web_env):
+    report = await import_settings({"version": 1, "settings": {}})
+    assert (report.created, report.updated) == (0, 0)
+
+
 async def test_import_with_settings_refuses_when_the_store_is_off(no_web_env):
     with pytest.raises(RuntimeError, match="channel_web_settings"):
         await import_settings({"version": 1, "settings": {IDENTITY: _TITLED}})
@@ -387,12 +301,11 @@ def test_the_sections_register_once_and_not_as_secrets(stub_app, monkeypatch):
     monkeypatch.setattr(stub_app, "backup", fake, raising=False)
     backup.register_backup_sections()
     assert fake.registered == [
-        ("channel_web_words", export_words, import_words, False),
         ("channel_web_gates", export_gates, import_gates, False),
         ("channel_web_settings", export_settings, import_settings, False),
     ]
     backup.register_backup_sections()
-    assert len(fake.registered) == 3
+    assert len(fake.registered) == 2
 
 
 def test_the_routes_package_arms_the_sections_on_startup(stub_app):

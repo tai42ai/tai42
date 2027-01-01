@@ -22,6 +22,7 @@ from .._fakes.content_fixtures import (
 )
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.resource_loader import ScriptedResourceLoader
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
 from .._http_responses import response_data, response_error, response_json
@@ -94,6 +95,8 @@ def _bind_recording(monkeypatch, objects: dict[str, bytes]) -> InMemoryBytesStor
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
     return provider
@@ -119,7 +122,7 @@ async def test_an_extractors_failure_is_400_with_its_text_on_both_doors(monkeypa
 @pytest.mark.parametrize(
     ("address", "reason"),
     [
-        ("ftp://host/x", "only http(s) URLs, data URIs, and bare storage ids are supported"),
+        ("ftp://host/x", "bare storage ids and the references of files this deployment serves are supported"),
         ("data:text/plain", "Malformed data URI"),
         ("http://127.0.0.1/x", "SSRF guard blocked host '127.0.0.1'"),
     ],

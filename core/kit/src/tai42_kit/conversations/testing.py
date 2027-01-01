@@ -2,8 +2,8 @@
 
 ``StubChannels`` records what a channel registers and plays the shared inbound-answer ladder, the
 claim of an answer and a form's reaction with the outcome a test sets. ``StubConversations``
-records what a door bridges and applies the delivery-receipt seam's contract to the records a test
-seeds. ``CorrelationStoreRedis`` keeps a
+records what a door bridges, applies the delivery-receipt seam's contract to the records a test
+seeds and answers which routes a principal reads. ``CorrelationStoreRedis`` keeps a
 channel's correlation keys in memory and runs the reply window's advance, the pending reply's
 withdrawal and the inbound-delivery scripts in Python; ``run_inbound_delivery_script`` is the
 inbound-delivery scripts' Python form for any other in-memory Redis.
@@ -22,6 +22,7 @@ from tai42_contract.channels import (
     AnswerClaimOutcome,
     InboundAnswerOutcome,
     InboundAnswerResult,
+    MessageReactionIn,
     ReactionClaim,
 )
 from tai42_contract.conversations.receipts import DeliveryReceipt
@@ -123,21 +124,31 @@ class StubChannels:
         )
 
     async def claim_answer(
-        self, callback_url: str, answer: Any, *, medium_message_id: str | None, params: dict[str, str] | None
+        self,
+        callback_url: str,
+        answer: Any,
+        *,
+        medium_message_id: str | None,
+        params: dict[str, str] | None,
+        locale: str | None,
     ) -> AnswerClaim:
         """Record the claimed answer and answer with ``claim_result``."""
         self.claim_calls.append(
             SimpleNamespace(
-                callback_url=callback_url, answer=answer, medium_message_id=medium_message_id, params=params
+                callback_url=callback_url,
+                answer=answer,
+                medium_message_id=medium_message_id,
+                params=params,
+                locale=locale,
             )
         )
         if self.claim_error is not None:
             raise self.claim_error
         return self.claim_result
 
-    async def react(self, callback_url: str, event: Any, values: Any) -> ReactionClaim:
+    async def react(self, callback_url: str, event: Any, values: Any, *, locale: str | None) -> ReactionClaim:
         """Record the reaction and answer with ``react_result``."""
-        self.react_calls.append(SimpleNamespace(callback_url=callback_url, event=event, values=values))
+        self.react_calls.append(SimpleNamespace(callback_url=callback_url, event=event, values=values, locale=locale))
         if self.react_error is not None:
             raise self.react_error
         return self.react_result
@@ -148,30 +159,35 @@ class StubChannels:
 
 
 class StubConversations:
-    """The ``conversations`` facet a channel door bridges through: accepts, rejection notices and delivery receipts.
+    """The ``conversations`` facet a channel calls: accepts, reactions, rejections, receipts and route reads.
 
     Each accept is recorded in ``accept_calls`` with its required arguments and every option named in
     ``accept_options``, an option not passed recorded as ``None``; an option outside them is refused.
-    It answers with ``accept_result``, or raises ``accept_error`` when it is set. Each rejection
-    notice is recorded in ``rejected_calls``. Each delivery receipt is recorded in ``status_calls``
-    and raises ``status_error`` when it is set; otherwise it applies the receipt seam's contract to
+    It answers with ``accept_result``, or raises ``accept_error`` when it is set. Each message
+    reaction is recorded in ``accept_reaction_calls`` and raises ``accept_reaction_error`` when it is
+    set. Each rejection notice is recorded in ``rejected_calls``. Each delivery receipt is recorded in
+    ``status_calls`` and raises ``status_error`` when it is set; otherwise it applies the receipt seam's contract to
     the ``SimpleNamespace(delivery_status, receipts)`` a test seeded in ``records`` under the
     provider message id of each message it sent: on a ``pending_delivery`` or ``provisional`` record
     a message's first receipt is kept in ``receipts`` under its id, a ``provisional`` record then
     turns ``failed`` on a failed receipt and ``delivered`` once every message it is seeded under is
-    reported delivered, and any other record, or none, is left unchanged.
+    reported delivered, and any other record, or none, is left unchanged. A principal reads the
+    routes a test put in ``readable_routes`` as ``(channel, our_identity, principal)``, and no other.
     """
 
     def __init__(self, *, accept_options: Collection[str]) -> None:
         """Start with nothing recorded and no record seeded, recording the accept options named."""
         self.accept_options = tuple(accept_options)
         self.accept_calls: list[dict[str, Any]] = []
+        self.accept_reaction_calls: list[dict[str, Any]] = []
         self.status_calls: list[dict[str, Any]] = []
         self.rejected_calls: list[dict[str, Any]] = []
         self.accept_result = "msg-stub-id"
         self.accept_error: Exception | None = None
+        self.accept_reaction_error: Exception | None = None
         self.status_error: Exception | None = None
         self.records: dict[str, SimpleNamespace] = {}
+        self.readable_routes: set[tuple[str, str, str]] = set()
 
     async def accept(
         self,
@@ -205,6 +221,22 @@ class StubConversations:
         if self.accept_error is not None:
             raise self.accept_error
         return self.accept_result
+
+    async def accept_reaction(
+        self, channel: str, our_identity: str, client_address: str, cap_key: str, reaction: MessageReactionIn
+    ) -> None:
+        """Record the message reaction."""
+        self.accept_reaction_calls.append(
+            {
+                "channel": channel,
+                "our_identity": our_identity,
+                "client_address": client_address,
+                "cap_key": cap_key,
+                "reaction": reaction,
+            }
+        )
+        if self.accept_reaction_error is not None:
+            raise self.accept_reaction_error
 
     async def notify_inbound_rejected(
         self,
@@ -248,6 +280,10 @@ class StubConversations:
             record.delivery_status = "failed"
         elif None not in reported:
             record.delivery_status = "delivered"
+
+    async def reads_route(self, channel: str, our_identity: str, *, principal: str) -> bool:
+        """Whether the route is seeded in ``readable_routes`` for ``principal``."""
+        return (channel, our_identity, principal) in self.readable_routes
 
 
 class CorrelationStoreRedis:

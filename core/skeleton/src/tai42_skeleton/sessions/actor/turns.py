@@ -83,6 +83,7 @@ from tai42_skeleton.sessions.actor.route_turns import (
 )
 from tai42_skeleton.sessions.actor.started_turns import answer_started
 from tai42_skeleton.sessions.actor.turn_binds import turn_bind
+from tai42_skeleton.sessions.actor.turn_conversion import convert_turn_files
 from tai42_skeleton.sessions.actor.turn_end import (
     TurnEnd,
     logged_failure,
@@ -138,26 +139,41 @@ async def execute_input(holder: Holder, command: Command) -> None:
 
 
 async def _opened_input(holder: Holder, turn: RunningTurn, shaping: TurnShaping) -> ResolvedInput | None:
-    """The input the kind's turn runs on as its shaping left it: its files placed, then the handing.
+    """The input the kind's turn runs on as its shaping left it: its files converted, then placed, then the handing.
+
+    The working sign of the message a route brought is on from before the conversion.
 
     A shaping or a step that fails ends the turn failed before the kind runs (:func:`_end_failed_before_kind`), and a
-    turn stopped by then ends as its stop ends it, its handing taken back (:func:`_end_stopped_before_kind`): ``None``.
+    turn stopped by then ends as its stop ends it, its handing taken back (:func:`_end_stopped_before_kind`), no file
+    placed where the stop came before their placing: ``None``.
     """
     held = holder.held
     if shaping.failure is not None:
         await _end_failed_before_kind(holder, turn, shaping.failure)
         return None
     try:
-        resolved = await resolve_attachments(held, turn.number, shaping.input)
-        await hand_route_turn(turn, shaping.opened)
+        if shaping.opened is not None:
+            shaping.opened.start_sign()
+        resolved = await _placed_input(held, turn, shaping)
+        if resolved is not None:
+            await hand_route_turn(turn, shaping.opened)
     except Exception as exc:
         await _end_failed_before_kind(holder, turn, exc)
         return None
-    if stopped_or_due_at_engine_end(turn):
+    if resolved is None or stopped_or_due_at_engine_end(turn):
         await take_back_route_turn(turn)
+        turn.stopped_before_kind = True
         await _end_stopped_before_kind(holder, turn)
         return None
     return resolved
+
+
+async def _placed_input(held: HeldSession, turn: RunningTurn, shaping: TurnShaping) -> ResolvedInput | None:
+    """The turn's input, its files converted and placed; ``None``, none placed, for a turn stopped before that."""
+    converted = await convert_turn_files(held, turn, shaping)
+    if converted is None:
+        return None
+    return await resolve_attachments(held, turn.number, shaping.input, converted.lines, converted.gone)
 
 
 async def _end_failed_before_kind(holder: Holder, turn: RunningTurn, failure: Exception) -> None:
@@ -292,7 +308,7 @@ async def _start_turn(
     if turn is None:
         return None
     await held.reread()
-    held.turn_binds[turn.number] = TurnBind(door=row.door, identity=identity, reach=reach)
+    held.turn_binds[turn.number] = TurnBind(door=row.door, identity=identity, reach=reach, retry=held.template.retry)
     held.turn = turn
     return turn, shaping
 
@@ -510,11 +526,14 @@ async def write_kind_event(holder: Holder, turn: int, event: KindEvent, *, work_
 def turn_ended_data(turn: RunningTurn, duration_ms: int) -> dict[str, Any]:
     """The turn's ``turn.ended`` data: whether stopped, its stop's cause, its length, its end's origin kind.
 
-    The cause is written where its stop names one, the origin kind where its open named none and its end names one.
+    The cause is written where its stop names one, ``stopped_before_kind`` where the stop came before the kind ran on
+    the turn's input, the origin kind where its open named none and its end names one.
     """
     data: dict[str, Any] = {"stopped": turn.stopped, "duration_ms": duration_ms}
     if turn.ended_cause is not None:
         data["cause"] = turn.ended_cause
+    if turn.stopped_before_kind:
+        data["stopped_before_kind"] = True
     if turn.ended_origin_kind is not None:
         data["origin"] = {"source": "engine", "kind": turn.ended_origin_kind}
     return data

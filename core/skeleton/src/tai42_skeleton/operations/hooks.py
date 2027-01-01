@@ -63,6 +63,7 @@ from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, Record
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
+from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.hooks.cache import get_hooks_manager
@@ -269,6 +270,7 @@ async def register_hook(
     subject: HookSubject | None = None,
     state_binding: StateBinding | None = None,
     run_max_attempts: int | None = None,
+    retry: ToolRetry = RetryLevel.NEVER_REACHED,
 ) -> dict[str, Any]:
     """Register a hook from its flat parameters — an UPSERT (the create path and the edit path).
 
@@ -276,7 +278,7 @@ async def register_hook(
     (``start_expr`` builds the fired tool's kwargs, or a session or agent target's whole input;
     ``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr`` builds
     the started run's extras) — each a templated text carrying its jq inline or by stored id — plus
-    a tool target's dynamic arguments.
+    a tool target's dynamic arguments and its ``retry`` choice, which each fire's call is made at.
     A new name is a create, owned by the acting principal and private; an existing name is
     its owner's edit, its ownership fields kept. ``runs_as`` is the key every fire runs as
     (the write rule: required with access control on, refused with it off; a key of the
@@ -300,6 +302,7 @@ async def register_hook(
             "tool_kwargs": tool_kwargs or {},
             "input": input,
             "run_max_attempts": run_max_attempts,
+            "retry": retry,
             "subject": subject,
             "state_binding": state_binding,
             "condition": condition,

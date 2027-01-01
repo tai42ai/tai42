@@ -95,6 +95,7 @@ import tai42_skeleton.connectors.store.catalog_store as catalog_store
 import tai42_skeleton.db.boot_gate as boot_gate
 import tai42_skeleton.db.locks as db_locks
 import tai42_skeleton.marketplace.environments.boot_verification as boot_verification
+import tai42_skeleton.media_formats.store as media_conversions_store
 import tai42_skeleton.runs.store as runs_store
 import tai42_skeleton.states.db as states_db
 import tai42_skeleton.tool_meta.store as tool_meta_store
@@ -109,6 +110,7 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
+from tai42_skeleton.db import owned_rows
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.operations.model_call import thread_lease as model_call_thread_lease
@@ -133,6 +135,7 @@ from ._fakes.otel_monitoring import OtelSpanCapture, OtelWriterMonitoring
 from ._fakes.ownership_check import admit_every_use, every_registered_preset, held_by_no_record, set_ownership_gate
 from ._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from ._fakes.preset_ownership import DEPLOYMENT_PRESET
+from ._fakes.publications_pg import FakePublicationsPg
 from ._fakes.recording_monitoring import RecordingMonitoring
 from ._fakes.schedule_store import FakeScheduleStore, register_fake_schedule_store
 from ._identity_provider import DEFAULT_IDENTITY_PROVIDER, keep_identity_provider_registered
@@ -965,9 +968,17 @@ def _reset_settings_caches_between_tests():
     unset then read the same stale value. Resetting before and after each test keeps
     a value cached under one env from being read by a test running under the other —
     the leak parallel workers hit, running tests from different files in an
-    unpredictable order within one process."""
+    unpredictable order within one process.
+
+    A test that registers a CLI process's state leaves a reset hook that reads fastmcp's
+    process-wide settings again; it goes first, so no reset after the test runs it."""
+    from tai42_kit.settings import cache_registry
+
+    from tai42_skeleton.app.fastmcp_settings import follow_applied_env
+
     reset_all_settings()
     yield
+    cache_registry._RESET_HOOKS.pop(cache_registry._key(follow_applied_env), None)
     reset_all_settings()
 
 
@@ -1017,6 +1028,27 @@ def _offline_custom_connectors(request: pytest.FixtureRequest, monkeypatch: pyte
     custom connector re-patches the read it drives."""
     if request.node.get_closest_marker("integration") is None:
         monkeypatch.setattr(custom_connector_store, "component_store_configured", lambda component: False)
+
+
+@pytest.fixture(autouse=True)
+def _offline_publication_settings(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every rename, delete and unpick of a tool reads the publications' settings whenever the skeleton
+    database is configured. An offline test of one would otherwise have it reach a Postgres it never
+    provided. Serve the owned rows' ``client_ctx`` from an in-memory Postgres holding no publication; a
+    real-Postgres test keeps the genuine seam, and a test of a store of owned rows serves its own."""
+    if request.node.get_closest_marker("integration") is None:
+        monkeypatch.setattr(owned_rows, "client_ctx", client_ctx_yielding(FakePublicationsPg()))
+
+
+@pytest.fixture(autouse=True)
+def _offline_media_conversions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every rename and delete of a tool reads the media conversions that name it whenever the skeleton database
+    is configured. An offline test that drives one with the database on would otherwise reach a Postgres it never
+    provided. Report the database as unconfigured to the store's reads, so no conversion stands; a test of the
+    conversions serves its own. Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this stands down."""
+    if real_pg_given():
+        return
+    monkeypatch.setattr(media_conversions_store, "component_store_configured", lambda component: False)
 
 
 @pytest.fixture(autouse=True)
@@ -1185,17 +1217,6 @@ def _identity_probe_offline(monkeypatch: pytest.MonkeyPatch) -> None:
     import tai42_skeleton.access_control.setup_gate as setup_gate
 
     monkeypatch.setattr(setup_gate, "client_ctx", probe_client_ctx)
-
-
-@pytest.fixture
-def fastmcp_followed_by_no_later_reset():
-    """After a test that registers a CLI process's state, no settings reset sets fastmcp's process-wide settings."""
-    from tai42_kit.settings import cache_registry
-
-    from tai42_skeleton.app.fastmcp_settings import follow_applied_env
-
-    yield
-    cache_registry._RESET_HOOKS.pop(cache_registry._key(follow_applied_env), None)
 
 
 @pytest.fixture

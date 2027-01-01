@@ -33,7 +33,9 @@ def _record_bound_keys(app) -> list[tuple[str, str | None]]:
     seen: list[tuple[str, str | None]] = []
     original = app.tools.run_tool
 
-    async def recording_run_tool(name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def recording_run_tool(
+        name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None
+    ):
         identity = get_execution_identity()
         seen.append((name, identity.user_id if identity is not None else None))
         await asyncio.sleep(0)  # yield so co-scheduled hooks interleave
@@ -181,7 +183,7 @@ async def test_each_fired_hook_has_the_acting_value_of_its_own_key(
         )
     seen: dict[str, str | None] = {}
 
-    async def run_tool(name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def run_tool(name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         seen[name] = acting_identity()
 
     app.tools.run_tool = run_tool
@@ -211,7 +213,7 @@ async def test_a_fired_hook_acts_as_the_owner_of_its_key(hook_runs, make_app, mo
     )
     seen: list[str | None] = []
 
-    async def run_tool(name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def run_tool(name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None):
         seen.append(acting_principal())
 
     app.tools.run_tool = run_tool

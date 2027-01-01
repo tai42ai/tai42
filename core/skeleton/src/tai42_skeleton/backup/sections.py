@@ -57,7 +57,7 @@ async def _import_manifest(payload: dict[str, Any]) -> BackupSectionReport:
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
     # Replaces the persisted manifest as a whole through the pipeline (validate on the
-    # resolved projection, persist, reload, broadcast). Validation failure raises here
+    # resolved projection, build, persist, broadcast). A refusal of either raises here
     # with nothing persisted; the router records it as this section's error.
     try:
         result = await ConfigService.from_app().apply_replace(payload)
@@ -88,7 +88,7 @@ async def _import_env(payload: dict[str, str]) -> BackupSectionReport:
         existing = {}
     created = sum(1 for key in payload if key not in existing)
     updated = sum(1 for key in payload if key in existing)
-    # Apply through the pipeline: validated, reloaded, broadcast to the fleet.
+    # Apply through the pipeline: validated, built, persisted, broadcast to the fleet.
     try:
         result = await ConfigService.from_app().apply_env_change(payload)
     except FleetBroadcastError as exc:
@@ -151,6 +151,36 @@ async def _import_access_control(payload: dict[str, Any]) -> BackupSectionReport
     from tai42_skeleton.access_control.backup import import_access_control
 
     return await import_access_control(payload, current_import_mode())
+
+
+# -- person_limits -----------------------------------------------------------
+
+
+async def _export_person_limits() -> dict[str, dict[str, Any]]:
+    from tai42_skeleton.operations.limits.backup import export_person_limits
+
+    return await export_person_limits()
+
+
+async def _import_person_limits(payload: dict[str, Any]) -> BackupSectionReport:
+    from tai42_skeleton.operations.limits.backup import import_person_limits
+
+    return await import_person_limits(payload, current_import_mode())
+
+
+# -- media_formats -----------------------------------------------------------
+
+
+async def _export_media_formats() -> list[dict[str, Any]]:
+    from tai42_skeleton.media_formats.backup import export_media_formats
+
+    return await export_media_formats()
+
+
+async def _import_media_formats(payload: list[Any]) -> BackupSectionReport:
+    from tai42_skeleton.media_formats.backup import import_media_formats
+
+    return await import_media_formats(payload, current_import_mode())
 
 
 # -- sub_mcp -----------------------------------------------------------------
@@ -323,6 +353,21 @@ async def _import_versioned_documents(payload: dict[str, Any]) -> BackupSectionR
     return await import_versioned_documents(payload, current_import_mode())
 
 
+# -- publication_settings ----------------------------------------------------
+
+
+async def _export_publication_settings() -> dict[str, dict[str, Any]]:
+    from tai42_skeleton.publications.backup import export_publication_settings
+
+    return await export_publication_settings()
+
+
+async def _import_publication_settings(payload: dict[str, Any]) -> BackupSectionReport:
+    from tai42_skeleton.publications.backup import import_publication_settings
+
+    return await import_publication_settings(payload, current_import_mode())
+
+
 # -- tool_meta (the folder tree + per-tool organizational overlay) ------------
 
 
@@ -348,17 +393,26 @@ def register_core_sections(registry: Any) -> None:
     never re-registers. Registration order IS an import's replay order: a section
     deciding its records against live state another section restores is registered AFTER it.
     """
+    # The env first: the manifest's ``!ENV`` markers and the settings its modules read (the storage
+    # provider's among them) come from it.
+    registry.register_section("env", _export_env, _import_env, secret=True)
+    # The manifest before ``storage``: its reload registers the storage provider the files are written into.
     registry.register_section("manifest", _export_manifest, _import_manifest)
-    # Before every section whose records name a stored resource by id (the env's settings,
-    # access control, states, webhooks, conversations, schedules): they are checked against
+    # Before every section whose records name a stored resource by id (access control, states, the
+    # agents' and presets' documents, webhooks, conversations, schedules): they are checked against
     # the objects this section restores. Its rows lowering a file's sharing run at the import's
     # end, against the configurations those sections leave.
     register_storage_backup_section(registry)
-    registry.register_section("env", _export_env, _import_env, secret=True)
     # The jq library's files, one checked write: after ``storage``, before ``states``, whose templates' programs call
     # the library's defs.
     register_jq_library_backup_section(registry)
     registry.register_section("access_control", _export_access_control, _import_access_control, secret=True)
+    # A person's override by the person's key: a principal ``access_control`` restores, or a member the
+    # accounts provider's own section restores after every core section; the row is read once the person exists.
+    registry.register_section("person_limits", _export_person_limits, _import_person_limits)
+    # The conversions by their owner's key, as a person's override is. A conversion holds its tool by name, whether
+    # the tool stands or not.
+    registry.register_section("media_formats", _export_media_formats, _import_media_formats)
     # The variables before the connectors, whose definitions name them. secret=True: a plain one's value
     # travels in clear.
     registry.register_section("variables", _export_variables, _import_variables, secret=True)
@@ -379,9 +433,20 @@ def register_core_sections(registry: Any) -> None:
     # States before every section that restores a binding: a restored binding attaches templates
     # on states, so the declarations and stored templates it names restore first.
     register_states_backup_section(registry)
+    # The agents and presets before every section whose records name one: a hook's or a schedule's agent
+    # target is checked against the templates stored, a route against its preset's stored body where the
+    # preset is live. After ``states``, whose attachments a preset's binding is judged against, and after
+    # ``sandbox_profiles``, which an agent's template names. Body-opaque and kind-agnostic, so ONE section
+    # covers every kind. secret=True: the ``settings_profile`` kind stores env values verbatim, secrets included.
+    registry.register_section(
+        "versioned_documents", _export_versioned_documents, _import_versioned_documents, secret=True
+    )
+    # A publication's settings after its document, whose id a row is keyed by here.
+    registry.register_section("publication_settings", _export_publication_settings, _import_publication_settings)
     # AFTER ``access_control`` and ``storage`` (records decided against the live policy
-    # store, which those restore). secret=True: the bulk export aggregates hook
-    # ``tool_kwargs`` and full token hashes, broader than the grantable per-record read.
+    # store, which those restore) and ``versioned_documents`` (the agents its hooks target).
+    # secret=True: the bulk export aggregates hook ``tool_kwargs`` and full token hashes,
+    # broader than the grantable per-record read.
     registry.register_section("webhooks", _export_webhooks, _import_webhooks, secret=True)
     # AFTER ``access_control``/``storage``, as ``webhooks``. secret=False: export equals the
     # grantable route-list read (``callback_secret`` excluded, re-minted only on overwrite).
@@ -395,11 +460,5 @@ def register_core_sections(registry: Any) -> None:
         _import_conversation_target_config,
     )
     register_schedules_backup_section(registry)
-    # Body-opaque and kind-agnostic, so ONE section covers every kind. secret=True:
-    # the ``settings_profile`` kind stores env values verbatim, secrets included
-    # (``SettingsProfileBody.env``), so the section is secret-bearing.
-    registry.register_section(
-        "versioned_documents", _export_versioned_documents, _import_versioned_documents, secret=True
-    )
     # Tool-metadata overlay (folders + per-tool rows). Not secret-bearing.
     registry.register_section("tool_meta", _export_tool_meta, _import_tool_meta)

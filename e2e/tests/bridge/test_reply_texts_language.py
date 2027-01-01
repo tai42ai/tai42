@@ -6,12 +6,14 @@ route's; with none of them held, the built-in English. A stored text follows the
 that renders it hands the languages on.
 
 Driven over the media-bridge stack: a signed webhook of content the channel cannot take reads the route's
-``rejected_unsupported_type``. The channels mock over their in-process stubs, so any real selection leaves the
+``rejected_unsupported_type``, and a WhatsApp form sent after its question was withdrawn the route's
+``question_unavailable``. The channels mock over their in-process stubs, so any real selection leaves the
 module out of the run.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -19,15 +21,23 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import told_withdrawn, withdrawn_ask_over
 from tai42_e2e.channel_doors import WHATSAPP_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
-from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
+from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.route_reply_texts import QUESTION_UNAVAILABLE_TEXT, UNSUPPORTED_TEXT
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness
+from ._bridge_support import (
+    TELEGRAM_INBOUND_PATH,
+    BridgeHarness,
+    flow_token_id,
+    whatsapp_flow_action_request,
+)
 
 pytestmark = [
     pytest.mark.needs(
@@ -267,3 +277,74 @@ async def test_a_stored_text_renders_its_variant_of_the_stated_language(
         for text in (plain, german):
             await _whatsapp_text(media_bridge, wa_id, uniq("lang-ask"))
             await _reads(media_bridge.fake_whatsapp, field="to", address=wa_id, text=text)
+
+
+@_WHATSAPP
+@pytest.mark.needs("kind:interactions", "setting:tool:ask", "topology:replicas")
+@pytest.mark.parametrize(
+    ("languages", "stored", "read"),
+    [(("fr", "de"), "de", "de"), (("fr", "de"), None, "fr"), (("de",), "it", None)],
+    ids=["the-persons-own", "the-routes", "built-in-english"],
+)
+async def test_a_form_sent_after_its_question_was_withdrawn_reads_the_route_s_text(
+    media_bridge: BridgeHarness,
+    uniq: Callable[[str], str],
+    languages: tuple[str, ...],
+    stored: str | None,
+    read: str | None,
+) -> None:
+    bridge, wa_id, probe, question = media_bridge, _wa_id(), uniq("lang-person"), uniq("lang-form")
+    texts = _texts("question_unavailable", uniq, *languages)
+    async with _route(
+        bridge,
+        uniq,
+        channel="whatsapp",
+        our_identity=BRIDGE_WHATSAPP_PHONE_ID,
+        tool="e2e_record",
+        start=f'{{key: "{probe}", value: .person_id}}',
+        multichannel=True,
+        reply_texts=texts,
+        locale="fr",
+    ):
+        await _whatsapp_text(bridge, wa_id, uniq("lang-ask"))
+        (person,) = await wait_decoded_records(bridge.stack, probe, count=1)
+        if stored is not None:
+            await bridge.api().put(f"/api/conversations/persons/{person['value']}/locale", json={"locale": stored})
+
+        # An email's shape is one no control of Meta's checks, so the form's Send reaches the data endpoint.
+        # A published Flow is reused for the same schema, so the description gives each case a Flow of its own.
+        form = {
+            "question": question,
+            "channel": "whatsapp",
+            "recipient": wa_id,
+            "answer_format": "form",
+            "schema": {
+                "type": "object",
+                "description": question,
+                "properties": {"email": {"type": "string", "format": "email"}},
+            },
+        }
+        ask_task = asyncio.create_task(
+            withdrawn_ask_over(bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token), form)
+        )
+        try:
+            send = await wait_one_send(bridge.fake_whatsapp, question)
+            parameters = send["payload"]["interactive"]["action"]["parameters"]
+            (flow,) = [flow for flow in bridge.fake_whatsapp.flows if flow["id"] == parameters["flow_id"]]
+            interaction_id = flow_token_id(parameters["flow_token"])
+            await bridge.api().post(f"/api/interactions/{interaction_id}/cancel")
+            await told_withdrawn(ask_task, interaction_id)
+        finally:
+            await cancel_and_wait(ask_task)
+
+        closed, _exchange = await bridge.whatsapp_flow_request(
+            whatsapp_flow_action_request(
+                json.loads(flow["flow_json"]),
+                screen="SCREEN_A",
+                flow_token=parameters["flow_token"],
+                form={"email": "alice@example.org"},
+                data=parameters["flow_action_payload"]["data"],
+            )
+        )
+        text = QUESTION_UNAVAILABLE_TEXT if read is None else texts["question_unavailable"][read]
+        assert (closed.status_code, closed.json()) == (427, {"error_msg": text})

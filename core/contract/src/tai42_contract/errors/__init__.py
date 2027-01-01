@@ -106,6 +106,15 @@ def _registered_kind(exc: BaseException) -> ErrorKind | None:
     return registered[0] if registered is not None else None
 
 
+def own_error_kind(exc: BaseException) -> ErrorKind | None:
+    """The kind of ``exc`` itself: its stamp, else its registration, ``None`` where it has neither.
+
+    No ``__cause__`` is followed, so an error raised ``from`` another does not take the other's kind.
+    """
+    stamped = _stamped_kind(exc)
+    return stamped if stamped is not None else _registered_kind(exc)
+
+
 def error_kind(exc: BaseException) -> ErrorKind:
     """Resolve ``exc`` to its stable :class:`ErrorKind`.
 
@@ -122,12 +131,9 @@ def error_kind(exc: BaseException) -> ErrorKind:
     current: BaseException | None = exc
     depth = 0
     while current is not None:
-        stamped = _stamped_kind(current)
-        if stamped is not None:
-            return stamped
-        registered = _registered_kind(current)
-        if registered is not None:
-            return registered
+        own = own_error_kind(current)
+        if own is not None:
+            return own
         if depth >= _MAX_CAUSE_DEPTH:
             break
         current = current.__cause__
@@ -165,6 +171,16 @@ register_error_kind(ValueError, ErrorKind.BAD_INPUT)
 register_error_kind(TypeError, ErrorKind.BAD_INPUT)
 register_error_kind(PermissionError, ErrorKind.UNAUTHORIZED)
 register_error_kind(NotImplementedError, ErrorKind.UNAVAILABLE)
+
+
+class CallerFacingError(Exception):
+    """An error whose message is written for the caller as it stands.
+
+    It names what is wrong and the fix — a key, a setting's name, a module, a plugin ref, a route,
+    a provider's name — and never a value of a setting, a host, a store's address or a traceback.
+    A start refusal that is not one of these is masked for the caller. An error keeps its own base
+    beside this one.
+    """
 
 
 class ClientDisconnectedError(Exception):
@@ -287,6 +303,7 @@ class CompletionOwedError(UnavailableError):
 __all__ = [
     "ERROR_KIND_ATTR",
     "ERROR_TRANSPORT_ATTR",
+    "CallerFacingError",
     "ClientConnectError",
     "ClientDisconnectedError",
     "ClientRequestNotRunError",
@@ -298,5 +315,6 @@ __all__ = [
     "UnavailableError",
     "error_kind",
     "is_transport_error",
+    "own_error_kind",
     "register_error_kind",
 ]

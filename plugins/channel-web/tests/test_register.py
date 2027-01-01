@@ -20,6 +20,9 @@ from tai42_contract.plugins import PluginSpec
 
 import tai42_channel_web
 from tai42_channel_web import WebChannel
+from tai42_channel_web.published_chat import PublishedChat
+
+from .conftest import MOUNT_BASE
 
 _ROUTE_MODULES = (
     "tai42_channel_web.register",
@@ -32,7 +35,6 @@ _ROUTE_MODULES = (
     "tai42_channel_web.routes.reaction_routes",
     "tai42_channel_web.routes.session_routes",
     "tai42_channel_web.routes.gate_routes",
-    "tai42_channel_web.routes.words_routes",
     "tai42_channel_web.routes.settings_routes",
 )
 _ROOT_SPEC = Path(__file__).resolve().parent.parent / "tai-plugin.yml"
@@ -48,11 +50,13 @@ def _freshly_registered(stub_app) -> Iterator[list]:
     saved_channels = dict(stub_app.channels.registered)
     saved_declared_doors = list(stub_app.channels.declared_doors)
     saved_routes = list(stub_app.http.routes)
+    saved_page_kinds = list(stub_app.page_kinds.registered)
     for name in saved_modules:
         sys.modules.pop(name, None)
     stub_app.channels.registered.clear()
     stub_app.channels.declared_doors.clear()
     stub_app.http.routes.clear()
+    stub_app.page_kinds.registered.clear()
     try:
         importlib.import_module("tai42_channel_web.register")
         yield list(stub_app.http.routes)
@@ -64,6 +68,7 @@ def _freshly_registered(stub_app) -> Iterator[list]:
         stub_app.channels.registered.update(saved_channels)
         stub_app.channels.declared_doors[:] = saved_declared_doors
         stub_app.http.routes[:] = saved_routes
+        stub_app.page_kinds.registered[:] = saved_page_kinds
 
 
 def test_importing_register_registers_channel_and_routes(stub_app):
@@ -78,6 +83,7 @@ def test_importing_register_registers_channel_and_routes(stub_app):
             "/chat/{identity}",
             "/assets/{file}",
             "/messages",
+            "/messages/{message_id}/reaction",
             "/uploads/{identity}",
             "/stream",
             "/questions/{interaction_id}/answer",
@@ -87,11 +93,10 @@ def test_importing_register_registers_channel_and_routes(stub_app):
             "/gates/{identity}",
             "/gates/{identity}/codes",
             "/gates/{identity}/codes/{code_id}",
-            "/words/{identity}",
             "/settings/{identity}",
         }
         # The module defers auth to the declaration for every door (no explicit
-        # ``authed``). The chat doors pass no action; the entry-gate, words and settings management
+        # ``authed``). The chat doors pass no action; the entry-gate and settings management
         # doors each declare an explicit action-class (an authed door with none refuses to
         # register).
         assert all(route.authed is None for route in routes)
@@ -101,6 +106,7 @@ def test_importing_register_registers_channel_and_routes(stub_app):
             "/chat/{identity}",
             "/assets/{file}",
             "/messages",
+            "/messages/{message_id}/reaction",
             "/uploads/{identity}",
             "/stream",
             "/questions/{interaction_id}/answer",
@@ -113,24 +119,29 @@ def test_importing_register_registers_channel_and_routes(stub_app):
             ("/gates/{identity}", ("PUT",), "write"),
             ("/gates/{identity}/codes", ("POST",), "write"),
             ("/gates/{identity}/codes/{code_id}", ("DELETE",), "write"),
-            ("/words/{identity}", ("GET",), "read"),
-            ("/words/{identity}", ("PUT",), "write"),
-            ("/words/{identity}", ("DELETE",), "write"),
             ("/settings/{identity}", ("GET",), "read"),
             ("/settings/{identity}", ("PUT",), "write"),
             ("/settings/{identity}", ("DELETE",), "write"),
         }
 
 
+def test_importing_register_registers_the_chat_page_kind_at_the_channels_mount(stub_app):
+    with _freshly_registered(stub_app):
+        (kind,) = stub_app.page_kinds.registered
+    assert isinstance(kind, PublishedChat)
+    assert kind.page_path("assistant") == f"{MOUNT_BASE}/chat/assistant"
+
+
 def test_each_route_registers_under_the_door_of_its_caller(stub_app):
-    # The visitor's chat routes are entered by the channel's outside party; the entry-gate,
-    # words and settings management routes by a platform caller.
+    # The visitor's chat routes are entered by the channel's outside party; the entry-gate
+    # and settings management routes by a platform caller.
     with _freshly_registered(stub_app) as routes:
         doors = {(route.path, method): route.door for route in routes for method in route.methods}
     visitor = {
         ("/chat/{identity}", "GET"),
         ("/assets/{file}", "GET"),
         ("/messages", "POST"),
+        ("/messages/{message_id}/reaction", "POST"),
         ("/uploads/{identity}", "POST"),
         ("/stream", "GET"),
         ("/questions/{interaction_id}/answer", "POST"),
@@ -143,9 +154,6 @@ def test_each_route_registers_under_the_door_of_its_caller(stub_app):
         ("/gates/{identity}", "PUT"),
         ("/gates/{identity}/codes", "POST"),
         ("/gates/{identity}/codes/{code_id}", "DELETE"),
-        ("/words/{identity}", "GET"),
-        ("/words/{identity}", "PUT"),
-        ("/words/{identity}", "DELETE"),
         ("/settings/{identity}", "GET"),
         ("/settings/{identity}", "PUT"),
         ("/settings/{identity}", "DELETE"),
@@ -171,7 +179,6 @@ def test_every_visitor_route_module_declares_the_channel_door(stub_app):
     "module",
     [
         "tai42_channel_web.routes.gate_routes",
-        "tai42_channel_web.routes.words_routes",
         "tai42_channel_web.routes.settings_routes",
     ],
 )

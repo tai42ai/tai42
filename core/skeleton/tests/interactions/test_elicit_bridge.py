@@ -123,16 +123,16 @@ def test_the_bridged_result_dumps_its_meta_under_the_mcp_meta_key(monkeypatch):
 # -- elicit_bridge_context: an active client context wins --------------------
 
 
-def test_bridge_context_noop_when_a_context_is_already_active():
-    # An elicit-capable client already established a context; the bridge must not
-    # override it (that client answers in-client).
+def test_an_active_client_context_is_stood_for_in_its_own_session():
+    # An elicit-capable client already established a context: that client answers in-client.
     real = Context(fastmcp=app.fastmcp)
 
     async def go() -> bool:
         from fastmcp.server.dependencies import get_context
 
         with set_context(real), context_bridge.bridge_context(app.fastmcp):
-            return get_context() is real
+            stood = get_context()
+            return isinstance(stood, context_bridge.LiveClientContext) and stood._request_state is real._request_state
 
     assert asyncio.run(go()) is True
 

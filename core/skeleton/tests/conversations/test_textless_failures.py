@@ -85,7 +85,6 @@ async def test_a_turn_met_by_its_sender_s_erase(conversations_env: Any, monkeypa
 
 @textless_errors
 async def test_a_pairing_turn_that_raises(conversations_env: Any, monkeypatch: pytest.MonkeyPatch, error: Exception):
-    monkeypatch.setattr(pairing, "reply_text", lambda *args: pytest.fail("no refusal answers it"))
     monkeypatch.setattr(pairing.cache, "get_conversations_manager", lambda: raising(cast(Any, error))(None))
     outcome = await pairing._run_pairing_turn(
         cast(Any, SimpleNamespace(route_name="line-a")),

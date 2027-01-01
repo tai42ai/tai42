@@ -50,6 +50,9 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
+from pydantic import ValidationError
+from tai42_contract.errors import CallerFacingError
+from tai42_kit.model_refusals import refused_fields_text
 
 from tai42_skeleton.marketplace.environments.current_record import current_record
 from tai42_skeleton.marketplace.environments.findings import LAYER_SUBJECT
@@ -70,7 +73,7 @@ logger = getLogger(__name__)
 _CONTRACT_DIST = "tai42-contract"
 
 
-class CorePluginBootError(RuntimeError):
+class CorePluginBootError(RuntimeError, CallerFacingError):
     """A manifest-declared plugin is contract-incompatible, requires a platform feature that is off, or cannot load.
 
     Raised to ABORT boot — and, on a live reload, to abort THAT rebuild so the
@@ -116,6 +119,16 @@ def running_contract_version() -> str:
     resolve client sends.
     """
     return metadata.version(_CONTRACT_DIST)
+
+
+def load_failure_text(failure: Exception) -> str:
+    """The text of ``failure``, what stopped a plugin's load; a model's refusal is told by its fields and their rules.
+
+    A model's own text quotes the values it refuses.
+    """
+    if isinstance(failure, ValidationError):
+        return f"{failure.title} refuses {refused_fields_text(failure)}"
+    return str(failure)
 
 
 def distribution_map() -> InstalledPackages:

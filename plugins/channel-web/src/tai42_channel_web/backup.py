@@ -1,12 +1,10 @@
-"""The plugin's backup sections: ``channel_web_words``, ``channel_web_gates`` and ``channel_web_settings``.
+"""The plugin's backup sections: ``channel_web_gates`` and ``channel_web_settings``.
 
-Each document is ``{"version": 1, <map>: {identity: entry}}``: the words section maps every web
-route's stored words, the gates section every web route's gate flag and entry codes, the settings
-section every web route's own settings. An importer validates the whole document before it writes
-anything, then stores each identity's entry, one already set being left or replaced as the import's
-mode says. No section is secret: the words are the texts a visitor reads, a code's id is its hash,
-which admits nobody, and the settings are a title, lifetimes, limits and
-file types.
+Each document is ``{"version": 1, <map>: {identity: entry}}``: the gates section maps every web
+route's gate flag and entry codes, the settings section every web route's own settings. An importer
+validates the whole document before it writes anything, then stores each identity's entry, one
+already set being left or replaced as the import's mode says. No section is secret: a code's id is
+its hash, which admits nobody, and the settings are a title, lifetimes, limits and file types.
 """
 
 from __future__ import annotations
@@ -34,10 +32,7 @@ from tai42_channel_web.store.chat_settings import (
     settings_payload,
 )
 from tai42_channel_web.store.entry_gate import EntryCode, RouteGate, list_gates, replace_gate
-from tai42_channel_web.store.words import get_words, list_words, set_words
-from tai42_channel_web.words import WebWords, stored_payload
 
-_WORDS_SECTION: Final = "channel_web_words"
 _GATES_SECTION: Final = "channel_web_gates"
 _SETTINGS_SECTION: Final = "channel_web_settings"
 _VERSION: Final = 1
@@ -138,46 +133,6 @@ async def _store_entries[EntryT](
             report.created += 1
 
 
-async def _import_records[RecordT: BaseModel](
-    payload: Any,
-    *,
-    section: str,
-    entries_key: str,
-    model: type[RecordT],
-    get: Callable[[str], Awaitable[RecordT | None]],
-    store: Callable[[str, RecordT], Awaitable[None]],
-    check: Callable[[RecordT], object] | None = None,
-) -> BackupSectionReport:
-    """Import a section whose entry is the one record ``model`` an identity is stored under."""
-    entries = _archive_entries(payload, section=section, entries_key=entries_key, entry_model=model, check=check)
-    if not entries:
-        return BackupSectionReport()
-    _require_store(section)
-
-    async def is_set(identity: str) -> bool:
-        return await get(identity) is not None
-
-    report = section_report(BackupSectionReport(details={"skipped_existing": 0}))
-    await _store_entries(entries, report, is_set=is_set, store=store)
-    return report
-
-
-async def export_words() -> dict[str, Any]:
-    """The words section's exporter: every web route's words.
-
-    An empty map when no store is configured on this deployment (no words can exist).
-    """
-    listed = await list_words() if _store_configured() else {}
-    return {"version": _VERSION, "words": {identity: stored_payload(words) for identity, words in listed.items()}}
-
-
-async def import_words(payload: Any) -> BackupSectionReport:
-    """The words section's importer: store each identity's words from ``payload``."""
-    return await _import_records(
-        payload, section=_WORDS_SECTION, entries_key="words", model=WebWords, get=get_words, store=set_words
-    )
-
-
 def _code_entry(code: EntryCode) -> dict[str, Any]:
     return {
         "code_id": code.code_id,
@@ -255,15 +210,23 @@ async def export_settings() -> dict[str, Any]:
 
 async def import_settings(payload: Any) -> BackupSectionReport:
     """The settings section's importer: store each identity's own settings from ``payload``."""
-    return await _import_records(
+    entries = _archive_entries(
         payload,
         section=_SETTINGS_SECTION,
         entries_key="settings",
-        model=WebChatSettings,
-        get=get_chat_settings,
-        store=set_chat_settings,
+        entry_model=WebChatSettings,
         check=lambda settings: media_ingest_own_checked(settings.media),
     )
+    if not entries:
+        return BackupSectionReport()
+    _require_store(_SETTINGS_SECTION)
+
+    async def is_set(identity: str) -> bool:
+        return await get_chat_settings(identity) is not None
+
+    report = section_report(BackupSectionReport(details={"skipped_existing": 0}))
+    await _store_entries(entries, report, is_set=is_set, store=set_chat_settings)
+    return report
 
 
 @tai42_app.lifecycle.on_startup
@@ -274,8 +237,6 @@ def register_backup_sections() -> None:
     tripping the duplicate-name guard.
     """
     registered = {section.name for section in tai42_app.backup.sections()}
-    if _WORDS_SECTION not in registered:
-        tai42_app.backup.register_section(_WORDS_SECTION, export_words, import_words)
     if _GATES_SECTION not in registered:
         tai42_app.backup.register_section(_GATES_SECTION, export_gates, import_gates)
     if _SETTINGS_SECTION not in registered:

@@ -22,9 +22,11 @@ from tai42_skeleton.operations.conversations import get_conversation_route as _g
 from tai42_skeleton.operations.conversations import get_conversation_thread as _get_conversation_thread_op
 from tai42_skeleton.operations.conversations import get_conversation_thread_mode as _get_conversation_thread_mode_op
 from tai42_skeleton.operations.conversations import list_conversation_configs as _list_conversation_configs_op
+from tai42_skeleton.operations.conversations import list_conversation_reply_codes as _list_conversation_reply_codes_op
 from tai42_skeleton.operations.conversations import list_conversation_routes as _list_conversation_routes_op
 from tai42_skeleton.operations.conversations import list_conversation_threads as _list_conversation_threads_op
 from tai42_skeleton.operations.conversations import list_failed_conversations as _list_failed_conversations_op
+from tai42_skeleton.operations.conversations import react_to_message as _react_to_message_op
 from tai42_skeleton.operations.conversations import search_conversation_messages as _search_conversation_messages_op
 from tai42_skeleton.operations.conversations import (
     send_conversation_thread_message as _send_conversation_thread_message_op,
@@ -37,6 +39,7 @@ from tai42_skeleton.operations.conversations import unshare_conversation_route a
 from tai42_skeleton.operations.conversations.persons import PersonLocaleRequest
 
 from .extractors import (
+    _extract_message_reaction,
     _extract_person_locale_body,
     _extract_route_create,
     _extract_target_config,
@@ -60,6 +63,15 @@ list_conversation_routes = register_operation_route(
     operation_metadata_of(_list_conversation_routes_op),
     door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations",
+    method="GET",
+    action="read",
+)
+
+list_conversation_reply_codes = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_list_conversation_reply_codes_op),
+    door=API_CONVERSATIONS_DOOR.name,
+    path="/api/conversation-reply-codes",
     method="GET",
     action="read",
 )
@@ -140,6 +152,16 @@ get_conversation_message = register_operation_route(
     path="/api/conversations/{route_name}/messages/{message_id}",
     method="GET",
     action="read",
+)
+
+react_to_message = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_react_to_message_op),
+    door=API_CONVERSATIONS_DOOR.name,
+    path="/api/conversations/{route_name}/messages/{message_id}/reaction",
+    method="POST",
+    context_extractor=_extract_message_reaction,
+    action="write",
 )
 
 list_conversation_threads = register_operation_route(

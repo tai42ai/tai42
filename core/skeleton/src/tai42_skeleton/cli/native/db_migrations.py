@@ -11,6 +11,7 @@ exit, never a raw traceback.
 from __future__ import annotations
 
 import asyncio
+import sys
 
 import typer
 from tai42_cli.render import print_json, render_table
@@ -29,6 +30,7 @@ from tai42_skeleton.app.applied_env import apply_stored_env
 from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.db import MigrationChainDiscovery, discover_all_migration_chains
 from tai42_skeleton.db.discovery import chain_skip_message, unlocatable_message
+from tai42_skeleton.marketplace.environments.activate import activate_plugins_dir
 
 
 def _apply_stored_settings() -> None:
@@ -45,12 +47,14 @@ async def _apply() -> tuple[list[AppliedMigration], MigrationChainDiscovery]:
     """Discover every chain, then apply them in order: the skeleton baseline, ``states``, the plugins.
 
     Discovery reads installed metadata only, so every chain is resolved before anything is
-    applied and a malformed plugin spec refuses before any migration runs. Returns both the
-    applied migrations and the discovery, whose ``skipped`` and ``unlocatable`` are named in
-    the report.
+    applied and a malformed plugin spec refuses before any migration runs. The plugin layer is
+    put on ``sys.path`` before the first member runs, so a Python member imports the package
+    that ships it. Returns both the applied migrations and the discovery, whose ``skipped`` and
+    ``unlocatable`` are named in the report.
     """
     _apply_stored_settings()
     discovery = discover_all_migration_chains()
+    activate_plugins_dir()
     return await apply_migrations(discovery.entries), discovery
 
 
@@ -134,6 +138,8 @@ def _run(coro):  # type: ignore[no-untyped-def]
         ImportError,
         OSError,
     ) as exc:
+        # What a step printed comes before the error where both streams are read as one text.
+        sys.stdout.flush()
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from exc
 

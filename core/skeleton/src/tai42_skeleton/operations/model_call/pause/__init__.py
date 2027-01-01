@@ -10,6 +10,6 @@ the next drive.
 What a drive left is read back from its thread (the markers of the thread's latest step, committed or pending) by
 whoever ends the step with the run's failed or aborted end, after that end is recorded, and by the next call on the
 thread, after it ends their places. The platform declares to the drive whether it redelivers its end; a drive whose end
-nobody redelivers ends the run on every raise but one that leaves the step to its lease holder, to the run's kill or to
-the next call on its thread, which ends nothing.
+nobody redelivers, or that has begun its run, ends the run on every raise but one that leaves the step to its lease
+holder, to the run's kill or to the next call on its thread, which ends nothing.
 """

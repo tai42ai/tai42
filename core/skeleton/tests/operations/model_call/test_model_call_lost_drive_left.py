@@ -1,5 +1,6 @@
-"""What a lost drive left on its thread is taken down by whoever then ends the run's step: the redelivery that fails
-before it pauses, or the platform's give-up; and, where no step of it was indexed, by the next call on the thread."""
+"""What a lost drive left on its thread is taken down by whoever then ends the run's step: the redelivery that finds
+it begun or fails before that, or the platform's give-up; and, where no step of it was indexed, by the next call on the
+thread."""
 
 from __future__ import annotations
 
@@ -27,16 +28,15 @@ from ..._fakes.scripted_chat import answer
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
 from ._lost_drive import (
     answered,
+    cut_off,
     lose_once_indexed,
-    lost_while_a_tool_runs,
     refresh_at_once,
     stopped_while_a_tool_runs,
+    worker_lost_while_a_tool_runs,
 )
 from ._rig import DURABLE
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
-
-_FAILED = {"status": "error", "error_type": "ConnectionError", "error": "the tools are out of reach"}
 
 
 @pytest.fixture
@@ -46,37 +46,38 @@ async def platform(monkeypatch: pytest.MonkeyPatch, fake_redis: Any) -> AsyncIte
         yield started
 
 
-async def _redelivery_fails(platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch, question: str) -> None:
-    """Redeliver the resume of ``question``, its loop refused before it runs."""
-
-    async def _refused(*_arguments: Any) -> None:
-        raise ConnectionError("the tools are out of reach")
-
-    with monkeypatch.context() as patched:
-        patched.setattr(resume, "build_loop_parts", _refused)
-        await platform.redeliver_resume(question)
+async def _ends_cut_off(platform: AskingPlatform, question: str) -> dict[str, Any]:
+    """Redeliver the resume of ``question``, whose lost drive had begun: the outcome its run failed with, its model
+    asked nothing."""
+    model = platform.stores.script(answer("never asked"))
+    await platform.redeliver_resume(question)
+    assert model.sent == []
+    platform.stores.models.clear()
+    [end] = await platform.ends("t")
+    assert end.resolution == "terminal"
+    assert isinstance(end.value, RunFailed)
+    assert cut_off(end.value.outcome)
+    return end.value.outcome
 
 
 async def _lost_with_a_question(platform: AskingPlatform) -> tuple[str, str]:
-    """A resume that lost its thread while its step ran, one call of the step asking: its question and the new one."""
+    """A resume whose worker was lost while its step ran, one call of the step asking: its question and the new one."""
     first, resumed, held = await answered(platform, "ask", step(ask_call("c2"), tool_call("slow", "c3")))
-    await lost_while_a_tool_runs(platform, resumed, held)
+    await worker_lost_while_a_tool_runs(platform, resumed, held)
     [second] = await platform.standing()
     return first, second
 
 
-async def test_a_redelivery_that_fails_before_it_pauses_withdraws_the_question_the_lost_drive_left(
-    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+async def test_a_run_whose_worker_was_lost_in_a_step_ends_failed_and_its_question_is_withdrawn(
+    platform: AskingPlatform,
 ) -> None:
     first, second = await _lost_with_a_question(platform)
 
-    await _redelivery_fails(platform, monkeypatch, first)
+    outcome = await _ends_cut_off(platform, first)
 
-    assert await platform.waiting_outcomes() == [("failed", _FAILED)]
+    assert await platform.waiting_outcomes() == [("failed", outcome)]
     assert await platform.standing() == []
     assert await platform.live_steps("t") == []
-    [end] = await platform.ends("t")
-    assert (end.resolution, end.value) == ("terminal", RunFailed(outcome=_FAILED))
     with pytest.raises(NotFoundError):
         await platform.answer(second, "red")
 
@@ -84,6 +85,27 @@ async def test_a_redelivery_that_fails_before_it_pauses_withdraws_the_question_t
     on_t: dict[str, Any] = {"thread": "t", "checkpoint_provider": DURABLE}
     assert await platform.run(input={"text": "next"}, **on_t) == "went on"
     assert LEFT_PAUSE_END in platform.tool_lines("t")
+
+
+async def test_a_redelivery_that_fails_before_it_pauses_withdraws_the_question_the_lost_drive_left(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = await _lost_with_a_question(platform)
+
+    async def _refused(*_arguments: Any) -> None:
+        raise ConnectionError("the tools are out of reach")
+
+    monkeypatch.setattr(resume, "build_loop_parts", _refused)
+    await platform.redeliver_resume(first)
+
+    failed = {"status": "error", "error_type": "ConnectionError", "error": "the tools are out of reach"}
+    assert await platform.waiting_outcomes() == [("failed", failed)]
+    assert await platform.standing() == []
+    assert await platform.live_steps("t") == []
+    [end] = await platform.ends("t")
+    assert (end.resolution, end.value) == ("terminal", RunFailed(outcome=failed))
+    with pytest.raises(NotFoundError):
+        await platform.answer(second, "red")
 
 
 async def test_a_give_up_withdraws_the_question_the_lost_drive_left(platform: AskingPlatform) -> None:
@@ -100,13 +122,13 @@ async def test_a_give_up_withdraws_the_question_the_lost_drive_left(platform: As
 
 
 async def _lost_with_a_chained_call(platform: AskingPlatform) -> tuple[str, str, str]:
-    """A resume that lost its thread while its step ran, one call of the step a nested run paused on thread ``n``: its
+    """A resume whose worker was lost while its step ran, one call of the step a nested run paused on thread ``n``: its
     question, the nested run's, and the key the chained call was claimed under."""
     await platform.saved_call("nested", tools=["ask"], thread="n", checkpoint_provider=DURABLE)
     nested_call = tool_call("nested", "c2", input={"text": "ask"})
     first, resumed, held = await answered(platform, "nested", step(nested_call, tool_call("slow", "c3")))
     platform.stores.script(step(ask_call("n1")))
-    await lost_while_a_tool_runs(platform, resumed, held)
+    await worker_lost_while_a_tool_runs(platform, resumed, held)
     [question] = await platform.standing()
     [chain] = await platform.waiting_on(question)
     assert await pause_index().read_entry(chain.chain_key) is None
@@ -118,12 +140,12 @@ async def _detached(key: str) -> bool:
     return tombstone is not None and pause_index().tombstone_kind(tombstone) == "detached"
 
 
-async def test_a_redelivery_that_fails_before_it_pauses_detaches_the_chained_call_the_lost_drive_left(
-    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+async def test_a_run_whose_worker_was_lost_in_a_step_ends_failed_and_its_chained_call_is_detached(
+    platform: AskingPlatform,
 ) -> None:
     first, question, chain_key = await _lost_with_a_chained_call(platform)
 
-    await _redelivery_fails(platform, monkeypatch, first)
+    outcome = await _ends_cut_off(platform, first)
 
     assert await _detached(chain_key)
     assert await platform.standing() == [question]
@@ -132,7 +154,7 @@ async def test_a_redelivery_that_fails_before_it_pauses_detaches_the_chained_cal
     [nested_end] = await platform.ends("n")
     assert (nested_end.resolution, nested_end.value) == ("terminal", "nested done")
     outcomes = await platform.waiting_outcomes()
-    assert sorted(outcomes, key=lambda outcome: outcome[0]) == [("failed", _FAILED), ("finished", "nested done")]
+    assert sorted(outcomes, key=lambda told: told[0]) == [("failed", outcome), ("finished", "nested done")]
 
 
 async def _lost_once_indexed(platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
@@ -246,9 +268,7 @@ async def test_a_run_taken_down_detaches_the_chained_call_its_lost_drive_left(pl
     assert await platform.live_steps("n") == []
 
 
-async def test_a_marker_whose_deadline_is_unreadable_is_passed_over_as_the_run_ends(
-    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_marker_whose_deadline_is_unreadable_is_passed_over_as_the_run_ends(platform: AskingPlatform) -> None:
     @platform.app.tools.tool(force=True, name="misnames_it")
     async def misnames_it() -> dict[str, Any]:
         """Return a pause marker whose deadline is no date."""
@@ -260,11 +280,11 @@ async def test_a_marker_whose_deadline_is_unreadable_is_passed_over_as_the_run_e
 
     running = step(tool_call("misnames_it", "c2"), tool_call("slow", "c3"))
     first, resumed, held = await answered(platform, "misnames_it", running)
-    await lost_while_a_tool_runs(platform, resumed, held)
+    await worker_lost_while_a_tool_runs(platform, resumed, held)
 
-    await _redelivery_fails(platform, monkeypatch, first)
+    outcome = await _ends_cut_off(platform, first)
 
-    assert await platform.waiting_outcomes() == [("failed", _FAILED)]
+    assert await platform.waiting_outcomes() == [("failed", outcome)]
     assert await platform.live_steps("t") == []
 
 
@@ -286,7 +306,6 @@ async def _asked_by_another_driver(platform: AskingPlatform) -> None:
 )
 async def test_another_runs_question_named_on_the_lost_drives_thread_stands(
     platform: AskingPlatform,
-    monkeypatch: pytest.MonkeyPatch,
     asked: Callable[[AskingPlatform], Awaitable[None]],
     owner: str | None,
 ) -> None:
@@ -300,25 +319,27 @@ async def test_another_runs_question_named_on_the_lost_drives_thread_stands(
 
     running = step(tool_call("names_it", "c2"), tool_call("slow", "c3"))
     first, resumed, held = await answered(platform, "names_it", running)
-    await lost_while_a_tool_runs(platform, resumed, held)
+    await worker_lost_while_a_tool_runs(platform, resumed, held)
 
-    await _redelivery_fails(platform, monkeypatch, first)
+    outcome = await _ends_cut_off(platform, first)
 
-    assert await platform.waiting_outcomes() == [("failed", _FAILED)]
+    assert await platform.waiting_outcomes() == [("failed", outcome)]
     assert await platform.standing() == [others]
 
 
-async def test_a_drive_stopped_with_its_worker_goes_on_when_its_answer_is_delivered_again(
+async def test_a_drive_stopped_with_its_worker_ends_aborted_and_its_answer_delivered_again_tells_it(
     platform: AskingPlatform,
 ) -> None:
     question, resumed, held = await answered(platform, "ask", step(tool_call("slow", "c2")))
 
     await stopped_while_a_tool_runs(resumed, held)
 
-    assert len(await platform.live_steps("t")) == 1
-    assert await platform.ends("t") == []
-    assert await platform.waiting_outcomes() == []
-    platform.stores.script(answer("went on"))
-    await platform.redeliver_resume(question)
-    assert await platform.waiting_outcomes() == [("finished", "went on")]
+    aborted = {"status": "aborted", "reason": "CancelledError"}
+    [end] = await platform.ends("t")
+    assert (end.resolution, end.value) == ("aborted", RunFailed(outcome=aborted))
     assert await platform.live_steps("t") == []
+    model = platform.stores.script(answer("went on"))
+    await platform.redeliver_resume(question)
+    assert model.sent == []
+    assert await platform.ends("t") == [end]
+    assert await platform.waiting_outcomes() == [("failed", aborted)]

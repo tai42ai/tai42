@@ -1,34 +1,49 @@
 /**
- * A web route's own `transport` words in the REAL widget bundle: the words door stores the
- * identity's sentences, the chat page carries them as `data-words`, and a refused answer
- * reads the route's sentence with the answer door's own reason filled into `{reason}`.
+ * A web route's own reply texts in the REAL widget bundle: the chat page carries the route's
+ * texts as `data-words`, and a refused answer reads the route's `answer_rejected` with the
+ * answer door's own reason filled into `{reason}`.
  *
  * The refusal comes from the answer door itself: the form's `multipleOf` shape is checked by
  * the door, not by the widget, so the widget sends `3` and the door refuses it with a reason.
- * The ask sets no `answer.rejected` sentence of its own, so the line is the route's.
  */
-import { expect, type APIResponse } from '@playwright/test';
+import { expect, test, type APIResponse } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
-import { apiHeaders, resolveWebVisitorId, uniq, webSessionCookie } from './helpers';
+import { apiHeaders, mintKey, resolveWebVisitorId, revokeKey, uniq, webSessionCookie } from './helpers';
 import { usesFetchStreams } from './engine-tags';
-import { test } from './test';
 
-test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
+const NEEDS = needs('kind:channels:web', 'kind:interactions', 'mutable', 'probe-tools', 'store:redis');
+
+test.describe('', { tag: NEEDS }, () => {
   const SCHEMA = {
     type: 'object',
     required: ['even'] as string[],
     properties: { even: { type: 'integer', title: 'Even', multipleOf: 2 } },
   };
 
-  test("a refused answer reads the route's own transport sentence with the door's reason", usesFetchStreams, async ({
+  test("a refused answer reads the route's own text with the door's reason", usesFetchStreams, async ({
     page,
     request,
   }) => {
     const identity = uniq('wordsite').replace(/_/g, '-');
-    const words = { transport: { answer_refused: 'Not this time: {reason}' } };
-    const put = await request.put(`/api/channels/web/words/${identity}`, { headers: apiHeaders(), data: words });
-    expect(put.status(), await put.text()).toBe(200);
+    const execId = uniq('words-exec');
+    await mintKey(request, { userId: execId });
+    const route = `/api/conversations/${uniq('words-route').replace(/_/g, '-')}`;
+    const made = await request.post(route, {
+      headers: apiHeaders(),
+      data: {
+        door: 'channel:web',
+        target_kind: 'tool',
+        target_name: 'e2e_record',
+        runs_as: execId,
+        our_identity: identity,
+        start_expr: { content: '{key: .message, value: .message}' },
+        reply_expr: { content: 'null' },
+        reply_texts: { answer_rejected: { en: 'Not this time: {reason}' } },
+        locale: 'en',
+      },
+    });
+    expect(made.status(), await made.text()).toBe(200);
     try {
       await page.goto(`/api/channels/web/chat/${identity}`);
       const token = (await page.context().cookies()).find((c) => c.name === webSessionCookie(identity))?.value;
@@ -76,8 +91,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
         result: { answer: { even: 4 }, reply_to: null, params: null },
       });
     } finally {
-      const cleared = await request.delete(`/api/channels/web/words/${identity}`, { headers: apiHeaders() });
-      expect(cleared.status(), await cleared.text()).toBe(200);
+      const deleted = await request.delete(route, { headers: apiHeaders() });
+      expect(deleted.status(), await deleted.text()).toBe(200);
+      await revokeKey(request, execId);
     }
   });
 });

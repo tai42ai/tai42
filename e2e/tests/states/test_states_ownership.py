@@ -956,6 +956,8 @@ async def test_the_attach_s_check_is_timed_beside_the_attach(
     record_property("attach_seconds", await _median_seconds(attaches))
 
 
+# A liveness bound: the whole fleet applies each write, and Celery restarts its pool for each.
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize("kind", [_STATES, _TEMPLATES, _FILES])
 async def test_the_ownership_acts_are_timed_beside_a_write_of_the_record(
     ownership_stack: TaiStack, uniq: Callable[[str], str], record_property: _Record, kind: str
@@ -1004,6 +1006,8 @@ async def test_the_ownership_acts_are_timed_beside_a_write_of_the_record(
     record_property(f"{kind}_transfer_seconds", round(median([given, returned]), 4))
 
 
+# A liveness bound: the whole fleet applies each write, and Celery restarts its pool for each.
+@pytest.mark.timeout(300)
 async def test_a_template_s_share_is_timed_over_one_and_over_twenty_attached_states(
     ownership_stack: TaiStack, uniq: Callable[[str], str], record_property: _Record
 ) -> None:
@@ -1156,8 +1160,9 @@ async def test_a_change_of_one_file_is_timed_beside_a_change_of_all(
     record_property("twenty_files_of_twenty_seconds", await _median_seconds(alls))
 
 
-# A liveness bound: the hundred presets are each a write the whole fleet applies.
-@pytest.mark.timeout(300)
+# A liveness bound: the hundred presets are each a write the whole fleet applies, and Celery
+# restarts its pool for each.
+@pytest.mark.timeout(900)
 async def test_a_state_s_holders_are_timed_over_a_hundred_presets(
     ownership_stack: TaiStack, uniq: Callable[[str], str], record_property: _Record
 ) -> None:

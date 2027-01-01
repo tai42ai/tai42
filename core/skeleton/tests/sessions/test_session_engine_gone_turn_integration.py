@@ -5,7 +5,7 @@ order of the report and another door that stops the turn.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection, Sequence
 from typing import Any
 
 import pytest
@@ -22,6 +22,7 @@ from tai42_contract.agent_kinds import (
 )
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.states import StateContext
 from tai42_kit.time_testing import park_until, poll_until
 from tai42_kit.utils.state_context import state_context
@@ -141,9 +142,11 @@ async def test_a_report_after_the_turn_started_write_and_before_its_launch_ends_
 ) -> None:
     resolve_attachments = turns.resolve_attachments
 
-    async def reported_then_resolved(held: HeldSession, number: int, body: ShapedInput) -> ResolvedInput:
+    async def reported_then_resolved(
+        held: HeldSession, number: int, body: ShapedInput, lines: Sequence[ConversionLine], gone: Collection[str]
+    ) -> ResolvedInput:
         await world.runtime.engine_gone(GONE)
-        return await resolve_attachments(held, number, body)
+        return await resolve_attachments(held, number, body, lines, gone)
 
     monkeypatch.setattr(turns, "resolve_attachments", reported_then_resolved)
     session_id = await world.opened()

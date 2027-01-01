@@ -189,6 +189,10 @@ send goes out as a **body-less MMS** (the `Body` field is omitted, only the `Med
 rides — Twilio accepts that when media is present); a document/link-only send renders that
 labelled line **as** the body.
 
+**Refusals and notices.** The channel words none of its own. Each is a reply of the platform with
+a code, and the conversation route's `reply_texts` sets its text per code and language;
+`tai conversations reply-codes --door channel:twilio` lists the codes.
+
 **Long text.** Twilio takes at most 1600 characters in one message. A longer notice or
 question goes out in several, in order, broken at a line end or a space; the media of an
 SMS rides the first. Between two messages of one send the channel waits for the first one's
@@ -200,14 +204,16 @@ rest and fails the send.
 The new message vocabulary adds tappable options, sectioned option lists, shared
 locations, pre-approved templates, fillable forms, and interactive header/footer
 enhancements. **SMS/MMS supports none of them natively** — no tappable buttons, no map
-pin, no template component model, no form. So this channel advertises **only**
+pin, no template component model, no form. A reaction, an emoji put on a message, has no
+place in Twilio's messaging API either. So this channel advertises **only**
 `supports_media_notifications` and declares none of
 `supports_interactive_notifications` / `supports_location_notifications` /
 `supports_template_notifications` / `supports_form_notifications` /
-`supports_form_delivery`. The platform's central capability guard (`notify_user` and the
-conversations delivery executor) reads these flags and **refuses** a message carrying an
-unsupported shape *before it ever reaches this channel* — rather than letting the channel
-fake an affordance or silently drop the content:
+`supports_form_delivery` / `supports_message_reactions`. The platform's central capability
+guard (`notify_user`, the conversations delivery executor and the message-reaction
+operation) reads these flags and **refuses** a message carrying an unsupported shape, or a
+reaction, *before it ever reaches this channel* — rather than letting the channel fake an
+affordance or silently drop the content:
 
 | Shape | Reaches this channel? | Why |
 |---|---|---|
@@ -219,6 +225,7 @@ fake an affordance or silently drop the content:
 | `template` (`ChannelTemplate`) | no | needs `supports_template_notifications` — refused upstream (see below) |
 | `schema` (ask-less form) | no | needs `supports_form_notifications` — refused upstream |
 | `form` delivery (an `ask` form) | no | needs `supports_form_delivery` — refused upstream |
+| message reaction (an emoji put on the participant's message) | no | needs `supports_message_reactions` — refused upstream |
 
 **Templates.** This channel does not use Twilio's Content API / `ContentSid` template
 sends today — every outbound is a freeform `Body` (plus any `MediaUrl`). It therefore does

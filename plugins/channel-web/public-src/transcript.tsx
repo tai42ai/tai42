@@ -21,6 +21,7 @@ import { flushSync } from 'react-dom';
 import { Bubble, type SendStatus } from '@/bubble';
 import { FormCard, type FormCardItem } from '@/form-card';
 import { MediaCard, type MediaCardItem, MediaItems, type SendReply } from '@/media-card';
+import { OwnReactions, ReceivedReactions, type SendReaction } from '@/message-reactions';
 import { QuestionCard, type QuestionItem } from '@/question-card';
 import type { MediaItem, SettledEnd } from '@/transcript-model';
 import { UnavailableNotice } from '@/unavailable-notice';
@@ -50,6 +51,8 @@ export type TranscriptEntry =
       /** The visitor's own attachments on this message, rendered above the bubble on
        * their side; `null` when the message carries none. */
       readonly media: readonly MediaItem[] | null;
+      /** The emoji the side this message was sent to has put on it. */
+      readonly reactions: readonly string[];
       /** Non-null only while the message is the visitor's own and unconfirmed. */
       readonly status: SendStatus | null;
       readonly error: string | null;
@@ -61,18 +64,21 @@ export type TranscriptEntry =
       readonly key: string;
       readonly ts: string;
       readonly question: QuestionItem;
+      readonly reactions: readonly string[];
     }
   | {
       readonly kind: 'media';
       readonly key: string;
       readonly ts: string;
       readonly item: MediaCardItem;
+      readonly reactions: readonly string[];
     }
   | {
       readonly kind: 'form';
       readonly key: string;
       readonly ts: string;
       readonly item: FormCardItem;
+      readonly reactions: readonly string[];
     }
   | {
       /** A stored entry the server could not render — a persistent placeholder row,
@@ -198,6 +204,8 @@ export interface TranscriptProps {
   readonly onSend: SendReply;
   /** Submits one ask-less form card's values through its token door. */
   readonly onSubmitForm: (token: string, values: Record<string, unknown>) => Promise<void>;
+  /** Puts one emoji on an entry of the agent's, or takes it off. */
+  readonly onReact: SendReaction;
   /** Bumped on every send from this page. The visitor's own message always
    * returns them to the tail and never counts as something they missed. */
   readonly pinToken: number;
@@ -215,6 +223,7 @@ export function Transcript({
   onRetry,
   onSend,
   onSubmitForm,
+  onReact,
   pinToken,
 }: TranscriptProps): ReactElement {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -351,6 +360,7 @@ export function Transcript({
                 onRetry={onRetry}
                 onSend={onSend}
                 onSubmitForm={onSubmitForm}
+                onReact={onReact}
               />
             ),
           )}
@@ -385,6 +395,7 @@ interface EntryRowProps {
   readonly onRetry: (retryId: string) => void;
   readonly onSend: SendReply;
   readonly onSubmitForm: (token: string, values: Record<string, unknown>) => Promise<void>;
+  readonly onReact: SendReaction;
 }
 
 function EntryRow({
@@ -397,6 +408,7 @@ function EntryRow({
   onRetry,
   onSend,
   onSubmitForm,
+  onReact,
 }: EntryRowProps): ReactElement {
   const { entry, time } = row;
   return (
@@ -427,6 +439,16 @@ function EntryRow({
         <FormCard item={entry.item} onSubmitForm={onSubmitForm} locked={locked} />
       ) : (
         <MessageRow message={entry} groupStart={row.groupStart} onRetry={onRetry} />
+      )}
+      {speakerOf(entry) === 'in' ? (
+        <ReceivedReactions emojis={entry.reactions} />
+      ) : (
+        <OwnReactions
+          messageId={entry.key}
+          emojis={entry.reactions}
+          locked={locked}
+          onReact={onReact}
+        />
       )}
     </div>
   );

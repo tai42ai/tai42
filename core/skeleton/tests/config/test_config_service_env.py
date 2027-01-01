@@ -561,12 +561,12 @@ async def test_a_hot_change_restarts_a_sibling_whose_env_moved_out_of_band(
     assert "confirmed clean, left running: serve-c" in caplog.text
 
 
-async def test_an_env_change_in_a_forked_job_child_applies_nothing_locally_and_acts_for_its_member(
+async def test_an_env_change_in_a_forked_job_child_states_no_local_result_and_acts_for_its_member(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # A tool door run inside a forked backend job (a schedule fire, a background submit) writes
     # the env from a non-member child. The child has no serving surface to converge and the bus
-    # takes no self entry from it: it reloads nothing, publishes with no local result, and the
+    # takes no self entry from it: it builds the change, publishes with no local result, and the
     # member parent converges as a sibling. The writer is that member: excluded from the roll at
     # its own generation, reported self-deferred, and never left awaiting a respawn.
     enable_bus(monkeypatch)
@@ -581,7 +581,7 @@ async def test_an_env_change_in_a_forked_job_child_applies_nothing_locally_and_a
         result = await service.apply_env_change({"BACKEND_MANIFEST_KEY": "NEW"})
 
     assert store.env == {"BACKEND_MANIFEST_KEY": "NEW"}
-    assert admin.calls == 0
+    assert admin.calls == 1
     assert [call[2] for call in bus.publish_calls] == [None]
     assert seen["decision"].writer.name == "backend-1"
     assert seen["decision"].writer.generation == 3
@@ -589,34 +589,10 @@ async def test_an_env_change_in_a_forked_job_child_applies_nothing_locally_and_a
     assert result.decision is not None
     assert result.decision.writer == bus.member_identity
     assert result.self_exit_armed is True
-    assert result.local == {"status": "ok", "env_keys": 1}
+    assert result.local == {"status": "ok", "env_keys": 1, "awaiting_respawn": ["BACKEND_MANIFEST_KEY"]}
     assert {row.name for row in result.fleet.results} == {"backend-1", "serve-1"}
     assert result.awaiting_respawn == []
     assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
-
-
-async def test_a_local_reload_failure_still_rolls_and_raises_with_the_roll(monkeypatch: pytest.MonkeyPatch) -> None:
-
-    from .fake_pipeline import FakeReloadAdmin
-
-    enable_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
-    orch, seen = _orchestrate_spy()
-    admin = FakeReloadAdmin(raise_reload=RuntimeError("boom"))
-    service, _admin, _bus = _service(
-        store, admin=admin, bus=FakeBus(origin="serve-writer", remotes=["serve-b"]), orchestrate=orch
-    )
-
-    with pytest.raises(FleetBroadcastError) as raised:
-        await service.apply_env_change({"BACKEND_MANIFEST_KEY": "NEW"})
-
-    # The change landed; serve-b confirmed clean and is left running, and the writer, whose own
-    # reload failed, is restarted at its exit.
-    assert store.env == {"BACKEND_MANIFEST_KEY": "NEW"}
-    assert seen["decision"].clean == {"serve-b"}
-    assert seen["applier_self_deferred"] is True
-    assert raised.value.roll is not None
-    assert raised.value.roll.self_exit_armed is True
 
 
 # ---------------------------------------------------------------------------
@@ -709,7 +685,7 @@ class _FailingMutateStore(FakeConfigStore):
 
 
 class _MovedManifestStore(FakeConfigStore):
-    """A store whose manifest another writer broke since the change was validated."""
+    """A store whose manifest another writer changed since the change was built."""
 
     def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         self.manifest["toolz"] = []
@@ -739,10 +715,10 @@ async def test_a_manifest_the_store_cannot_write_says_why_what_stays_and_to_run_
     assert store.env == {"EXISTING": "1", "GH": "the-secret"}
     assert store.env_writes == [{"GH": "the-secret"}]
     assert store.persisted == []
-    assert admin.calls == 0
+    assert admin.calls == 1
 
 
-async def test_a_manifest_refused_after_its_settings_were_written_advises_no_other_run(
+async def test_a_manifest_moved_after_its_settings_were_written_is_not_written_and_may_be_run_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     disable_bus(monkeypatch)
@@ -753,8 +729,11 @@ async def test_a_manifest_refused_after_its_settings_were_written_advises_no_oth
         await service.apply_env_and_change(_prepare({"GH": "the-secret"}, _secret_marker_mutator("GH")))
 
     assert str(caught.value) == (
-        "The manifest was not written: unknown field toolz\nThe settings written before it stay as written: GH."
+        "The manifest was not written: the stored manifest changed while this change was checked\n"
+        "The settings written before it stay as written: GH.\n"
+        "Run the same change again to write the manifest."
     )
+    assert store.persisted == []
 
 
 async def test_apply_env_and_change_external_store_409_replay_writes_env_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -846,7 +825,7 @@ async def test_apply_env_and_change_lock_serializes_concurrent_marks_append(
     marks = store.env["TAI_ENV_SECRET_KEYS"].split(",")
     assert "KEY_A" in marks, f"KEY_A's mark was lost to the concurrent append: {marks}"
     assert "KEY_B" in marks, f"KEY_B's mark was lost to the concurrent append: {marks}"
-    # Both secret values landed too, and each op ran its own reload (lock released before it).
+    # Both secret values landed too, and each op built its own change.
     assert store.env["KEY_A"] == "secret-KEY_A"
     assert store.env["KEY_B"] == "secret-KEY_B"
     assert admin_a.calls == 1
@@ -991,11 +970,8 @@ async def test_apply_replace_env_refuses_a_combo_the_check_refuses(monkeypatch: 
     async def save_previous(stored: dict[str, str]) -> None:
         snapshots.append(stored)
 
-    async def build_and_swap(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("a refused profile builds nothing")
-
     with pytest.raises(ValueError, match=r"^tools\[a\]\.extensions\[echo\]\[0\]: extension 'refusing'"):
-        await service.apply_replace_env({"EXT_L": "x"}, save_previous=save_previous, build_and_swap=build_and_swap)
+        await service.apply_replace_env({"EXT_L": "x"}, save_previous=save_previous)
 
     assert snapshots == []
     assert store.env == {"EXT_L": "ok"}

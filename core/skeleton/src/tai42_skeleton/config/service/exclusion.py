@@ -2,15 +2,17 @@
 
 The exclusion is two holds, taken in this order: the process-wide config-write lock, then the
 config store's exclusive write span; a write hands it, on the yielded :class:`WriteSpan`, the
-holds it takes inside it, each under a name, released first at its exit. Every write entry
-persists as the last statement inside it, so the exit is the first step after the persist. The
-exit makes every release — the write's holds, innermost first, then the store's span, then the
+holds it takes inside it, each under a name, released first. A write that builds the config it
+stores releases the exclusion itself, right after its persist (:meth:`WriteSpan.release`), so
+another writer never waits for what follows the persist on this process; any other write persists
+as the last statement inside it, so its exit is the first step after the persist. The release
+makes every release — the write's holds, innermost first, then the store's span, then the
 lock — whatever an earlier one raised. A release that raises is ERROR-logged under its name.
-After the write's body completed it is a failed release of a write that landed: recorded on the
-yielded :class:`WriteSpan`, and the write goes on to its reload and broadcast tail. After the body
-raised, the body's own error propagates, so the caller reads the error of the write it made. A
-cancellation a release held (its ``__context__``) is re-raised after the log instead, so a
-cancelled writer stays cancelled.
+Once the write persisted it is a failed release of a write that landed: recorded on the
+yielded :class:`WriteSpan`, and the write goes on to its broadcast tail. After the body
+raised with its holds unreleased, the body's own error propagates, so the caller reads the error of
+the write it made. A cancellation a release held (its ``__context__``) is re-raised after the log
+instead, so a cancelled writer stays cancelled.
 """
 
 from __future__ import annotations
@@ -75,13 +77,41 @@ class WriteSpan:
     as ``<name>: <ErrorType>: <message>`` joined by ``; ``; ``None`` when every one released.
     """
 
+    # The loop the holds were taken on; each is released on it.
+    _loop: asyncio.AbstractEventLoop = field(repr=False)
     release_error: str | None = None
+    # The lock, then the store's span, then the write's own holds.
     _holds: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
     _failures: list[tuple[str, Exception]] = field(default_factory=list, repr=False)
 
-    async def hold(self, name: str, acquisition: AbstractAsyncContextManager[None]) -> None:
-        """Enter ``acquisition`` as the write's hold ``name``, released at the exclusion's exit before its span."""
-        await self._holds.enter_async_context(_NamedRelease(name, acquisition, self._failures))
+    async def hold[Held](self, name: str, acquisition: AbstractAsyncContextManager[Held]) -> Held:
+        """Enter ``acquisition`` as the hold ``name``, released before every one entered earlier."""
+        return await self._holds.enter_async_context(_NamedRelease(name, acquisition, self._failures))
+
+    async def release(self) -> None:
+        """Release every hold now, the write having persisted; the exclusion's exit then releases nothing.
+
+        Awaited from any loop. A failed release is logged and recorded as at the exit.
+        """
+        from tai42_skeleton.app.lifecycle.state import run_on_serving_loop
+
+        await run_on_serving_loop(self._loop, self._holds.pop_all().aclose)
+        if (held := self._report(completed=True, cancelled=False)) is not None:
+            raise held
+
+    def _report(self, *, completed: bool, cancelled: bool) -> asyncio.CancelledError | None:
+        """Log every failed release and, where the write ``completed``, record them; the cancellation one held."""
+        failures = list(self._failures)
+        self._failures.clear()
+        held = next(
+            (error.__context__ for _name, error in failures if isinstance(error.__context__, asyncio.CancelledError)),
+            None,
+        )
+        for name, error in failures:
+            _log_release_failure(name, error, completed=completed, cancelled=cancelled or held is not None)
+        if completed and failures:
+            self.release_error = "; ".join(f"{name}: {named_error_text(error)}" for name, error in failures)
+        return held
 
 
 @asynccontextmanager
@@ -95,15 +125,13 @@ async def write_exclusion(lock: ProcessLock, span: AbstractContextManager[None])
     and its name; then, where the body completed, a cancellation one held is re-raised, else the
     failures are recorded as :attr:`WriteSpan.release_error` and the exclusion returns normally.
     """
-    record = WriteSpan()
+    record = WriteSpan(asyncio.get_running_loop())
     completed = False
     cancelled = False
     try:
-        async with (
-            _NamedRelease(_LOCK_NAME, hold_recorded(lock.held()), record._failures) as (party, _held),
-            _NamedRelease(_SPAN_NAME, hold_recorded_blocking(span, party), record._failures),
-            record._holds,
-        ):
+        async with record._holds:
+            party, _held = await record.hold(_LOCK_NAME, hold_recorded(lock.held()))
+            await record.hold(_SPAN_NAME, hold_recorded_blocking(span, party))
             try:
                 yield record
             except asyncio.CancelledError:
@@ -111,21 +139,10 @@ async def write_exclusion(lock: ProcessLock, span: AbstractContextManager[None])
                 raise
             completed = True
     finally:
-        held = next(
-            (
-                error.__context__
-                for _name, error in record._failures
-                if isinstance(error.__context__, asyncio.CancelledError)
-            ),
-            None,
-        )
-        for name, error in record._failures:
-            _log_release_failure(name, error, completed=completed, cancelled=cancelled or held is not None)
-    if held is not None:
+        held = record._report(completed=completed, cancelled=cancelled)
+    if completed and held is not None:
         # Raised outside the handler, so the error keeps the context it was raised with.
         raise held
-    if record._failures:
-        record.release_error = "; ".join(f"{name}: {named_error_text(error)}" for name, error in record._failures)
 
 
 def _log_release_failure(name: str, error: Exception, *, completed: bool, cancelled: bool) -> None:
@@ -139,11 +156,10 @@ def _log_release_failure(name: str, error: Exception, *, completed: bool, cancel
         outcome = f"the write raised before it completed, and {raised} is raised"
     elif cancelled:
         outcome = (
-            "the write persisted and the change stands, but the writer was cancelled, so its reload and broadcast "
-            "do not run"
+            "the write persisted and the change stands, but the writer was cancelled, so its broadcast does not run"
         )
     else:
-        outcome = "the write persisted and the change stands; its reload and broadcast still run"
+        outcome = "the write persisted and the change stands; its broadcast still runs"
     logger.error(
         "the config write failed to release %s: %s — %s; what it held may stay held until this process exits, "
         "so a later write can block or be refused until then",

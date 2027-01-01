@@ -17,6 +17,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.versioning.store as versioning_store
+from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
 from tai42_skeleton.routers.interactions.form_render import _render_form_page
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -41,7 +42,11 @@ async def name(monkeypatch: pytest.MonkeyPatch) -> str:
 
 
 def _drawn_fields(schema: Any) -> list[str]:
-    return list(dict.fromkeys(re.findall(r'data-field="([^"]+)"', _render_form_page({"schema": schema}))))
+    return list(
+        dict.fromkeys(
+            re.findall(r'data-field="([^"]+)"', _render_form_page({"schema": schema}, resolved_reply_texts(None, ())))
+        )
+    )
 
 
 async def test_a_form_in_a_presets_arguments_draws_as_written(name: str) -> None:

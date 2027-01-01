@@ -64,6 +64,7 @@ class _ScheduleBackend:
         offload_sync: bool = False,
         extras: object = None,
         raise_failed_result: bool = False,
+        retry: Any = None,
     ) -> Any:
         if key == "backend_get_schedule":
             if self.stored_input is None:

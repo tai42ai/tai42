@@ -19,6 +19,7 @@ import {
 import type { RefObject } from 'react';
 import { useEffect, useRef } from 'react';
 
+import { formErrorWords } from '@/form-error-words';
 import { isRecord } from '@/guards';
 import type { FieldWording, FormOptionData, FormPage, FormPrefill } from '@/transcript-model';
 
@@ -74,7 +75,10 @@ export function checkAnswer(
   filled: unknown,
   fieldWording: SdkFieldWording,
 ): FormAnswerCheck {
-  return checkFormAnswer(schemaWithSendOptions(schema, options), filled, { fieldWording });
+  return checkFormAnswer(schemaWithSendOptions(schema, options), filled, {
+    fieldWording,
+    errorWords: formErrorWords,
+  });
 }
 
 /** The initial form value: the schema's defaults overlaid with any prefilled

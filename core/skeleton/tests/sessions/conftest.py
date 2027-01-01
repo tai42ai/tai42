@@ -27,6 +27,7 @@ from pydantic import JsonValue
 from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.interactions import AskAnswer, MediaKind, MediaNotFoundError
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
     PreparedEnvironment,
@@ -38,6 +39,7 @@ from tai42_contract.sandbox import (
 from tai42_contract.sandbox.models import SandboxDirEntry
 from tai42_contract.sessions import AgentTemplate, AgentTemplateBody, AgentTemplateOwnership
 from tai42_contract.states import StateContext
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.db import database_settings
@@ -203,17 +205,34 @@ def _set_event() -> asyncio.Event:
 
 @dataclass
 class RecordedRouteTurn:
-    """One route's turn the holder opened: what on, the input and binding it gave, whether the holder had it hand."""
+    """One route's turn the holder opened: what on, the input and binding it gave, how often the holder had it start its
+    working sign, whether the holder had it hand."""
 
     opening: RouteTurnOpening
     turns: RecordedRouteTurns
     input: ShapedInput
     binding: InputBinding | None
+    signs_started: int = 0
     handed: bool = False
 
     @property
     def shaped(self) -> ShapedInput | None:
         return self.input if self.binding is not None else None
+
+    @property
+    def route_name(self) -> str:
+        return self.opening.route_name
+
+    @property
+    def conversions(self) -> Sequence[ConversionLine]:
+        return self.turns.conversions
+
+    @property
+    def route_owner(self) -> str:
+        return self.turns.route_owner
+
+    def start_sign(self) -> None:
+        self.signs_started += 1
 
     async def hand(self) -> None:
         if self.turns.hand_raises is not None:
@@ -228,8 +247,8 @@ class RecordedRouteTurns:
     Each opened turn gives ``injected`` (else the input as written, with ``lines``) and runs under ``binding``;
     ``builds_none`` has it build no input, as a start program's null; ``admits`` are the media its start program adds,
     admitted to the input before the opening goes on, a refusal failing it as the start program's; ``open_raises``
-    and ``hand_raises`` have the step raise. An opening sets ``opening_reached``, then waits for ``hold_open``.
-    ``ends`` holds each settle and take-back, in order.
+    and ``hand_raises`` have the step raise. ``conversions`` and ``route_owner`` are the route's. An opening sets
+    ``opening_reached``, then waits for ``hold_open``. ``ends`` holds each settle and take-back, in order.
     ``applied`` holds each apply of a turn's binding's updates, ``(bound, value, input_id, answers_reply)``, recorded in
     place of the states side; ``apply_raises`` has it raise.
     """
@@ -243,6 +262,8 @@ class RecordedRouteTurns:
     injected: ShapedInput | None = None
     lines: list[ShapedLine] = field(default_factory=list[ShapedLine])
     binding: InputBinding | None = None
+    conversions: list[ConversionLine] = field(default_factory=list[ConversionLine])
+    route_owner: str = "alice"
     builds_none: bool = False
     admits: list[str] = field(default_factory=list[str])
     open_raises: BaseException | None = None
@@ -318,10 +339,10 @@ class SessionWorld:
         return record.state
 
     async def opened(self, **body: Any) -> str:
-        """A session of the world's template, opened to its ``session.opened``."""
+        """A session of the world's template, or of the ``agent`` given, opened to its ``session.opened``."""
         from tai42_skeleton.operations.sessions import open_session
 
-        view = await open_session(agent=self.agent, **body)
+        view = await open_session(**{"agent": self.agent, **body})
         assert view["state"] == "opening"
         await self.until_event(view["id"], "session.opened")
         return str(view["id"])
@@ -329,6 +350,11 @@ class SessionWorld:
     async def agent_naming(self, *tools: str) -> str:
         """A template of the world's kind naming ``tools``, its sessions deleted with the world's; its name."""
         return await self._agent(tools=list(tools))
+
+    async def agent_retrying(self, retry: RetryLevel) -> str:
+        """A template of the world's kind whose tools are called at ``retry``, deleted as :meth:`agent_naming`'s; its
+        name."""
+        return await self._agent(retry=retry)
 
     async def agent_under(self, profile: str) -> str:
         """A template of the world's kind under the sandbox ``profile``, deleted as :meth:`agent_naming`'s; its name."""
@@ -464,9 +490,10 @@ class SessionWorld:
         self.kind.start_raises = "engine down"
         return session_id
 
-    async def opened_with_an_engine_turn(self) -> tuple[str, TurnRuntime]:
-        """A session held running with an engine-originated turn open on frame ``fe1``: its id and the turn."""
-        session_id = await self.opened(keep_running=True)
+    async def opened_with_an_engine_turn(self, **body: Any) -> tuple[str, TurnRuntime]:
+        """A session, opened as :meth:`opened`, held running with an engine-originated turn open on frame ``fe1``: its
+        id and the turn."""
+        session_id = await self.opened(keep_running=True, **body)
         return session_id, await self.runtime.open_turn(ENGINE_ORIGIN, "fe1")
 
     async def turn_held(self, session_id: str, text: str, *, turn: int = 1) -> None:

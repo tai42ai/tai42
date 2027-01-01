@@ -155,8 +155,7 @@ async def import_conversation_routes(
     ``(channel, our_identity)`` claim, the store's door-flip refusal). A row failing any of these
     is a per-row rejection in the report, never an aborted restore of the rest; a store or
     transport failure fails the section, which keeps the report of the rows before it. The target's
-    existence is not checked: a route may name a target a later section restores or a later
-    registration provides.
+    existence is not checked: a route may name a target a later registration provides.
     """
     if not isinstance(payload, dict):
         raise ValueError(f"conversations section payload must be an envelope dict, got {type(payload)}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour

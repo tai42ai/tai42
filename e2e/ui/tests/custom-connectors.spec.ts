@@ -8,7 +8,7 @@
  * its callers in is an MCP server the stack's runner serves, whose switches the spec flips. The
  * Manifest page shows the servers connectors mount, and the schedule dialog what may be scheduled.
  */
-import { expect, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import {
   accountCell,
@@ -41,7 +41,6 @@ import {
   waitForReloadSettle,
 } from './helpers';
 import { searchAndPick, toolOptionName } from './pickers';
-import { test } from './test';
 
 const declared = needs(
   'kind:connectors',

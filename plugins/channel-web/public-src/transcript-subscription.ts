@@ -11,8 +11,8 @@ import { readSseFrames, type SseFrame } from '@/sse';
 /** The callbacks the driver reports through — no React, so the loop is testable on
  * its own and the hook is the only place state lives. */
 export interface TranscriptSink {
-  /** A connection opened and is live. */
-  onConnected(): void;
+  /** A connection opened and is live, on the conversation `visitorId` names. */
+  onConnected(visitorId: string): void;
   /** One frame arrived off the wire. */
   onFrame(frame: SseFrame): void;
   /** The connection ended and a reconnect is about to be scheduled. */
@@ -79,10 +79,10 @@ export async function streamTranscript(
 
   while (!aborted()) {
     try {
-      const response = await openChatStream(identity, signal);
+      const { response, visitorId, keepaliveSeconds } = await openChatStream(identity, signal);
       if (aborted()) return;
-      sink.onConnected();
-      for await (const frame of readSseFrames(response, signal)) {
+      sink.onConnected(visitorId);
+      for await (const frame of readSseFrames(response, keepaliveSeconds * 1000, signal)) {
         if (aborted()) return;
         if (frame.event === 'chat.backlog_done') reconnectAttempt = 0;
         sink.onFrame(frame);

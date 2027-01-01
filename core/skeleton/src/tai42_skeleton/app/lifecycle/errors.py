@@ -2,8 +2,9 @@
 
 from collections.abc import Iterable
 
-from tai42_kit.db import DatabaseNotConfiguredError
-from tai42_kit.settings import NotConfiguredError
+from tai42_contract.errors import CallerFacingError
+
+from tai42_skeleton.operations.errors import operator_message
 
 
 class UnknownToolKindError(ValueError):
@@ -23,19 +24,18 @@ class LifecycleHandlersError(RuntimeError):
         self.errors = tuple(errors)
 
     def caller_text(self) -> str | None:
-        """The text of every handler error written for the caller, one per line; ``None`` when there is none.
+        """The text of every handler error written for the caller, one per line; ``None`` when there is none."""
+        return "\n".join(str(exc) for _, exc in self.errors if isinstance(exc, CallerFacingError)) or None
 
-        Those are a refusal for an unset setting and a plugin that cannot be loaded; any other
-        error may carry internal detail.
-        """
-        # Imported here: the marketplace and plugin modules stay out of the app's import chain.
-        from tai42_skeleton.marketplace.compat import CorePluginBootError
-        from tai42_skeleton.plugins.registry import StudioPluginError
 
-        written_for_the_caller = (
-            NotConfiguredError,
-            DatabaseNotConfiguredError,
-            CorePluginBootError,
-            StudioPluginError,
-        )
-        return "\n".join(str(exc) for _, exc in self.errors if isinstance(exc, written_for_the_caller)) or None
+def start_failure_caller_text(failure: BaseException) -> str | None:
+    """The text of ``failure``, what a start or a rebuild raised, where it is written for the caller; else ``None``.
+
+    That is a :class:`~tai42_contract.errors.CallerFacingError` with its notes, and what a lifecycle
+    handler wrote for the caller (:meth:`LifecycleHandlersError.caller_text`). Any other failure may
+    carry internal detail (a store's host, a setting's value).
+    """
+    if isinstance(failure, LifecycleHandlersError):
+        text = failure.caller_text()
+        return None if text is None else operator_message(failure, text=text)
+    return operator_message(failure) if isinstance(failure, CallerFacingError) else None

@@ -30,6 +30,7 @@ from ._another_driver import (
     sent_to_doors,
 )
 from ._asking_platform import AskingPlatform, answer, ask_call, asking_platform, step, tool_call
+from ._lost_drive import cut_off
 from ._rig import DURABLE, HeldTool
 from ._state_bound import state_bound_door, updates_out_of_reach
 
@@ -238,30 +239,31 @@ async def test_an_end_its_holder_could_not_take_is_delivered_by_the_answers_next
     assert not await _owed(platform, question)
 
 
-async def test_a_pause_whose_write_fails_stands_once_after_the_answers_next_delivery(
+async def test_a_run_whose_next_pause_is_not_written_ends_failed_by_the_answers_next_delivery(
     platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    sent = sent_to_doors(platform)
     updates_out_of_reach(monkeypatch, 0)
     question = await _own_call_paused_on_a(platform, "caller")
     _first_repark_not_written(monkeypatch)
     platform.stores.script(step(ask_call("n2")))
     with pytest.raises(ConnectionError, match="pause index"):
         await platform.resume(question, "blue")
-    [again] = await platform.standing()
+    assert len(await platform.standing()) == 1
     repeated = _a_repeated_request(platform)
 
     await platform.redeliver_resume(question)
 
     assert repeated.sent == []
-    assert await platform.standing() == [again]
+    [(door, status, outcome)] = sent
+    assert (door, status) == ("own", "failed")
+    assert cut_off(outcome)
+    assert await platform.standing() == []
     assert not await _owed(platform, question)
-    platform.stores.script(answer("own done"))
-    await platform.answer(again, "round")
-    assert await platform.waiting_outcomes() == [("finished", "own done")]
     assert await platform.live_steps("n") == []
 
 
-async def test_a_cancelled_caller_whose_calls_end_is_not_recorded_leaves_the_answer_to_its_next_delivery(
+async def test_a_cancelled_caller_whose_calls_end_is_not_recorded_ends_the_call_failed_by_its_next_delivery(
     platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     held = HeldTool()
@@ -271,7 +273,7 @@ async def test_a_cancelled_caller_whose_calls_end_is_not_recorded_leaves_the_ans
     question = await _own_call_paused_on_a(platform, "caller", "slow")
     _first_end_not_recorded(monkeypatch)
     platform.stores.script(step(tool_call("slow")))
-    platform.stores.script(answer("own done"))
+    repeated = _a_repeated_request(platform)
     visiting = asyncio.create_task(platform.resume(question, "blue"))
     await wait_reached(held.running, "the resumed run's slow tool")
     visiting.cancel()
@@ -281,7 +283,10 @@ async def test_a_cancelled_caller_whose_calls_end_is_not_recorded_leaves_the_ans
 
     await platform.redeliver_resume(question)
 
-    assert sent == [("own", "succeeded", "own done")]
+    [(door, status, outcome)] = sent
+    assert (door, status) == ("own", "failed")
+    assert cut_off(outcome)
+    assert repeated.sent == []
     assert await platform.live_steps("n") == []
     assert not await _owed(platform, question)
 

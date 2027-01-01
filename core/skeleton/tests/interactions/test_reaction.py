@@ -127,14 +127,14 @@ def _stub_handler(monkeypatch, *, returns=None, captured=None):
 
 async def test_react_on_missing_interaction_is_closed(wired):
     with pytest.raises(FormReactionClosedError):
-        await react("missing", {"kind": "submitted"}, {})
+        await react("missing", {"kind": "submitted"}, {}, locale=None)
 
 
 async def test_react_on_static_form_is_closed(wired):
     # A non-reacting (static) form carries no reaction_tool: the chokepoint refuses it.
     await wired.store.add(wired.fake, _reacting(wired.store, reaction_tool=None), idle_ttl=86400)
     with pytest.raises(FormReactionClosedError, match="not a reacting form"):
-        await react("r1", {"kind": "submitted"}, {})
+        await react("r1", {"kind": "submitted"}, {}, locale=None)
 
 
 async def test_react_on_answered_interaction_is_closed(wired, monkeypatch):
@@ -151,7 +151,7 @@ async def test_react_on_answered_interaction_is_closed(wired, monkeypatch):
     )
     _stub_handler(monkeypatch)
     with pytest.raises(FormReactionClosedError):
-        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
 
 
 # --- event + partial-value validation -------------------------------------------------
@@ -161,7 +161,7 @@ async def test_event_naming_undeclared_trigger_is_a_request_error(wired, monkeyp
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch)
     with pytest.raises(FormReactionRequestError, match="not a declared field trigger"):
-        await react("r1", {"kind": "field_changed", "field": "slot"}, {"name": "x"})
+        await react("r1", {"kind": "field_changed", "field": "slot"}, {"name": "x"}, locale=None)
 
 
 async def test_a_typed_event_from_an_in_process_caller_reaches_the_handler_as_its_wire_dict(wired, monkeypatch):
@@ -172,7 +172,7 @@ async def test_a_typed_event_from_an_in_process_caller_reaches_the_handler_as_it
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     captured: dict = {}
     _stub_handler(monkeypatch, captured=captured)
-    await react("r1", FieldChangedEvent(field="name"), {"name": "x"})
+    await react("r1", FieldChangedEvent(field="name"), {"name": "x"}, locale=None)
     assert captured["event"] == {"kind": "field_changed", "field": "name"}
 
 
@@ -180,7 +180,7 @@ async def test_partial_values_are_type_checked(wired, monkeypatch):
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch)
     with pytest.raises(FormReactionRequestError, match="do not fit the schema"):
-        await react("r1", {"kind": "field_changed", "field": "name"}, {"n": "not-an-int"})
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"n": "not-an-int"}, locale=None)
 
 
 async def test_partial_values_allow_a_subset_and_a_reaction_fed_choice(wired, monkeypatch):
@@ -191,7 +191,7 @@ async def test_partial_values_allow_a_subset_and_a_reaction_fed_choice(wired, mo
         idle_ttl=86400,
     )
     _stub_handler(monkeypatch)
-    assert await react("r1", {"kind": "field_changed", "field": "slot"}, {"slot": "not-in-enum"}) == {}
+    assert await react("r1", {"kind": "field_changed", "field": "slot"}, {"slot": "not-in-enum"}, locale=None) == {}
 
 
 # --- identity + args passed -----------------------------------------------------------
@@ -201,7 +201,7 @@ async def test_handler_receives_stored_identity_and_normalized_event(wired, monk
     captured: dict = {}
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"values": {"name": "Al"}}, captured=captured)
-    update = await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    update = await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
     assert update == {"values": {"name": "Al"}}
     assert captured["identity"] == "svc-key"  # the STORED continuation identity
     assert captured["reaction_tool"] == "react_tool"
@@ -239,7 +239,7 @@ async def test_handler_runs_as_the_parks_run_under_the_continuation_door(wired, 
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", _bind)
     monkeypatch.setattr(reaction_module, "tai42_app", SimpleNamespace(tools=SimpleNamespace(run_tool=_read_context)))
 
-    await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
 
     assert bound == ["svc-key"]
     assert seen == [park_context.model_copy(update={"door": CONTINUATION_DOOR.name})]
@@ -252,13 +252,13 @@ async def test_update_naming_undeclared_field_is_a_handler_error(wired, monkeypa
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"values": {"ghost": "x"}})
     with pytest.raises(FormReactionHandlerError, match="undeclared fields"):
-        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
 
 
 async def test_update_null_value_clears_a_declared_field(wired, monkeypatch):
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"values": {"name": None, "tags": None, "n": None}})
-    update = await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    update = await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
     assert update == {"values": {"name": None, "tags": None, "n": None}}
 
 
@@ -266,21 +266,21 @@ async def test_update_null_value_on_an_undeclared_field_is_a_handler_error(wired
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"values": {"ghost": None}})
     with pytest.raises(FormReactionHandlerError, match="undeclared fields"):
-        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
 
 
 async def test_update_non_null_wrong_type_beside_a_clear_is_a_handler_error(wired, monkeypatch):
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"values": {"name": None, "n": "many"}})
     with pytest.raises(FormReactionHandlerError, match="do not fit the schema"):
-        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
 
 
 async def test_update_options_require_an_option_bearing_field(wired, monkeypatch):
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"options": {"name": [{"value": "x"}]}})
     with pytest.raises(FormReactionHandlerError, match="options for 'name' require a choice field"):
-        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
 
 
 async def test_update_options_on_a_choice_field_pass(wired, monkeypatch):
@@ -290,7 +290,7 @@ async def test_update_options_on_a_choice_field_pass(wired, monkeypatch):
         idle_ttl=86400,
     )
     _stub_handler(monkeypatch, returns={"options": {"slot": [{"value": "11am", "label": "11 am"}]}})
-    assert await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}) == {
+    assert await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None) == {
         "options": {"slot": [{"value": "11am", "label": "11 am"}]}
     }
 
@@ -315,7 +315,7 @@ async def test_a_choice_added_to_a_field_not_named_in_choices_is_refused_at_the_
     with pytest.raises(
         FormReactionHandlerError, match=rf"not named in reactions\.choices: \{{'{field}': \['11am'\]\}}"
     ):
-        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
 
 
 @pytest.mark.parametrize(
@@ -332,7 +332,7 @@ async def test_a_list_adding_no_choice_is_taken_and_its_pick_accepted(wired, mon
     request = _reacting(wired.store, reactions={"field_changed": ["name"]}, data=data)
     await wired.store.add(wired.fake, request, idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"options": {field: listed}})
-    update = await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    update = await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
     assert update == {"options": {field: listed}}
     question = QuestionFormat(answer_format=AnswerFormat.FORM, format_payload=request.format_payload)
     answer = {field: [listed[0]["value"]] if field == "tags" else listed[0]["value"]}
@@ -359,9 +359,11 @@ async def test_update_display_requires_a_declared_slot(wired, monkeypatch):
     )
     _stub_handler(monkeypatch, returns={"display": {"ghost": "x"}})
     with pytest.raises(FormReactionHandlerError, match="undeclared slots"):
-        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+        await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
     _stub_handler(monkeypatch, returns={"display": {"total": "$5"}})
-    assert await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}) == {"display": {"total": "$5"}}
+    assert await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None) == {
+        "display": {"total": "$5"}
+    }
 
 
 # --- statelessness --------------------------------------------------------------------
@@ -370,7 +372,7 @@ async def test_update_display_requires_a_declared_slot(wired, monkeypatch):
 async def test_react_never_touches_the_durable_record(wired, monkeypatch):
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch, returns={"values": {"name": "Al"}})
-    await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
     state = await wired.store.get_state(wired.fake, "r1")
     assert state is not None
     assert state.status == "pending"  # never resolved
@@ -404,7 +406,7 @@ async def test_a_reaction_runs_under_the_forms_own_deadline_else_the_installatio
     await wired.store.add(wired.fake, request, idle_ttl=86400)
     picked: dict = {}
     _stub_handler(monkeypatch, captured=picked)
-    await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"})
+    await react("r1", {"kind": "field_changed", "field": "name"}, {"name": "x"}, locale=None)
     assert picked["deadline"] == deadline
 
     submitted: dict = {}
@@ -470,15 +472,14 @@ async def test_handler_raise_surfaces_loudly(monkeypatch):
         await _run_with_tool(monkeypatch, _boom, deadline=5)
 
 
-async def test_handler_raise_carries_its_message_as_reason(monkeypatch):
-    # The contract's error family: the reason is the door's sentence, a form's update_failed {reason}.
+async def test_a_handler_that_raises_is_told_by_no_reason(monkeypatch):
     async def _boom(tool, args, continues_chain=None):
         raise RuntimeError("handler blew up")
 
     with pytest.raises(FormReactionHandlerError) as caught:
         await _run_with_tool(monkeypatch, _boom, deadline=5)
-    assert caught.value.reason == str(caught.value)
-    assert "failed" in caught.value.reason
+    assert "failed" in str(caught.value)
+    assert caught.value.reason == ""
 
 
 def test_submitted_check_rejection_is_a_contract_reaction_error_with_its_message_as_reason():
@@ -528,7 +529,7 @@ async def test_react_rejects_non_object_values(wired, monkeypatch):
     await wired.store.add(wired.fake, _reacting(wired.store, reactions={"field_changed": ["name"]}), idle_ttl=86400)
     _stub_handler(monkeypatch)
     with pytest.raises(FormReactionRequestError, match="values must be an object"):
-        await react("r1", {"kind": "field_changed", "field": "name"}, ["not", "a", "dict"])
+        await react("r1", {"kind": "field_changed", "field": "name"}, ["not", "a", "dict"], locale=None)
 
 
 def test_an_updates_times_are_returned_in_the_spelling_a_control_takes():
@@ -728,7 +729,7 @@ async def test_a_partial_value_breaking_its_shape_still_reaches_the_handler(wire
     captured: dict = {}
     _stub_handler(monkeypatch, captured=captured)
     partial = {"email": "dhdhdh", "qty": 0, "on": "not-a-date", "tags": ["x"], "pick": "a"}
-    assert await react("r1", {"kind": "field_changed", "field": "pick"}, partial) == {}
+    assert await react("r1", {"kind": "field_changed", "field": "pick"}, partial, locale=None) == {}
     assert captured["values"] == partial
 
 
@@ -739,10 +740,12 @@ async def test_a_handler_value_breaking_its_shape_is_accepted_but_a_wrong_type_i
         idle_ttl=86400,
     )
     _stub_handler(monkeypatch, returns={"values": {"qty": 0, "email": "x"}})
-    assert await react("r1", {"kind": "field_changed", "field": "pick"}, {}) == {"values": {"qty": 0, "email": "x"}}
+    assert await react("r1", {"kind": "field_changed", "field": "pick"}, {}, locale=None) == {
+        "values": {"qty": 0, "email": "x"}
+    }
     _stub_handler(monkeypatch, returns={"values": {"qty": "many"}})
     with pytest.raises(FormReactionHandlerError, match="do not fit the schema"):
-        await react("r1", {"kind": "field_changed", "field": "pick"}, {})
+        await react("r1", {"kind": "field_changed", "field": "pick"}, {}, locale=None)
 
 
 def test_types_only_schema_keeps_only_the_types():
@@ -766,7 +769,7 @@ async def test_an_answer_with_a_field_the_form_does_not_declare_reaches_the_subm
     assert captured["values"] == answer
     # Mid-form, a value names a declared field alone.
     with pytest.raises(FormReactionRequestError, match="note"):
-        await react("r1", {"kind": "submitted"}, answer)
+        await react("r1", {"kind": "submitted"}, answer, locale=None)
 
 
 async def test_the_types_of_a_form_are_judged_by_the_version_it_names(wired, monkeypatch):

@@ -1,10 +1,10 @@
 """What a turn sends to the address it answers to, on a REAL Postgres and Redis.
 
 A route-delivered input's turn sends each ``message.final`` of its own to the input's ``reply_to`` as it is written,
-none of its works'; an input it drops is answered ``unavailable`` and a turn that ends with no final ``error``; an
-engine-originated turn of a route-opened session sends its finals to the record's ``origin`` and nothing where it
-ends with none. Each send follows the commit of the event it answers, the command done after the last; a holder
-lost before a send is followed by one that sends it.
+none of its works'; an input it drops is answered ``unavailable`` and a turn that ends with no final ``error``, one
+stopped before its kind ran nothing; an engine-originated turn of a route-opened session sends its finals to the
+record's ``origin`` and nothing where it ends with none. Each send follows the commit of the event it answers, the
+command done after the last; a holder lost before a send is followed by one that sends it.
 """
 
 from __future__ import annotations
@@ -27,12 +27,13 @@ from tai42_contract.agent_kinds import (
     TurnRuntime,
 )
 from tai42_contract.sessions import SessionInput, SessionOrigin, SessionOriginRecord
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.db.transactions import skeleton_transaction
-from tai42_skeleton.operations.sessions import close_session
+from tai42_skeleton.operations.sessions import close_session, stop_session
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
+from tai42_skeleton.sessions.actor import turns
 from tai42_skeleton.sessions.actor.running_holders import _HOLDERS
 from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.sessions.queue import pending_engine_turns
@@ -43,6 +44,7 @@ from .conftest import (
     SESSIONS_DOOR,
     SentReplies,
     SessionWorld,
+    call_held_between,
     commands_taken_and_done,
     hold_ended,
     holder_failures,
@@ -197,6 +199,41 @@ async def test_a_message_is_unanswered_until_the_line_its_force_stopped_turn_owe
     (ended,) = await world.events_named(session_id, "turn.ended")
     assert ended.data["stopped"] is True
     await world.released(session_id)
+
+
+@pytest.mark.parametrize("holder_is_lost", [False, True], ids=["the turn's holder", "the next holder"])
+async def test_a_turn_stopped_before_its_kind_ran_sends_no_line_whichever_holder_finishes_its_command(
+    world: SessionWorld,
+    replies: SentReplies,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    holder_is_lost: bool,
+) -> None:
+    async def lost(*_args: object, **_kwargs: object) -> None:
+        raise ConnectionError("worker lost")
+
+    placing, released = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(turns, "resolve_attachments", call_held_between(placing, released, turns.resolve_attachments))
+    if holder_is_lost:
+        monkeypatch.setattr(turns, "finish_answered", lost)
+    session_id = await world.opened()
+    replies.session_id = session_id
+    await _delivered(session_id, "hi")
+    await wait_reached(placing, "the turn's files")
+
+    await stop_session(session_id)
+    await until_commands_done(world, session_id, "stop")
+    released.set()
+    if holder_is_lost:
+        await world.until_holder_failed(caplog, session_id)
+        assert await commands_taken_and_done(session_id, "input") == [(True, False)]
+        await taken_by_the_next_holder(session_id)
+    await until_commands_done(world, session_id, "input")
+
+    (ended,) = await world.events_named(session_id, "turn.ended")
+    assert (ended.data["stopped"], ended.data["stopped_before_kind"]) == (True, True)
+    assert world.kind.inputs == []
+    assert replies.sent == []
 
 
 async def test_a_line_a_lost_holder_never_sent_is_sent_by_the_next_holder(

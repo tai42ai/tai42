@@ -44,7 +44,7 @@ provider, `typesafe`, and `openai`; `google` needs `tai42-kit[google]`.
 | Extra | Pulls | Backs |
 |---|---|---|
 | `http` | `tai42-kit[curl]` | the `request` tool |
-| `prometheus` | `prometheus-client` | the `prometheus_metrics` tool extension |
+| `prometheus` | `prometheus-client`, `tai42-kit[jq]` | the `prometheus_metrics` tool extension |
 | `chain` | `tai42-kit[jq]` | the `chain` tool extension |
 | `embeddings` | `tai42-kit[llm]` | the `generate_embeddings` tool |
 | `classifier` | `tai42-kit[typesafe]` | the `classify` tool |
@@ -64,7 +64,7 @@ hint — never a silent skip; `classify` and `request` load, and a call fails.
 |---|---|---|---|
 | `cache` | Wrapper | `—` | Keeps each result and gives it again to a call with the same arguments by the same person, in the same session and with the same connection; concurrent identical calls run the tool once; adds an `exp` (seconds-to-live) control kwarg. With no `exp`, or with zero or a negative number, a result is kept with no expiry. |
 | `proxy` | Wrapper | `proxy` | Routes the tool's connections through a SOCKS or HTTP/HTTPS proxy; adds a `proxies` pool control kwarg. The `proxy` extra (PySocks) is needed only for SOCKS; the HTTP/HTTPS path is stdlib-only. |
-| `prometheus_metrics` | Wrapper | `prometheus` | Records a call count, an error count, and a run-time histogram per invocation; presents the tool's input schema unchanged. The error count counts the calls that raise: a failure the tool hands back as an error result, as a connected MCP server's tool does, counts as a success. |
+| `prometheus_metrics` | Wrapper | `prometheus` | Records a call count, an error count, and a run-time histogram per invocation; presents the tool's input schema unchanged. The combo's `config` may add `labels`, each a fixed text or a jq expression over the call's arguments (`{"jq": "..."}`). The error count counts the calls that raise: a failure the tool hands back as an error result, as a connected MCP server's tool does, counts as a success. |
 | `batch` | Transformer | `—` | Runs many instances of the tool from a list of parameter sets, sequentially or in parallel, returning results in input order. When one item pauses, the call answers with that pause; once it is answered, the other items' results are not returned. |
 | `chain` | Transformer | `chain` | Calls the tool, transforms its output with a jq expression, then calls a second named tool with the result. When the first tool pauses, the call answers with that pause; once it is answered, the second tool is not called. |
 | `output_schema` | Transformer | `—` | Forces the tool's advertised output schema to a JSON Schema supplied in the combo's `config` (under a `schema` key) and validates each result against it, raising loudly on a mismatch. |

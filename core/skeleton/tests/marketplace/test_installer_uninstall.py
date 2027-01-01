@@ -16,11 +16,12 @@ from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
 from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
-from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
+from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED, NEW_BUILD_KEPT
 from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from .._fakes.caller_reach import bound_caller
-from ._installer_fakes import Harness, layer_inputs
+from ._installer_fakes import Harness, layer_builds, layer_inputs
 from ._skill_files_world import NOTES_FILES, SkillWorld, skill_spec, skill_world, version_folder
 from ._specs import make_resolved, make_spec
 
@@ -89,8 +90,9 @@ async def test_uninstall_at_next_start_whose_persist_fails_swaps_the_environment
     with pytest.raises(RuntimeError, match="manifest persist failed") as caught:
         await h.installer(converge=converge_at_next_start).uninstall("tai42/toolbox")
 
-    assert ENVIRONMENT_RESTORED in (caught.value.__notes__ or [])
+    assert caught.value.__notes__ == [ENVIRONMENT_RESTORED]
     assert layer_inputs(h) == ["tai42/toolbox 1.0.0"]
+    assert len(layer_builds(h)) == 1
     assert "tai42/toolbox" in h.store.rows
 
 
@@ -142,7 +144,7 @@ async def test_uninstall_rebuilds_the_layer_from_the_remaining_in_process_plugin
     assert layer_inputs(h) == ["tai42/other 2.0.0"]
 
 
-async def test_an_uninstall_whose_row_delete_fails_swaps_the_environment_back(
+async def test_an_uninstall_whose_row_delete_fails_points_the_environment_back_and_keeps_the_build_the_fleet_serves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
@@ -155,9 +157,31 @@ async def test_an_uninstall_whose_row_delete_fails_swaps_the_environment_back(
     with pytest.raises(RuntimeError, match="pg down") as caught:
         await h.installer().uninstall("tai42/toolbox")
 
-    assert ENVIRONMENT_RESTORED in (caught.value.__notes__ or [])
+    assert caught.value.__notes__ == [ENVIRONMENT_RESTORED, NEW_BUILD_KEPT]
     assert layer_inputs(h) == ["tai42/toolbox 1.0.0"]
+    assert len(layer_builds(h)) == 2
     assert "tai42/toolbox" in h.store.rows
+
+
+async def test_an_uninstall_whose_deregister_did_not_reach_the_fleet_keeps_the_new_build_until_it_is_run_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness(manifest={})
+    h.registry.resolved = make_resolved(make_spec())
+    await h.installer().install("tai42/toolbox")
+    h.svc.fail_reload_on = {h.svc.calls}
+
+    with pytest.raises(FleetBroadcastError, match="reload failed") as caught:
+        await h.installer().uninstall("tai42/toolbox")
+
+    assert caught.value.__notes__ == [ENVIRONMENT_RESTORED, NEW_BUILD_KEPT]
+    assert layer_inputs(h) == ["tai42/toolbox 1.0.0"]
+    assert len(layer_builds(h)) == 2
+
+    await h.installer().uninstall("tai42/toolbox")
+    assert layer_inputs(h) == []
+    assert len(layer_builds(h)) == 1
 
 
 async def test_uninstall_env_selected_only_plugin_takes_skip_path() -> None:

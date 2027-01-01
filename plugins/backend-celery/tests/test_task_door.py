@@ -13,8 +13,10 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from celery.backends.cache import CacheBackend
 from celery.exceptions import TimeoutError as CeleryTimeoutError
-from tai42_contract.backend import CallbackSchema, TaskWaitTimeoutError
+from celery.exceptions import WorkerLostError
+from tai42_contract.backend import CallbackSchema, TaskRunCutError, TaskWaitTimeoutError
 from tai42_contract.interactions import (
     DeferredBinding,
     RunTerminalFailed,
@@ -258,6 +260,15 @@ async def test_wait_raises_the_tasks_own_exception(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(task_door, "AsyncResult", _FakeResults(exc=ValueError("boom")))
     with pytest.raises(ValueError, match="boom"):
         await CeleryTaskDoor().wait("task-123", 5)
+
+
+@pytest.mark.usefixtures("stored_results")
+async def test_a_task_whose_worker_died_inside_it_is_told_as_a_cut_run(result_backend: CacheBackend) -> None:
+    result_backend.mark_as_failure("lost", WorkerLostError("Worker exited prematurely: signal 9 (SIGKILL) Job: 0."))
+
+    with pytest.raises(TaskRunCutError, match=r"^task lost: Worker exited prematurely: signal 9 ") as raised:
+        await CeleryTaskDoor().wait("lost", 5)
+    assert isinstance(raised.value.__cause__, WorkerLostError)
 
 
 async def test_wait_raises_a_failed_run_with_its_outcome_and_its_reply(failed_run_task: str) -> None:

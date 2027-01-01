@@ -27,6 +27,7 @@ from tai42_skeleton.template.resource_manager import ResourceManager
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 from .._fakes.owner_share import record_held_checks
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from ._manager_fixtures import (
     _manager,
@@ -530,6 +531,8 @@ async def test_a_delete_with_no_provider_registered_fails_inside_the_standing_wi
         held_templates=_no_holders,
         held_alone=_none_held_alone,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     _, unused = _manager()
 

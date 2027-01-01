@@ -116,7 +116,7 @@ async def test_a_refused_input_answers_its_text_before_any_model_request(
 async def test_a_tool_the_call_may_not_name_is_refused_as_a_dispatch_of_it_is(
     rig: Rig, monkeypatch: pytest.MonkeyPatch, named: dict[str, Any]
 ) -> None:
-    async def gone(names: list[str]) -> list[Any]:
+    async def gone(names: list[str], **_at: Any) -> list[Any]:
         raise UnknownToolError(names[0])
 
     model = rig.script()

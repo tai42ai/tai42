@@ -99,7 +99,7 @@ class InstalledFilter:
 
     ``installed_reach`` is the reach this holder takes the filter to stand with, ``None`` where it is
     not known to stand. An install that holds sets it to the reach it wrote; a ``forked`` hold that
-    finds every tier's jump standing sets it to the reach asked, which the engine's filter may not
+    finds the filter standing sets it to the reach asked, which the engine's filter may not
     hold. It is cleared by the stream's end, by a call that finds the daemon gone and by an install's
     start.
     """
@@ -137,9 +137,9 @@ class InstalledFilter:
     async def ensure_installed(self, writer: FilterWriter, reach: ReachPolicy, *, forked: bool) -> None:
         """Install the filter for ``reach`` where it does not stand with it; the caller holds :attr:`lock`.
 
-        A filter this holder wrote for ``reach`` is asked of the engine at every call: it stands where every
-        tier's jump does. A process ``forked`` from the one its provider was made in may hold a reach older
-        than the filter standing: where every jump stands, it is taken as it is and nothing is written.
+        A filter this holder wrote for ``reach`` is asked of the engine at every call: it stands where
+        :func:`jumps_stand` says so. A process ``forked`` from the one its provider was made in may hold a reach
+        older than the filter standing: where it stands, it is taken as it is and nothing is written.
         """
         if forked or self.installed_reach == reach:
             await self._open_stream_where_ended(writer)

@@ -11,6 +11,7 @@ from starlette.responses import StreamingResponse
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web import stream as stream_module
+from tai42_channel_web.settings import web_settings
 
 from .conftest import (
     _STREAM,
@@ -36,6 +37,9 @@ async def test_stream_returns_streaming_response(web_env, stub_app, registered_s
     assert isinstance(resp, StreamingResponse)
     assert resp.media_type == "text/event-stream"
     assert resp.headers["x-content-type-options"] == "nosniff"
+    # The page learns which conversation it is on, and the cadence a byte is promised at.
+    assert resp.headers["x-tai-visitor-id"] == VISITOR_ID
+    assert resp.headers["x-tai-keepalive-seconds"] == str(web_settings().keepalive_seconds)
     # Draining the body releases the slot the door acquired — and the stream is the
     # caller's OWN transcript, replayed before the backlog marker.
     frames = [str(frame) async for frame in resp.body_iterator]

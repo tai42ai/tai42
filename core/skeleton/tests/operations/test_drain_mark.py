@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import logging
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.states import StateContext
+from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import wait_reached
 
@@ -46,10 +45,9 @@ class _Tools:
     async def _block(self) -> None:
         await asyncio.Event().wait()
 
-    async def get_tool(self, name):
-        return SimpleNamespace(name=name, meta=None)
-
-    async def run_tool(self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False):
+    async def run_tool(
+        self, name, tool_input, *, offload_sync=False, extras=None, raise_failed_result=False, retry=None
+    ):
         self.started.set()
         await self.body()
         return {"ok": True}
@@ -80,7 +78,7 @@ def tools(monkeypatch) -> Iterator[_Tools]:
 
 async def _recorded() -> None:
     async with bind_execution_identity("k-run", bound_fingerprint="fp-run", door="schedule", owner=None):
-        await _ops().run_recorded("probe", {}, crash_resume_eligible=False)
+        await _ops().run_recorded("probe", {}, retry=RetryLevel.NEVER_REACHED)
 
 
 async def test_a_drained_supervisor_raises_the_drain_with_its_reason(tools) -> None:
@@ -139,24 +137,3 @@ async def test_a_supervisor_an_epoch_drain_skipped_carries_no_mark_until_its_own
     with pytest.raises(_supervisor().ToolRunDrainedError) as raised:
         await run
     assert raised.value.reason == "its own generation retires"
-
-
-async def test_a_drained_crash_resume_replay_ends_cancelled_and_logs_no_error(tools, caplog) -> None:
-    caplog.set_level(logging.ERROR)
-    importlib.import_module("tai42_skeleton.operations.tool_runs.reconcile")._spawn_crash_resume(
-        "r-x",
-        {
-            "tool_name": "probe",
-            "arguments": "{}",
-            "extras": "{}",
-            "state_context": StateContext(door="hook", candidates=None, thread=None).model_dump_json(),
-        },
-    )
-    [replay] = [task for task in _ops()._SUPERVISORS if task.get_name() == "tai-crash-resume-r-x"]
-    await wait_reached(tools.started, "the tool's start")
-
-    await _supervisor().drain_supervisors(reason="the server is shutting down")
-    await asyncio.gather(replay, return_exceptions=True)
-
-    assert replay.cancelled()
-    assert not [r for r in caplog.records if r.levelno >= logging.ERROR and "r-x" in r.getMessage()]

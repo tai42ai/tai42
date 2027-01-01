@@ -38,6 +38,7 @@ from tai42_contract.states.models import (
 )
 from tai42_contract.states.unit import StateUnitClosedError
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import RetryLevel
 from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.app.root_task import spawn_root_task
@@ -1022,10 +1023,10 @@ async def test_a_call_deferred_beside_a_commit_is_saved_with_it(
     capturing, go_on = asyncio.Event(), asyncio.Event()
     capture = probe.capture
 
-    async def _slow(target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def _slow(target: str, arguments: dict[str, Any], *, retry: RetryLevel) -> dict[str, Any]:
         capturing.set()
         await park_until(go_on)
-        return await capture(target, arguments)
+        return await capture(target, arguments, retry=retry)
 
     monkeypatch.setattr(probe, "capture", _slow)
     turn = StateContext(
@@ -1046,6 +1047,25 @@ async def test_a_call_deferred_beside_a_commit_is_saved_with_it(
             with pytest.raises(StateUnitClosedError):
                 await defer("echo", {"x": 2})
     assert (result.outcome_calls if on_outcome else result.deferred_calls) == 1
+
+
+@pytest.mark.parametrize("on_outcome", [False, True])
+async def test_a_call_is_deferred_at_the_retry_level_its_door_passes(
+    pg_svc: StatesService, probe: ProbeKind, on_outcome: bool
+) -> None:
+    turn = StateContext(
+        door="channel:twilio",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={}),
+        thread="t1",
+        turn_id="turn-1",
+    )
+    with state_context(turn):
+        async with pg_svc.open_unit() as unit:
+            defer = unit.defer_call_on_outcome if on_outcome else unit.defer_call
+            await defer("echo", {}, retry=RetryLevel.NOT_KNOWN)
+            await defer("echo", {})
+            await unit.discard()
+    assert probe.levels == [RetryLevel.NOT_KNOWN, RetryLevel.NEVER_REACHED]
 
 
 async def test_a_hold_on_the_reply_is_refused_in_a_deferred_call_and_kept_in_a_run_it_resumes(

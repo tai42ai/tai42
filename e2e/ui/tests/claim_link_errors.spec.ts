@@ -8,10 +8,9 @@
  * pytest twin (`tests/owned_keys/test_claim_links.py`); this pins the failure UX the
  * browser owns.
  */
-import { expect, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 import { createClaimLink, mintKey, revokeKey, uniq } from './helpers';
-import { test } from './test';
 
 test.describe('', { tag: needs('kind:identity') }, () => {
   /** The login screen's own reaction to a failed one-time exchange: a loud inline

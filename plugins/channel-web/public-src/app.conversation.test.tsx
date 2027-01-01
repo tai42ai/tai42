@@ -2,8 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ChatApiError } from '@/api';
+import { ChatApiError, type SentMessage } from '@/api';
 import {
+  accepted,
   agentSaid,
   agentSentMedia,
   app,
@@ -34,7 +35,7 @@ vi.mock('@/use-chat-stream', async (importOriginal) => ({
 
 beforeEach(() => {
   stream.state = streamState();
-  api.sendMessage.mockResolvedValue('msg-1');
+  api.sendMessage.mockResolvedValue(accepted('msg-1'));
   api.answerQuestion.mockResolvedValue(undefined);
   api.rotateSession.mockResolvedValue(undefined);
 });
@@ -221,7 +222,7 @@ describe('new conversation', () => {
     expect(api.rotateSession).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      refuse(new Error('Try again.'));
+      refuse(new ChatApiError('Try again.', 500, null));
     });
     expect(screen.getByRole('alert')).toHaveTextContent('Try again.');
     expect(start).toHaveFocus();
@@ -249,9 +250,9 @@ describe('new conversation', () => {
 
   it('keeps a send from the old conversation out of the fresh one', async () => {
     const user = userEvent.setup();
-    let accept = (_id: string): void => {};
+    let accept = (_sent: SentMessage): void => {};
     api.sendMessage.mockReturnValue(
-      new Promise<string>((resolve) => {
+      new Promise<SentMessage>((resolve) => {
         accept = resolve;
       }),
     );
@@ -264,7 +265,7 @@ describe('new conversation', () => {
 
     // The old send lands after the rotate and must not touch the fresh conversation.
     await act(async () => {
-      accept('msg-1');
+      accept(accepted('msg-1'));
     });
 
     expect(screen.getByText('Start the conversation')).toBeInTheDocument();

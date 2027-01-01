@@ -37,11 +37,13 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_whatsapp import WhatsAppChannel
 from tai42_channel_whatsapp.channel.forms import send_form_ask_flow
+from tai42_channel_whatsapp.channel.recipients import canonical_wa_id
 from tai42_channel_whatsapp.client import send_message
 from tai42_channel_whatsapp.connection import SendingNumber, graph_call, sending_number
 from tai42_channel_whatsapp.deployment import door_address, keep_mount_base
 from tai42_channel_whatsapp.flow_assets import FlowCreateResult, create_flow, delete_flow, list_flows, publish_flow
 from tai42_channel_whatsapp.flow_pictures import _PICTURE_MAX_BYTES
+from tai42_channel_whatsapp.flow_token import AskFormToken
 from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_data_budget import _PICTURED_DATA_MAX_BYTES
 from tai42_channel_whatsapp.flows_resolve import slot_datanames
@@ -751,12 +753,14 @@ async def test_pictured_data_over_the_documented_payload_figure_send_outcome(
     pages = [{"title": "Pictures", "elements": [*display, {"kind": "field", "name": "note"}], "kind": "input"}]
     data = build_flow_data(_NOTE_SCHEMA, {}, {}, pages)
     assert len(json.dumps(data, separators=(",", ":")).encode("utf-8")) > _PICTURED_DATA_MAX_BYTES
+    number = await sending_number(None)
+    recipient = whatsapp_settings().allowed_recipients[0]
     try:
         sent = await send_form_ask_flow(
-            await sending_number(None),
-            to=whatsapp_settings().allowed_recipients[0],
+            number,
+            to=recipient,
             body_text="tai42-channel-whatsapp live probe: pictured data over 1 Mb.",
-            flow_token=_probe_name(),
+            token=AskFormToken(number.phone_number_id, canonical_wa_id(recipient), _probe_name()),
             schema=_NOTE_SCHEMA,
             pages=pages,
             values={},

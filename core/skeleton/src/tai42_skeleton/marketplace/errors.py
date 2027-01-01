@@ -11,7 +11,7 @@ vocabulary; nothing here leaks a raw third-party exception.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from tai42_kit.utils.error_text import error_text
 
@@ -207,26 +207,30 @@ class ManifestRefusedError(MarketplaceError):
     """
 
 
+#: What an unwind that could not put the plugin environments back leaves (:class:`InstallUnwindError`).
+ENVIRONMENT_PARTIALLY_CHANGED: Final = "the environment was left partially changed"
+
+
 class InstallUnwindError(MarketplaceError):
     """A step failed AND the unwind of the already-applied steps also failed.
 
     Carries both the original ``step_error`` and the ``unwind_error`` raised
-    while rolling back, and a composed message stating exactly what was left
-    behind so the operator can finish the cleanup by hand. ``span_release_error`` names the
-    failed releases of the config writes the unwind landed before it failed, joined in
-    write order (``None`` when each released, or the unwind landed no write).
+    while rolling back, and a composed message ending in ``left``: what stands now, and what the
+    operator does about it. ``span_release_error`` names the
+    failed releases of the config write the unwind landed before it failed (``None`` when each
+    released, or the unwind landed no write).
     """
 
     def __init__(
-        self, step_error: BaseException, unwind_error: Exception, *, span_release_error: str | None = None
+        self, step_error: BaseException, unwind_error: Exception, *, left: str, span_release_error: str | None = None
     ) -> None:
-        """Build the error from the original ``step_error`` and the ``unwind_error`` raised while rolling back.
+        """Build the error from the ``step_error``, the ``unwind_error`` raised rolling back and what is ``left``.
 
         A step error with no text (a cancellation) is named by its type.
         """
         super().__init__(
             f"install step failed ({error_text(step_error)}); the unwind then also failed "
-            f"({error_text(unwind_error)}) — the environment was left partially changed"
+            f"({error_text(unwind_error)}) — {left}"
         )
         self.step_error = step_error
         self.unwind_error = unwind_error
@@ -290,12 +294,12 @@ class CurrentRecordError(PluginsDirError):
 
 
 class PluginMigrationError(MarketplaceError):
-    """The migration runner refused or failed the plugin's schema chain during an install or update.
+    """The migrate an install or update of the plugin started exited non-zero.
 
-    The message names the plugin and carries the runner's own text (a rewritten chain, an
-    out-of-order migration, a malformed migrations directory); the runner's error is the
-    ``__cause__``. Raised after the new environment was current, so the operation's unwind
-    swaps it back and notes that on this error.
+    The message names the plugin and carries the migrate's whole output, its own error (a
+    rewritten chain, a failed member, a malformed migrations directory) in it. Raised after
+    the new environment was current, so the operation's unwind swaps it back and notes that
+    on this error.
     """
 
 

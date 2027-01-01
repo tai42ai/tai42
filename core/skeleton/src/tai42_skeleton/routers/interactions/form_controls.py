@@ -11,7 +11,7 @@ that takes several choices, so ``control: dropdown`` on an array keeps its check
 unavailable days cannot be disabled on a native date input, so the client best-effort-validates them
 at submit and the server enforces them regardless. Each field's words
 (``wording.form.fields[<name>]``) ride its control: the ``required`` sentence the script shows for a
-missing required value (else the browser's own prompt), the ``length_hint`` ceiling line of a text
+missing required value (else the route's, else the browser's own prompt), the ``length_hint`` ceiling line of a text
 control (else "up to {max} characters") and the ``true_label`` / ``false_label`` a boolean is drawn and read
 back in (else the platform's two words). A boolean is a checkbox, or two radios under ``control:
 radio``, which stay unanswered until one is picked.
@@ -24,10 +24,21 @@ import json
 from collections.abc import Mapping
 from typing import Any, assert_never
 
-from tai42_contract.interactions.models import BOOLEAN_WORDS, FormControl, FormInputMode
+from tai42_contract.conversations import ResolvedReplyTexts
+from tai42_contract.interactions.models import BOOLEAN_WORDS, FormControl, FormInputMode, FormShapeKind
 from tai42_kit.interactions import RADIO_OPTION_THRESHOLD, field_choices
 
-from .form_shape_attrs import attr_value, field_word, field_words, number_bounds, required_attr, shape_attrs
+from .form_shape_attrs import (
+    attr_value,
+    field_word,
+    field_words,
+    invalid_attr,
+    number_bounds,
+    required_attr,
+    required_sentence,
+    shape_attrs,
+    shape_msg,
+)
 
 
 def _text_input_attrs(prop: dict[str, Any], value: Any) -> str:
@@ -242,6 +253,7 @@ def date_range_group(
     values: Any,
     field_wording: dict[str, Any],
     times: dict[str, str],
+    texts: ResolvedReplyTexts,
 ) -> str:
     """A drawable ``rangeStart`` pair as ONE ``<fieldset>`` under a legend naming both ends.
 
@@ -259,10 +271,10 @@ def date_range_group(
         label = html.escape(str(prop.get("title") or name))
         date_input = _date_input(
             attr_value(name),
-            required_attr(required, words),
+            required_attr(required, words, texts),
             prop,
             values.get(name),
-            shape_attrs(prop, field_word(words, "invalid"), properties),
+            shape_attrs(prop, field_word(words, "invalid"), properties, texts),
         )
         hint = _field_hint(_second_line(prop.get("description")))
         return f'<div class="range-end"><label>{label}<br>{hint}{date_input}</label>{times.get(name, "")}</div>'
@@ -334,12 +346,6 @@ def _labelled(
     return f"<label>{esc_label}<br>{hint_html}{control}</label>"
 
 
-def _invalid_attr(words: Mapping[str, Any]) -> str:
-    # The caller's ``invalid`` sentence on a control that draws no other shape attribute, for a
-    # value the answer door refuses.
-    return shape_attrs({}, field_word(words, "invalid"), {})
-
-
 def _render_array_field(
     esc_name: str,
     esc_label: str,
@@ -350,21 +356,27 @@ def _render_array_field(
     options: list[dict[str, Any]] | None,
     hint: str | None,
     words: Mapping[str, Any],
+    texts: ResolvedReplyTexts,
 ) -> str:
     # An array-of-strings property: a chip grid (``control: chips``) or a checkbox group over its
     # choices, else a one-entry-per-line free text area when it declares none. ``hint`` is the
     # field's second line, drawn under its label. The group (or the text area) carries the field's
-    # ``invalid`` sentence, and a required group its ``required`` one as ``data-required``.
+    # ``invalid`` sentence and, when required, the sentence set for it as ``data-required`` beside the
+    # reply too few choices read as: the script makes a group of the text area when a reaction
+    # returns choices.
     choices = _choice_triples(prop, options)
-    invalid = _invalid_attr(words)
+    invalid = invalid_attr(field_word(words, "invalid"))
+    too_few = (
+        shape_msg(FormShapeKind.MIN_ITEMS, {"minItems": max(prop.get("minItems", 1), 1)}, texts) if is_required else ""
+    )
     if choices is not None:
         group_attr = invalid
         if is_required:
             group_attr = f' data-array-required="1"{group_attr}'
-            required_sentence = field_word(words, "required")
-            if required_sentence is not None:
-                group_attr += f' data-required="{attr_value(required_sentence)}"'
-
+            sentence = required_sentence(words, texts)
+            if sentence is not None:
+                group_attr += f' data-required="{attr_value(sentence)}"'
+            group_attr += too_few
         if prop.get("control") == FormControl.CHIPS:
             return _labelled(
                 esc_label,
@@ -378,7 +390,7 @@ def _render_array_field(
             esc_label, _checkbox_group(esc_name, choices, value), grouped=True, group_attr=group_attr, hint=hint
         )
     text = "\n".join(str(item) for item in value) if isinstance(value, list) else ""
-    attrs = f'data-field="{esc_name}" data-kind="arraytext" dir="auto"{req_attr}{invalid}'
+    attrs = f'data-field="{esc_name}" data-kind="arraytext" dir="auto"{req_attr}{too_few}{invalid}'
     control = f"<textarea {attrs}>{html.escape(text)}</textarea>"
     return _labelled(esc_label, control, grouped=False, hint=hint)
 
@@ -401,7 +413,7 @@ def _render_string_field(
     choices = _choice_triples(prop, options)
     length_hint = field_word(words, "length_hint")
     if choices is not None:
-        invalid = _invalid_attr(words)
+        invalid = invalid_attr(field_word(words, "invalid"))
         if prop.get("control") == FormControl.CHIPS:
             return _labelled(
                 esc_label,
@@ -448,7 +460,7 @@ def _render_boolean_field(
     true_word = field_word(words, "true_label") or BOOLEAN_WORDS[0]
     false_word = field_word(words, "false_label") or BOOLEAN_WORDS[1]
     labels = f' data-true-label="{attr_value(true_word)}" data-false-label="{attr_value(false_word)}"'
-    invalid = _invalid_attr(words)
+    invalid = invalid_attr(field_word(words, "invalid"))
     if prop.get("control") != FormControl.RADIO:
         checked = " checked" if value is True else ""
         control = f'<input data-field="{esc_name}" data-kind="boolean" type="checkbox"{labels}{invalid}{checked}>'
@@ -470,6 +482,7 @@ def render_field(
     options: list[dict[str, Any]] | None = None,
     words: Mapping[str, Any],
     properties: dict[str, Any],
+    texts: ResolvedReplyTexts,
 ) -> str:
     """Render one subset-validated schema property into an escaped form control.
 
@@ -497,11 +510,11 @@ def render_field(
     esc_name = attr_value(name)
     esc_label = html.escape(str(prop.get("title") or name))
     hint = _second_line(prop.get("description"))
-    req_attr = required_attr(is_required, words)
-    shape = shape_attrs(prop, field_word(words, "invalid"), properties)
+    req_attr = required_attr(is_required, words, texts)
+    shape = shape_attrs(prop, field_word(words, "invalid"), properties, texts)
     ptype = prop.get("type")
     if ptype == "array":
-        return _render_array_field(esc_name, esc_label, req_attr, prop, is_required, value, options, hint, words)
+        return _render_array_field(esc_name, esc_label, req_attr, prop, is_required, value, options, hint, words, texts)
     if ptype == "string":
         return _render_string_field(esc_name, esc_label, req_attr, prop, value, options, hint, shape, words)
     if ptype == "boolean":

@@ -22,8 +22,7 @@ in-process stubs, so any real selection breaks the stubs and the module is left 
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 
 import pytest
 
@@ -39,7 +38,7 @@ from tai42_e2e.manifests import (
 from tai42_e2e.probe_records import record_values, wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
 
-from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, wait_channel_send_count
+from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, wait_channel_send_count, worded_route
 from ._rejection_support import assert_rejected
 
 pytestmark = [
@@ -48,38 +47,6 @@ pytestmark = [
     ),
     pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
-
-
-@asynccontextmanager
-async def _worded_route(
-    bridge: BridgeHarness,
-    uniq: Callable[[str], str],
-    *,
-    channel: str,
-    our_identity: str,
-    reply_texts: dict[str, dict[str, str]],
-) -> AsyncIterator[None]:
-    """An English channel route on ``our_identity`` carrying ``reply_texts``, for the span of one leg.
-
-    A receiving identity may hold one route, and the built-in notice legs of this module run with
-    none, so the route goes when the leg ends."""
-    exec_key = uniq("mrej-route-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
-    route_name = uniq("mrej-route").replace("_", "-")
-    await bridge.create_tool_channel_route(
-        route_name=route_name,
-        tool="e2e_record",
-        runs_as=exec_key,
-        channel=channel,
-        our_identity=our_identity,
-        start_expr='{key: "mrej-unused", value: .message}',
-        reply_texts=reply_texts,
-        locale="en",
-    )
-    try:
-        yield
-    finally:
-        await bridge.api().delete(f"/api/conversations/{route_name}", expect=200)
 
 
 @pytest.mark.needs("kind:channels:telegram", "helper:telegram", "setting:MEDIA_INGEST_MAX_IMAGE_BYTES=8192")
@@ -168,7 +135,7 @@ async def test_telegram_oversize_image_reads_the_routes_too_large_notice(
         body=TINY_PNG + b"\x00" * (BRIDGE_MEDIA_INGEST_MAX_IMAGE_BYTES + 1024), content_type="image/png"
     )
     inbound = media_bridge.telegram_inbound_photo(chat_id=chat_id, file_id=file_id)
-    async with _worded_route(
+    async with worded_route(
         media_bridge,
         uniq,
         channel="telegram",
@@ -202,7 +169,7 @@ async def test_whatsapp_html_under_image_reads_the_routes_unsupported_type_notic
         media_id=media_id,
         mime_type="image/png",
     )
-    async with _worded_route(
+    async with worded_route(
         media_bridge,
         uniq,
         channel="whatsapp",
@@ -235,7 +202,7 @@ async def test_twilio_permanent_miss_reads_the_routes_could_not_receive_notice(
         media_url=media_bridge.fake_twilio.media_url(ref),
         content_type="image/jpeg",
     )
-    async with _worded_route(
+    async with worded_route(
         media_bridge,
         uniq,
         channel="twilio",

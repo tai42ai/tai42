@@ -186,9 +186,9 @@ def test_bridge_context_sample_wraps_result(monkeypatch):
     assert result.result == "wrapped"
 
 
-def test_bridge_context_noop_when_client_context_active_skips_platform_sample(monkeypatch):
-    # A sampling-capable client already established a context; bridge_context must
-    # NOT override it, so ctx.sample() resolves in-client and never falls back to
+def test_an_active_client_context_skips_platform_sample(monkeypatch):
+    # A sampling-capable client already established a context, which bridge_context
+    # stands for, so ctx.sample() resolves in-client and never falls back to
     # the platform LLM. If bridge_context is ever invoked, its platform_llm is a
     # spy that fails loudly rather than being silently reached.
     monkeypatch.setattr(
@@ -203,10 +203,9 @@ def test_bridge_context_noop_when_client_context_active_skips_platform_sample(mo
 
         with set_context(real), context_bridge.bridge_context(app.fastmcp):
             active = get_context()
-            # The client's own context wins — not the platform bridge whose
+            # The client's context wins — not the platform bridge whose
             # .sample() would fall back to platform_sample / the platform LLM.
-            assert active is real
-            assert not isinstance(active, context_bridge.PlatformBridgeContext)
+            assert isinstance(active, context_bridge.LiveClientContext)
             # Its sample is the native client path, not the bridge override, so the
             # platform fallback is bypassed by construction.
             assert type(active).sample is Context.sample
