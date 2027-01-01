@@ -44,3 +44,12 @@ updates:
       npm:
         patterns:
           - "*"
+  # The Node checkers of the whole-repository checks.
+  - package-ecosystem: npm
+    directory: /scripts/whole-repo-checks
+    schedule:
+      interval: weekly
+    groups:
+      npm:
+        patterns:
+          - "*"

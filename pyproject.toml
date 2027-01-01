@@ -35,6 +35,10 @@ dev = [
     "trustme>=1.1",
     # The connection-context suites run on uvloop as well as asyncio.
     "uvloop>=0.22; sys_platform != 'win32'",
+    # The whole-repository checks: the import graph, its layer contracts, and the dead-code scan.
+    "grimp>=3.21",
+    "import-linter>=2.18",
+    "vulture>=2.16",
 ]
 
 # Whole-repo pytest config. Present so a bare ``pytest`` at the repo root anchors

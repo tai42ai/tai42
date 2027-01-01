@@ -1,0 +1,20 @@
+{
+  // Started from outside the package's imports: by the two bundle builds, by Vitest, and by the package's scripts.
+  "entry": [
+    "public-src/index.tsx",
+    "studio-src/index.tsx",
+    "public-src/test-setup.ts",
+    "{public-src,studio-src}/**/*.test.{ts,tsx}",
+    "scripts/*.mjs"
+  ],
+  // Without the two configuration files at the package's root, which ESLint and Vitest load by name.
+  "project": ["{public-src,studio-src}/**/*.{ts,tsx}", "scripts/*.mjs"],
+  // An export its own file uses is live code; only its `export` is spare.
+  "ignoreExportsUsedInFile": true,
+  // Off, so the result is the same with and without the package's own dependencies installed.
+  "eslint": false,
+  "prettier": false,
+  "typescript": false,
+  "vite": false,
+  "vitest": false
+}

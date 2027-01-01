@@ -78,6 +78,48 @@ job of its own; selected without the variable, it fails naming it, and
 TAI42_SKELETON_MODULE_ISOLATION=1 uv run --package tai42-skeleton pytest -m module_isolation
 ```
 
+## Whole-repository checks
+
+Some faults show only in the whole tree. CI's `whole-repo-checks` job runs these from the
+repository root, after a plain `uv sync --locked`:
+
+```bash
+npm ci --prefix scripts/whole-repo-checks
+uv run --no-sync python scripts/whole_repo_checks.py
+uv run --no-sync pytest tests/guards
+```
+
+`whole_repo_checks.py` runs four checks; name one to run it alone:
+
+| Check | Fails on |
+| --- | --- |
+| `duplicate-code` | a block of 100 tokens and 5 lines or more that stands in two places |
+| `duplicate-names` | a public name, environment key or route that two packages define; a Python name is public with no leading underscore, unless a registering decorator binds it, and an assignment of the same name read off an imported module defines nothing |
+| `import-layers` | an import against the layers of the packages |
+| `dead-code` | code nothing uses |
+
+`tests/guards` lists the app's doors from the code (routes, served apps, commands, tool
+runs, backend jobs, recorded answers, library writes, channel sends, forms) and fails on
+one without the guard its behaviour claims.
+
+Each check fails on every violation it finds, and prints it with its place and, in
+brackets, its key. Fix what it finds. A match that is no violation is allowed in
+`scripts/_whole_repo_checks/allowed/<check>.txt` (`doors.txt` for the guard tests), one
+line a key, with the reason:
+
+```
+allowed <key> -- <why it is no violation>
+```
+
+A key found several times ends in its count, `(x3)`; found more often, all its places are
+printed. A check also fails on a line whose match the tree no longer holds, or holds less
+often, and prints it as `gone:`: remove the line, or correct its count.
+
+A duplicate name has one key for each package that defines it; while two still do, a
+package that joins or leaves changes no other key. An edit inside a duplicate block changes
+its key. So does code added right after one copy, where the block then ends at another
+place: the keys of both files change.
+
 ## Dependency resolution
 
 The single root `uv.lock` is the workspace resolution: `[tool.uv.sources]` in
@@ -160,7 +202,8 @@ rebase merges.
 
 release-please is pinned once, in `scripts/release-please/package-lock.json`,
 for both the `release-label` check and the release workflow. Install it with
-`npm ci --prefix scripts/release-please` before running `pytest scripts/tests`.
+`npm ci --prefix scripts/release-please` before running `pytest scripts/tests`, which
+also needs `npm ci --prefix scripts/whole-repo-checks`.
 
 The npm package `@tai42/e2e-playwright-target` is released by the same release PR and
 tagged `tai42-e2e-playwright-target-v<version>`, which `release-npm.yml` publishes.

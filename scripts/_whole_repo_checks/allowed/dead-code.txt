@@ -1,0 +1,11 @@
+allowed python core/kit/src/tai42_kit/sandbox/conformance_directories.py: variable shared_by -- the comparison of two members reads it
+allowed python core/kit/src/tai42_kit/sandbox/conformance_harness.py: variable loopback -- the network probe reads it by its name in a table
+allowed python core/kit/src/tai42_kit/sandbox/conformance_harness.py: variable public_resolver -- the network probe reads it by its name in a table
+allowed python core/kit/src/tai42_kit/utils/data/yaml_util.py: attribute Constructor -- ruamel.yaml reads it
+allowed python core/kit/src/tai42_kit/utils/data/yaml_util.py: attribute Representer -- ruamel.yaml reads it
+allowed python core/kit/src/tai42_kit/utils/data/yaml_util.py: attribute preserve_quotes -- ruamel.yaml reads it
+allowed python core/skeleton/src/tai42_skeleton/app/bus/life.py: attribute _home_task (x2) -- holds the heartbeat task, which the event loop alone would let be collected
+allowed python core/skeleton/src/tai42_skeleton/tools/binding/secret_tool.py: attribute __fastmcp__ -- fastmcp reads it
+allowed python core/skeleton/src/tai42_skeleton/tools/context_bridge.py: variable model_preferences -- a parameter of fastmcp's `sample`
+allowed python core/skeleton/src/tai42_skeleton/tools/context_bridge.py: variable tool_concurrency -- a parameter of fastmcp's `sample`
+allowed python e2e/src/tai42_e2e_fixtures/tools/basic.py: class E2eProbeSecretSettings -- defining it registers its environment key

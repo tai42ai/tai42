@@ -1,0 +1,67 @@
+allowed answer-check: tai42_skeleton.interactions.reaper._reap_one_expired_park -- it records the platform's own answer to a question that expired, which no one gave
+allowed backend-job-seam: tai42_backend_arq.schedule_store.ArqScheduleStore.run_now data.get(b'target', b'').decode() -- the job a schedule stores, which the store writes as tool_execution alone; that job is a door of its own
+allowed backend-job-seam: tai42_backend_arq.scheduler.task_scheduler -- it queues the job a schedule names and runs no tool itself; that job is a door of its own
+allowed backend-job-seam: tai42_backend_arq.scheduler.task_scheduler target -- the job a schedule stores, which the store writes as tool_execution alone; that job is a door of its own
+allowed backend-job-seam: tai42_backend_rq.fire_scheduler.FireScheduler._queue_fire fire -- the job made just before it from the schedule's own job
+allowed backend-job-seam: tai42_backend_rq.fire_scheduler.FireScheduler._queue_fire job.func_name -- the function of the schedule's own job, which the schedule store gives; that function is a door of its own
+allowed channel-form-check: tai42_skeleton.channels.participant_notice.send_participant_notice.send -- it sends a notice the platform writes, which carries no form
+allowed channel-form-check: tai42_skeleton.conversations.channel_refusal.notify_refusal -- it sends a notice the platform writes, which carries no form
+allowed error-envelope: tai42_skeleton.app.epoch_defaults.default_streamable_http_app -- it hands on the app that the platform app's own builders make; each builder is a door of its own
+allowed error-envelope: tai42_skeleton.asgi._build_inner_app (x3) -- it hands on the app that the platform app's own builders make; each builder is a door of its own
+allowed form-date-rules: tai42_contract.channels.delivery.ChannelDelivery -- it is built from a stored question, whose record checked the form when it was made
+allowed form-date-rules: tai42_skeleton.interactions.ask.delivery.form_pages -- it reads the pages of a stored question, whose record checked the form when it was made
+allowed form-date-rules: tai42_skeleton.operations.response_models.notifications.NotificationRecord -- it is the answer that lists sent notifications, each checked when it was sent
+allowed jq-library-writes: tai42_skeleton.conversations.media_reaper._reap_one_media -- its key is a media file's own path, made from the media's id
+allowed jq-library-writes: tai42_skeleton.interactions.media_ingest._ingest -- its key is a media file's own path, made from the media's id
+allowed jq-library-writes: tai42_skeleton.marketplace.skill_files._delete_folders.delete_objects -- it deletes the caller's stored files as their ownership records name them, and no record is ever written for a key under the library's place
+allowed jq-library-writes: tai42_skeleton.operations.storage.delete_resource -- it deletes the caller's stored files as their ownership records name them, and no record is ever written for a key under the library's place
+allowed jq-library-writes: tai42_skeleton.operations.storage.delete_stored_dir.delete_objects -- it deletes the caller's stored files as their ownership records name them, and no record is ever written for a key under the library's place
+allowed jq-library-writes: tai42_skeleton.operations.templates.delete_template -- it deletes the caller's stored files as their ownership records name them, and no record is ever written for a key under the library's place
+allowed jq-library-writes: tai42_skeleton.storage.provider_records.ProviderStoredFileOwnership.prove_home (x3) -- its key is an ownership record's, under the prefix reserved for those records
+allowed jq-library-writes: tai42_skeleton.storage.provider_records._land (x2) -- its key is an ownership record's, under the prefix reserved for those records
+allowed parkable-run-seam: tai42_channel_slack.inbound.interactive._run_field_reaction -- it runs the tool that updates an open form, whose answer must be a form update, so one that waits for an answer is refused
+allowed parkable-run-seam: tai42_channel_slack.inbound.interactive._run_submitted_reaction -- it runs the tool that updates an open form, whose answer must be a form update, so one that waits for an answer is refused
+allowed parkable-run-seam: tai42_channel_whatsapp.inbound.data_exchange._react -- it runs the tool that updates an open form, whose answer must be a form update, so one that waits for an answer is refused
+allowed parkable-run-seam: tai42_skeleton.backup.schedules_section._import_schedules -- it runs a tool of the scheduling backend that reads or writes schedules and never waits for an answer
+allowed parkable-run-seam: tai42_skeleton.backup.schedules_section._stored_schedules -- it runs a tool of the scheduling backend that reads or writes schedules and never waits for an answer
+allowed parkable-run-seam: tai42_skeleton.interactions.continuation_dispatch._spawn_detached_delivery -- it goes on with a run whose question was answered, through the same step the visit resumes one through, which settles what comes back
+allowed parkable-run-seam: tai42_skeleton.interactions.door_delivery.deliver_run_end (x2) -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.giveup_delivery._deliver_abandoned -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.giveup_delivery._give_up_through_driver -- it tells the end of a run to the run that waits for it, which goes on as a resumed run does, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.giveup_delivery.deliver_park_giveup (x2) -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.kill.abort_parked_step -- it tells the end of one step to each run that waits for it, which goes on as a resumed run does, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.kill.kill_and_deliver_at_bound -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.kill.kill_members -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.kill.kill_parked_run -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.kill.kill_run_if_pending (x2) -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.reaper._reap_one_expired_park -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.interactions.reaper._redeliver_one_kill -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.operations.interactions._record_answer -- it runs the tool that updates an open form, whose answer must be a form update, so one that waits for an answer is refused
+allowed parkable-run-seam: tai42_skeleton.operations.interactions.cancel_interaction -- it delivers the end of a run already started to the address that run was given, and starts no run
+allowed parkable-run-seam: tai42_skeleton.operations.interactions.react_interaction -- it runs the tool that updates an open form, whose answer must be a form update, so one that waits for an answer is refused
+allowed parkable-run-seam: tai42_skeleton.operations.model_call.pause.resume._drive_step -- it tells the end of a run to the run that waits for it, which goes on as a resumed run does, and starts no run
+allowed parkable-run-seam: tai42_skeleton.operations.model_call.pause.resume.resume_model_call -- it tells the end of a run to the run that waits for it, which goes on as a resumed run does, and starts no run
+allowed parkable-run-seam: tai42_skeleton.operations.model_call.pause.takedown.abort_step -- it takes the step off the runs it waits on and ends each one left with nobody waiting, and starts no run
+allowed parkable-run-seam: tai42_skeleton.operations.schedule_inputs._write_recurring._submit -- it runs a tool of the scheduling backend that reads or writes schedules and never waits for an answer
+allowed parkable-run-seam: tai42_skeleton.operations.schedule_inputs.schedule_held_media -- it runs a tool of the scheduling backend that reads or writes schedules and never waits for an answer
+allowed parkable-run-seam: tai42_skeleton.operations.schedules._run_schedule_tool -- it runs a tool of the scheduling backend that reads or writes schedules and never waits for an answer
+allowed parkable-run-seam: tai42_skeleton.operations.schedules.create_schedule._submit -- it runs a tool of the scheduling backend that reads or writes schedules and never waits for an answer
+allowed parkable-run-seam: tai42_skeleton.operations.schedules.export_schedules_raw -- it runs a tool of the scheduling backend that reads or writes schedules and never waits for an answer
+allowed parkable-run-seam: tai42_skeleton.operations.schedules.list_schedules -- it runs a tool of the scheduling backend that reads or writes schedules and never waits for an answer
+allowed parkable-run-seam: tai42_skeleton.operations.tool_runs.reconcile._crash_resume -- it starts a lost background run again under that run's own state context, and the run's supervisor settles one that waits by the visit's own rule
+allowed parkable-run-seam: tai42_skeleton.operations.tool_runs.supervisor._spawn_supervisor -- it asks the supervisor for a run in the shared visit; the run the supervisor starts outside one is for its other callers
+allowed parkable-run-seam: tai42_skeleton.routers.interactions.callback._claim_channel_typed -- it runs the tool that updates an open form, whose answer must be a form update, so one that waits for an answer is refused
+allowed parkable-run-seam: tai42_skeleton.routers.interactions.callback_react._callback_react -- it runs the tool that updates an open form, whose answer must be a form update, so one that waits for an answer is refused
+allowed parkable-run-seam: tai42_skeleton.sessions.actor.bridge.SessionBridge._dispatch -- it runs a tool inside a run already open, and hands a wait on to that run, which its own door started
+allowed parkable-run-seam: tai42_skeleton.tools.binding.client_tools._ClientToolsMixin._client_call.call -- it runs a tool inside a run already open, and hands a wait on to that run, which its own door started
+allowed parkable-run-seam: tai42_skeleton.tools.deferred.ToolCallKind.apply -- it runs a call put off until after the reply, and fails one that waits for an answer
+allowed parkable-run-seam: tai42_toolbox._internal.extensions.batch_executor._run_one_body (x2) -- it runs a tool inside a run already open, and hands a wait on to that run, which its own door started
+allowed parkable-run-seam: tai42_toolbox._internal.extensions.chain_executor.execute_chain (x2) -- it runs a tool inside a run already open, and hands a wait on to that run, which its own door started
+allowed public-route-auth: GET /api/channels/web/assets/{file} -- it serves only the files the page build lists, before a visitor has a session
+allowed route-seam: tai42_skeleton.asgi.create_app (x2) -- it mounts the whole app, whose routes the surface registered, and adds no route of its own
+allowed route-seam: tai42_skeleton.cli.metrics_exporter.create_app (x2) -- the metrics exporter is a separate process whose exposure is its bind address, as its module states
+allowed served-app-limits: tai42_skeleton.app.epoch_defaults.default_streamable_http_app -- it hands on the app that the platform app's own builders make; each builder is a door of its own
+allowed served-app-limits: tai42_skeleton.app.route_registry.scan._SpecApp.__init__ -- it records route metadata offline and serves no request
+allowed served-app-limits: tai42_skeleton.asgi._build_inner_app (x3) -- it hands on the app that the platform app's own builders make; each builder is a door of its own
+allowed tool-call-seam: tai42_skeleton.presets.bind.preset_bind -- it reads the signature of the tool's function and does not call it
+allowed tool-call-seam: tai42_skeleton.tools.template_slots.tool_input_annotations -- it reads the signature of the tool's function and does not call it

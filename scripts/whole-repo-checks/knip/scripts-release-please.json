@@ -1,0 +1,7 @@
+{
+  // Started from outside the package's imports: by a workflow, by `release_label_check.py`, and by `node --test`.
+  "entry": ["run.js", "projection.js", "train-branches.js", "*.test.js"],
+  "project": ["*.js"],
+  // An export its own file uses is live code; only its `export` is spare.
+  "ignoreExportsUsedInFile": true
+}

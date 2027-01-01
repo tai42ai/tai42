@@ -1,0 +1,7 @@
+{
+  // Started from outside the package's imports: by the checks in `scripts/_whole_repo_checks`.
+  "entry": ["dependency-cruiser.cjs", "exported-names.mjs"],
+  "project": ["*.{cjs,mjs}"],
+  // An export its own file uses is live code; only its `export` is spare.
+  "ignoreExportsUsedInFile": true
+}

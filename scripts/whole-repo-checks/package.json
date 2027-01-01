@@ -1,0 +1,13 @@
+{
+  "name": "whole-repo-checks",
+  "private": true,
+  "engines": {
+    "node": "^22 || ^24 || >=26"
+  },
+  "dependencies": {
+    "dependency-cruiser": "18.9.1",
+    "jscpd": "5.4.4",
+    "knip": "6.57.0",
+    "typescript": "6.0.3"
+  }
+}

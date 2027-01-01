@@ -1,0 +1,56 @@
+allowed name BadRequestError: core/cli -- the command-line client never imports the skeleton, so it raises its own error for the same HTTP status
+allowed name BadRequestError: core/skeleton -- the command-line client never imports the skeleton, so it raises its own error for the same HTTP status
+allowed name CHANNEL_DOOR_NAME: plugins/channel-slack -- each channel plugin states its own value under the name all of them use
+allowed name CHANNEL_DOOR_NAME: plugins/channel-telegram -- each channel plugin states its own value under the name all of them use
+allowed name CHANNEL_DOOR_NAME: plugins/channel-twilio -- each channel plugin states its own value under the name all of them use
+allowed name CHANNEL_DOOR_NAME: plugins/channel-web -- each channel plugin states its own value under the name all of them use
+allowed name CHANNEL_DOOR_NAME: plugins/channel-whatsapp -- each channel plugin states its own value under the name all of them use
+allowed name CHANNEL_NAME: plugins/channel-slack -- each channel plugin states its own value under the name all of them use
+allowed name CHANNEL_NAME: plugins/channel-telegram -- each channel plugin states its own value under the name all of them use
+allowed name CHANNEL_NAME: plugins/channel-twilio -- each channel plugin states its own value under the name all of them use
+allowed name CHANNEL_NAME: plugins/channel-web -- each channel plugin states its own value under the name all of them use
+allowed name CHANNEL_NAME: plugins/channel-whatsapp -- each channel plugin states its own value under the name all of them use
+allowed name ConflictError: core/cli -- the command-line client never imports the skeleton, so it raises its own error for the same HTTP status
+allowed name ConflictError: core/skeleton -- the command-line client never imports the skeleton, so it raises its own error for the same HTTP status
+allowed name NotFoundError: core/cli -- the command-line client never imports the skeleton, so it raises its own error for the same HTTP status
+allowed name NotFoundError: core/skeleton -- the command-line client never imports the skeleton, so it raises its own error for the same HTTP status
+allowed name PLUGIN_DOOR: plugins/accounts-postgres -- each plugin declares its own door, and no plugin imports another
+allowed name PLUGIN_DOOR: plugins/channel-web -- each plugin declares its own door, and no plugin imports another
+allowed name PLUGIN_DOOR: plugins/channel-whatsapp -- each plugin declares its own door, and no plugin imports another
+allowed name SubMcpAppRouter: core/contract -- the contract's protocol, and the class of the skeleton that serves it
+allowed name SubMcpAppRouter: core/skeleton -- the contract's protocol, and the class of the skeleton that serves it
+allowed name TwilioSettings: plugins/channel-twilio -- the Twilio tools read the Twilio channel's own settings, and no plugin imports another
+allowed name TwilioSettings: plugins/tools-twilio -- the Twilio tools read the Twilio channel's own settings, and no plugin imports another
+allowed name app: core/cli -- the name each module gives the one command-line or web app it makes, which its loader reads from that module
+allowed name app: core/skeleton -- the name each module gives the one command-line or web app it makes, which its loader reads from that module
+allowed name app: e2e -- the name each module gives the one command-line or web app it makes, which its loader reads from that module
+allowed name attach_session: core/cli -- the client's call of the server's route, named after it; the client never imports the skeleton
+allowed name attach_session: core/skeleton -- the client's call of the server's route, named after it; the client never imports the skeleton
+allowed name callback_job: plugins/backend-arq -- the job each backend plugin gives its own queue library to run
+allowed name callback_job: plugins/backend-rq -- the job each backend plugin gives its own queue library to run
+allowed name session_objects_reader: plugins/sandbox-docker -- each sandbox provider's reader of its own objects, which the end-to-end suite calls
+allowed name session_objects_reader: plugins/sandbox-local -- each sandbox provider's reader of its own objects, which the end-to-end suite calls
+allowed name tool_execution: plugins/backend-arq -- the job each backend plugin gives its own queue library to run
+allowed name tool_execution: plugins/backend-rq -- the job each backend plugin gives its own queue library to run
+allowed name twilio_settings: plugins/channel-twilio -- the Twilio tools read the Twilio channel's own settings, and no plugin imports another
+allowed name twilio_settings: plugins/tools-twilio -- the Twilio tools read the Twilio channel's own settings, and no plugin imports another
+allowed name upload_media: core/cli -- the client's call of the server's route, named after it; the client never imports the skeleton
+allowed name upload_media: core/skeleton -- the client's call of the server's route, named after it; the client never imports the skeleton
+allowed name whatsapp_settings: plugins/channel-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, and no plugin imports another
+allowed name whatsapp_settings: plugins/tools-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, and no plugin imports another
+allowed setting CHANNEL_TWILIO_ACCOUNT_SID: plugins/channel-twilio -- the Twilio tools read the Twilio channel's own settings, so one value serves both
+allowed setting CHANNEL_TWILIO_ACCOUNT_SID: plugins/tools-twilio -- the Twilio tools read the Twilio channel's own settings, so one value serves both
+allowed setting CHANNEL_TWILIO_API_BASE_URL: plugins/channel-twilio -- the Twilio tools read the Twilio channel's own settings, so one value serves both
+allowed setting CHANNEL_TWILIO_API_BASE_URL: plugins/tools-twilio -- the Twilio tools read the Twilio channel's own settings, so one value serves both
+allowed setting CHANNEL_TWILIO_AUTH_TOKEN: plugins/channel-twilio -- the Twilio tools read the Twilio channel's own settings, so one value serves both
+allowed setting CHANNEL_TWILIO_AUTH_TOKEN: plugins/tools-twilio -- the Twilio tools read the Twilio channel's own settings, so one value serves both
+allowed setting CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS: plugins/channel-twilio -- the Twilio tools read the Twilio channel's own settings, so one value serves both
+allowed setting CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS: plugins/tools-twilio -- the Twilio tools read the Twilio channel's own settings, so one value serves both
+allowed setting CHANNEL_WHATSAPP_ACCESS_TOKEN: plugins/channel-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, so one value serves both
+allowed setting CHANNEL_WHATSAPP_ACCESS_TOKEN: plugins/tools-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, so one value serves both
+allowed setting CHANNEL_WHATSAPP_API_BASE_URL: plugins/channel-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, so one value serves both
+allowed setting CHANNEL_WHATSAPP_API_BASE_URL: plugins/tools-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, so one value serves both
+allowed setting CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS: plugins/channel-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, so one value serves both
+allowed setting CHANNEL_WHATSAPP_HTTP_TIMEOUT_SECONDS: plugins/tools-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, so one value serves both
+allowed setting CHANNEL_WHATSAPP_WABA_ID: plugins/channel-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, so one value serves both
+allowed setting CHANNEL_WHATSAPP_WABA_ID: plugins/tools-whatsapp -- the WhatsApp tools read the WhatsApp channel's own settings, so one value serves both
