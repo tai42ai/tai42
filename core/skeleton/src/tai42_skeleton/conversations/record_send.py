@@ -18,7 +18,7 @@ from typing import Literal
 from tai42_contract.conversations import ConversationRoute, door_channel
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import masked_value
@@ -34,7 +34,6 @@ from tai42_skeleton.conversations.record_send_scripts import (
 )
 from tai42_skeleton.conversations.record_store_base import decode_landing
 from tai42_skeleton.conversations.record_write import RecordWriteMixin, decode_receipts
-from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_settings import named_route_settings, route_settings
 from tai42_skeleton.conversations.send_models import AskReply
 from tai42_skeleton.utils.redis_typing import awaited, eval_script

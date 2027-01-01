@@ -22,10 +22,9 @@ from typing import Any
 from tai42_contract.conversations import DeliveryReceipt
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
-from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 # Writes a receipt flag only where none stands: the first report of a message is its flag, with its

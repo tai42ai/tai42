@@ -1149,14 +1149,13 @@ def _offline_run_index_store(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _offline_access_control_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """An access-control-enabled boot with the skeleton database configured audits the route
-    table (``check_route_rows_canonical``) through the policy store's own pooled
-    ``client_ctx`` and seeds the deployment's own principal, whose policy write bumps the
-    policy version on the access-control Redis; an offline app-boot test would otherwise open
-    a real Postgres and Redis. Fake the store's seam with an empty in-memory
-    ``FakeAccessControlPg`` and the policy-version counter's with an in-memory Redis so the
-    real audit and seed run against them; the access-control suites re-patch these seams with
-    their own fakes. Stands down under the live Postgres
-    ``TAI42_SKELETON_REAL_PG`` gives."""
+    table (``check_route_rows_canonical``) through ``db.reads`` and seeds the deployment's own
+    principal, whose policy write bumps the policy version on the access-control Redis; an
+    offline app-boot test would otherwise open a real Postgres and Redis. Fake the seams of the
+    store, ``db.reads`` and ``db.transactions`` with an empty in-memory ``FakeAccessControlPg``
+    and the policy-version counter's with an in-memory Redis so the real audit and seed run
+    against them; the access-control suites re-patch these seams with their own fakes. Stands
+    down under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives."""
     if real_pg_given():
         return
     install_access_control_pg(monkeypatch, FakeAccessControlPg())

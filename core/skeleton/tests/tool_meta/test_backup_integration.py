@@ -25,7 +25,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
-import tai42_skeleton.tool_meta.backup as tool_meta_backup
+import tai42_skeleton.db.transactions as transactions_module
 import tai42_skeleton.tool_meta.store as tool_meta_store
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
@@ -171,7 +171,7 @@ async def test_an_export_reads_folders_and_rows_as_one_snapshot(
             monkeypatch.setattr(conn, "cursor_factory", _FilingBetweenTheReads)
             yield _OneConnection(conn)
 
-    monkeypatch.setattr(tool_meta_backup, "client_ctx", exporting_ctx)
+    monkeypatch.setattr(transactions_module, "client_ctx", exporting_ctx)
 
     payload = await export_tool_meta()
 

@@ -402,7 +402,7 @@ async def e2e_lapse_park(interaction_id: str) -> dict:
 
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
-    from tai42_kit.clients.redis_text import redis_text
+    from tai42_kit.clients.redis_text import redis_key_text, redis_text
     from tai42_skeleton.interactions import InteractionStore, interactions_settings
     from tai42_skeleton.interactions.store.records import iter_subject_keys
 
@@ -428,7 +428,7 @@ async def e2e_lapse_park(interaction_id: str) -> dict:
         keys += [
             key
             async for key in r.scan_iter(match=store.ticket_key("*"))
-            if (await cast(Awaitable[str | bytes | None], r.get(key))) in (interaction_id, interaction_id.encode())
+            if await redis_key_text(r, key) == interaction_id
         ]
         media_index = store.media_index_key(group_id)
         keys.append(media_index)

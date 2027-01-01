@@ -879,16 +879,17 @@ class FakeAccessControlPg:
 
 def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
     """Make ``fake`` the access-control store's Postgres, its skeleton pool and its principal guard's pool, and the
-    Postgres of the skeleton's own transactions."""
+    Postgres of the skeleton's own reads and transactions."""
     import tai42_skeleton.access_control.store as store_module
+    import tai42_skeleton.db.reads as reads_module
     import tai42_skeleton.db.transactions as transactions_module
 
     async def _guard_pool(role: str) -> FakeAccessControlPg:
         assert role == store_module.PRINCIPAL_GUARD_ROLE
         return fake
 
-    monkeypatch.setattr(store_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
-    monkeypatch.setattr(transactions_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
+    for module in (store_module, reads_module, transactions_module):
+        monkeypatch.setattr(module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
     monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
     return fake
 

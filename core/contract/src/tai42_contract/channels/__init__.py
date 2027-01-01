@@ -32,9 +32,8 @@ reports that window as a :class:`ReplyWindow` through its optional ``reply_windo
 
 from __future__ import annotations
 
-# The caps imported ``as`` their own names, here and below, are part of the channels attribute surface
-# (read by the conversations part shapes and by the ask/notify helpers) though not in the
-# ``*`` export; the explicit-alias re-export keeps them importable from this package.
+# The caps imported ``as`` their own names, here and below, are importable from this package though not in
+# its ``*`` export.
 from tai42_contract.channels.addresses import NOTIFICATION_ADDRESS_MAX_CHARS as NOTIFICATION_ADDRESS_MAX_CHARS
 from tai42_contract.channels.composition import check_interactive_composition
 from tai42_contract.channels.correlation import Correlation, CorrelationStore

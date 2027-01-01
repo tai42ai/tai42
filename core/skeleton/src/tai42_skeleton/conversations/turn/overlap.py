@@ -32,10 +32,10 @@ from tai42_contract.conversations import ConversationRoute, TurnSupersededError,
 from tai42_contract.interactions import MediaItem
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.utils.redis_typing import awaited

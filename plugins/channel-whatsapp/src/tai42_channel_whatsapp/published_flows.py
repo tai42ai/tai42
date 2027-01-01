@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 
 from redis.exceptions import LockError, LockNotOwnedError
 from tai42_contract.channels import ChannelDeliveryError
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_channel_whatsapp.redis_connection import whatsapp_redis
 
@@ -32,8 +32,7 @@ def _flow_lock_key(waba_id: str, flow_identity: str) -> str:
 async def get_cached_flow_id(waba_id: str, flow_identity: str) -> str | None:
     """The published flow id for this ``(waba_id, flow_identity)``, or ``None``."""
     async with whatsapp_redis() as redis:
-        raw = await redis.get(_flow_key(waba_id, flow_identity))
-    return None if raw is None else redis_text(raw)
+        return await redis_key_text(redis, _flow_key(waba_id, flow_identity))
 
 
 async def cache_flow_id(waba_id: str, flow_identity: str, flow_id: str) -> None:

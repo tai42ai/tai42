@@ -26,8 +26,8 @@ from typing import TYPE_CHECKING
 from tai42_contract.conversations import CONVERSATION_MODES, ConversationMode
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_key_text
 
-from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_settings import thread_retention_ttl_seconds
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations.errors import NotSupportedError

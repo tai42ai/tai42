@@ -28,6 +28,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy
 from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
+from tai42_kit.clients.redis_text import redis_key_text
 from tai42_kit.conversations.inbound_claim import (
     DeliveryClaim,
     claim_inbound_delivery,
@@ -283,7 +284,7 @@ async def release_question(interaction_id: str) -> None:
     await slack_form_correlation_store.release_correlation(interaction_id)
     thread_of = _THREAD_OF_KEY.format(interaction_id=interaction_id)
     async with open_redis() as redis:
-        key = await cast("Awaitable[str | None]", redis.get(thread_of))
+        key = await redis_key_text(redis, thread_of)
     if key is None:
         return
     await slack_thread_correlation_store.release_for(key, interaction_id)

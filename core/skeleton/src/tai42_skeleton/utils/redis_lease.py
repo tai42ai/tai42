@@ -30,7 +30,7 @@ from weakref import WeakKeyDictionary
 from tai42_contract.errors import UnavailableError
 from tai42_kit.clients import RedisConnectionSettings, client_ctx
 from tai42_kit.clients.impl.redis import KitAsyncPubSub, RedisClient, blocking_read_settings
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.utils.redis_typing import eval_script
 
@@ -535,14 +535,14 @@ class RedisLease:
         settings = hold.settings()
         try:
             async with asyncio.timeout(settings.lease_seconds), client_ctx(RedisClient, settings.redis) as r:
-                holder = await r.get(hold.key)
+                holder = await redis_key_text(r, hold.key)
                 await eval_script(r, _RELEASE_LUA, 1, hold.key, hold.token, settings.released_channel, hold.member)
         except Exception:
             logger.error(
                 "%s lease %s: releasing failed; its TTL is the hard bound", self._label, hold.key, exc_info=True
             )
             return False
-        return holder is None or redis_text(holder) != hold.token
+        return holder is None or holder != hold.token
 
 
 __all__ = ["LeaseSettings", "LeaseWaitExpiredError", "RedisLease"]

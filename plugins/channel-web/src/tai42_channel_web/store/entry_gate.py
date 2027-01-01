@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from tai42_kit.clients.impl.redis import glob_escape, queue_window_count, scan_iter
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 from tai42_kit.conversations.pending_reply import seconds_until
 
 from tai42_channel_web.settings import web_settings
@@ -124,9 +124,9 @@ async def _scan_records(pattern: str, prefix: str) -> AsyncIterator[tuple[str, s
     async with _redis() as redis:
         async for key in scan_iter(redis, pattern):
             key_str = redis_text(key)
-            raw = await redis.get(key_str)
-            if raw is not None:
-                yield key_str[len(prefix) :], redis_text(raw)
+            value = await redis_key_text(redis, key_str)
+            if value is not None:
+                yield key_str[len(prefix) :], value
 
 
 def _oldest_first(codes: list[EntryCode]) -> list[EntryCode]:

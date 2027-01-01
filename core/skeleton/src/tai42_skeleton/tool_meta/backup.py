@@ -18,11 +18,8 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from tai42_contract.backup import BackupSectionReport
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import component_store_settings
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.transactions import skeleton_transaction
 
 
 def _empty_report() -> BackupSectionReport:
@@ -65,12 +62,7 @@ async def export_tool_meta() -> dict[str, Any]:
     the round-trip; ``created_at`` is serialized so the original timestamps restore
     intact.
     """
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.transaction(),
-        conn.cursor() as cur,
-    ):
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         await cur.execute("SELECT id, name, parent_id, created_at FROM tool_folders ORDER BY id")
         folders = [
@@ -121,12 +113,7 @@ async def import_tool_meta(payload: dict[str, Any], mode: Literal["skip", "overw
     folders = payload.get("folders") or []
     rows = payload.get("rows") or []
 
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.transaction(),
-        conn.cursor() as cur,
-    ):
+    async with skeleton_transaction() as conn, conn.cursor() as cur:
         await cur.execute("SELECT id, name, parent_id FROM tool_folders")
         existing_folders = {
             str(folder_id): (None if parent_id is None else str(parent_id), name)

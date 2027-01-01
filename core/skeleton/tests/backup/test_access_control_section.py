@@ -49,7 +49,8 @@ from ..access_control.conftest import FakeRedis as FakeAccessControlRedis
 
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
-    """The policy store over a fake Postgres, wired through the store module's seam."""
+    """The policy store over a fake Postgres, wired through the seams of the store, ``db.reads`` and
+    ``db.transactions``."""
     turn_default_database_on(monkeypatch)
     fake = FakeAccessControlPg()
     # The owner principal every minted/re-minted key in this suite belongs to.

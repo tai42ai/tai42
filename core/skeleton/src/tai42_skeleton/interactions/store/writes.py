@@ -19,6 +19,7 @@ from tai42_contract.interactions import (
     ParkRunTakenDownError,
 )
 from tai42_contract.states import SubjectCandidates
+from tai42_kit.clients.redis_text import redis_key_text
 
 from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
@@ -202,10 +203,10 @@ class _StoreWrites(_StoreWritesBase):
             while True:
                 try:
                     await pipe.watch(withdrawn_key)
-                    cause = await pipe.get(withdrawn_key)
+                    cause = await redis_key_text(pipe, withdrawn_key)
                     if cause is not None:
                         await pipe.reset()
-                        return serde.as_str(cause)
+                        return cause
                     pipe.multi()
                     queue(pipe)
                     await pipe.execute()

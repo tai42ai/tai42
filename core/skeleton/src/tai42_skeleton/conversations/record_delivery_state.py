@@ -12,7 +12,7 @@ import logging
 from tai42_contract.conversations import DeliveryReceipt
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.record_scripts import (
@@ -29,7 +29,6 @@ from tai42_skeleton.conversations.record_send_scripts import (
     _INDEX_OUTBOUND_LUA,
 )
 from tai42_skeleton.conversations.record_store_base import Landing, RecordStoreBase, decode_landing
-from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_settings import named_route_settings
 from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.utils.redis_typing import awaited, eval_script

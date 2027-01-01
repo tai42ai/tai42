@@ -27,6 +27,7 @@ from tai42_contract.interactions import (
     RunDoor,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_kit.clients.redis_text import redis_key_text
 from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
@@ -102,7 +103,7 @@ class _StoreReads(_StoreKeys):
         Lookup-by-exact-key IS the comparison — no user-supplied string is
         compared in Python.
         """
-        return serde.as_str(await cast("Awaitable[str | bytes | None]", r.get(self.ticket_key(ticket))))
+        return await redis_key_text(r, self.ticket_key(ticket))
 
     async def list_pending(
         self,
@@ -461,7 +462,7 @@ class _StoreReads(_StoreKeys):
 
     async def withdrawn_mark(self, r: Redis, interaction_id: str) -> str | None:
         """The cause of ``interaction_id``'s withdrawn mark while the mark stands; ``None`` where none does."""
-        return serde.as_str(await cast("Awaitable[str | bytes | None]", r.get(self.withdrawn_key(interaction_id))))
+        return await redis_key_text(r, self.withdrawn_key(interaction_id))
 
     async def get_state(self, r: Redis, interaction_id: str) -> InteractionState | None:
         # redis-py's async stubs type ``hgetall`` with the sync (non-awaitable)

@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, override
 from urllib.parse import parse_qs, urlsplit
 
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 from tai42_kit.clients.settings import RedisConnectionSettings
 from tai42_kit.llm.checkpoint.ledger import FinishedThreadLedger, as_utc
 from tai42_kit.llm.checkpoint.providers import CheckpointProvider, CheckpointProviderFacts, register_checkpoint_provider
@@ -490,7 +490,7 @@ class RedisCheckpointProvider(CheckpointProvider):
 
     async def recorded_generation(self, resource: CheckpointResource) -> int | None:
         """The generation the marker key holds; a marker that is not a number raises."""
-        return generation_marker(await resource.handle.client.get(REDIS_FORMAT_KEY))
+        return generation_marker(await redis_key_text(resource.handle.client, REDIS_FORMAT_KEY))
 
     async def record_generation(self, resource: CheckpointResource, generation: int) -> None:
         """Set the marker key unless it is set."""

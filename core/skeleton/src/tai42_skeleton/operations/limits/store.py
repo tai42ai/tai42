@@ -14,6 +14,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_configured, component_store_settings
 
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.limits.defaults import LIFETIME_SECONDS_MAX, EnvironmentReach, NetworkReach
 
@@ -154,12 +155,7 @@ class PostgresPersonLimits:
         The claimed row is the lock a first write of a person takes; a block that raises rolls the
         claim back with its writes.
         """
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(_CLAIM_ROW, (person,))
             yield _PostgresHeldPersonLimits(cur, person, _override_of(await cur.fetchone()))
 

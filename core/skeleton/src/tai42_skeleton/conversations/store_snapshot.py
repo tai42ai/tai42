@@ -16,9 +16,8 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from redis.asyncio import Redis
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
-from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.utils.redis_typing import awaited
 
 

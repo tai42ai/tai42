@@ -21,8 +21,8 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.data import run_jq_first
 from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
+import tai42_skeleton.db.transactions as transactions_module
 import tai42_skeleton.versioning as versioning_module
-import tai42_skeleton.versioning.backup as versioning_backup
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version, role_apply
 from tai42_skeleton.access_control.owed_completions import OwnedKeysNotRevokedError
 from tai42_skeleton.access_control.policy_store import ac_policy_store
@@ -690,7 +690,7 @@ def _share_acl(files: HeldStoredFiles, shared_with: list[str] | str | None) -> N
 def backup_pg(monkeypatch) -> FakeVersioningBackupPg:
     fake = FakeVersioningBackupPg()
 
-    monkeypatch.setattr(versioning_backup, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(transactions_module, "client_ctx", client_ctx_yielding(fake))
     return fake
 
 
@@ -964,7 +964,7 @@ async def test_a_lowering_raced_against_a_restore_waits_for_its_commit_and_is_re
     pause = Pause()
     paused_pg = _CommitPausedPg(pause)
 
-    monkeypatch.setattr(versioning_backup, "client_ctx", client_ctx_yielding(paused_pg))
+    monkeypatch.setattr(transactions_module, "client_ctx", client_ctx_yielding(paused_pg))
     _restored_roles_read(monkeypatch, paused_pg)
     _share_acl(held_files, "*")
     doc, version = _role_row(1, "gated", {"id": "jq/acl"})

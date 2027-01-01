@@ -6,13 +6,12 @@ from typing import Any
 from tai42_contract.conversations import ConversationRoute, ConversationRouteBody, conversation_door_kind
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import (
     BaseConversationsManager,
     DoorFlipRefusedError,
 )
-from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.conversations.route_ownership import RouteOwnership
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.store_snapshot import StoreSnapshot, load_snapshot, new_write_token

@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from tai42_contract.channels import SettlementEnd, is_settlement_end
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 from tai42_kit.conversations.pending_reply import reply_lifetime_seconds
 
 from tai42_channel_web.store.connection import _redis
@@ -171,5 +171,4 @@ def queue_question_restore(pipe: Pipeline, interaction_id: str, record: Question
 async def read_question_raw(interaction_id: str) -> str | None:
     """The pending record's stored value as it is, undecoded; ``None`` when there is none."""
     async with _redis() as redis:
-        raw = await redis.get(_question_key(interaction_id))
-    return None if raw is None else redis_text(raw)
+        return await redis_key_text(redis, _question_key(interaction_id))

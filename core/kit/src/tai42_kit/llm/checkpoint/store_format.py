@@ -10,8 +10,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
-from tai42_kit.clients.redis_text import redis_text
-
 if TYPE_CHECKING:
     from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
     from tai42_kit.llm.checkpoint.providers import CheckpointProvider
@@ -49,11 +47,10 @@ async def ensure_store_format(registration: CheckpointProvider, resource: Checkp
         raise _refusal(registration.name, found)
 
 
-def generation_marker(raw: bytes | str | None) -> int | None:
+def generation_marker(text: str | None) -> int | None:
     """The generation a stored text marker holds; a marker that is not a number raises."""
-    if raw is None:
+    if text is None:
         return None
-    text = redis_text(raw)
     try:
         return int(text)
     except ValueError:

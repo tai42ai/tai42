@@ -44,7 +44,7 @@ from pydantic import ConfigDict, Field, ValidationError, field_validator, model_
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipAct, OwnershipLevel
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.authz.execution import (
@@ -451,13 +451,13 @@ async def get_trigger_link(name: str) -> TriggerLinkRecord | None:
     manager = redis_hooks_manager()
     settings: HooksSettings = manager.settings
     async with client_ctx(RedisClient, settings.redis) as r:
-        token_hash = await awaited(r.get(settings.trigger_name_key(name)))
+        token_hash = await redis_key_text(r, settings.trigger_name_key(name))
         if token_hash is None:
             return None
-        record_raw = await awaited(r.get(settings.trigger_record_key(redis_text(token_hash))))
+        record_raw = await redis_key_text(r, settings.trigger_record_key(token_hash))
     if record_raw is None:
         return None
-    return TriggerLinkRecord.model_validate_json(redis_text(record_raw))
+    return TriggerLinkRecord.model_validate_json(record_raw)
 
 
 async def rewrite_trigger_link(record: TriggerLinkRecord) -> None:
@@ -469,12 +469,12 @@ async def rewrite_trigger_link(record: TriggerLinkRecord) -> None:
     manager = redis_hooks_manager()
     settings: HooksSettings = manager.settings
     async with client_ctx(RedisClient, settings.redis) as r:
-        token_hash = await awaited(r.get(settings.trigger_name_key(record.name)))
+        token_hash = await redis_key_text(r, settings.trigger_name_key(record.name))
         written = None
         if token_hash is not None:
             written = await awaited(
                 r.set(
-                    settings.trigger_record_key(redis_text(token_hash)),
+                    settings.trigger_record_key(token_hash),
                     trigger_link_json(record),
                     xx=True,
                     keepttl=True,

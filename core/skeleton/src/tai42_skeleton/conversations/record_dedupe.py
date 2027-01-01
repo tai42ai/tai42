@@ -7,11 +7,10 @@ from __future__ import annotations
 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.clients.redis_text import redis_text
+from tai42_kit.clients.redis_text import redis_key_text, redis_text
 
 from tai42_skeleton.conversations.record_scripts import _CLAIM_INBOUND_LUA
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
-from tai42_skeleton.conversations.redis_key_text import redis_key_text
 from tai42_skeleton.utils.redis_typing import eval_script
 
 
