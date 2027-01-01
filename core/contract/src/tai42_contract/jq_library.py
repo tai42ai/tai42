@@ -45,7 +45,7 @@ class FunctionText:
     """What it comes from, as a message names it."""
     owner: str | None = None
     """The principal whose view of the library its calls are read in; ``None`` for the view it is composed in."""
-    values: Mapping[str, Any] = field(default_factory=dict)
+    values: Mapping[str, Any] = field(default_factory=dict[str, Any])
     """The JSON values its text reads as ``$name``, by name.
 
     They are bound to the whole of every program that composes this function, as jq's ``--argjson`` binds a named
