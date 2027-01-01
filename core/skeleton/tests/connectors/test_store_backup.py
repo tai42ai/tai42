@@ -19,6 +19,7 @@ from tai42_contract.backup import BackupSectionReport
 from tai42_contract.connectors.models import ConnectionGrant
 from tai42_contract.connectors.store import StoredConnection
 from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.testing import client_ctx_by_class
 from tai42_kit.settings import reset_all_settings
 
@@ -38,7 +39,6 @@ from tai42_skeleton.connectors.store.backup import (
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
-from ..db.statement_text import Query, statement_text
 from ._connections_pg import FakePg, FlakyRedis, _violation, stored, wire_store
 from .client_store_fake import FakeClientStore
 from .conftest import CID, CID2

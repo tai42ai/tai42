@@ -31,6 +31,7 @@ from psycopg.errors import UniqueViolation
 from redis.exceptions import WatchError
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
 from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
@@ -41,7 +42,6 @@ from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._identity_provider import install_sole_identity_provider
-from ..db.statement_text import Query, statement_text
 
 
 @pytest.fixture(autouse=True)

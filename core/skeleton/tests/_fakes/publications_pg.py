@@ -12,11 +12,11 @@ from typing import Any
 
 import pytest
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import owned_rows
 
-from ..db.statement_text import Query, statement_text
 from ..versioning.conftest import FakeVersioningPg, _FakeConn, _FakeCursor, _FakeTxn
 from .client_ctx import serve_fake_postgres
 

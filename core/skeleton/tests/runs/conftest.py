@@ -37,11 +37,11 @@ from typing import Any
 
 import pytest
 from psycopg.errors import UniqueViolation
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 
 import tai42_skeleton.runs.store as store_module
 
 from .._fakes.client_ctx import serve_fake_postgres
-from ..db.statement_text import Query, statement_text
 
 
 def _dt(value: Any) -> Any:

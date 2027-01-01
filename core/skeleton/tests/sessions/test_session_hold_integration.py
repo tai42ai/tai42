@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.agent_kinds import Acknowledged, EngineState, HoldEnded, RuntimeRefused, SessionRuntime
+from tai42_kit.clients.impl.postgres_testing import statement_text
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tests._store_sql import a_statement_waits_on_a_lock
@@ -38,7 +39,6 @@ from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.streams import _redis, commands_key, events_key
 
 from .._fakes.hanging_call import hang_signalling
-from ..db.statement_text import statement_text
 from .conftest import (
     ENGINE_ORIGIN,
     LISTENER_LOST,

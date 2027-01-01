@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.ownership import OwnedRecord
+from tai42_kit.clients.impl.postgres_testing import Query
 
 from tai42_skeleton.ownership import transfer_settle
 from tai42_skeleton.ownership.team_thing_transfer import complete_transfer
@@ -24,7 +25,6 @@ from ..access_control.conftest import (
     UNLANDED_TRANSFERS_SQL,
     FakeAccessControlPg,
 )
-from ..db.statement_text import Query
 
 MOVED_AT = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
 MOVED = Widget(owner="alice", transferred_by="alice", transferred_at=MOVED_AT)

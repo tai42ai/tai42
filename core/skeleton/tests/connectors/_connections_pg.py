@@ -17,6 +17,7 @@ from psycopg.errors import UniqueViolation
 from tai42_contract.connectors.models import ConnectionFacts, ConnectionRecord
 from tai42_contract.connectors.store import StoredConnection
 from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.clients.testing import client_ctx_by_class
 
@@ -26,7 +27,6 @@ from tai42_skeleton.connectors.store.persistence import sealed_connection
 from tai42_skeleton.connectors.store.redis_pg import _COLUMNS, RedisPgConnectorTokenStore, _connection, _values
 from tai42_skeleton.utils.redis_typing import awaited
 
-from ..db.statement_text import Query, statement_text
 from .conftest import CID
 
 _WHEN = datetime(2026, 1, 1, tzinfo=UTC)

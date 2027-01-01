@@ -46,6 +46,7 @@ from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from psycopg.types.json import Json, Jsonb
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import RetryLevel
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until
 
@@ -62,7 +63,6 @@ from .._fakes.client_ctx import serve_fake_postgres
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import install_held_stored_files
-from ..db.statement_text import Query, statement_text
 from .fake_service_store import _CHECK_RESOURCES, FakeStatesStore, _FakeApp
 from .owned_rows import ownership_json
 from .stored_programs import stored_programs

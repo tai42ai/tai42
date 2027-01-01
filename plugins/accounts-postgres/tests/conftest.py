@@ -26,7 +26,6 @@ from typing import Any, ClassVar
 import psycopg
 import pytest
 import tai42_kit.doors
-from psycopg import sql
 from starlette.requests import Request
 from tai42_contract.accounts import OwnedChoice
 from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
@@ -35,6 +34,7 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import CompletionOwedError
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.impl.postgres_testing import Query, statement_text
 from tai42_kit.db import MigrationEntry, apply_migrations, component_store_settings
 from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
@@ -164,11 +164,6 @@ class FakeUniqueViolation(psycopg.errors.UniqueViolation):
         return types.SimpleNamespace(constraint_name=self._constraint)
 
 
-def _statement_text(query: str | sql.Composed) -> str:
-    """``query``'s text, a composed statement rendered as the driver sends it."""
-    return query if isinstance(query, str) else query.as_string()
-
-
 class FakeCursor:
     def __init__(self, pg: ScriptedPg) -> None:
         self._pg = pg
@@ -180,8 +175,8 @@ class FakeCursor:
     async def __aexit__(self, *exc: object) -> bool:
         return False
 
-    async def execute(self, query: str | sql.Composed, params: Any = None) -> None:
-        self._pg.executed.append((_statement_text(query), params))
+    async def execute(self, query: Query, params: Any = None) -> None:
+        self._pg.executed.append((statement_text(query), params))
         error = self._pg.pop_error()
         if error is not None:
             raise error
@@ -216,8 +211,8 @@ class FakeConn:
     def transaction(self) -> FakeConn:
         return self
 
-    async def execute(self, query: str | sql.Composed, params: Any = None) -> None:
-        self._pg.executed.append((_statement_text(query), params))
+    async def execute(self, query: Query, params: Any = None) -> None:
+        self._pg.executed.append((statement_text(query), params))
         error = self._pg.pop_error()
         if error is not None:
             raise error
