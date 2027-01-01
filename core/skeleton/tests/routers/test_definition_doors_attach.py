@@ -21,7 +21,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from tai42_contract.states.models import StateSubject, WriteOrigin
 from tai42_kit.clients.testing import client_ctx_yielding
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.access_control.role_gate import grant_map_admits, reset_route_index, resolve_route_meta
 from tai42_skeleton.app import instance

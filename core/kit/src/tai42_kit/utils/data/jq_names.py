@@ -13,7 +13,8 @@ from typing import Final
 from cachetools import LRUCache
 
 from tai42_kit.utils.data.jq_errors import JqCompileError
-from tai42_kit.utils.data.jq_library import JqLibrary, current_library, pinned
+from tai42_kit.utils.data.jq_library import JqLibrary
+from tai42_kit.utils.data.jq_library_provider import current_library, pinned
 from tai42_kit.utils.data.jq_reads import ReadSet
 from tai42_kit.utils.data.jq_reads.program import parse_with_defs
 from tai42_kit.utils.data.jq_util import run_with_library

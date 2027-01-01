@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_kit.utils.data import jq_library
+from tai42_kit.utils.data import jq_library_provider
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES, agent_holders_of
@@ -82,7 +82,7 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
     kinds.register(states_ownership.state_registration())
     kinds.register(states_ownership.state_template_registration())
     monkeypatch.setattr(instance.app._serving_core, "_ownership_registry", kinds)
-    monkeypatch.setattr(jq_library, "_provider", instance.app._jq_library)
+    monkeypatch.setattr(jq_library_provider, "_provider", instance.app._jq_library)
     referees = fresh_referees(monkeypatch)
     for referee in PLATFORM_TEMPLATE_DELETE_REFEREES:
         referees.register(referee)

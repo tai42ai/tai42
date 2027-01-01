@@ -66,7 +66,10 @@ def input_programs(template_jq: Mapping[str, Any] | None, programs: Mapping[str,
 
 
 def library_functions(attached: Sequence[AttachedPrograms]) -> list[FunctionText]:
-    """The functions of every attachment of ``attached``, in their order."""
+    """The functions of every attachment of ``attached``, in their order.
+
+    Each that runs a program carries the attachment's declarations and parameters as its values.
+    """
     return [
         function
         for one in attached

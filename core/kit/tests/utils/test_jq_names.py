@@ -2,11 +2,13 @@
 
 import pytest
 
+from tai42_kit.states.template_jq import attachment_functions
 from tai42_kit.utils.data import jq_names
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
-from tai42_kit.utils.data.jq_library import build_library, pinned
+from tai42_kit.utils.data.jq_library import build_library
+from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.data.jq_names import read_names, read_names_job
-from tai42_kit.utils.data.jq_reads import ReadSet, SourceReads, tokens
+from tai42_kit.utils.data.jq_reads import ReadSet, SourceReads, handed_variables, tokens
 from tai42_kit.utils.data.jq_util import run_with_library, undefined_calls
 
 pytestmark = pytest.mark.usefixtures("empty_jq_library")
@@ -69,6 +71,23 @@ async def test_a_program_is_read_with_the_library_functions_it_reaches_and_anew_
     assert one.document == SourceReads.of({"row": SourceReads.of({"end": SourceReads.of({"x": _WHOLE})})})
     assert other.document == SourceReads.of({"row": SourceReads.of({"start": _WHOLE})})
     assert jobs == [[text], [text]]
+
+
+async def test_a_program_reading_a_functions_values_reads_its_states_and_is_handed_nothing_for_them() -> None:
+    functions = attachment_functions(
+        state="t",
+        template="one",
+        path=["part"],
+        declarations={"d": 1},
+        parameters={},
+        programs={"n": ".n + $declarations.d"},
+    )
+    states = {"t": {"part": {"n": 1, "m": 2}}, "u": 3}
+    with pinned(build_library({}, functions)):
+        (reads,) = await read_names(["tjq_t__one__n({})"], fields=None, variables=("states",))
+    assert reads.fallback_reason is None
+    assert "tjq__t__one__declarations" in reads.variables
+    assert handed_variables({"states": states}, reads) == {"states": {"t": {"part": {"n": 1}}}}
 
 
 async def test_a_call_nothing_defines_reads_every_source_whole_and_names_the_function() -> None:

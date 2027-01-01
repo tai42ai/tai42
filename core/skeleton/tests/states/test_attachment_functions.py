@@ -3,23 +3,32 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from tai42_contract.jq_library import FunctionText
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states.errors import AttachConflictError, TemplateValidationError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
-from tai42_kit.utils.data.jq_util import undefined_calls
+from tai42_contract.template import TemplateEviction
+from tai42_kit.utils.data.jq_library import NO_LIBRARY
+from tai42_kit.utils.data.jq_library_provider import bound_view, pinned
+from tai42_kit.utils.data.jq_library_testing import provider_bound
+from tai42_kit.utils.data.jq_util import run_jq_first, undefined_calls
 
 from tai42_skeleton.app.facets import StatesFacet
+from tai42_skeleton.jq_library import StoredJqLibrary, evictions
+from tai42_skeleton.jq_library.evictions import LIBRARY_EVICTION
 from tai42_skeleton.jq_library.holder import build_held_library
+from tai42_skeleton.jq_library.sources import LibrarySources
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 from .owned_rows import TEMPLATE_OWNERSHIP
+
+if TYPE_CHECKING:
+    from tai42_skeleton.template.resource_manager import ResourceManager
 
 _STATE = StateDeclaration(
     name="alerts", schema={"type": "object"}, subject_kinds=["thread"], default_subject_kind="thread"
@@ -113,7 +122,7 @@ def _facet(svc: StatesService) -> StatesFacet:
 async def _held(svc: StatesService) -> list[FunctionText]:
     """The functions of the library the stored attachments make."""
     library = await build_held_library({}, {}, await svc.attached_programs())
-    return [FunctionText(one.name, one.arity, one.text, one.source, one.owner) for one in library.defs]
+    return [FunctionText(one.name, one.arity, one.text, one.source, one.owner, one.values) for one in library.defs]
 
 
 async def test_the_functions_of_an_attach_are_known_before_it_and_are_the_ones_it_makes(svc: StatesService) -> None:
@@ -134,7 +143,7 @@ async def test_the_functions_of_an_attach_are_known_before_it_and_are_the_ones_i
     assert '["alerts"]["a"]["b"]' in next(one.text for one in functions if one.name == "tjq_alerts__t__count")
 
 
-async def test_the_functions_of_an_attach_hold_the_values_the_attach_stores(svc: StatesService) -> None:
+async def test_the_functions_of_an_attach_carry_the_values_the_attach_stores(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     parameters = {name: {"schema": {"type": "integer"}, "default": 1} for name in ("limit", "step")}
     declarations = {"schema": {"type": "object", "properties": {"label": {"type": "string"}}}}
@@ -144,6 +153,40 @@ async def test_the_functions_of_an_attach_hold_the_values_the_attach_stores(svc:
     functions = await svc.functions_of_attach("alerts", "t", body)
     await svc.attach("alerts", "t", body)
     assert functions == await _held(svc)
+    program = next(one for one in functions if one.name == "tjq__alerts__t__program__count")
+    assert program.values == {
+        "tjq__alerts__t__declarations": {"label": "x"},
+        "tjq__alerts__t__parameters": {"limit": 8, "step": 1},
+    }
+    assert not any('"label"' in one.text or '"limit"' in one.text for one in functions)
+
+
+async def test_a_handle_reads_the_declarations_written_last(
+    pg_svc: StatesService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def sources() -> LibrarySources:
+        return LibrarySources({}, {}, await pg_svc.attached_programs())
+
+    manager = cast("ResourceManager", SimpleNamespace(has_provider=False))
+    holder = StoredJqLibrary(lambda: manager, sources)
+
+    async def evict() -> None:
+        holder.evicted(TemplateEviction(LIBRARY_EVICTION.path, LIBRARY_EVICTION.prefix))
+
+    async def handled() -> object:
+        async with bound_view("deployment"):
+            return await run_jq_first("tjq_alerts__t__label({})", None, variables={"states": {}})
+
+    monkeypatch.setattr(evictions, "evict_library", evict)
+    await pg_svc.put_declaration(_STATE)
+    declarations = {"schema": {"type": "object", "properties": {"label": {"type": "string"}}}}
+    programs = {"label": {"purpose": "input", "jq": {"content": "$declarations.label"}}}
+    await pg_svc.put_template(_template("t", declarations=declarations, template_jq=programs), replace=False)
+    await pg_svc.attach("alerts", "t", AttachBody(path=["a"], declarations={"label": "x"}))
+    with provider_bound(holder):
+        assert await handled() == "x"
+        await pg_svc.update_attachment_declarations("alerts", "t", {"label": "y"})
+        assert await handled() == "y"
 
 
 async def test_an_attach_of_a_template_with_no_input_program_makes_no_function(svc: StatesService) -> None:

@@ -32,14 +32,8 @@ from tai42_contract.jq_library import FunctionText
 from tai42_kit.compute import compute_pool
 from tai42_kit.compute.settings import compute_settings
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqLibraryFileError, JqNoOutputError, LibraryNeeded
-from tai42_kit.utils.data.jq_library import (
-    JqLibrary,
-    current_library,
-    joined_digest,
-    note_library_reads,
-    pinned,
-    sources_digest,
-)
+from tai42_kit.utils.data.jq_library import JqLibrary, joined_digest, sources_digest
+from tai42_kit.utils.data.jq_library_provider import current_library, note_library_reads, pinned
 from tai42_kit.utils.data.jq_settings import JqSettings, jq_settings
 from tai42_kit.utils.data.jq_worker import (
     JqProgram,

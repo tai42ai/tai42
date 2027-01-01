@@ -29,7 +29,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.interactions import door_contract_view, evaluate_door_contract, parked_entries_for_jq
 from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data import run_jq_first
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.refusals import IdentityBindError

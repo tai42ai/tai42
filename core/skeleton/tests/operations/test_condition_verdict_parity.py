@@ -15,7 +15,7 @@ from starlette.authentication import AuthenticationError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.access_control.policy import (
     ConditionVerdict,

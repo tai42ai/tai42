@@ -34,7 +34,8 @@ from tai42_kit.states.templates.attach_rules import (
 )
 from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data import JqBudgetExceededError
-from tai42_kit.utils.data.jq_library import build_library, pinned
+from tai42_kit.utils.data.jq_library import build_library
+from tai42_kit.utils.data.jq_library_provider import pinned
 
 from ._template_documents import template_doc
 

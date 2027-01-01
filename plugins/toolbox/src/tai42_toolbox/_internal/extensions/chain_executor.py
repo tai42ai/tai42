@@ -15,7 +15,7 @@ from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.template import TemplatedText
 from tai42_kit.presets import given_text_owner
 from tai42_kit.utils.data import failed_result, run_jq_first
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.render import render_templated_text
 
 try:

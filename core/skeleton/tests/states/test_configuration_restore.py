@@ -588,6 +588,33 @@ async def test_an_inline_body_that_does_not_compile_refuses_its_row_with_the_com
     assert set(_rows(fresh).templates) == {"sound"}
 
 
+@pytest.mark.parametrize("program", [". as $tjq_mine | $tjq_mine", '"costs $tjq_mine"'])
+async def test_an_attached_template_whose_program_names_a_variable_of_the_functions_is_refused_and_the_rest_lands(
+    gated: StatesService, program: str
+) -> None:
+    payload = await _source(gated)
+    for state, template in (("marked", "naming"), ("plain", "fine")):
+        payload["declarations"].append({**payload["declarations"][0], "name": state})
+        payload["attachments"].append(
+            {**payload["attachments"][0], "state": state, "template": template, "template_id": template}
+        )
+    added = _templates_only(_inline_program_template("naming", program), _inline_program_template("fine", ".items"))
+    payload["templates"] += added["templates"]
+    payload["template_programs"] = {**payload.get("template_programs", {}), **added["template_programs"]}
+    fresh = _fresh()
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload)
+
+    assert report.errors[0] == (
+        "template 'naming': template 'naming' template_jq 'uses' is refused: "
+        "jq: $tjq_mine is a library function's value; a program cannot name it"
+    )
+    assert all("marked" in error for error in report.errors[1:])
+    assert set(_rows(fresh).templates) == {"frag-by-id", "fine"}
+    assert set(_rows(fresh).declarations) == {"alerts", "plain"}
+
+
 async def test_a_template_whose_rendered_programs_the_backup_does_not_hold_is_refused(gated: StatesService) -> None:
     fresh = _fresh()
 

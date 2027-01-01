@@ -297,3 +297,43 @@ async def test_the_binding_validation_resolves_an_attached_states_named_referenc
         "SELECT name, version FROM state_declarations",
         "SELECT version FROM state_declarations",
     ]
+
+
+async def test_a_resolution_hands_the_catalogs_own_values_and_an_evaluation_leaves_them_as_they_are(
+    facet: StatesFacet,
+) -> None:
+    svc = facet._app._states_service
+    document = _template(
+        "delta",
+        {
+            "read": {"purpose": "input", "jq": {"content": "[$parameters.limits.top, $declarations.labels[0]]"}},
+            "write": {
+                "purpose": "update",
+                "writes": [["last"]],
+                "jq": {"content": '[{"op": "set", "path": ["last"], "value": [$parameters, $declarations, $input]}]'},
+            },
+        },
+        "last",
+    )
+    document["parameters"] = {"limits": {"schema": {"type": "object"}, "default": {}}}
+    document["declarations"] = {"schema": {}}
+    await svc.put_template(StateTemplateDocument.model_validate(document), replace=False)
+    given = {"parameters": {"limits": {"top": 3}}, "declarations": {"labels": ["x", "y"]}}
+    await svc.attach("probe-state", "delta", AttachBody(path=["d"], **given))
+
+    resolved = await svc.resolve_template_jq("probe-state", "read", purpose="input")
+    versions = await svc._store.declaration_versions(["probe-state"])
+    entry = await svc._catalog.catalog_entry_at("probe-state", versions["probe-state"])
+    assert entry is not None
+    (held,) = (one for one in entry.attachments if one.template == "delta")
+    assert resolved.declarations is held.declarations
+    assert resolved.parameters["limits"] is held.parameters["limits"]
+
+    read = await svc.eval_template_jq("probe-state", _SUBJECT, "read", {})
+    assert read.value == [3, "x"]
+    written = await svc.apply_template_jq(
+        "probe-state", _SUBJECT, "write", {"n": 1}, op_id=None, origin=WriteOrigin(consumer="probe")
+    )
+    assert written.data is not None
+    assert written.data["d"]["last"] == [given["parameters"], given["declarations"], {"n": 1}]
+    assert {"parameters": held.parameters, "declarations": held.declarations} == given

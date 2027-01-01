@@ -26,10 +26,11 @@ class JqSettings(TaiBaseSettings):
         ge=1,
         description=(
             "The most memory, in bytes, one compute worker process gives its compiled jq programs, the least recently "
-            "used program dropped first. Each is weighed by its text, with the library and prelude defs it calls: "
-            "near its true memory for an ordinary program, while a short one that calls jq's text functions (test, "
-            "sub, gsub, splits) holds several times more. A program heavier than the bound is refused. A worker "
-            "reads it from the environment it was started with, so a change converges through a process recycle."
+            "used program dropped first. Each is weighed by its text, with the library and prelude defs it calls, "
+            "and 12 bytes for each byte of the JSON of a value bound to it: near its true memory for an ordinary "
+            "program, while a short one that calls jq's text functions (test, sub, gsub, splits) holds several times "
+            "more. A program heavier than the bound is refused. A worker reads it from the environment it was started "
+            "with, so a change converges through a process recycle."
         ),
         json_schema_extra={"reload": "recycle"},
     )

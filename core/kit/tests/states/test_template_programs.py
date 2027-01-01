@@ -20,7 +20,8 @@ from tai42_kit.states.templates.programs import (
     template_jq_refusal,
 )
 from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_library import build_library, pinned
+from tai42_kit.utils.data.jq_library import build_library
+from tai42_kit.utils.data.jq_library_provider import pinned
 
 from ._template_documents import program_template_doc, template_doc
 

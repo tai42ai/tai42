@@ -17,12 +17,8 @@ from tai42_contract.states.ownership import JqLibraryFileOwnership, StateOwnersh
 from tai42_contract.template import TemplateEviction
 from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError
-from tai42_kit.utils.data.jq_library import (
-    NO_LIBRARY,
-    JqLibrary,
-    bound_view,
-    pinned,
-)
+from tai42_kit.utils.data.jq_library import JqLibrary
+from tai42_kit.utils.data.jq_library_provider import bound_view, pinned
 from tai42_kit.utils.data.jq_library_testing import provider_bound
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_first
 
@@ -295,7 +291,10 @@ async def test_with_no_storage_provider_the_library_holds_the_attachments_alone(
     async def sources() -> LibrarySources:
         return LibrarySources({}, {}, attached)
 
-    assert await StoredJqLibrary(lambda: manager, sources).current() is NO_LIBRARY
+    empty = await StoredJqLibrary(lambda: manager, sources).current()
+    assert (empty.defs, empty.files) == ((), ())
+    with pytest.raises(JqCompileError, match="a library function's value"):
+        empty.compose("$tjq__counts__counter__declarations", "")
     attached.append(_ATTACHED)
     library = await StoredJqLibrary(lambda: manager, sources).current()
     assert library.defines("tjq_counts__counter__at_least", 1)
@@ -321,7 +320,8 @@ async def test_two_attachments_making_one_function_refuse_the_library_naming_bot
 
 async def test_with_nothing_stored_there_is_no_library() -> None:
     stored = _Stored({"other/unrelated.txt": "x"})
-    assert await stored.holder.current() is NO_LIBRARY
+    library = await stored.holder.current()
+    assert (library.defs, library.files) == ((), ())
 
 
 # --------------------------------------------------------------------------- #

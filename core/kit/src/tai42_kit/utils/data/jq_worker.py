@@ -8,6 +8,8 @@ a worker process of
 the worker under the digest the caller computed from the program and the library; the caller sends the
 digest with every evaluation and the program only when the worker reports a miss, so a warm evaluation
 ships the digest and the input text alone.
+The values the library functions it reaches carry are bound at the compile, as jq binds a named argument: they are
+constants of the compiled program, and no evaluation ships them.
 The number of values an evaluation takes travels in the envelope and bounds the program itself, so a
 worker runs every program to its end and keeps no evaluation's input past it; a program that ends
 itself does so through the same end, ``halt`` ending its stream and ``halt_error`` raising.
@@ -28,13 +30,13 @@ import json
 import math
 import re
 import sys
-from collections.abc import Callable, Sequence, Set
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence, Set
+from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Final
 
 from cachetools import LRUCache
-from tai42_contract.jq_library import FunctionText
+from tai42_contract.jq_library import FunctionText, canonical_json
 
 from tai42_kit.settings import register_settings_reset
 from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError, LibraryNeeded
@@ -73,7 +75,7 @@ _HALT_PREAMBLE = (
 # zero false negatives. The substring reject over-rejects (false positive) an
 # expression that merely contains ``$ENV`` inside a string literal, key, or
 # comment — a loud refusal, the correct bias for a security gate.
-# The generated line opens no paren: in jq's grammar ``label $x | Exp``, ``def …; Exp``
+# The guard opens no paren: in jq's grammar ``label $x | Exp``, ``def …; Exp``
 # and ``Term as $x | Exp`` take the whole remaining program, so the guarded program
 # compiles exactly when the bare one does and an unbalanced ``)`` in the
 # expression cannot close a scope the guard opened.
@@ -91,16 +93,22 @@ _ENVELOPE_DATA = "d"
 _ENVELOPE_VARS = "v"
 _ENVELOPE_COUNT = "n"
 
-# The bound the executed program wraps the author's text in. jq's ``limit`` stops
-# the text's stream after its ``n``-th value without resuming it, so every run
-# reaches the end of its stream: the binding keeps a compiled program's state for
-# its next run, and a state whose stream ended holds no input. The bound opens at
-# the end of the generated line, so the author's text keeps its line numbers; it
-# closes after two newlines, which end a trailing comment and a comment continued
-# by a final backslash. Past the bound each value becomes its JSON text; the author's
-# text ends inside the bound's parens, so a ``tojson`` it defines is not the one called.
-_BOUND_OPEN = f"limit($__in.{_ENVELOPE_COUNT}; ("
-_BOUND_CLOSE = "\n\n)) | tojson"
+# The bound the executed program wraps the author's text in, the envelope's preamble
+# between the opening and the text. jq's ``limit`` stops the text's stream after its
+# ``n``-th value without resuming it, so every run reaches the end of its stream: the
+# binding keeps a compiled program's state for its next run, and a state whose stream
+# ended holds no input. The opening and the preamble stand on the generated line, so the
+# author's text keeps its line numbers; the bound closes after two newlines, which end a
+# trailing comment and a comment continued by a final backslash. Past the bound each
+# value becomes its JSON text; the author's text ends inside the bound's parens, so a
+# ``tojson`` it defines is not the one called.
+# The closing opens with a last alternative that gives no value and names ``$__in``, which
+# is bound inside the bound alone and which no author's text may name. Text that closes the
+# bound's parens and opens others leaves that name undefined, and text that is no whole
+# expression cannot stand before the comma: jq accepts the bounded text exactly when it
+# accepts the author's text bare.
+_BOUND_OPEN = f"limit(.{_ENVELOPE_COUNT}; ("
+_BOUND_CLOSE = "\n\n, ($__in | [])[])) | tojson"
 
 # Variable names an author may not bind, because the binding mechanism and jq
 # reserve them: ``__in`` is the envelope binding, ``ENV`` the sealed environment
@@ -188,7 +196,8 @@ class JqSource:
     with, in prelude order, each line after the last of the one before; a compile error on one of
     their lines names that def's source and the def. ``own`` holds the caller's defs the prelude
     goes on with, in the same order, where the caller's prelude was split into its defs; a compile
-    error on one of their lines names the def.
+    error on one of their lines names the def. ``values`` holds the JSON values the library defs
+    read as ``$name``, by name, which the compile binds.
     """
 
     expression: str
@@ -196,6 +205,7 @@ class JqSource:
     variables: tuple[str, ...]
     library: tuple[ComposedDef, ...] = ()
     own: tuple[PlacedDef, ...] = ()
+    values: Mapping[str, Any] = field(default_factory=dict)
 
     @property
     def library_lines(self) -> int:
@@ -296,22 +306,33 @@ def is_empty_expression(expression: str) -> bool:
     return not expression.strip()
 
 
-def _author_text(source: JqSource) -> tuple[str, int]:
-    """The author's text of ``source`` (prelude, then expression on its own line) and the prelude's line count.
-
-    Raises :class:`JqCompileError` for every refusal :func:`compile_jq` makes before jq sees the text.
-    """
-    expression, prelude, variable_names = source.expression, source.prelude, source.variables
-    if "$ENV" in expression or "$ENV" in prelude:
-        raise JqCompileError("jq: $ENV is disabled (process environment is not readable from expressions)")
-    if _ENVELOPE_VARIABLE_RE.search(expression) or _ENVELOPE_VARIABLE_RE.search(prelude):
-        raise JqCompileError("jq: $__in is reserved (the binding envelope is not readable from expressions)")
+def _refuse_variable_names(source: JqSource) -> None:
+    """Raise :class:`JqCompileError` for a variable name of ``source`` no program may bind."""
+    variable_names = source.variables
     reserved = sorted(_RESERVED_VARIABLE_NAMES.intersection(variable_names))
     if reserved:
         raise JqCompileError(f"jq: the variable name(s) {reserved} are reserved and cannot be bound as jq variables")
     invalid = sorted(name for name in variable_names if not _VARIABLE_NAME_RE.fullmatch(name))
     if invalid:
         raise JqCompileError(f"jq: the variable name(s) {invalid} are not jq identifiers and cannot be bound")
+    # The envelope's variables are bound in front of the library defs, so one of a value's name would hide the value
+    # from the def that reads it.
+    given = sorted(source.values.keys() & variable_names)
+    if given:
+        raise JqCompileError(f"jq: ${given[0]} is bound by a library function; a program cannot bind it")
+
+
+def _author_text(source: JqSource) -> tuple[str, int]:
+    """The author's text of ``source`` (prelude, then expression on its own line) and the prelude's line count.
+
+    Raises :class:`JqCompileError` for every refusal :func:`compile_jq` makes before jq sees the text.
+    """
+    expression, prelude = source.expression, source.prelude
+    if "$ENV" in expression or "$ENV" in prelude:
+        raise JqCompileError("jq: $ENV is disabled (process environment is not readable from expressions)")
+    if _ENVELOPE_VARIABLE_RE.search(expression) or _ENVELOPE_VARIABLE_RE.search(prelude):
+        raise JqCompileError("jq: $__in is reserved (the binding envelope is not readable from expressions)")
+    _refuse_variable_names(source)
     # jq takes the program as a NUL-terminated C string, so it would compile the text before a NUL.
     if "\x00" in expression or "\x00" in prelude:
         raise JqCompileError("jq: the program contains a NUL character (U+0000), which jq cannot compile")
@@ -339,64 +360,78 @@ def compile_jq(source: JqSource):
 
     Raises :class:`JqCompileError` on a syntax error (a ``module``, ``include`` or ``import``
     directive among them), a reference to an undeclared ``$name``, a reserved variable name, a
-    variable name that is not a jq identifier, a reference to ``$ENV`` / ``$__in``, a NUL
-    character, text that is not valid Unicode, or an empty expression; jq's message names the
-    author's own line and column, ``at <prelude>`` for an error inside the caller's prelude (with
-    the def, and counted from it, where ``source.own`` names it) and the source and def, counted from
-    the def, for an error inside a library def of ``source.library``. Inside the program
-    ``$__loc__`` reports the compiled text's line: one generated line, then the prelude (its library
-    defs first), then the expression, so an author's line reports itself plus one plus
-    ``source.library_lines``.
+    variable name that is not a jq identifier or is that of a value of ``source.values``, a
+    reference to ``$ENV`` / ``$__in``, a NUL character, text that is not valid Unicode, or an
+    empty expression; jq's message names the author's own line and column, ``at <prelude>`` for an
+    error inside the caller's prelude (with the def, and counted from it, where ``source.own``
+    names it) and the source and def, counted from the def, for an error inside a library def of
+    ``source.library``. Inside the program ``$__loc__`` reports the compiled text's line: one
+    generated line, then the prelude (its library defs first), then the expression, so an author's
+    line reports itself plus one plus ``source.library_lines``.
 
-    The author's text is compiled bare first, and that compile alone accepts or refuses it. The
-    program returned wraps the accepted text in the bound (``limit`` over the envelope's ``n``),
-    which emits the text's first ``n`` values over the same ``.``, each as JSON text; wrapping text the bare compile
-    accepted cannot change what compiles, so a wrapped compile that fails raises ``RuntimeError``.
+    The program returned wraps the author's text in the bound (``limit`` over the envelope's ``n``),
+    which emits the text's first ``n`` values over the same ``.``, each as JSON text. That wrapped text
+    is compiled first; only where jq refuses it is the author's text compiled bare, whose refusal is the
+    one raised. Wrapping cannot change what compiles, so a wrapped text refused whose bare text compiles
+    raises ``RuntimeError``.
 
     The compiled program implements ``halt`` as the end of its stream and ``halt_error`` as a
     runtime error carrying its input, so a halt is never read as an empty result.
     """
-    return _compile_bounded(_bounded_text(source))
+    return _compile_bounded(source, _bounded_text(source))
+
+
+# The generated line every compiled text opens with, in front of the envelope's preamble. It holds no newline.
+_GENERATED: Final = _HALT_PREAMBLE + _GUARD_PREAMBLE
 
 
 def _bounded_text(source: JqSource) -> str:
-    """The text :func:`compile_jq` compiles for ``source``, once its bare compile accepted it."""
-    generated, author_text = _compile_bare(source)
-    return f"{generated}{_BOUND_OPEN}\n{author_text}{_BOUND_CLOSE}"
+    """The text :func:`compile_jq` runs for ``source``, with every refusal it makes before jq sees a text."""
+    author_text, _prelude_lines = _author_text(source)
+    return f"{_GENERATED}{_BOUND_OPEN}{_binding_preamble(source.variables)}\n{author_text}{_BOUND_CLOSE}"
 
 
-def _compile_bounded(bounded: str):
-    import jq
-
-    try:
-        return jq.compile(bounded)
-    except ValueError as exc:
-        raise RuntimeError(f"jq: the bounded form of a program that compiles bare does not compile: {exc}") from exc
-
-
-def _compile_bare(source: JqSource) -> tuple[str, str]:
-    """Compile ``source`` bare, the compile that accepts or refuses it.
-
-    Returns the generated line and the author's text. Raises the :class:`JqCompileError` :func:`compile_jq` documents,
-    or ``RuntimeError`` where jq's error is not of the layout the kit reads. Neither holds jq's own error, as
-    ``__cause__`` or as ``__context__``, nor the line of the program it quotes.
-    """
+def _compile_text(text: str, values: Mapping[str, Any]):
+    """Jq's compile of ``text`` with ``values`` bound as its named arguments."""
     # Opt-in dependency (the "jq" extra) — imported at call time so the module
     # (and the utils.data namespace) stays importable without it.
     import jq
 
+    return jq.compile(text, args=dict(values) if values else None)
+
+
+def _compile_bounded(source: JqSource, bounded: str):
+    """Compile ``bounded``, the text :func:`_bounded_text` gives for ``source``.
+
+    Raises what :func:`_compile_bare` raises for a ``source`` jq refuses, and ``RuntimeError`` with jq's error where
+    the bounded text alone is refused.
+    """
+    try:
+        return _compile_text(bounded, source.values)
+    except ValueError as exc:
+        refusal = str(exc)
+    # Outside the ``except`` block, which would leave jq's error on the refusal's ``__context__``.
+    _compile_bare(source)
+    raise RuntimeError(f"jq: the bounded form of a program that compiles bare does not compile: {refusal}")
+
+
+def _compile_bare(source: JqSource) -> None:
+    """Compile the author's text of ``source`` bare, which tells why and where jq refuses it.
+
+    Raises the :class:`JqCompileError` :func:`compile_jq` documents, or ``RuntimeError`` where jq's error is not of the
+    layout the kit reads. Neither holds jq's own error, as ``__cause__`` or as ``__context__``, nor the line of the
+    program it quotes.
+    """
     author_text, prelude_lines = _author_text(source)
-    # The generated text is exactly one line, so the author's text starts on line 2 whole.
-    generated = _HALT_PREAMBLE + _GUARD_PREAMBLE + _binding_preamble(source.variables)
     error_text: str | None = None
     try:
-        jq.compile(f"{generated}\n{author_text}")
+        # The generated text is exactly one line, so the author's text starts on line 2 whole.
+        _compile_text(f"{_GENERATED}{_binding_preamble(source.variables)}\n{author_text}", source.values)
     except ValueError as exc:
         error_text = str(exc)
     # Read and raised outside the ``except`` block, which would leave jq's error on ``__context__``.
     if error_text is not None:
         raise JqCompileError(_author_message(error_text, prelude_lines, source))
-    return generated, author_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,14 +445,18 @@ class _CompiledProgram:
 
 # Measured with jq 1.13.0: a program of one short expression takes about 14 KB; the others take about 15 to 35 bytes for
 # each byte of their text, and those whose defs come from a library about 22. A call of a builtin adds up to about
-# 45 KB whatever the text's length, the regex ones the most.
+# 45 KB whatever the text's length, the regex ones the most. A value bound to a program takes about 12 bytes for each
+# byte of its JSON, however many of the program's defs read it.
 _PROGRAM_BYTES: Final = 4096
 _BYTES_PER_TEXT_BYTE: Final = 28
+_BYTES_PER_VALUE_BYTE: Final = 12
 
 
-def _weight(bounded: str) -> int:
-    """The memory in bytes the compiled ``bounded`` text is taken to hold."""
-    return _PROGRAM_BYTES + _BYTES_PER_TEXT_BYTE * len(bounded.encode("utf-8"))
+def _weight(bounded: str, values: Mapping[str, Any]) -> int:
+    """The memory in bytes the compiled ``bounded`` text is taken to hold with ``values`` bound to it."""
+    text_bytes = len(bounded.encode("utf-8"))
+    value_bytes = sum(len(canonical_json(value)) for value in values.values())
+    return _PROGRAM_BYTES + _BYTES_PER_TEXT_BYTE * text_bytes + _BYTES_PER_VALUE_BYTE * value_bytes
 
 
 # This worker's compiled programs, keyed by the caller's digest of their source; their weights come to at most
@@ -481,18 +520,17 @@ def _with_functions(library: JqLibrary, functions: tuple[FunctionText, ...]) -> 
 def _compile_into_cache(library: JqLibrary, key: str, program: JqProgram) -> _CompiledProgram:
     """Compose ``program`` with ``library``, compile it and cache it under ``key``.
 
-    Raises :class:`JqCacheBoundError`, before the bounded compile and with the cache unchanged, when the program is
+    Raises :class:`JqCacheBoundError`, before any compile and with the cache unchanged, when the program is
     heavier than the cache's bound.
     """
     cache = _compiled_cache()
     bound = int(cache.maxsize)
     source, files = composed_source(library, program)
     bounded = _bounded_text(source)
-    # The bare compile accepted the text, so it encodes.
-    weight = _weight(bounded)
+    weight = _weight(bounded, source.values)
     if weight > bound:
         raise JqCacheBoundError.over_bound(weight, bound)
-    compiled = _CompiledProgram(_compile_bounded(bounded), weight, files)
+    compiled = _CompiledProgram(_compile_bounded(source, bounded), weight, files)
     cache[key] = compiled
     return compiled
 
@@ -535,7 +573,14 @@ def composed_source(library: JqLibrary, program: JqProgram) -> tuple[JqSource, f
     if program.functions:
         library = _with_functions(library, program.functions)
     composition = library.compose(program.expression, program.prelude)
-    source = JqSource(program.expression, composition.prelude, program.variables, composition.library, composition.own)
+    source = JqSource(
+        program.expression,
+        composition.prelude,
+        program.variables,
+        composition.library,
+        composition.own,
+        composition.values,
+    )
     return source, composition.files
 
 
@@ -591,8 +636,8 @@ def refused_defs_job(
     """The first def of each file a call of which does not compile, with the refusal, as it follows the file's name.
 
     ``defs`` are defs of ``library``, each its file, name and arity; the answer keeps their order. A call hands a def
-    its arguments alone, with no variable bound. The calls are compiled as one program, in halves where that is
-    refused, and the worker's cache is left as it is.
+    its arguments alone, with no variable bound but the values of the library functions it reaches. The calls are
+    compiled as one program, in halves where that is refused, and the worker's cache is left as it is.
     """
     if not defs:
         return []

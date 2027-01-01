@@ -16,7 +16,7 @@ from tai42_contract.secrets import contains_secrets, unwrap_secrets
 
 from tai42_kit.presets.owner_view import PresetGoneError, preset_owner
 from tai42_kit.utils.data import JqProgramError, run_jq_first
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError, validate_against_json_schema
 
 logger = logging.getLogger(__name__)

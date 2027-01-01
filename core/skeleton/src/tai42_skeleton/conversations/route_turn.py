@@ -24,7 +24,7 @@ from tai42_contract.media_formats import ConversionLine
 from tai42_contract.states import StateContext
 from tai42_kit.interactions.door_contract import parked_entries_for_jq
 from tai42_kit.interactions.start_program import evaluate_start_program, raised_as_start_program_error
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.conversations import cache, working_signal
 from tai42_skeleton.conversations.language import conversation_locales

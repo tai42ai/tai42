@@ -1,13 +1,19 @@
 """The jq library as an index of texts, and the jobs that run over it in a compute worker."""
 
+import os
+from collections.abc import Mapping
+from dataclasses import replace
+
 import pytest
 from tai42_contract.jq_library import FunctionText
 
+from tai42_kit.compute import compute_pool
 from tai42_kit.compute.testing import one_compute_worker
 from tai42_kit.states.template_jq import attachment_functions
 from tai42_kit.utils.data import jq_util, jq_worker
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError, JqCompileError, JqLibraryError, LibraryNeeded
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, build_library, pinned
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library
+from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.data.jq_util import (
     compile_check,
     library_refusals,
@@ -72,6 +78,170 @@ class TestTheLibraryOfFilesAndTexts:
             pytest.raises(JqCompileError, match="at a text, def f/1, line 1"),
         ):
             await compile_check("f(1)")
+
+
+def _reading(name: str, values: Mapping[str, object], source: str = "a text") -> FunctionText:
+    """A function of no argument that gives the values it carries, by name."""
+    return FunctionText(name, 0, f"def {name}: {{{', '.join(f'${key}' for key in values)}}};", source, values=values)
+
+
+class TestTheValuesOfAFunction:
+    def test_a_value_two_functions_give_with_unequal_content_is_refused_naming_both(self) -> None:
+        one, other = _reading("f", {"held": {"a": 1}}, "one text"), _reading("g", {"held": {"a": 2}}, "another text")
+        refusal = "^jq library value held is given twice with different content: in one text and in another text$"
+        with pytest.raises(JqLibraryError, match=refusal):
+            build_library({}, [one, other])
+        with pytest.raises(JqLibraryError, match=refusal):
+            build_library({}, [one]).with_functions([other])
+
+    def test_a_value_two_functions_give_with_equal_content_is_bound_once(self) -> None:
+        library = build_library(
+            {}, [_reading("f", {"held": {"a": 1, "b": 2}}), _reading("g", {"held": {"b": 2, "a": 1}})]
+        )
+        assert library.compose("f, g", "").values == {"held": {"a": 1, "b": 2}}
+
+    def test_a_program_carries_the_values_of_the_functions_it_reaches_alone(self) -> None:
+        library = build_library({"a": "def a: f; def b: 1;"}, [_reading("f", {"one": 1}), _reading("g", {"two": 2})])
+        carried = [library.compose(text, "").values for text in ("a", "a, g", "b")]
+        assert carried == [{"one": 1}, {"one": 1, "two": 2}, {}]
+
+    def test_the_digest_covers_the_content_of_the_values(self) -> None:
+        def digest(**values: object) -> str:
+            return build_library({}, [FunctionText("f", 0, "def f: 1;", "a text", values=values)]).digest
+
+        assert digest(held={"a": 1, "b": 2}) == digest(held={"b": 2, "a": 1})
+        others = (digest(), digest(other=1), digest(held=2), digest(held=True), digest(held=1.0))
+        assert len({digest(held=1), *others}) == 6
+
+    def test_values_are_equal_by_their_json(self) -> None:
+        one, true, fraction = (_reading("f", {"held": value}) for value in (1, True, 1.0))
+        assert len({one, true, fraction, _reading("f", {"held": 1})}) == 3
+        for other in (true, fraction):
+            assert one != other
+            with pytest.raises(JqLibraryError, match="given twice with different content"):
+                build_library({}, [one, replace(other, name="g")])
+
+    def test_a_value_that_is_no_json_is_a_type_error(self) -> None:
+        with pytest.raises(TypeError, match="not JSON serializable"):
+            NO_LIBRARY.with_functions([_reading("f", {"held": object()})])
+
+    async def test_a_file_s_def_that_calls_a_function_compiles_with_its_values(self) -> None:
+        library = build_library({"a": "def a: f.held;"}, [_reading("f", {"held": 7})])
+        assert await library_refusals(library, {"a"}) == []
+        with pinned(library):
+            assert await run_jq_first("a", None) == 7
+
+
+class TestANameOfAFunctionsValue:
+    """A variable under a reserved prefix of the library is a library function's own."""
+
+    @staticmethod
+    def _library(files: Mapping[str, str] | None = None, *functions: FunctionText) -> JqLibrary:
+        return build_library(files or {}, functions, reserved_prefixes=("own_",))
+
+    @pytest.mark.parametrize(
+        ("program", "prelude"),
+        [
+            ("held, $own_value", ""),
+            ('"\\($own_value)"', ""),
+            ("1 as $own_value | 2", ""),
+            ("f", "def f: $own_value;"),
+            ("1", "def unused: $own_value;"),
+            ("$own_value # continued \\\n", ""),
+        ],
+    )
+    def test_a_program_or_a_prelude_that_names_one_is_refused(self, program: str, prelude: str) -> None:
+        held = _reading("held", {"own_value": 1})
+        refusal = r"^jq: \$own_value is a library function's value; a program cannot name it$"
+        given = build_library({"a": "def a: 1;"}, reserved_prefixes=("own_",)).with_functions([held])
+        viewed = build_library({}, [held], reserved_prefixes=("own_",), owners={}, readers={"a text": None})
+        for library in (self._library({}, held), self._library(), given, viewed.view_of("alice")):
+            with pytest.raises(JqCompileError, match=refusal):
+                library.compose(program, prelude)
+
+    async def test_the_refusal_comes_before_any_of_the_compile(self) -> None:
+        with pinned(self._library()), pytest.raises(JqCompileError, match="a library function's value"):
+            await compile_check("$own_value | $ENV", variables=("own_value",))
+
+    def test_another_name_is_the_programs(self) -> None:
+        library = self._library()
+        assert library.compose("$owned, $x.own_value, .own_value, $an_own_value", "").values == {}
+        assert build_library({}).compose("$own_value", "").prelude == ""
+
+    @pytest.mark.parametrize("body", ["[$own_value]", '"costs $own_value"', "1 as $own_value | $own_value"])
+    async def test_a_file_s_def_that_names_one_refuses_only_the_programs_that_reach_it(self, body: str) -> None:
+        files = {
+            "lib/a.jq": "def fine: 1; # $own_value",
+            "lib/b.jq": f"def sound: 2;\ndef bad: {body};\ndef over: bad;",
+        }
+        refusal = (
+            "jq library def bad/0 in 'lib/b.jq' names $own_value: the prefix 'own_' is reserved for the values of "
+            "library functions"
+        )
+        library = self._library(files)
+        with pinned(library):
+            assert await run_jq_first("[fine, sound]", None) == [1, 2]
+            for program in ("bad", "over"):
+                with pytest.raises(JqCompileError) as refused:
+                    await compile_check(program)
+                assert str(refused.value) == refusal
+        assert [str(one) for one in await library_refusals(library, set(files))] == [
+            f"jq library file 'lib/b.jq', def bad/0 does not compile: {refusal}"
+        ]
+
+    async def test_a_function_that_names_one_its_values_do_not_give_refuses_only_the_programs_that_reach_it(
+        self,
+    ) -> None:
+        held, other = _reading("held", {"own_value": 1}), _function("f", "[$own_value]", "another text")
+        over = _function("over", "f($x)", "a third text")
+        for library in (self._library({}, held, other, over), self._library().with_functions([held, other, over])):
+            with pinned(library):
+                assert await run_jq_first("held", None) == {"own_value": 1}
+                for program in ("f(1)", "over(1)", "held, f(1)"):
+                    with pytest.raises(JqCompileError) as refused:
+                        await compile_check(program)
+                    assert str(refused.value) == (
+                        "jq library def f/1 in another text names $own_value: the prefix 'own_' is reserved for the "
+                        "values of library functions"
+                    )
+
+    def test_a_program_that_cannot_be_read_is_refused_for_a_def_its_names_reach(self) -> None:
+        library = self._library({"a": "def bad: $own_value; def fine: 1;"})
+        assert library.compose('fine "', "").prelude == "def fine: 1;\n"
+        with pytest.raises(JqCompileError, match=r"def bad/0 in 'a' names \$own_value"):
+            library.compose('bad "', "")
+
+    async def test_an_attachments_function_names_its_own_and_runs(self) -> None:
+        functions = attachment_functions(
+            state="t",
+            template="one",
+            path=[],
+            declarations={"d": 1},
+            parameters={"p": 2},
+            programs={"n": "$declarations.d + $parameters.p"},
+        )
+        with pinned(build_library({}, functions, reserved_prefixes=("tjq_",))):
+            assert await run_jq_first("tjq_t__one__n({})", None, variables={"states": {"t": {}}}) == 3
+
+    async def test_a_value_that_is_no_unicode_is_refused_before_a_worker_sees_it(self) -> None:
+        held = _reading("held", {"own_value": {"label": "\ud800"}})
+        with one_compute_worker(), pinned(self._library()):
+            worker = await compute_pool().run(os.getpid, timeout=30)
+            with pytest.raises(TypeError, match="surrogates not allowed"):
+                await compile_check("held", functions=[held])
+            with pytest.raises(TypeError, match="surrogates not allowed"):
+                await run_jq_bounded("held", None, limit=1, functions=[held])
+            with pytest.raises(TypeError, match="surrogates not allowed"):
+                await undefined_calls(["held"], [held])
+            assert await compute_pool().run(os.getpid, timeout=30) == worker
+        with pytest.raises(TypeError, match="surrogates not allowed"):
+            self._library({}, held)
+
+    def test_the_digest_covers_the_reserved_prefixes(self) -> None:
+        files = {"a": "def a: 1;"}
+        digests = {build_library(files, reserved_prefixes=given).digest for given in ((), ("own_",), ("tjq_",))}
+        assert len(digests) == 3
+        assert self._library().digest != NO_LIBRARY.digest
 
 
 class TestTheWorkersLibrary:

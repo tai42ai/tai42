@@ -6,13 +6,8 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 
 from tai42_kit.utils.data.jq_errors import JqLibraryError
-from tai42_kit.utils.data.jq_library import (
-    NO_LIBRARY,
-    JqLibrary,
-    JqLibraryProvider,
-    bind_library_provider,
-    build_library,
-)
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library
+from tai42_kit.utils.data.jq_library_provider import JqLibraryProvider, bind_library_provider
 
 __all__ = ["BrokenLibrary", "OwnerViews", "provider_bound"]
 

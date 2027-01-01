@@ -2,8 +2,9 @@
 
 The library is every ``.jq`` file under the stored directory :data:`~tai42_skeleton.jq_library.places.LIBRARY_DIR_ID`
 (:mod:`~tai42_skeleton.jq_library.places` names where each writer's files live), with the functions of every template
-attached on a state. The files are platform objects holding plain jq, each a file of the library while a record is of
-it. The texts, the records and the attachments are read, and the
+attached on a state, which carry the attachment's declarations and parameters as their values. The files are platform
+objects holding plain jq, each a file of the library while a record is of it. The texts, the records
+and the attachments are read, and the
 :class:`~tai42_kit.utils.data.jq_library.JqLibrary` built of them in a compute worker, once, single-flight; the library
 is held until an eviction reaches the directory or the process builds a new resource manager, and each principal
 composes in their view of it. An attachment's write and an ownership act evict the directory as a file's write does.
@@ -28,7 +29,7 @@ from tai42_contract.template import TemplateEviction
 from tai42_kit.compute import compute_pool
 from tai42_kit.states.template_jq import TEMPLATE_PROGRAM_PREFIX
 from tai42_kit.utils.data.jq_errors import JqLibraryError, JqLibraryFileError
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library
+from tai42_kit.utils.data.jq_library import JqLibrary, build_library
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.single_flight import SingleFlight
 
@@ -47,8 +48,12 @@ __all__ = ["StoredJqLibrary", "build_held_library", "library_of", "library_texts
 
 logger = logging.getLogger(__name__)
 
-# Def names a library file may not use: the attachments' functions are named with this prefix.
+# What the names of the attachments' functions and of their values begin with. A file that defines such a function
+# refuses the library; a variable so named refuses the program that names it and those that reach a def naming it.
 _RESERVED_PREFIXES: Final = (TEMPLATE_PROGRAM_PREFIX,)
+
+# The library of a deployment with no library file and no attachment.
+_EMPTY: Final = build_library({}, reserved_prefixes=_RESERVED_PREFIXES)
 
 type _Readers = frozenset[str] | None
 """The principals in whose view a def is; ``None`` for every principal's."""
@@ -69,7 +74,7 @@ class _Loaded:
 
 
 class StoredJqLibrary:
-    """The stored jq library, the kit's :class:`~tai42_kit.utils.data.jq_library.JqLibraryProvider`."""
+    """The stored jq library, the kit's :class:`~tai42_kit.utils.data.jq_library_provider.JqLibraryProvider`."""
 
     def __init__(
         self,
@@ -185,7 +190,7 @@ async def build_held_library(
     the defs that refuse it.
     """
     if not texts and not attached:
-        return NO_LIBRARY
+        return _EMPTY
     return await compute_pool().run(
         _build,
         dict(texts),

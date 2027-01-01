@@ -7,21 +7,13 @@ from collections.abc import Iterable, Iterator
 import jq
 import pytest
 
-from tai42_kit.utils.data import jq_library
+from tai42_kit.utils.data import jq_library, jq_library_provider
 from tai42_kit.utils.data.jq_errors import (
     JqCompileError,
     JqLibraryError,
 )
-from tai42_kit.utils.data.jq_library import (
-    NO_LIBRARY,
-    JqLibrary,
-    LibraryDef,
-    bind_library_provider,
-    bound_view,
-    build_library,
-    current_library,
-    pinned,
-)
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, LibraryDef, build_library
+from tai42_kit.utils.data.jq_library_provider import bind_library_provider, bound_view, current_library, pinned
 from tai42_kit.utils.data.jq_library_testing import provider_bound
 from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize
 from tai42_kit.utils.data.jq_settings import jq_settings
@@ -350,7 +342,7 @@ def test_a_large_librarys_programs_compose_the_defs_they_call_and_nothing_of_the
         names = {def_name(number) for number in program.reached}
         expected = "".join(f"{definition.text}\n" for definition in library.defs if definition.name in names)
         assert library.compose(program.text, "").prelude == expected
-        weight += _weight(expected + program.text)
+        weight += _weight(expected + program.text, {})
     assert weight < jq_settings().compiled_cache_bytes
 
 
@@ -448,7 +440,7 @@ async def test_a_view_that_does_not_build_raises_at_the_blocks_entry(provider: _
 
 
 async def test_with_no_provider_bound_every_view_is_the_empty_library() -> None:
-    assert isinstance(jq_library._provider, jq_library._NoLibrary)
+    assert isinstance(jq_library_provider._provider, jq_library_provider._NoLibrary)
     async with bound_view("alice"):
         assert await current_library() is NO_LIBRARY
 

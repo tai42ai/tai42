@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.conversations import ConversationRoute
 from tai42_contract.template import TemplatedText
-from tai42_kit.utils.data.jq_library import bind_library_provider, current_library
+from tai42_kit.utils.data.jq_library_provider import bind_library_provider, current_library
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus

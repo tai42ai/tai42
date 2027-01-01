@@ -8,7 +8,7 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM, acting_principal
 from tai42_contract.access_control.models import AccessCondition, JqAuthContext
 from tai42_contract.template import TemplateRenderError
 from tai42_kit.utils.data import JqProgramError, current_user_of_record
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.access_control.api_key_lifecycle import refuse_empty_render

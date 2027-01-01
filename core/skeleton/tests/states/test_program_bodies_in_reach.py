@@ -17,7 +17,7 @@ from tai42_contract.states.errors import TemplateValidationError, ValueValidatio
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
 from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
 from tai42_contract.template import TemplateEviction
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_library_testing import provider_bound
 
 import tai42_skeleton.operations.storage as storage_ops

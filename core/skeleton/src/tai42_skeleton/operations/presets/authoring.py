@@ -15,7 +15,7 @@ from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.presets import PresetBody
 from tai42_contract.states.errors import StatesError
 from tai42_contract.template import TemplatedText
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app import instance

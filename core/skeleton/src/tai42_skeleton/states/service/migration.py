@@ -18,7 +18,7 @@ from tai42_contract.states.errors import MigrationFailedError, MigrationProgramE
 from tai42_kit.states.record_validation import document_reasons
 from tai42_kit.states.template_jq import record_subtree
 from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_bounded
 from tai42_kit.utils.data.json_schema_util import schema_validator
 

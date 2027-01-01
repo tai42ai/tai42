@@ -36,7 +36,8 @@ bind_future_chaining()
 os.environ["TAI_PROCESS_PRELUDE"] = "gevent.monkey:patch_all"
 os.environ["COMPUTE_WORKERS"] = "1"
 
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
+from tai42_kit.utils.data.jq_library import NO_LIBRARY
+from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.data.jq_util import run_jq_first
 
 with pinned(NO_LIBRARY):

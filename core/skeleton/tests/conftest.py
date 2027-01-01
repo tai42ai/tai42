@@ -86,7 +86,8 @@ from tai42_kit.sandbox.conformance_harness import ledger_on
 from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
 from tai42_kit.settings import reset_all_settings, unbind_respawn_class_env
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, bind_library_provider, pinned
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary
+from tai42_kit.utils.data.jq_library_provider import bind_library_provider, pinned
 
 import tai42_skeleton.access_control.policy_version as policy_version
 import tai42_skeleton.channels.notifications_sink as notifications_sink

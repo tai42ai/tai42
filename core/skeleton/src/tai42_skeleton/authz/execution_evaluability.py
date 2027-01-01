@@ -11,7 +11,7 @@ from __future__ import annotations
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplateRenderError
 from tai42_kit.utils.data.jq_errors import JqLibraryError
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.access_control.policy import render_condition
 from tai42_skeleton.access_control.standing import Standing

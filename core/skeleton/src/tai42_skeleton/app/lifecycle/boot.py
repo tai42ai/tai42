@@ -14,7 +14,7 @@ from tai42_kit.access_control.registry import reset_registry as reset_identity_r
 from tai42_kit.accounts.registry import reset_registry as reset_accounts_registry
 from tai42_kit.backend.stored_schedules import reset_registry as reset_schedule_store_registry
 from tai42_kit.doors import reset_registry as reset_door_registry
-from tai42_kit.utils.data.jq_library import bind_library_provider
+from tai42_kit.utils.data.jq_library_provider import bind_library_provider
 
 from tai42_skeleton.app.applied_env import applied_env_keys
 from tai42_skeleton.app.boot_rules import (

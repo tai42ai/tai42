@@ -43,7 +43,7 @@ from tai42_kit.states.templates import (
     validate_attach_path,
     validate_attach_values,
 )
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.ownership import check_act, check_principal_act
 from tai42_skeleton.states.db import states_settings
@@ -262,7 +262,7 @@ class _AttachmentMixin(_StatesServiceBase):
             admitted.change.refuse_lost_fields(entry.effective_schema)
 
     async def functions_of_attach(self, state: str, template_name: str, body: AttachBody) -> list[FunctionText]:
-        """The jq library functions :meth:`attach` would make, without writing.
+        """The jq library functions :meth:`attach` would make, with the values they would carry, without writing.
 
         Refused as the attach is, up to the functions: its schema, its migration program and the attach validators are
         not judged. Takes no lock.

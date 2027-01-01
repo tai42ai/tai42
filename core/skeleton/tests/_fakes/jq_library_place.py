@@ -20,7 +20,7 @@ from tai42_contract.template import TemplateEviction
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.time_testing import park_until
 from tai42_kit.utils.data.jq_errors import JqLibraryError
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_library_testing import provider_bound
 from tai42_kit.utils.data.jq_util import run_jq_first
 
