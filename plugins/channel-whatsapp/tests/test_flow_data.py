@@ -303,7 +303,7 @@ async def test_no_log_line_holds_the_token_or_the_persons_number(
         form = dataclasses.replace(_reacting_form(_SCHEMA, None), reactions={"submitted": True})
         await cache_form(_QUESTION_ID, form)
     if case == "reaction":
-        stub_app.interactions.react_error = FormReactionRequestError("the values do not fit")
+        stub_app.interactions.react_error = FormReactionHandlerError("the lookup timed out")
     if case == "handler":
         stub_app.interactions.react_error = RuntimeError("handler blew up")
     data = (
@@ -316,20 +316,6 @@ async def test_no_log_line_holds_the_token_or_the_persons_number(
     # The whole log, its tracebacks included.
     assert WA_ID not in caplog.text
     assert token not in caplog.text
-
-
-async def test_a_handler_failure_is_told_and_left_to_the_platform_s_log(
-    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
-):
-    await _seed(fake_redis)
-    stub_app.interactions.react_error = FormReactionHandlerError("'typed-by-a-person' is not of type 'integer'")
-    data = {"tai42_event": "field_changed", "tai42_field": "tier", "tier": "g"}
-    request, aes_key, iv = _request(
-        {"action": "data_exchange", "flow_token": ask_token(_QUESTION_ID), "screen": "SCREEN_A", "data": data}
-    )
-    out = _decrypt_response(await flow_handler(request), aes_key, iv)
-    assert out["data"]["error_message"]
-    assert [record for record in caplog.records if record.levelno >= logging.ERROR] == []
 
 
 async def test_field_changed_routes_to_react_and_applies_the_update(

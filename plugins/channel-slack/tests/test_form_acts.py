@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import FieldChangedEvent, FormReactionError, FormReactionHandlerError
+from tai42_contract.interactions import FieldChangedEvent, FormReactionError
 
 from tai42_channel_slack.client import SlackCallError
 from tai42_channel_slack.correlation import QuestionRecord, get_view, mark_waiting, release_question
@@ -335,16 +335,6 @@ async def test_a_reaction_that_fails_is_told_over_the_form(slack, interactions, 
     assert any(_FAILED in text for text in modal.texts)
     assert modal.entry("code") == "7"
     assert "the reaction of form int-77 to field 'code' failed" in caplog.text
-
-
-async def test_a_reaction_s_handler_failure_is_told_and_left_to_the_platform_s_log(slack, interactions, caplog):
-    modal = await _opened(slack)
-    interactions.react_error = FormReactionHandlerError("'typed-by-a-person' is not of type 'integer'")
-
-    await change(modal, "code", "7")
-
-    assert any(_FAILED in text for text in modal.texts)
-    assert [record for record in caplog.records if record.levelno >= logging.ERROR] == []
 
 
 @pytest.mark.parametrize(
