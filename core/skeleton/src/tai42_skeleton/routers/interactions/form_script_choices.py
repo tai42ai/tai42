@@ -41,7 +41,7 @@ CHOICE_LISTS = """  function optionLabel(o) {
     var hint = label.querySelector('small.hint');
     if (hint) { fieldset.appendChild(hint); }
     if (area.required) { fieldset.setAttribute('data-array-required', '1'); }
-    ['data-required', 'data-invalid'].forEach(function (words) {
+    ['data-required', 'data-msg-min_items', 'data-invalid'].forEach(function (words) {
       if (area.hasAttribute(words)) { fieldset.setAttribute(words, area.getAttribute(words)); }
     });
     label.parentNode.replaceChild(fieldset, label);

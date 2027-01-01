@@ -933,6 +933,17 @@ def test_the_callers_invalid_sentence_rides_every_choice_and_checkbox():
     assert 'data-true-label="Yes" data-false-label="No" data-invalid="No &lt;agree&gt;"' in markup
 
 
+def test_a_required_list_without_choices_carries_the_too_few_reply_to_the_group_made_of_it():
+    # A reaction's choices turn the text area into a group, whose submit check reads the reply there.
+    free = {"type": "array", "items": {"type": "string"}}
+    markup = _markup(_page({"tags": free, "pair": {**free, "minItems": 2}, "extra": free}, required=["tags", "pair"]))
+    area = '<textarea data-field="{}" data-kind="arraytext" dir="auto"{}>'
+    assert area.format("tags", ' required data-msg-min_items="Choose at least 1 option"') in markup
+    assert area.format("pair", ' required data-msg-min_items="Choose at least 2 options"') in markup
+    assert area.format("extra", "") in markup
+    assert "'data-msg-min_items'" in _script_function("groupInPlaceOf")
+
+
 def test_a_select_option_whose_second_line_is_folded_carries_its_label_alone():
     from tai42_skeleton.routers.interactions.form_render import _render_form_page
 

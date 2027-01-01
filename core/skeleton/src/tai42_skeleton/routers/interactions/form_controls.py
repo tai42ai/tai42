@@ -361,10 +361,14 @@ def _render_array_field(
     # An array-of-strings property: a chip grid (``control: chips``) or a checkbox group over its
     # choices, else a one-entry-per-line free text area when it declares none. ``hint`` is the
     # field's second line, drawn under its label. The group (or the text area) carries the field's
-    # ``invalid`` sentence, and a required group the sentence set for it as ``data-required`` beside the
-    # reply too few choices read as.
+    # ``invalid`` sentence and, when required, the sentence set for it as ``data-required`` beside the
+    # reply too few choices read as: the script makes a group of the text area when a reaction
+    # returns choices.
     choices = _choice_triples(prop, options)
     invalid = invalid_attr(field_word(words, "invalid"))
+    too_few = (
+        shape_msg(FormShapeKind.MIN_ITEMS, {"minItems": max(prop.get("minItems", 1), 1)}, texts) if is_required else ""
+    )
     if choices is not None:
         group_attr = invalid
         if is_required:
@@ -372,7 +376,7 @@ def _render_array_field(
             sentence = required_sentence(words, texts)
             if sentence is not None:
                 group_attr += f' data-required="{attr_value(sentence)}"'
-            group_attr += shape_msg(FormShapeKind.MIN_ITEMS, {"minItems": max(prop.get("minItems", 1), 1)}, texts)
+            group_attr += too_few
         if prop.get("control") == FormControl.CHIPS:
             return _labelled(
                 esc_label,
@@ -386,7 +390,7 @@ def _render_array_field(
             esc_label, _checkbox_group(esc_name, choices, value), grouped=True, group_attr=group_attr, hint=hint
         )
     text = "\n".join(str(item) for item in value) if isinstance(value, list) else ""
-    attrs = f'data-field="{esc_name}" data-kind="arraytext" dir="auto"{req_attr}{invalid}'
+    attrs = f'data-field="{esc_name}" data-kind="arraytext" dir="auto"{req_attr}{too_few}{invalid}'
     control = f"<textarea {attrs}>{html.escape(text)}</textarea>"
     return _labelled(esc_label, control, grouped=False, hint=hint)
 
