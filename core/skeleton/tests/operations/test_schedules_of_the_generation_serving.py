@@ -7,7 +7,8 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.app import tool_referees
-from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch
+from tai42_skeleton.app.epoch import Epoch
+from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.manifest import Manifest

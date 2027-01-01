@@ -10,9 +10,9 @@ import json
 import logging
 
 from tai42_contract.conversations import DeliveryReceipt
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.record_keys import _member
 from tai42_skeleton.conversations.record_scripts import (
@@ -51,7 +51,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         intake and carries no answer. Only a ``pending_delivery`` record is claimable for a send.
         The token holder re-claiming extends its own lease; a different token waits for expiry.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return int(
                 await eval_script(
                     r,
@@ -69,7 +69,7 @@ class RecordDeliveryMixin(RecordStoreBase):
 
         -1 when the record is gone, and nothing is written.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return int(await eval_script(r, _BUMP_ATTEMPT_LUA, 1, self.settings.keyspace.record_key(message_id)))
 
     async def mark_provisional(
@@ -92,7 +92,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         """
         grace_deadline = now + self.settings.delivery_grace_seconds
         keys = self._record_keys(message_id, DeliveryStatus.PROVISIONAL)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -129,7 +129,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         worker's live lease. ``token`` is the delivery lease this caller holds.
         """
         keys = self._record_keys(message_id, DeliveryStatus.DELIVERED)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -166,7 +166,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         reported failed by receipt, else empty. ``token`` is the delivery lease this caller holds.
         """
         keys = self._record_keys(message_id, DeliveryStatus.FAILED)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -199,7 +199,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         """
         retention = self.settings.answer_retention_ttl_seconds
         keys = self._record_keys(message_id, DeliveryStatus.FAILED)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -251,7 +251,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         self, keys: list[str], message_id: str, target: DeliveryStatus, now: float, provider_message_id: str
     ) -> int:
         retention = await self._row_retention_ttl_seconds(message_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -271,12 +271,12 @@ class RecordDeliveryMixin(RecordStoreBase):
 
     async def _row_retention_ttl_seconds(self, message_id: str) -> int:
         """The answer retention of the route ``message_id``'s row names; the installation's where the row is gone."""
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             content = await awaited(r.hget(self.settings.keyspace.record_key(message_id), _F_DATA))
         if content is None:
             return self.settings.answer_retention_ttl_seconds
         route_name = json.loads(content)["route_name"]
-        return (await named_route_settings(route_name, self.settings)).answer_retention_ttl_seconds
+        return (await named_route_settings(self.manager, route_name, self.settings)).answer_retention_ttl_seconds
 
     # -- outbound reverse index (keyspace 3) ---------------------------------
 
@@ -305,7 +305,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         keys.extend(self.settings.keyspace.outbound_index_key(channel, pid) for pid in ids)
         keys.extend(self.settings.keyspace.message_ref_key(channel, our_identity, client_address, pid) for pid in ids)
         keys.extend(self.settings.keyspace.receipt_flag_key(channel, pid) for pid in ids)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return int(
                 await eval_script(
                     r,
@@ -328,7 +328,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         miss; an id that was never ours, or whose records are all gone, answers ``[]``.
         """
         key = self.settings.keyspace.message_ref_key(channel, our_identity, client_address, medium_message_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             members = [_member(member) for member in await awaited(r.lrange(key, 0, -1))]
             return [
                 message_id
@@ -347,7 +347,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         if our_identity is None:
             return None
         key = self.settings.keyspace.newest_inbound_key(channel, our_identity, client_address)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             raw = await awaited(r.get(key))
         if raw is None:
             return None
@@ -367,7 +367,7 @@ class RecordDeliveryMixin(RecordStoreBase):
         Kept ``retention_ttl_seconds`` from this write. A store fault raises.
         """
         key = self.settings.keyspace.newest_inbound_key(channel, our_identity, client_address)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             await awaited(r.set(key, medium_message_id, px=retention_ttl_seconds * 1000))
 
     async def resolve_outbound(self, channel: str, outbound_id: str) -> str | None:
@@ -375,7 +375,7 @@ class RecordDeliveryMixin(RecordStoreBase):
 
         An unknown id, or one already swept.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             raw = await awaited(r.get(self.settings.keyspace.outbound_index_key(channel, outbound_id)))
         if raw is None:
             return None

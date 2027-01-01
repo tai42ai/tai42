@@ -21,7 +21,7 @@ from tai42_skeleton.conversations.managers.redis_conversations_manager import Re
 from tai42_skeleton.conversations.record_scripts import _DROP_ROUTE_THREADS_LUA
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import deployment_api_route, lua_redis_serving
+from .conftest import deployment_api_route, lua_redis_serving, serve_record_store_client
 
 _NAMES_KEY = "conversations:route_names"
 
@@ -34,7 +34,7 @@ def _conversations_env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.FakeRedis]:
     async with lua_redis_serving(monkeypatch, redis_module) as client:
-        monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(client))
+        serve_record_store_client(monkeypatch, client_ctx_yielding(client))
         yield client
 
 

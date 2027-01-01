@@ -17,7 +17,9 @@ from tests._route_server import SPA, RouteRow, request_scope, route_server, run_
 
 from tai42_skeleton.access_control import role_gate
 from tai42_skeleton.access_control.path_canon import canonicalize_path, routed_path
-from tai42_skeleton.app.route_registry import RouteMatcherTable, load_all_routes, route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.app.route_registry.serving_order import ServingTable, in_serving_order
 from tai42_skeleton.app.server import TaiMCP
 

@@ -619,7 +619,7 @@ async def evict_pooled_sessions(title: str, mcp_client: FastMCPClient) -> None:
     keyed_on = _keyed_on.get(asyncio.get_running_loop(), {})
     for connection in [key for key in keyed_on if key[0] == title]:
         del keyed_on[connection]
-    # Imported here: the command server's processes run through the app, which imports this module.
+    # Imported here: the command server reaches this module.
     from tai42_skeleton.connectors.command_server.process_call import end_server_processes
 
     try:

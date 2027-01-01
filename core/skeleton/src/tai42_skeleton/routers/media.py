@@ -19,7 +19,7 @@ from tai42_contract.interactions import MediaSourceReadError, MediaStoreUnavaila
 from tai42_kit.interactions import media_ingest_settings
 
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.interactions.media_ingest import (
     MediaOverCapError,
     MediaTypeDisagreesError,

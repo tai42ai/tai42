@@ -36,12 +36,9 @@ from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.authz import check
-from tai42_skeleton.authz.execution import (
-    IdentityAuthorityError,
-    RunsAsScan,
-    assert_identity_carries_authority,
-)
+from tai42_skeleton.authz.execution import RunsAsScan, assert_identity_carries_authority
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.authz.refusals import IdentityAuthorityError
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations.decorator import operation_metadata_of

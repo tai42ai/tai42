@@ -12,12 +12,14 @@ import asyncio
 from tai42_contract.interactions import AskAnswer
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import FailureState, note_failure_state, note_person_waited
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient, blocking_read_settings
 
 from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
+from tai42_skeleton.interactions.cancel_response import CANCELLED_CAUSE, ask_withdrawn_text, is_cancel
+from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.interactions.withdrawal import CANCELLED_CAUSE, ask_withdrawn_text, is_cancel
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
 from .delivery import prune, prune_and_complete
@@ -26,9 +28,7 @@ from .timing import DeadlineWindow
 
 
 async def _complete_settle(store: InteractionStore, interaction_id: str) -> None:
-    from tai42_skeleton.interactions import helper
-
-    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+    async with client_ctx(RedisClient, interactions_settings().redis) as conn:
         await complete_owed_settle(conn, store, interaction_id)
 
 
@@ -58,8 +58,6 @@ async def await_answer(
     completes the settle that owes its delivering channel; a timeout prunes at the deadline, which
     owes nothing.
     """
-    from tai42_skeleton.interactions import helper
-
     loop = asyncio.get_running_loop()
     try:
         await note_person_waited()
@@ -68,10 +66,10 @@ async def await_answer(
         remaining = max(window.deadline - loop.time(), 0.001)
         # The store wraps the BLPOP in an outer wait_for (the passed timeout + grace), so a
         # black-holed redis still fails loudly.
-        reply_redis = blocking_read_settings(helper.interactions_settings().redis)
-        async with helper.client_ctx(RedisClient, reply_redis, fresh=True) as reply_conn:
+        reply_redis = blocking_read_settings(interactions_settings().redis)
+        async with client_ctx(RedisClient, reply_redis, fresh=True) as reply_conn:
             response = await store.wait_for_reply(
-                reply_conn, reply_key, remaining, helper.interactions_settings().blocking_grace_seconds
+                reply_conn, reply_key, remaining, interactions_settings().blocking_grace_seconds
             )
     except asyncio.CancelledError as exc:
         # Prune on cancel so an abandoned question does not inflate the group count /

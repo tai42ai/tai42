@@ -23,7 +23,7 @@ from tai42_skeleton.access_control import role_gate
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.startup import check_fenced_routes_resolvable
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, url_is_declared_public
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 

@@ -11,7 +11,7 @@ from tai42_contract.errors import ServerReloadingError
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
 from tai42_skeleton.conversations.caps import AddressAdmission, AddressRateLimitedError, TurnCaps
 from tai42_skeleton.conversations.turn.keys import _api_bucket_key, _deferred_bucket_key
-from tai42_skeleton.states.outbox.drain import current_applying_save
+from tai42_skeleton.states.outbox.apply import current_applying_save
 
 
 def refuse_turn_while_reloading() -> None:

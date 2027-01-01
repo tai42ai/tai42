@@ -12,9 +12,9 @@ from tai42_contract.states.models import StateTemplateDocument
 from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.states import backup as backup_mod
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.backup import import_states
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -23,6 +23,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files
 from .._fakes.jq_library_rows import install_library_rows
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.states_gate import set_states_service_gate
 from .conftest import FakeStatesPg
 from .fake_service_store import FakeStatesStore
 from .stored_programs import archived_programs
@@ -34,7 +35,7 @@ _COMPOSED = {"type": "object", "properties": {**_SCHEMA["properties"], "a": _FRA
 
 def _serve(monkeypatch: pytest.MonkeyPatch, store: Any) -> StatesService:
     """A states service over ``store``, access control on, with one jq library file ``mine`` private to ``x``."""
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     monkeypatch.setattr(backup_mod, "states_store_configured", lambda: True)
     stage_gated_stored_files(monkeypatch)
     provider = instance.app.storage.provider
@@ -48,7 +49,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, store: Any) -> StatesService:
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeStatesStore]:
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         rows = FakeStatesStore()
         _serve(monkeypatch, rows)
         yield rows
@@ -56,7 +57,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeStatesStore]:
 
 @pytest.fixture
 def sql(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeStatesPg]:
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         _serve(monkeypatch, PostgresStatesStore())
         yield states_pg
 

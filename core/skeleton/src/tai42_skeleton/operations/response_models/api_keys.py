@@ -12,7 +12,7 @@ from tai42_contract.access_control.models import AccessCondition, RoleDefinition
 
 from tai42_skeleton.access_control.projection import PrincipalRef
 from tai42_skeleton.access_control.role_gate import RoleReach
-from tai42_skeleton.app.route_registry import RouteAction
+from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 
 class ScopeUrlMap(RootModel[dict[str, str]]):

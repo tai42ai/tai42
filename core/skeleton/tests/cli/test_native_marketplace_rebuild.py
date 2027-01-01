@@ -21,6 +21,7 @@ from tests._fakes.plugin_environment_dists import LayingPip
 from tests.marketplace._specs import install_row, make_spec
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.cli.native import marketplace_rebuild
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.db import SKELETON_COMPONENT
@@ -177,8 +178,9 @@ def test_a_rebuild_reads_a_database_setting_kept_only_in_the_env_store(
     manager.write_env({password_env: "stored-only"})
     _seams(monkeypatch, tmp_path / "plugins", [], LayingPip())
     monkeypatch.setattr(instance, "_app", None)
-    monkeypatch.setattr(instance.app, "_config_manager", manager)
-    monkeypatch.setattr(instance.app, "_bus", None)
+    app = build_app()
+    monkeypatch.setattr(app, "_config_manager", manager)
+    monkeypatch.setattr(app, "_bus", None)
     monkeypatch.setattr(store, "MarketplaceInstallStore", _SettingsReadingStore)
 
     result = _invoke()
@@ -197,8 +199,9 @@ def test_a_manifest_that_does_not_exist_exits_non_zero_naming_it(
     config_dir.mkdir()
     _seams(monkeypatch, tmp_path / "plugins", [], LayingPip())
     monkeypatch.setattr(instance, "_app", None)
-    monkeypatch.setattr(instance.app, "_config_manager", FileConfigManager(config_dir_path=str(config_dir)))
-    monkeypatch.setattr(instance.app, "_bus", None)
+    app = build_app()
+    monkeypatch.setattr(app, "_config_manager", FileConfigManager(config_dir_path=str(config_dir)))
+    monkeypatch.setattr(app, "_bus", None)
 
     result = _invoke()
 

@@ -16,8 +16,8 @@ from tai42_contract.hooks import HookParams
 from tai42_contract.ownership import RecordDisabledError
 
 from tai42_skeleton.authz import execution as execution_module
-from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.hooks.managers.base_hooks_manager import TopicFiresNoHookError
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings

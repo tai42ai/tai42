@@ -14,7 +14,6 @@ presents is never verified as one, so the secret that locks a question may ride 
 from __future__ import annotations
 
 import logging
-import sys
 from typing import Any, Literal, NamedTuple, assert_never
 
 from pydantic import BaseModel, ValidationError
@@ -29,17 +28,22 @@ from tai42_contract.interactions import (
     Wording,
 )
 from tai42_contract.locale import accept_language_locale
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.conversations.drawn_replies import question_replies, request_replies
 from tai42_skeleton.interactions.callback_claim import claim_typed_answer, resolve_claim
 from tai42_skeleton.interactions.caller_ask import is_caller_ask
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.expiry import expired_refusal
-from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.settings import (
+    InteractionsSettings,
+    interactions_settings,
+    interactions_store_configured,
+)
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import parse_json_object
@@ -60,11 +64,6 @@ from .pages import (
 
 logger = logging.getLogger(__name__)
 
-# This submodule's OWN package object, captured at import time from ``sys.modules`` — NOT
-# ``from tai42_skeleton.routers import interactions``, whose parent-attribute read is stale
-# mid-reload. The seam symbols (``client_ctx``/``interactions_settings``/
-# ``interactions_store_configured``) are read through it at call time.
-_pkg = sys.modules["tai42_skeleton.routers.interactions"]
 
 # A ``post_only`` (body-signature) verifier authenticates the raw body only, so an
 # empty-body POST carries no signed answer — the query string is unauthenticated
@@ -397,13 +396,13 @@ async def callback(request: Request) -> Response:
     # ``RateLimitMiddleware``, registered at app construction so it is always on
     # (tunable/disable via ``TAI_RATE_LIMIT_*``); it runs ahead of this route for
     # the interactions-callback rate-limit family.
-    settings = _pkg.interactions_settings()
+    settings = interactions_settings()
     # The router serves HEAD wherever it serves GET; the server drops its body.
     if request.method not in ("GET", "HEAD"):
         return await callback_post(request, settings, _callback_post)
     # This route is UNAUTHENTICATED, so an unconfigured store answers the page's own uniform 404,
     # never a discriminable 501 that would tell an outsider the store is absent.
-    if not _pkg.interactions_store_configured():
+    if not interactions_store_configured():
         return _callback_gone(settings)
-    async with _pkg.client_ctx(RedisClient, settings.redis) as r:
+    async with client_ctx(RedisClient, settings.redis) as r:
         return await _callback_get(request, r, InteractionStore(settings.key_prefix), settings)

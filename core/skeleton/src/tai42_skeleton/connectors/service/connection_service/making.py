@@ -21,8 +21,9 @@ from tai42_skeleton.connectors.connection_steps import connection_steps
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth.discovery import same_issuer
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry
-from tai42_skeleton.connectors.service import connection_service as _svc
-from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
+from tai42_skeleton.connectors.runtime.locks import clear_refresh_cooldown, connection_lock
+from tai42_skeleton.connectors.store import token_store
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_record_with_blob
 
 from .letting_go import revoke_grant, vendor_revocation_of
 from .persist import (
@@ -121,8 +122,8 @@ async def remake(
     written, and the vendor's answer is then written as the record's ``vendor_revocation``, ``None``
     until it is.
     """
-    async with _svc.connection_lock(connection_id):
-        record, started_blob = await _svc.load_record_with_blob(connection_id, durable=True)
+    async with connection_lock(connection_id):
+        record, started_blob = await load_record_with_blob(connection_id, durable=True)
         account = credential.account
         leaves_its_grant = record.holds_grant and credential.kind != "oauth"
         remade = await _accepted(
@@ -148,7 +149,7 @@ async def remake(
             expected_blob=started_blob,
         )
         # The credential is new: a cooldown a failing refresh of the old one armed would refuse it.
-        await _svc.clear_refresh_cooldown(connection_id)
+        await clear_refresh_cooldown(connection_id)
         if leaves_its_grant:
             return await _let_go_of_the_left_grant(record, remade, written_blob)
     return remade
@@ -190,7 +191,7 @@ async def _refuse_a_held_account(entry: ConnectorEntry, record: ConnectionRecord
     """Refuse the account of a ``many`` connector's ``record`` where another connection holds it."""
     if entry.cardinality == "one" or record.account_identity is None:
         return
-    holder = await _svc.token_store().account_connection(record.connector_id, record.account_identity)
+    holder = await token_store().account_connection(record.connector_id, record.account_identity)
     if holder is not None and holder.facts.connection_id != record.connection_id:
         raise ConnectionConflictError(str(ConnectionAccountTakenError(record.account_identity)))
 

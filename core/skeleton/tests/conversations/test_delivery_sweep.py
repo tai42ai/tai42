@@ -12,16 +12,15 @@ import time
 import pytest
 from tai42_kit.time_testing import poll_until
 
-from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_sweep as delivery_sweep_module
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationsIndexLayoutError, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import RETENTION, FakeManager, _channel_route, _FakeApp, create_record, sent
+from .._fakes.conversation_delivery import confirm_deliveries_by, serve_delivery_app, serve_delivery_manager
+from .conftest import RETENTION, FakeManager, _channel_route, _FakeApp, _store, create_record, sent, serve_routes
 from .delivery_harness import (
     ScriptedSendChannel,
     answered_channel_record,
@@ -49,13 +48,12 @@ pytestmark = pytest.mark.usefixtures(
 
 @pytest.fixture
 def store(delivery_redis: FakeRecordRedis) -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
+    return _store()
 
 
 def _wire_channel(monkeypatch, channel) -> None:
-    manager = FakeManager(_channel_route())
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    serve_routes(monkeypatch, _channel_route())
+    serve_delivery_app(monkeypatch, _FakeApp(channel))
 
 
 # -- the periodic sweep reclaims what a dead worker left -----------------------
@@ -206,10 +204,10 @@ async def test_the_periodic_loop_runs_every_recovery_pass(monkeypatch):
             return {"alpha": object()}, 0
 
     monkeypatch.setattr(delivery_module, "sweep_stalled_deliveries", _broken_delivery_pass)
-    monkeypatch.setattr(turn_module, "redrive_accepted", _intake_pass)
+    monkeypatch.setattr(delivery_sweep_module, "redrive_accepted", _intake_pass)
     # The prune pass lists live routes first; stub the manager so it never reaches a real
     # redis and the pass is what runs, not a swallowed connection error.
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", _Routes)
+    serve_delivery_manager(monkeypatch, _Routes)
     monkeypatch.setattr(records_module.ConversationRecordStore, "prune_expired_terminal_indexes", _prune_pass)
 
     loop = asyncio.create_task(delivery_sweep_module._sweep_loop(0.01))
@@ -238,7 +236,7 @@ async def test_the_prune_pass_is_handed_every_live_route_and_the_last_cursor(mon
         async def list_routes(self):
             return {"alpha": object(), "beta": object()}, 0
 
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", _Routes)
+    serve_delivery_manager(monkeypatch, _Routes)
     monkeypatch.setattr(records_module.ConversationRecordStore, "prune_expired_terminal_indexes", _prune_pass)
     monkeypatch.setattr(delivery_sweep_module, "_prune_cursor", records_module.PRUNE_START)
 
@@ -373,7 +371,7 @@ async def test_the_boot_redrive_reads_every_provisional_record_and_reschedules_t
     async def _record_reschedule(message_id: str, grace_seconds: float) -> None:
         rescheduled.append(message_id)
 
-    monkeypatch.setattr(delivery_module, "_confirm_after_grace", _record_reschedule)
+    confirm_deliveries_by(monkeypatch, _record_reschedule)
     reads = _count_row_reads(delivery_redis)
 
     await delivery_module.redrive_pending()

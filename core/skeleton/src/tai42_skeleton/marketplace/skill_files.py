@@ -20,7 +20,7 @@ from tai42_contract.ownership import EVERYONE
 from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec
 from tai42_contract.storage import directory_prefix
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.marketplace.errors import SkillPathEmptyError
 from tai42_skeleton.marketplace.installed_specs import installed_plugin
 from tai42_skeleton.operations.template_door import template_door

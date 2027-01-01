@@ -13,7 +13,8 @@ import pytest
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation_metadata_of
-from tai42_skeleton.operations import manifest as manifest_ops
+from tai42_skeleton.operations.manifest import api_tools as api_tools_ops
+from tai42_skeleton.operations.manifest import sections as section_ops
 
 from ..._worker_bus import disable_bus
 from .conftest import _install_mutate_pipeline, _MutateStore, _ReloadAdmin
@@ -44,7 +45,7 @@ async def test_set_mcp_config_backend_without_bus_maps_to_400(monkeypatch: pytes
         _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
         with pytest.raises(BadRequestError, match="TAI_BUS_REDIS_URL"):
-            await manifest_ops.set_mcp_config([])
+            await section_ops.set_mcp_config([])
 
         assert store.persisted == []  # rejected in validation, before any persist
     finally:
@@ -55,7 +56,7 @@ async def test_add_mcp_entries_appends_to_existing(monkeypatch: pytest.MonkeyPat
     store = _MutateStore(manifest={"mcp": [_mcp_entry("a")]})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.add_mcp_entries([_mcp_entry("b")])
+    await section_ops.add_mcp_entries([_mcp_entry("b")])
 
     assert [e["title"] for e in store.manifest["mcp"]] == ["a", "b"]
 
@@ -65,7 +66,7 @@ async def test_add_mcp_entries_from_missing_section(monkeypatch: pytest.MonkeyPa
     store = _MutateStore(manifest={})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.add_mcp_entries([_mcp_entry("a")])
+    await section_ops.add_mcp_entries([_mcp_entry("a")])
 
     assert [e["title"] for e in store.manifest["mcp"]] == ["a"]
 
@@ -75,7 +76,7 @@ async def test_add_mcp_entries_collision_without_replace_400(monkeypatch: pytest
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(BadRequestError, match=r"'a'.*'b'|\['a', 'b'\]"):
-        await manifest_ops.add_mcp_entries([_mcp_entry("a"), _mcp_entry("b"), _mcp_entry("c")])
+        await section_ops.add_mcp_entries([_mcp_entry("a"), _mcp_entry("b"), _mcp_entry("c")])
 
     assert store.persisted == []  # refused before any persist
 
@@ -84,7 +85,7 @@ async def test_add_mcp_entries_replace_swaps_in_place(monkeypatch: pytest.Monkey
     store = _MutateStore(manifest={"mcp": [_mcp_entry("a"), _mcp_entry("b")]})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.add_mcp_entries([_mcp_entry("b", url="https://new/mcp"), _mcp_entry("c")], replace=True)
+    await section_ops.add_mcp_entries([_mcp_entry("b", url="https://new/mcp"), _mcp_entry("c")], replace=True)
 
     # ``b`` swapped at its position, ``c`` appended; ``a`` untouched.
     assert [e["title"] for e in store.manifest["mcp"]] == ["a", "b", "c"]
@@ -96,7 +97,7 @@ async def test_add_mcp_entries_duplicate_incoming_titles_400(monkeypatch: pytest
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(BadRequestError, match="dup"):
-        await manifest_ops.add_mcp_entries([_mcp_entry("dup"), _mcp_entry("dup")])
+        await section_ops.add_mcp_entries([_mcp_entry("dup"), _mcp_entry("dup")])
 
     assert store.persisted == []
 
@@ -106,9 +107,9 @@ async def test_add_mcp_entries_non_dict_or_titleless_400(monkeypatch: pytest.Mon
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(BadRequestError, match="position 0"):
-        await manifest_ops.add_mcp_entries(["not-a-dict"])
+        await section_ops.add_mcp_entries(["not-a-dict"])
     with pytest.raises(BadRequestError, match="position 0"):
-        await manifest_ops.add_mcp_entries([{"config": {}}])
+        await section_ops.add_mcp_entries([{"config": {}}])
 
     assert store.persisted == []
 
@@ -121,7 +122,7 @@ async def test_add_mcp_entries_empty_list_400_nothing_happens(monkeypatch: pytes
     bus = _install_mutate_pipeline(monkeypatch, store=store, admin=admin)
 
     with pytest.raises(BadRequestError, match="entries must be a non-empty list"):
-        await manifest_ops.add_mcp_entries([])
+        await section_ops.add_mcp_entries([])
 
     assert store.persisted == []
     assert admin.calls == 0
@@ -135,7 +136,7 @@ async def test_add_mcp_entries_malformed_entry_pipeline_400(monkeypatch: pytest.
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(BadRequestError, match="invalid mcp config"):
-        await manifest_ops.add_mcp_entries([{"title": "x"}])
+        await section_ops.add_mcp_entries([{"title": "x"}])
 
     assert store.persisted == []
 
@@ -144,7 +145,7 @@ async def test_remove_mcp_entry_removes_named_only(monkeypatch: pytest.MonkeyPat
     store = _MutateStore(manifest={"mcp": [_mcp_entry("a"), _mcp_entry("b")]})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.remove_mcp_entry("a")
+    await section_ops.remove_mcp_entry("a")
 
     assert [e["title"] for e in store.manifest["mcp"]] == ["b"]
 
@@ -154,7 +155,7 @@ async def test_remove_mcp_entry_unknown_404_nothing_persisted(monkeypatch: pytes
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(NotFoundError, match="ghost"):
-        await manifest_ops.remove_mcp_entry("ghost")
+        await section_ops.remove_mcp_entry("ghost")
 
     assert store.persisted == []
 
@@ -164,7 +165,7 @@ async def test_remove_mcp_entry_missing_section_404(monkeypatch: pytest.MonkeyPa
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(NotFoundError, match="ghost"):
-        await manifest_ops.remove_mcp_entry("ghost")
+        await section_ops.remove_mcp_entry("ghost")
 
     assert store.persisted == []
 
@@ -179,7 +180,7 @@ async def test_add_mcp_entries_backend_without_bus_maps_to_400(monkeypatch: pyte
         _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
         with pytest.raises(BadRequestError, match="TAI_BUS_REDIS_URL"):
-            await manifest_ops.add_mcp_entries([_mcp_entry("a")])
+            await section_ops.add_mcp_entries([_mcp_entry("a")])
 
         assert store.persisted == []
     finally:
@@ -195,7 +196,7 @@ async def test_remove_mcp_entry_backend_without_bus_maps_to_400(monkeypatch: pyt
         _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
         with pytest.raises(BadRequestError, match="TAI_BUS_REDIS_URL"):
-            await manifest_ops.remove_mcp_entry("a")
+            await section_ops.remove_mcp_entry("a")
 
         assert store.persisted == []
     finally:
@@ -218,7 +219,7 @@ async def test_remove_mcp_entry_pipeline_400_on_dangling_marker_elsewhere(monkey
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(BadRequestError, match="MISSING_XYZ"):
-        await manifest_ops.remove_mcp_entry("a")
+        await section_ops.remove_mcp_entry("a")
 
     assert store.persisted == []
 
@@ -227,13 +228,13 @@ async def test_add_tools_entries_happy_and_collision_and_replace(monkeypatch: py
     store = _MutateStore(manifest={"tools": [_tools_entry("a")]})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.add_tools_entries([_tools_entry("b")])
+    await section_ops.add_tools_entries([_tools_entry("b")])
     assert [e["title"] for e in store.manifest["tools"]] == ["a", "b"]
 
     with pytest.raises(BadRequestError, match="a"):
-        await manifest_ops.add_tools_entries([_tools_entry("a")])
+        await section_ops.add_tools_entries([_tools_entry("a")])
 
-    await manifest_ops.add_tools_entries([_tools_entry("a", module="pkg.new")], replace=True)
+    await section_ops.add_tools_entries([_tools_entry("a", module="pkg.new")], replace=True)
     assert store.manifest["tools"][0]["module"] == "pkg.new"
     assert [e["title"] for e in store.manifest["tools"]] == ["a", "b"]
 
@@ -242,11 +243,11 @@ async def test_remove_tools_entry_happy_and_404(monkeypatch: pytest.MonkeyPatch)
     store = _MutateStore(manifest={"tools": [_tools_entry("a"), _tools_entry("b")]})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.remove_tools_entry("a")
+    await section_ops.remove_tools_entry("a")
     assert [e["title"] for e in store.manifest["tools"]] == ["b"]
 
     with pytest.raises(NotFoundError, match="ghost"):
-        await manifest_ops.remove_tools_entry("ghost")
+        await section_ops.remove_tools_entry("ghost")
 
 
 @pytest.mark.parametrize("section", ["tools", "agents"])
@@ -257,7 +258,7 @@ async def test_a_removal_by_a_title_two_entries_carry_is_a_400_naming_it(
     store = _MutateStore(manifest={section: entries})
     admin = _ReloadAdmin()
     _install_mutate_pipeline(monkeypatch, store=store, admin=admin)
-    remove = {"tools": manifest_ops.remove_tools_entry, "agents": manifest_ops.remove_agents_entry}[section]
+    remove = {"tools": section_ops.remove_tools_entry, "agents": section_ops.remove_agents_entry}[section]
 
     with pytest.raises(BadRequestError, match=f"invalid {section} config: 2 entries carry the title 'twin'"):
         await remove("twin")
@@ -283,7 +284,7 @@ async def test_the_tool_selection_is_refused_by_the_operation_as_by_its_route(
     _install_mutate_pipeline(monkeypatch, store=store, admin=admin)
 
     with pytest.raises(BadRequestError, match=refusal) as refused:
-        await manifest_ops.set_mcp_tool_filter("acme", include, exclude)
+        await section_ops.set_mcp_tool_filter("acme", include, exclude)
 
     assert "acme__send" not in str(refused.value)
     assert store.persisted == []
@@ -295,12 +296,12 @@ async def test_the_server_settings_set_the_given_values_and_unset_the_rest(monke
     store = _MutateStore(manifest={"mcp": [held, _mcp_entry("other")]})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.set_mcp_server_settings("acme", call_timeout_seconds=600, schema_max_depth=8)
+    await section_ops.set_mcp_server_settings("acme", call_timeout_seconds=600, schema_max_depth=8)
 
     entry = {**_mcp_entry("acme"), "include": ["acme__send"], "call_timeout_seconds": 600, "schema_max_depth": 8}
     assert store.manifest["mcp"] == [entry, _mcp_entry("other")]
 
-    await manifest_ops.set_mcp_server_settings("acme")
+    await section_ops.set_mcp_server_settings("acme")
 
     assert store.manifest["mcp"] == [{**_mcp_entry("acme"), "include": ["acme__send"]}, _mcp_entry("other")]
 
@@ -310,7 +311,7 @@ async def test_the_server_settings_of_an_unknown_title_are_a_404(monkeypatch: py
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(NotFoundError, match="unknown mcp entry title: 'ghost'"):
-        await manifest_ops.set_mcp_server_settings("ghost", schema_max_depth=8)
+        await section_ops.set_mcp_server_settings("ghost", schema_max_depth=8)
 
     assert store.persisted == []
 
@@ -320,7 +321,7 @@ async def test_a_server_setting_of_zero_is_refused(monkeypatch: pytest.MonkeyPat
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
     with pytest.raises(BadRequestError, match="invalid server settings"):
-        await manifest_ops.set_mcp_server_settings("acme", call_timeout_seconds=0)
+        await section_ops.set_mcp_server_settings("acme", call_timeout_seconds=0)
 
     assert store.persisted == []
 
@@ -329,13 +330,13 @@ async def test_add_agents_entries_happy_and_collision_and_replace(monkeypatch: p
     store = _MutateStore(manifest={"agents": [_agents_entry("a")]})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.add_agents_entries([_agents_entry("b")])
+    await section_ops.add_agents_entries([_agents_entry("b")])
     assert [e["title"] for e in store.manifest["agents"]] == ["a", "b"]
 
     with pytest.raises(BadRequestError, match="a"):
-        await manifest_ops.add_agents_entries([_agents_entry("a")])
+        await section_ops.add_agents_entries([_agents_entry("a")])
 
-    await manifest_ops.add_agents_entries([_agents_entry("a", module="pkg.new")], replace=True)
+    await section_ops.add_agents_entries([_agents_entry("a", module="pkg.new")], replace=True)
     assert store.manifest["agents"][0]["module"] == "pkg.new"
     assert [e["title"] for e in store.manifest["agents"]] == ["a", "b"]
 
@@ -344,23 +345,23 @@ async def test_remove_agents_entry_happy_and_404(monkeypatch: pytest.MonkeyPatch
     store = _MutateStore(manifest={"agents": [_agents_entry("a"), _agents_entry("b")]})
     _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-    await manifest_ops.remove_agents_entry("a")
+    await section_ops.remove_agents_entry("a")
     assert [e["title"] for e in store.manifest["agents"]] == ["b"]
 
     with pytest.raises(NotFoundError, match="ghost"):
-        await manifest_ops.remove_agents_entry("ghost")
+        await section_ops.remove_agents_entry("ghost")
 
 
 def test_entry_ops_are_destructive_and_reload_gated() -> None:
     for op in (
-        manifest_ops.add_mcp_entries,
-        manifest_ops.remove_mcp_entry,
-        manifest_ops.set_mcp_server_settings,
-        manifest_ops.add_tools_entries,
-        manifest_ops.remove_tools_entry,
-        manifest_ops.add_agents_entries,
-        manifest_ops.remove_agents_entry,
-        manifest_ops.update_api_tools,
+        section_ops.add_mcp_entries,
+        section_ops.remove_mcp_entry,
+        section_ops.set_mcp_server_settings,
+        section_ops.add_tools_entries,
+        section_ops.remove_tools_entry,
+        section_ops.add_agents_entries,
+        section_ops.remove_agents_entry,
+        api_tools_ops.update_api_tools,
     ):
         meta = operation_metadata_of(op)
         assert meta.destructive is True, meta.name

@@ -11,7 +11,7 @@ import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from tai42_kit.settings.base import present_env_value
+from tai42_kit.settings.field_values import present_env_value
 
 from tai42_skeleton.sessions.signin_fallback import SigninFallbackValue, installed_signin_fallback_value
 

@@ -31,7 +31,6 @@ from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.states import db as states_db
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.outbox import drain as drain_mod
@@ -44,6 +43,7 @@ from tai42_skeleton.states.service import StatesService
 from ..._env_gated_tiers import require_real_pg
 from ..._fakes.caller_identity import deployment_caller
 from ..._fakes.mcp_surface import remove_every_surface_tool
+from ..._fakes.states_gate import set_states_service_gate
 from ..._held_door import held_door
 from ..._platform_chains import apply_platform_chains
 
@@ -144,7 +144,7 @@ async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
     require_real_pg("advisory locks, row locks and lock timeouts")
     reset_all_settings()
     await apply_platform_chains()
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
     state = f"st_{uuid.uuid4().hex[:12]}"
     svc = StatesService()

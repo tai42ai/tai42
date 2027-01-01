@@ -20,9 +20,9 @@ from langchain_core.messages import HumanMessage
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.turn import api_door as api_door_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.routers.conversations.submissions import API_CONVERSATIONS_MESSAGES_DOOR
 
@@ -68,7 +68,7 @@ class _Line:
         """One message through the api door, its turn run to its end: its record, and the model it was served."""
         model = self.platform.stores.script(answer("seen"))
         with held_door(API_CONVERSATIONS_MESSAGES_DOOR):
-            sent = await turn_module.submit_api_message(
+            sent = await api_door_module.submit_api_message(
                 "line",
                 "user-7",
                 text,
@@ -96,7 +96,7 @@ async def line(conversations_env: Any, fake_redis: Any, monkeypatch: pytest.Monk
         _wire(monkeypatch, manager)
         serve_tool(monkeypatch, platform.app.tools)
         monkeypatch.setattr(route_identity_module, "bind_execution_identity", bound_as_alice)
-        monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+        monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
         yield _Line(platform, uploads, runs, manager)
 
 

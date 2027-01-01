@@ -14,7 +14,7 @@ from tai42_cli import boot_env
 
 import tai42_skeleton.cli.mcp_app as mcp_app
 import tai42_skeleton.cli.serve as serve
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.settings import cache as settings_cache
 
 # The ``tai42_skeleton.config`` package exports the ``config_mode`` function under the

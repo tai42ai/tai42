@@ -211,7 +211,7 @@ async def test_in_process_watch_emits_one_event_per_growth_with_monitoring_disab
     writer = FakeWriter()
     _install(writer)
     hooks = _Hooks(writer)
-    monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(hw, "_hooks_manager_reader", lambda: hooks)
     watch = hw.MonitoringHealthWatch()
     await watch.run_pass()
     hooks.events.clear()
@@ -237,7 +237,7 @@ async def test_an_emit_failure_leaves_the_growth_for_the_next_pass(
     writer = FakeWriter()
     _install(writer)
     hooks = _Hooks(writer, fail=True)
-    monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(hw, "_hooks_manager_reader", lambda: hooks)
     watch = hw.MonitoringHealthWatch()
     hooks.fail = False
     await watch.run_pass()
@@ -293,7 +293,6 @@ _FORK_SCRIPT = textwrap.dedent(
     from tai42_skeleton.monitoring import init_monitoring
     from tai42_skeleton.monitoring import health_watch as hw
     from tai42_skeleton.routers.prometheus import assert_multiproc_value_class
-    import tai42_skeleton.hooks.cache as cache
 
     assert_multiproc_value_class()
     writer = FakeWriter()
@@ -305,7 +304,7 @@ _FORK_SCRIPT = textwrap.dedent(
         os._exit(0)
     os.waitpid(pid, 0)
     hooks = _Hooks(writer)
-    cache.get_hooks_manager = lambda: hooks
+    hw.install_hooks_manager(lambda: hooks)
     first = asyncio.run(hw.MonitoringHealthWatch().run_pass())
     second = asyncio.run(hw.MonitoringHealthWatch().run_pass())
     print(json.dumps({"totals": hw.family_totals(), "first": first, "second": second, "events": hooks.events}))
@@ -373,7 +372,7 @@ async def test_the_watch_loop_logs_a_failed_pass_and_keeps_running(
 def test_the_lifespan_spawns_and_cancels_the_watch(monkeypatch: pytest.MonkeyPatch):
     import asyncio
 
-    from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
+    from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 
     class _M(TaiMCPLifecycleMixin):
         def _mcp_tools(self, config, tools):  # pragma: no cover - unused here
@@ -461,7 +460,7 @@ async def test_in_process_totals_alert_once_and_an_unemitted_growth_is_restored(
     writer = FakeWriter()
     _install(writer)
     hooks = _Hooks(writer)
-    monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(hw, "_hooks_manager_reader", lambda: hooks)
     watch = hw.MonitoringHealthWatch()
     assert await watch.run_pass() is None
     totals["spans_failed"] = 4
@@ -483,7 +482,7 @@ def test_cancelling_a_watch_that_died_completes_the_shutdown(monkeypatch: pytest
     import asyncio
     from typing import cast
 
-    from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
+    from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 
     from .._fakes.bus import FakeBus
 

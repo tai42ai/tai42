@@ -4,7 +4,7 @@ Discover installed plugins, validate their manifests, and build the served-URL â
 integrity map the import map injects.
 
 The registry is rebuilt by a pass registered on BOTH ``lifecycle.on_startup`` and
-``lifecycle.on_reload`` (wired in ``app/instance.py`` alongside the connector
+``lifecycle.on_reload`` (wired in ``app/build.py`` alongside the connector
 catalog refresh), so a reload that changes ``manifest.studio_plugins`` reflects
 without a process restart. Data is read at call time from the manifest of the
 generation being started and the ``plugins_settings`` dist path â€” never captured at

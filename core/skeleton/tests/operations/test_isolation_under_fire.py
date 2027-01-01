@@ -34,14 +34,17 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import ForbiddenError
 from tai42_skeleton.operations import interactions as interactions_ops
 from tai42_skeleton.operations import notifications as notifications_ops
-from tai42_skeleton.operations import tool_runs as tool_runs_ops
-from tai42_skeleton.operations.tool_runs import ToolRunStore
+from tai42_skeleton.operations.tool_runs import capacity
+from tai42_skeleton.operations.tool_runs.doors import get_run, list_tool_runs, submit_run
+from tai42_skeleton.operations.tool_runs.in_flight import _SUPERVISORS
+from tai42_skeleton.operations.tool_runs.store import ToolRunStore
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.states.context import state_context
 
 from .._fakes.caller_identity import executing_as
 from .._fakes.principal_rows import principal_rows
 from .._fakes.tool_runs_redis import FakeRedis as ToolRunsFakeRedis
+from .._fakes.tool_runs_wiring import wire_tool_runs
 from .._interactions_store import configure_interactions_store
 
 KEY = "k-fire"
@@ -107,15 +110,18 @@ def runs_wired(monkeypatch):
     fake = ToolRunsFakeRedis()
     settings = ToolRunsSettings()
 
-    monkeypatch.setattr(tool_runs_ops, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(tool_runs_ops, "tool_runs_settings", lambda: settings)
-    monkeypatch.setattr(tool_runs_ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
-    monkeypatch.setattr(tool_runs_ops, "_ACTIVE_RUNS", 0)
+    wire_tool_runs(
+        monkeypatch,
+        client_ctx=client_ctx_yielding(fake),
+        settings=settings,
+        now=lambda: datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    monkeypatch.setattr(capacity, "_ACTIVE_RUNS", 0)
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_FakeTools(), preset_manager=None))
 
     yield SimpleNamespace(fake=fake, settings=settings, store=ToolRunStore(settings.key_prefix))
 
-    for task in list(tool_runs_ops._SUPERVISORS):
+    for task in list(_SUPERVISORS):
         task.cancel()
 
 
@@ -137,7 +143,7 @@ async def test_owned_fire_submits_into_the_keys_own_slice(runs_wired) -> None:
     # The run is stamped and indexed under the KEY — not the triggering caller, and not
     # the key's owner (each key is its own island).
     with _fire(owned=True):
-        run_id = (await tool_runs_ops.submit_run("alpha", {}))["run_id"]
+        run_id = (await submit_run("alpha", {}))["run_id"]
 
     record = await runs_wired.store.get_run(runs_wired.fake, run_id)
     assert (record["principal"], record["key"]) == (OWNER, KEY)
@@ -150,7 +156,7 @@ async def test_ownerless_fire_attributes_its_run_to_the_key(runs_wired) -> None:
     # An ownerless key is UNRESTRICTED and acts as itself: its run's principal is the KEY —
     # an unrestricted fire must not write into the triggering caller's slice either.
     with _fire(owned=False):
-        run_id = (await tool_runs_ops.submit_run("alpha", {}))["run_id"]
+        run_id = (await submit_run("alpha", {}))["run_id"]
 
     record = await runs_wired.store.get_run(runs_wired.fake, run_id)
     assert record["principal"] == KEY
@@ -164,10 +170,10 @@ async def test_owned_fire_reads_only_its_own_runs(runs_wired) -> None:
     await _seed_run(runs_wired, "r-ringer", RINGER, 2.0)
 
     with _fire(owned=True):
-        assert (await tool_runs_ops.get_run("r-key"))["run_id"] == "r-key"
+        assert (await get_run("r-key"))["run_id"] == "r-key"
         with pytest.raises(ForbiddenError, match="belongs to another identity"):
-            await tool_runs_ops.get_run("r-ringer")
-        assert [e["run_id"] for e in await tool_runs_ops.list_tool_runs("alpha")] == ["r-key"]
+            await get_run("r-ringer")
+        assert [e["run_id"] for e in await list_tool_runs("alpha")] == ["r-key"]
 
 
 async def test_ownerless_fire_reads_the_shared_run_index(runs_wired) -> None:
@@ -177,8 +183,8 @@ async def test_ownerless_fire_reads_the_shared_run_index(runs_wired) -> None:
     await _seed_run(runs_wired, "r-ringer", RINGER, 2.0)
 
     with _fire(owned=False):
-        assert (await tool_runs_ops.get_run("r-ringer"))["run_id"] == "r-ringer"
-        assert [e["run_id"] for e in await tool_runs_ops.list_tool_runs("alpha")] == ["r-ringer", "r-key"]
+        assert (await get_run("r-ringer"))["run_id"] == "r-ringer"
+        assert [e["run_id"] for e in await list_tool_runs("alpha")] == ["r-ringer", "r-key"]
 
 
 # -- read clamp: the interaction answer gate ----------------------------------

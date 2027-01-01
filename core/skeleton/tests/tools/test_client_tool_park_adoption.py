@@ -27,6 +27,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
 from .._fakes.mcp_surface import clean_server
+from .._interactions_store import wire_ask_client, wire_ask_settings
 
 pytestmark = [
     pytest.mark.usefixtures("door_context", "as_the_platform"),
@@ -121,7 +122,6 @@ def _with_interactions_store(run: Any) -> Any:
 
     from fakeredis import aioredis
 
-    from tai42_skeleton.interactions import helper as helper_module
     from tai42_skeleton.interactions.settings import InteractionsSettings
 
     redis = aioredis.FakeRedis(decode_responses=True)
@@ -129,11 +129,7 @@ def _with_interactions_store(run: Any) -> Any:
     fake_client_ctx = client_ctx_yielding(redis)
 
     settings = InteractionsSettings(redis={"redis_url": "redis://fake"})  # type: ignore[arg-type]
-    real_ctx, real_settings = helper_module.client_ctx, helper_module.interactions_settings
-    helper_module.client_ctx = fake_client_ctx  # type: ignore[assignment]
-    helper_module.interactions_settings = lambda: settings  # type: ignore[assignment]
-    try:
+    with pytest.MonkeyPatch.context() as patched:
+        wire_ask_client(patched, fake_client_ctx)
+        wire_ask_settings(patched, settings)
         return asyncio.run(run())
-    finally:
-        helper_module.client_ctx = real_ctx  # type: ignore[assignment]
-        helper_module.interactions_settings = real_settings  # type: ignore[assignment]

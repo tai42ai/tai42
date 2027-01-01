@@ -8,7 +8,7 @@ import json
 import pytest
 
 import tai42_skeleton.routers.connectors as router
-from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.connectors.providers import registry
 
 from .._http_responses import response_data, response_json

@@ -19,7 +19,7 @@ from __future__ import annotations
 import tai42_cli.app  # noqa: F401
 from tai42_cli.commands._common import COVERED_ROUTES
 
-from tai42_skeleton.app.route_registry import load_api_routes
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 
 # Routes with no CLI command: those withheld from the CLI (their caller is a browser or an
 # external party, or they serve assets) and those the CLI carries no command for. Each entry

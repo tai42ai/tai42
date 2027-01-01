@@ -19,6 +19,7 @@ from tai42_contract.states.models import StateBatchWrite, StateSubject, WriteOri
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations.conversations import backend
 
 from .thread_delete_harness import PERSON_THREAD, THREAD, seed_delivered_record
 
@@ -161,7 +162,7 @@ async def test_person_delete_drains_and_erases_a_pending_only_person_subject_sta
     # cache manager; point it at the wired manager so the enqueue admits p1 from its seeded row.
     from tai42_skeleton.conversations import cache as cache_module
 
-    monkeypatch.setattr(cache_module, "get_conversations_manager", ops.get_conversations_manager)
+    monkeypatch.setattr(cache_module, "get_conversations_manager", backend.get_conversations_manager)
     record_redis.seed_route("chat")
     states_pg.seed_declaration(_STATE, subject_kinds=["thread", "person"])
     # The person's own cross-thread memory is a pending save with nothing landed yet.

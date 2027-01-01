@@ -11,7 +11,7 @@ import pytest
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplate, AgentTemplateOwnership
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.interactions.session_ask import session_asker
+from tai42_skeleton.interactions.asker_context import session_asker
 from tai42_skeleton.sessions import calling_session_reach, template_reach, tool_reach
 from tai42_skeleton.tools.held_names import HeldNames
 from tai42_skeleton.tools.stage_frames import record_frame

@@ -11,9 +11,10 @@ from tai42_contract.states.errors import StatePendingSaveFailedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.conversations import caps as caps_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.turn.api_door import submit_api_message
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.states.context import state_context
@@ -32,7 +33,6 @@ from ...conversations.conftest import (
     _tool_api_route,
     _wire,
     _wire_tool,
-    delivery_module,
     serve_conversations_from_fake_redis,
 )
 from .conftest import OutboxBed, execute, set_states_env
@@ -96,7 +96,7 @@ async def line(bed: OutboxBed, surface: None, monkeypatch: pytest.MonkeyPatch) -
         reset_all_settings()
         _wire(monkeypatch, FakeManager(_tool_api_route()))
         redis.seed_route("tool-api")
-        monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+        monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
         served = Line(bed=bed, target=_wire_tool(monkeypatch, lambda kw: "handled"))
 
         async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:

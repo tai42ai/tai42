@@ -50,16 +50,17 @@ from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
 from tai42_skeleton.app.platform_owned_kinds import register_platform_owned_kinds
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.db.transactions import skeleton_transaction
-from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.interactions.ask.shape import AskShape
+from tai42_skeleton.interactions.asker_context import SessionAsker
 from tai42_skeleton.interactions.served_media import ServedMediaRecord
-from tai42_skeleton.interactions.session_ask import SessionAsker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.sessions import input_seam

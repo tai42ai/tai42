@@ -18,8 +18,9 @@ from langgraph.types import Interrupt, Send, TimeoutPolicy
 
 from tai42_kit.llm.checkpoint.checkpoint import _GuardedSerializer
 from tai42_kit.llm.checkpoint.chunking import CheckpointValueRef, ValueChunker
-from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer, RedisFaithfulCodec
+from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer
 from tai42_kit.llm.checkpoint.envelope import BlobCompressCodec, envelope_reference, reference_envelope
+from tai42_kit.llm.checkpoint.redis_codec import RedisFaithfulCodec
 from tai42_kit.llm.checkpoint.redis_values import RedisCheckpointEncoder, RedisJsonValueEncoding
 from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
 

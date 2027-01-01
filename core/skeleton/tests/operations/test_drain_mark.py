@@ -24,11 +24,12 @@ from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 
 from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.tool_runs_redis import FakeRedis
+from .._fakes.tool_runs_wiring import wire_tool_runs
 
 
-def _ops():
-    """The CURRENT tool-run package: the operations conftest re-imports operation modules per test."""
-    return importlib.import_module("tai42_skeleton.operations.tool_runs")
+def _in_flight():
+    """The registry module of the running supervisors."""
+    return importlib.import_module("tai42_skeleton.operations.tool_runs.in_flight")
 
 
 def _supervisor():
@@ -60,25 +61,27 @@ class _Interactions:
 
 @pytest.fixture
 def tools(monkeypatch) -> Iterator[_Tools]:
-    ops = _ops()
     set_execution_gate(monkeypatch, enable=False)
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
-    monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
+    wire_tool_runs(
+        monkeypatch,
+        client_ctx=client_ctx_yielding(fake),
+        settings=settings,
+        now=lambda: datetime(2026, 1, 1, tzinfo=UTC),
+    )
     runner = _Tools()
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=runner, interactions=_Interactions()))
     yield runner
-    for task in list(ops._SUPERVISORS):
+    for task in list(_in_flight()._SUPERVISORS):
         task.cancel()
 
 
 async def _recorded() -> None:
     async with bind_execution_identity("k-run", bound_fingerprint="fp-run", door="schedule", owner=None):
-        await _ops().run_recorded("probe", {}, retry=RetryLevel.NEVER_REACHED)
+        await _supervisor().run_recorded("probe", {}, retry=RetryLevel.NEVER_REACHED)
 
 
 async def test_a_drained_supervisor_raises_the_drain_with_its_reason(tools) -> None:
@@ -115,18 +118,16 @@ async def test_a_cancelled_awaiting_task_re_raises_a_plain_cancel_after_the_term
         await run
     assert not isinstance(raised.value, _supervisor().ToolRunDrainedError)
     assert run.cancelled()
-    assert not [task for task in _ops()._SUPERVISORS if not task.done()]
+    assert not [task for task in _in_flight()._SUPERVISORS if not task.done()]
 
 
 async def test_a_supervisor_an_epoch_drain_skipped_carries_no_mark_until_its_own_epoch_drains(
     tools, monkeypatch
 ) -> None:
-    from tai42_skeleton.app import epoch as epoch_module
-
-    monkeypatch.setattr(epoch_module, "current_epoch_or_none", lambda: SimpleNamespace(number=3))
+    monkeypatch.setattr(_supervisor(), "current_epoch_or_none", lambda: SimpleNamespace(number=3))
     run = asyncio.create_task(_recorded())
     await wait_reached(tools.started, "the tool's start")
-    [enrolled] = [task for task in _ops()._SUPERVISORS if not task.done()]
+    [enrolled] = [task for task in _in_flight()._SUPERVISORS if not task.done()]
 
     await _supervisor().drain_supervisors(epoch=4, reason="another generation retires")
 

@@ -19,7 +19,6 @@ the list asked again under it.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 
@@ -31,16 +30,12 @@ from tai42_contract.tools import ToolAlreadyRegisteredError
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.custom.store import held_connector_names
 from tai42_skeleton.connectors.providers.registry import everyones_connectors
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db import SKELETON_COMPONENT, advisory_names_lock
 from tai42_skeleton.db.lock_keys import PRESET_LOCK_NAMESPACE
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.presets.manager import stored_tool_names
 from tai42_skeleton.tools.binding.branch import added_branch_names, branch_names
 from tai42_skeleton.tools.naming import connector_names, name_taken_refusal, prefix_of
-
-# This submodule's own package generation; ``advisory_names_lock`` is read through it at call time, so a
-# test's ``monkeypatch.setattr`` on the package attribute is honored.
-_pkg = sys.modules["tai42_skeleton.operations.presets"]
 
 #: The refusals a store write or a bind answers for a name taken since it was found free.
 LOST_NAME_ERRORS = (PresetExistsError, PresetNameConflictError, ToolAlreadyRegisteredError)
@@ -136,7 +131,7 @@ async def claimed_names(
     now took a name since the door's check, and a write elsewhere that binds one of ``held`` waits
     for the body and then reads what it stored.
     """
-    async with _pkg.advisory_names_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, held):
+    async with advisory_names_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, held):
         await refuse_taken_name(name, extensions, replaces=replaces)
         yield
 

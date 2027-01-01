@@ -599,16 +599,16 @@ async def test_the_drain_waits_on_a_generation_swapped_in_while_it_waited_on_the
     assert AppStatus.should_exit is True
 
 
-def _enrolled_run(monkeypatch: pytest.MonkeyPatch, release: asyncio.Event, *, epoch: int) -> asyncio.Task[None]:
+def _enrolled_run(release: asyncio.Event, *, epoch: int) -> asyncio.Task[None]:
     """An in-flight supervised run admitted by generation ``epoch``, running until ``release`` is set."""
-    from tai42_skeleton.operations.tool_runs import supervisor
+    from tai42_skeleton.operations.tool_runs.in_flight import _discard_supervisor, _enroll_supervisor
 
     async def run() -> None:
         await park_until(release)
 
     task = asyncio.create_task(run())
-    monkeypatch.setattr(supervisor, "_SUPERVISORS", {task})
-    monkeypatch.setattr(supervisor, "_SUPERVISOR_EPOCH", {task: epoch})
+    _enroll_supervisor(task, epoch)
+    task.add_done_callback(_discard_supervisor)
     return task
 
 
@@ -617,10 +617,10 @@ async def test_the_drain_waits_for_an_in_process_run_of_the_serving_generation_b
 ) -> None:
     monkeypatch.setattr(epoch_mod, "_current", Epoch(number=3))
     release = asyncio.Event()
-    run = _enrolled_run(monkeypatch, release, epoch=3)
-    from tai42_skeleton.operations import tool_runs
+    run = _enrolled_run(release, epoch=3)
+    from tai42_skeleton.operations.tool_runs import supervisor
 
-    awaiting_runs = _published_entry(monkeypatch, tool_runs, "wait_supervisors")
+    awaiting_runs = _published_entry(monkeypatch, supervisor, "wait_supervisors")
 
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
     await asyncio.wait_for(awaiting_runs.wait(), REQUEST_TIMEOUT_S)
@@ -636,7 +636,7 @@ async def test_the_drain_waits_for_an_in_process_run_of_the_serving_generation_b
 async def test_a_run_of_a_retired_generation_does_not_hold_the_drain(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(epoch_mod, "_current", Epoch(number=3))
     release = asyncio.Event()
-    run = _enrolled_run(monkeypatch, release, epoch=2)
+    run = _enrolled_run(release, epoch=2)
 
     await asyncio.wait_for(serve_exit.end_streams_after_in_flight_replies(_started_server()), REQUEST_TIMEOUT_S)
 
@@ -665,7 +665,7 @@ async def test_uvicorn_reaches_the_lifespan_shutdown_only_after_the_in_process_r
     # shutdown that cuts every run still in flight.
     monkeypatch.setattr(epoch_mod, "_current", Epoch(number=3))
     release = asyncio.Event()
-    run = _enrolled_run(monkeypatch, release, epoch=3)
+    run = _enrolled_run(release, epoch=3)
     server = uvicorn.Server(uvicorn.Config(app=_unserved_app, timeout_graceful_shutdown=SHUTDOWN_CAP_S))
     server.servers = []
     server.started = True

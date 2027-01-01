@@ -28,10 +28,10 @@ from tai42_skeleton.connectors.oauth.crypto import (
     ConnectorEncryptionConfigError,
     ConnectorStateKeyConfigError,
 )
-from tai42_skeleton.connectors.providers import connectable, registry
+from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime import locks
-from tai42_skeleton.connectors.service.connection_service import ConcurrentConnectionUpdateError
 from tai42_skeleton.connectors.service.connection_service.making import StepRefusedError
+from tai42_skeleton.connectors.service.connection_service.persist import ConcurrentConnectionUpdateError
 from tai42_skeleton.connectors.store.client_store import ConnectorStoreNotConfiguredError
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, open_record
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
@@ -133,7 +133,7 @@ def through(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     )
     monkeypatch.setattr(registry, "connectors_in_reach", reached)
     monkeypatch.setattr(registry, "connectors_usable", reached)
-    monkeypatch.setattr(connectable, "connectors_through_things", through_things)
+    monkeypatch.setattr(registry, "_connectors_through_things", through_things)
     monkeypatch.setattr(conn_ops, "_probe_unreachable", none_unreachable)
     access_control = FakeAccessControlPg()
     access_control.add_principal(OWNER)

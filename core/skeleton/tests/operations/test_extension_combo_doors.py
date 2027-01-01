@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 from tai42_kit.utils.data import dump_manifest
 
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
 from tai42_skeleton.operations import BadRequestError

@@ -31,11 +31,13 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.check import reset_tool_edge_verifier
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError
 from tai42_skeleton.conversations.turn.keys import _api_bucket_key
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.states.outbox.drain import outbox_apply_scope
+from tai42_skeleton.states.outbox.apply import outbox_apply_scope
 from tai42_skeleton.tools.builtin import doors
 
 from ..._fakes.access_control_gate import set_access_control
@@ -56,7 +58,6 @@ from ...conversations.conftest import (
     _tool_api_route,
     _wire,
     _wire_tool,
-    delivery_module,
     echo,
 )
 
@@ -113,7 +114,7 @@ async def test_message_tool_posts_to_an_authorized_route_as_the_run_identity(
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     conversations_env.seed_route("chat")
     _wire_tool(monkeypatch, echo)
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "runner", ["conv-x"])
 
@@ -159,7 +160,7 @@ async def test_a_star_identity_posts_anywhere(
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     conversations_env.seed_route("chat")
     _wire_tool(monkeypatch, echo)
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     # No route row scopes the door, yet a ``*`` identity still passes the scope test.
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "super", ["*"])
@@ -187,7 +188,7 @@ async def test_an_owned_key_whose_owners_scopes_were_narrowed_is_refused(
         _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
         conversations_env.seed_route("chat")
         _wire_tool(monkeypatch, echo)
-        monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+        monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
         result = await doors.send_conversation_message("chat", "u-7", "hi")
         assert set(result) == {"message_id", "thread_id"}
         await _settle()
@@ -230,9 +231,9 @@ async def test_event_tool_addresses_an_existing_thread_by_id_as_the_run_identity
 ):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     conversations_env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "seed")
-    seed = await turn_module.submit_api_message(
+    seed = await api_door_module.submit_api_message(
         "tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected
     )
     await _settle()
@@ -286,10 +287,10 @@ async def test_the_event_tool_in_a_deferred_call_is_counted_on_the_conversation_
 ):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     conversations_env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     tools = _wire_tool(monkeypatch, lambda kw: "handled")
     first, second = [
-        await turn_module.submit_api_message(
+        await api_door_module.submit_api_message(
             "tool-api", user, "hi", "alice", wait_seconds=0, client_connected=_connected
         )
         for user in ("u-7", "u-8")
@@ -318,7 +319,7 @@ async def test_the_event_tool_in_a_deferred_call_is_counted_on_the_conversation_
     assert record is not None
     assert record.submitted_by == "runner"
     with pytest.raises(caps_module.AddressRateLimitedError, match="caller 'runner'"):
-        await turn_module.submit_event(
+        await event_door_module.submit_event(
             "tool-api",
             ConversationEventSubmission(event=_event("evt-5"), thread_id=second.thread_id),
             "runner",
@@ -335,7 +336,7 @@ async def test_the_message_tool_in_a_deferred_call_is_counted_on_the_conversatio
 ):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     conversations_env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     tools = _wire_tool(monkeypatch, lambda kw: "handled")
     ac.add_route("/api/conversations/tool-api/messages", "conv-x")
     _seed_key(ac, "runner", ["conv-x"])
@@ -356,7 +357,7 @@ async def test_the_message_tool_in_a_deferred_call_is_counted_on_the_conversatio
     assert record is not None
     assert record.caller_principal == "runner"
     with pytest.raises(caps_module.AddressRateLimitedError, match="caller 'runner'"):
-        await turn_module.submit_api_message(
+        await api_door_module.submit_api_message(
             "tool-api", "u-9", "five", "runner", wait_seconds=0, client_connected=_connected
         )
 
@@ -388,7 +389,7 @@ class _Recorder:
         *,
         client_connected,
     ):
-        from tai42_skeleton.conversations.turn import ApiSubmitResult
+        from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 
         self.calls.append((route_name, external_user_id, caller_principal))
         self.reply_to_message_ids.append(reply_to_message_id)
@@ -485,7 +486,7 @@ async def test_a_minted_key_s_event_tool_reaches_the_thread_its_http_message_ope
     event_principals: list[str | None] = []
 
     async def _record_event(route_name, submission, caller_principal, *, client_connected):
-        from tai42_skeleton.conversations.turn import ApiSubmitResult
+        from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 
         event_principals.append(caller_principal)
         return ApiSubmitResult(message_id="e-1", thread_id="t-1", answer=None)
@@ -551,7 +552,7 @@ async def test_a_door_tool_run_while_reloading_fails_unavailable(
 @pytest.mark.usefixtures("route_registry_restored")
 def test_a_door_is_pinned_to_the_route_the_committed_generation_serves() -> None:
     # A reload moved the door's route: the map keeps both records, the served generation the new one.
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
     from tai42_skeleton.tools.builtin import doors
 
     async def probe_door() -> None:

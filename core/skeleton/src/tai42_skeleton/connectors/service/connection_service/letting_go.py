@@ -22,7 +22,8 @@ from tai42_skeleton.connectors.connection_steps import connection_steps
 from tai42_skeleton.connectors.oauth import authorization, crypto
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.providers.registry import get_connector
+from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.client_store import StoredClientRow
 from tai42_skeleton.connectors.store.persistence import open_record
 
@@ -47,7 +48,7 @@ class LettingGo:
 def letting_go_of(connector_id: str) -> LettingGo:
     """What lets go of the connections of ``connector_id`` as it stands now."""
     try:
-        descriptor = _svc.get_connector(connector_id).descriptor
+        descriptor = get_connector(connector_id).descriptor
     except KeyError:
         descriptor = None
     return LettingGo(descriptor=descriptor, revoke=connection_steps(connector_id).revoke)
@@ -67,7 +68,7 @@ async def purge_lapsed_slot_holder(slot: ConnectionSlot, *, claimant: str) -> No
     ``failed`` revoke stops nothing: the WARNING is the platform's one trace of a grant it could not
     revoke.
     """
-    lapsed = await _svc.token_store().delete_lapsed_slot_holder(slot, claimant=claimant)
+    lapsed = await token_store().delete_lapsed_slot_holder(slot, claimant=claimant)
     if lapsed is None:
         return
     outcome = await let_go(lapsed, dataclasses.replace(letting_go_of(slot.connector_id), revoke=None))

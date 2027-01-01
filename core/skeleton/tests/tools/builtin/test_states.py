@@ -38,11 +38,12 @@ from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import partition_guarded
 
 from tai42_skeleton.routers.conversations.submissions import API_CONVERSATIONS_MESSAGES_DOOR
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService, state_context
 from tai42_skeleton.states.store.declarations import DeclarationScalars
 from tai42_skeleton.tools.attribution import run_attribution
 from tai42_skeleton.tools.builtin import states as builtin_states
+
+from ..._fakes.states_gate import set_states_service_gate
 
 
 class _FakeStore:
@@ -179,7 +180,7 @@ def _declaration(
 def svc(monkeypatch: pytest.MonkeyPatch, ownership_gate_off: None) -> StatesService:
     # The autouse conftest fixture turns the states gate OFF; re-enable it so the
     # service serves rather than raising 501 in these unit tests.
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     service = StatesService(store=_FakeStore())  # type: ignore[arg-type]
     service._store.declare(_declaration())  # type: ignore[attr-defined]
     return service

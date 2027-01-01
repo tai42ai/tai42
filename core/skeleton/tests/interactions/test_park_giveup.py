@@ -39,13 +39,14 @@ from tai42_contract.tools import get_run_delivery, get_run_delivery_id
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import DriveInProgressError, Waiter
 
-from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
+from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.authz.execution_identity import (
     get_execution_identity,
     reset_execution_identity,
     set_execution_identity,
 )
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.authz.refusals import IdentityBindError
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions import continuation_frame, giveup_delivery, waiter_doors
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
@@ -462,7 +463,7 @@ async def test_the_reaper_gives_up_off_the_record_past_its_deadline(wired, monke
 @pytest.fixture
 def events(monkeypatch: pytest.MonkeyPatch) -> RecordingHooksManager:
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     return hooks
 
 

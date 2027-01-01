@@ -40,13 +40,14 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING
 
 from tai42_kit.clients import drain_epoch
 from tai42_kit.fork_gate import fork_gate
 from tai42_kit.loop_bound import close_retired_registries
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.app.instance import running_app
 from tai42_skeleton.app.retired_generations import arm_retired_generation_certification
 from tai42_skeleton.monitoring.registry import shut_down_backends, take_replaced_backends
 
@@ -54,22 +55,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.epoch import Epoch
 
 logger = logging.getLogger(__name__)
-
-# The drains of real work a retire runs in sequence, each bounded by the drain budget.
-RETIRE_DRAIN_STEPS: Final = 3
-
-
-def retire_drain_floor_seconds(budget: float) -> float:
-    """The longest a retire may legally spend draining real work, for the drain budget ``budget``.
-
-    The retire drains the generation's admitted work, then its supervisors' terminal
-    writes, then its retired client pools' leases, in sequence, each bounded by the one drain
-    budget — so a retire whose work all finishes legally may spend three budgets. The
-    periodic-loop cancels that precede the drains are bounded as a guard against a wedged loop
-    (an overrun is logged as abandoning it) and are not drain.
-    """
-    return RETIRE_DRAIN_STEPS * budget
-
 
 # Strong references to the deferred retire tails, so the loop does not GC a still-running
 # one; each removes itself on completion.
@@ -86,9 +71,7 @@ def _drain_budget(deadline: float | None) -> float:
     # absolute time — mirrors the kit's ``drain_epoch(epoch, deadline)`` vocabulary.
     if deadline is not None:
         return deadline
-    from tai42_skeleton.app import instance
-
-    return instance.build_app().drain_budgets.budget()
+    return running_app().drain_budgets.budget()
 
 
 async def retire_epoch(old: Epoch, retired: int, deadline: float | None) -> None:
@@ -186,7 +169,7 @@ async def _drain_generation_supervisors(old: Epoch, budget: float) -> None:
     A run admitted on the fresh epoch during the retire is left running, as is a run that drives
     or waits on the gate. A failure of the drain is logged loudly and the retire proceeds.
     """
-    from tai42_skeleton.operations.tool_runs import drain_supervisors
+    from tai42_skeleton.operations.tool_runs.supervisor import drain_supervisors
 
     try:
         await drain_supervisors(

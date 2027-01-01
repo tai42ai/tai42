@@ -16,6 +16,8 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.routers import interactions as router
 
+from .._interaction_doors import stream_module, wire_door_client, wire_door_settings
+
 
 class _StallTailRedis:
     """A redis whose keepalive XREAD never resolves."""
@@ -38,11 +40,11 @@ class _FakeRequest:
 async def test_sse_tail_stall_raises_runtime_error(monkeypatch):
     stall = _StallTailRedis()
 
-    monkeypatch.setattr(router, "client_ctx", client_ctx_yielding(stall))
+    wire_door_client(monkeypatch, client_ctx_yielding(stall))
     # Tiny keepalive so the outer wait_for (keepalive + grace) fires promptly.
-    monkeypatch.setattr(router, "_KEEPALIVE_SECONDS", 0)
+    monkeypatch.setattr(stream_module, "_KEEPALIVE_SECONDS", 0)
     settings = InteractionsSettings(blocking_grace_seconds=0.05)
-    monkeypatch.setattr(router, "interactions_settings", lambda: settings)
+    wire_door_settings(monkeypatch, settings)
     store = InteractionStore(settings.key_prefix)
 
     gen = router._stream_events(cast(Request, _FakeRequest()), store, "0-0")

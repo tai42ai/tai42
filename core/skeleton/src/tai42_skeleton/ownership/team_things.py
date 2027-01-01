@@ -21,9 +21,9 @@ from tai42_contract.ownership import (
     existence_listed,
 )
 
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.limits.person import PersonNotFoundError, person_of_principal
 from tai42_skeleton.ownership.record_lock import records_locked_under_share

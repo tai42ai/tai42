@@ -540,11 +540,3 @@ class InboundMediaMetaStore:
         """Up to ``limit`` ``media_id``s whose expiry horizon is at or before ``now`` (the reaper's work list)."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
             return await awaited(r.zrangebyscore(self.expiry_key, 0, now, start=0, num=limit))
-
-
-async def file_names_result(file_id: str, media_id: str) -> bool:
-    """Whether a conversion outcome of the file ``file_id`` names ``media_id`` as its result; a gone file names none."""
-    from tai42_skeleton.conversations.cache import get_conversations_manager
-
-    meta = await get_conversations_manager().media_meta.get(file_id)
-    return meta is not None and media_id in meta.result_ids

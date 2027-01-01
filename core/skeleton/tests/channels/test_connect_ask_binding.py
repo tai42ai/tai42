@@ -13,7 +13,7 @@ from tai42_contract.connectors import ConnectAsk, ConnectAskConfirm, ConnectionR
 from tai42_contract.connectors.store import StoredConnection
 from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import RunsAsWriteError
 from tai42_skeleton.channels import connect_ask_binding
@@ -22,7 +22,7 @@ from tai42_skeleton.connectors import connect_ask_steps
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
 from tai42_skeleton.conversations import route_writes
 from tai42_skeleton.conversations.route_writes import RouteAccountTakenError, RouteWriteRefusedError
-from tai42_skeleton.operations import api_keys
+from tai42_skeleton.operations.api_keys import keys as key_doors
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.addressing_channels import DeliverOnlyChannel
@@ -98,7 +98,7 @@ def keys(pg: FakeAccessControlPg, monkeypatch: pytest.MonkeyPatch) -> SpyApiKeyP
     async def _recorded(_user_id: str, _body: dict[str, Any]) -> None:
         return None
 
-    monkeypatch.setattr(api_keys, "_record_policy_version", _recorded)
+    monkeypatch.setattr(key_doors, "_record_policy_version", _recorded)
     provider = SpyApiKeyProvider()
     install_sole_identity_provider(provider)
     return provider

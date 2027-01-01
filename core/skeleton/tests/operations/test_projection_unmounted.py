@@ -18,12 +18,12 @@ from types import SimpleNamespace
 from tai42_contract.app import tai42_app
 from tai42_contract.manifest import ApiToolsConfig
 
-from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.build import build_app
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.operations import operation_leaf_modules, operation_registry, project_operations
 from tests._fakes.projected_tools import ProjectedToolsRecorder
 
-tai42_app.bind(app)
+tai42_app.bind(build_app())
 for module in operation_leaf_modules():
     importlib.import_module(module)
 {mount}

@@ -29,9 +29,10 @@ import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, role_store
+from tai42_skeleton.access_control.roles import role_store
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
@@ -40,8 +41,8 @@ from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import api_keys as api_keys_ops
 from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_tool
+from tai42_skeleton.operations.api_keys import policy_history
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.states.context import state_context
@@ -852,7 +853,7 @@ def test_rolling_the_policy_back_denies_the_next_fire(monkeypatch: pytest.Monkey
             version_before = await _stored_policy_version()
             # The door is admin-only and resolves its principal from the bound identity.
             async with bind_execution_identity("k-admin", bound_fingerprint="fp-k-admin", door="api:auth", owner=None):
-                await api_keys_ops.rollback_policy("k-scoped", 1)
+                await policy_history.rollback_policy("k-scoped", 1)
 
             # The ENFORCED row must carry the restored body and the version must be bumped;
             # advancing only the history pointer would leave the pre-rollback grants in force.

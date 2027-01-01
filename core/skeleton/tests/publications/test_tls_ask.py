@@ -7,7 +7,7 @@ from collections.abc import Iterator
 import pytest
 from tai42_contract.publications import PublicationOwnership, PublicationSettings
 
-from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.middleware.rate_limit import _project_family
 from tai42_skeleton.publications.bodies import empty_body
 from tai42_skeleton.publications.store import publication_store

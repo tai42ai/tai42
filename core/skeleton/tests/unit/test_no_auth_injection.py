@@ -10,8 +10,6 @@ from __future__ import annotations
 from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
-# Bind app before importing the adapter seam.
-import tai42_skeleton.app.instance  # noqa: F401
 from tai42_skeleton.connectors.token_injection import (
     CONNECTOR_META_TOKEN_KEY,
     ManagedAuth,

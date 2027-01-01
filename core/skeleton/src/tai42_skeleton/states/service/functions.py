@@ -17,6 +17,7 @@ from tai42_kit.utils.data.jq_errors import JqLibraryError
 from tai42_kit.utils.data.jq_library import build_library
 from tai42_kit.utils.data.jq_settings import jq_settings
 
+from tai42_skeleton.states.db import states_store_configured
 from tai42_skeleton.states.service.base import _StatesServiceBase
 
 
@@ -102,15 +103,11 @@ def _build_functions(attached: Sequence[AttachedPrograms]) -> None:
 class _FunctionsMixin(_StatesServiceBase):
     async def template_ownership(self) -> list[tuple[str, StateTemplateOwnership]]:
         """Every template's name and its ownership; none while the feature is off."""
-        from tai42_skeleton.states import service as _pkg
-
-        return await self._store.list_template_ownership() if _pkg.states_store_configured() else []
+        return await self._store.list_template_ownership() if states_store_configured() else []
 
     async def attached_programs(self) -> list[StoredAttachedPrograms]:
         """Every stored attachment with its input programs; none while the feature is off."""
-        from tai42_skeleton.states import service as _pkg
-
-        if not _pkg.states_store_configured():
+        if not states_store_configured():
             return []
         return [
             StoredAttachedPrograms(

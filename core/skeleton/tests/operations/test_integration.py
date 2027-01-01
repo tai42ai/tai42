@@ -11,7 +11,7 @@ import pytest
 
 from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.route_registry import load_api_routes
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.authz.resolver import resolve_dispatch
 from tai42_skeleton.cli.openapi import build_openapi_spec
 from tai42_skeleton.manifest import Manifest

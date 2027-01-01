@@ -13,7 +13,7 @@ from typing import Any
 
 import fakeredis
 import pytest
-from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleRecord
+from tai42_contract.backend import CrontabCadence, IntervalCadence, ScheduleOwnership, ScheduleRecord
 
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.beat_scheduler import ProgressReportingScheduler
@@ -21,14 +21,15 @@ from tai42_backend_celery.core.entry_firing import ScheduledEntry
 from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
 from tai42_backend_celery.core.tasks import tool_execution
 
-from .conftest import SCHEDULE_OWNERSHIP
-
 START = datetime(2031, 5, 1, 12, 20, 0, tzinfo=UTC)
 HOUR = 3600.0
 HOURLY = IntervalCadence(every=HOUR)
 #: At :00 of every hour, 40 minutes after the start.
 ON_THE_HOUR = CrontabCadence(minute="0")
 TO_THE_HOUR = 2400.0
+
+#: The ownership fields every schedule a test stores carries: the one principal's, access control off.
+SCHEDULE_OWNERSHIP = ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None)
 
 
 class Beat:

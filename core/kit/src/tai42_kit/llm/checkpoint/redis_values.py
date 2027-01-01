@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING, Any, Final, cast
 
 from tai42_contract.byte_text import byte_count_text
 
-from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError, PreEncodedCheckpoint, PreEncodedValue
 from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, CheckpointValueRef, ValueChunker
 from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer, _walk
 from tai42_kit.llm.checkpoint.envelope import (
@@ -29,6 +28,8 @@ from tai42_kit.llm.checkpoint.envelope import (
     is_kit_envelope,
     reference_envelope,
 )
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
+from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedCheckpoint, PreEncodedValue
 from tai42_kit.llm.checkpoint.reads import decode_failures, open_failures, raise_failures
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
 from tai42_kit.utils.data.json_schema_util import MSGPACK_INT_MAX, MSGPACK_INT_MIN, find_oversized_int
@@ -38,8 +39,8 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import ChannelVersions, Checkpoint
 
-    from tai42_kit.llm.checkpoint.providers import CheckpointWrite
     from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
+    from tai42_kit.llm.checkpoint.write import CheckpointWrite
 
 # The type tags of a shared value's blob in the Redis value store.
 JSON_BLOB_TYPE: Final = "json"

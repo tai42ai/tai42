@@ -6,7 +6,7 @@ from tai42_kit.doors import register_door
 from tests._route_door import TEST_ROUTES_DOOR
 from tests._route_generations import ProbeRoute, record_route
 
-from tai42_skeleton.app.route_registry import RouteRegistry
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
 from tai42_skeleton.app.route_registry.route_action import derive_route_action
 from tai42_skeleton.operations import OperationRegistry
 from tai42_skeleton.operations.adapter import attach_operation_route

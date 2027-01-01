@@ -188,8 +188,7 @@ def _check_apply_window(effective: dict[str, str], *, stored_env_file: str | Non
     The bus settings and the declared drain budget are read fresh under ``effective`` (never
     the cached singletons, which hold the live env), so a change to either setting — or to
     the bus itself — is judged as the reloaded process would see it. A busless env uses no
-    apply window. The drain-budget registry is reached outside the modeled env, so the app is
-    never first built under it. ``stored_env_file`` is the stored env file :func:`_environ` skips.
+    apply window. ``stored_env_file`` is the stored env file :func:`_environ` skips.
     """
     with _environ(effective, stored_env_file=stored_env_file):
         bus = BusSettings()

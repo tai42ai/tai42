@@ -51,7 +51,7 @@ def _request(endpoint_path: str) -> Request:
 
 @pytest.fixture
 def _surfaces(monkeypatch: pytest.MonkeyPatch, streamable_http_mounted) -> None:
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
     record_sse_surface("/sse", "/messages/")

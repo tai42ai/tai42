@@ -22,7 +22,7 @@ from tai42_contract.errors import OperationError
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations import publications as operations
 from tai42_skeleton.operations.adapter import attach_operation_route, read_json_object, validate_body

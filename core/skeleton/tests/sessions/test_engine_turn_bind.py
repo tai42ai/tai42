@@ -16,8 +16,8 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplate
 from tai42_contract.tools import RetryLevel
 
-from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.sessions import template_reach
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import engine_turns, turn_binds

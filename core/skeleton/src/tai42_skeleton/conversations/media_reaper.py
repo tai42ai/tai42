@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.states import StateContext
 
-from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
+from tai42_skeleton.app.system_doors import SYSTEM_DOOR_NAME
 from tai42_skeleton.authz.execution import bind_internal_identity
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import (
@@ -123,7 +123,7 @@ async def reap_expired_media_once() -> int:
     delete's held check) carries that door and every check it meets admits it.
     """
     async with bind_internal_identity():
-        with state_context(StateContext(door=SYSTEM_DOOR.name, candidates=None, thread=None, actor=None)):
+        with state_context(StateContext(door=SYSTEM_DOOR_NAME, candidates=None, thread=None, actor=None)):
             return await _reap_due_media()
 
 

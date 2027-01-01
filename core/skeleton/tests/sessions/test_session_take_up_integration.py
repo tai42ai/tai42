@@ -51,11 +51,11 @@ from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.states import db as states_db
-from tai42_skeleton.states import service as states_service
 from tai42_skeleton.states.context import state_context
 
 from .._fakes.caller_identity import deployment_caller
 from .._fakes.jq_owner_views import serve_owner_views
+from .._fakes.states_gate import set_states_service_gate
 from .conftest import (
     SESSIONS_DOOR,
     SentReplies,
@@ -129,8 +129,8 @@ async def test_an_input_turn_another_holder_ends_writes_its_updates_in_the_view_
 ) -> None:
     """The next holder has no identity bound: whose the update is comes from the input's stored binding alone."""
     monkeypatch.setattr(BoundInput, "apply_updates", _APPLY_UPDATES)
-    for module in (states_db, states_service):
-        monkeypatch.setattr(module, "states_store_configured", lambda: True)
+    monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     serve_owner_views(dora='def whose: "dora";')
     states = instance.app.states
     state = f"st_{uuid.uuid4().hex[:12]}"

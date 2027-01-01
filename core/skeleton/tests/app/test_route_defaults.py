@@ -19,7 +19,7 @@ import sys
 import tai42_skeleton.routers as _routers_pkg
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.route_defaults import CORE_API_ROUTERS, DEFAULT_API_ROUTERS, STUDIO_SPA_ROUTER
-from tai42_skeleton.app.route_registry import _SpecLifecycle
+from tai42_skeleton.app.route_registry.scan import _SpecLifecycle
 
 
 class _RecordingFastMCP:

@@ -20,7 +20,7 @@ from mcp.shared.exceptions import McpError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, poll_until
 from tests.app import _reload_drive_state
 
-from tai42_skeleton.app import epoch as epoch_mod
+from tai42_skeleton.app import epoch_build
 from tai42_skeleton.app.epoch import current_epoch
 
 from ._deferred_retire_tail import deferred_tails_finished
@@ -56,7 +56,7 @@ DOORS = ["streamable-main", "streamable-mount", "sse-main", "sse-mount"]
 def retires_ended(monkeypatch: pytest.MonkeyPatch) -> list[None]:
     """One entry per retire of a swapped-out generation that ended inside its reload."""
     ended: list[None] = []
-    retire = epoch_mod.retire_epoch
+    retire = epoch_build.retire_epoch
 
     async def _recorded(*args: object, **kwargs: object) -> None:
         try:
@@ -64,7 +64,7 @@ def retires_ended(monkeypatch: pytest.MonkeyPatch) -> list[None]:
         finally:
             ended.append(None)
 
-    monkeypatch.setattr(epoch_mod, "retire_epoch", _recorded)
+    monkeypatch.setattr(epoch_build, "retire_epoch", _recorded)
     return ended
 
 

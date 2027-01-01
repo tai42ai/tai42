@@ -21,7 +21,6 @@ import pytest
 from celery.backends.cache import CacheBackend
 from pydantic import TypeAdapter
 from tai42_contract.app import tai42_app
-from tai42_contract.backend import ScheduleOwnership
 from tai42_contract.secrets import SecretText
 from tai42_kit.backend.fork_safety_testing import unshared_compute_pool
 from tai42_kit.backend.testing import (
@@ -37,19 +36,6 @@ from tai42_kit.fork_gate import fork_gate
 from tai42_kit.liveness.testing import liveness_file_at
 from tai42_kit.ownership.testing import AccessOffOwnership
 from tai42_kit.plugins.testing import RecordingBackends, RecordingExtensions
-
-#: The ownership fields every schedule a test stores carries: the one principal's, access control off.
-SCHEDULE_OWNERSHIP = ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None)
-SCHEDULE_OWNERSHIP_JSON = SCHEDULE_OWNERSHIP.model_dump_json()
-
-#: The ownership fields a listed schedule row carries for :data:`SCHEDULE_OWNERSHIP`.
-SCHEDULE_OWNERSHIP_ROW = {
-    **SCHEDULE_OWNERSHIP.model_dump(mode="json"),
-    "runs_as": None,
-    "runs_as_fingerprint": None,
-    "transferred_by": None,
-    "transferred_at": None,
-}
 
 
 class _StubAdmin:
@@ -158,10 +144,21 @@ import tai42_backend_celery  # noqa: E402,F401
 pytest.MonkeyPatch().setattr(_private_loop, "release_loop_bound_resources", loop_release_recorder.release)
 
 # The beat on a clock the test moves and the store it reads, shared by the schedule modules.
-from ._beat_clock import beat, store  # noqa: E402,F401
+from ._beat_clock import SCHEDULE_OWNERSHIP, beat, store  # noqa: E402,F401
 
 # The live modules' broker and in-process worker fixtures, shared by every module that drives one.
 from ._live_redis_worker import live_broker, run_worker  # noqa: E402,F401
+
+SCHEDULE_OWNERSHIP_JSON = SCHEDULE_OWNERSHIP.model_dump_json()
+
+#: The ownership fields a listed schedule row carries for :data:`SCHEDULE_OWNERSHIP`.
+SCHEDULE_OWNERSHIP_ROW = {
+    **SCHEDULE_OWNERSHIP.model_dump(mode="json"),
+    "runs_as": None,
+    "runs_as_fingerprint": None,
+    "transferred_by": None,
+    "transferred_at": None,
+}
 
 
 @pytest.fixture

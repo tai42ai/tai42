@@ -27,6 +27,7 @@ from tai42_skeleton.operations.model_call.names import MODEL_CALL_RUN_KIND
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.conversation_operations import serve_operations_manager
 from .._fakes.live_principals import every_owner_live
 from .._fakes.ownership_check import every_role_reads_every_feature
 from ..conversations.conftest import RoutingRowsManager
@@ -46,7 +47,7 @@ class _Tools:
 def routes(monkeypatch: pytest.MonkeyPatch) -> RoutingRowsManager:
     """The stored routes, access control off."""
     manager = RoutingRowsManager()
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
     monkeypatch.setattr(instance, "_app", SimpleNamespace(tools=_Tools()))
     set_access_control(monkeypatch, enable=False)
     return manager
@@ -138,7 +139,7 @@ async def test_the_list_holds_the_caller_s_routes_and_the_enabled_ones_shared_wi
 async def test_no_route_is_listed_where_the_deployment_serves_no_conversations(
     kind: ConversionPlaceKind, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: InMemoryConversationsManager(ConversationsSettings()))
+    serve_operations_manager(monkeypatch, lambda: InMemoryConversationsManager(ConversationsSettings()))
     assert list(await kind.list_in_reach()) == []
 
 

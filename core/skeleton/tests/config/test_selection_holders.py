@@ -27,13 +27,15 @@ from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup.sections import _import_env, _import_manifest
-from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.selection_holders import refuse_held_unpicks, unpick_holders
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations import BadRequestError, ConflictError, UpstreamError
 from tai42_skeleton.operations import config as config_ops
-from tai42_skeleton.operations import manifest as manifest_ops
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.operations.holders import JudgedConfig
+from tai42_skeleton.operations.manifest import runtime as runtime_ops
+from tai42_skeleton.operations.manifest import secret_env as secret_env_ops
+from tai42_skeleton.operations.manifest import sections as section_ops
 from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.mcp_start import StartId
@@ -176,22 +178,22 @@ Door = Callable[[_World, dict], Awaitable[Any]]
 
 async def _tool_filter(world: _World, entry: dict) -> Any:
     # The op the HTTP route and the MCP edge both call.
-    return await manifest_ops.set_mcp_tool_filter(entry["title"], entry["include"], entry["exclude"])
+    return await section_ops.set_mcp_tool_filter(entry["title"], entry["include"], entry["exclude"])
 
 
 async def _set_mcp_config(world: _World, entry: dict) -> Any:
     others = [row for row in world.store.manifest["mcp"] if row["title"] != entry["title"]]
-    return await manifest_ops.set_mcp_config([*others, entry])
+    return await section_ops.set_mcp_config([*others, entry])
 
 
 async def _add_entries_replace(world: _World, entry: dict) -> Any:
-    return await manifest_ops.add_mcp_entries([entry], replace=True)
+    return await section_ops.add_mcp_entries([entry], replace=True)
 
 
 async def _update_manifest(world: _World, entry: dict) -> Any:
     document = copy.deepcopy(world.store.manifest)
     document["mcp"] = [entry if row["title"] == entry["title"] else row for row in document["mcp"]]
-    return await manifest_ops.update_manifest(yaml.safe_dump(document))
+    return await runtime_ops.update_manifest(yaml.safe_dump(document))
 
 
 async def _env_and_change(world: _World, entry: dict) -> Any:
@@ -488,7 +490,7 @@ async def test_an_unpick_that_drops_the_tools_extension_is_refused_while_a_prese
     world.bodies = {"notify": _body("acme__send_ext")}
 
     with pytest.raises(ConflictError) as caught:
-        await manifest_ops.update_manifest(yaml.safe_dump({"mcp": [_entry(**change)]}))
+        await runtime_ops.update_manifest(yaml.safe_dump({"mcp": [_entry(**change)]}))
 
     assert caught.value.message == _ON_BRANCH
     assert world.store.manifest == _extended_in(block)
@@ -584,7 +586,7 @@ async def test_removing_the_whole_entry_is_not_an_unpick(world: _World) -> None:
     world.bodies = {"notify": _body("acme__send")}
     world.listing_error = TimeoutError("down")
 
-    await manifest_ops.remove_mcp_entry("acme")
+    await section_ops.remove_mcp_entry("acme")
 
     assert world.store.manifest["mcp"] == []
     assert world.admin.listed == []
@@ -769,7 +771,7 @@ async def test_a_secret_marker_written_into_a_selection_list_is_refused(world: _
     world.bodies = {"notify": _body("acme__send")}
 
     with pytest.raises(ConflictError, match="acme: acme__send is used by"):
-        await manifest_ops.set_mcp_secret_env(value="acme__read", manifest_pointer="mcp/0/include/0", key="ACME_PICK")
+        await secret_env_ops.set_mcp_secret_env(value="acme__read", manifest_pointer="mcp/0/include/0", key="ACME_PICK")
     assert world.store.env_writes == []
     assert world.stored()["include"] == ["acme__send"]
 
@@ -798,11 +800,11 @@ async def test_an_env_write_that_keeps_the_selection_passes_without_a_listing(ma
 @pytest.mark.parametrize(
     "op",
     [
-        manifest_ops.set_mcp_tool_filter,
-        manifest_ops.set_mcp_config,
-        manifest_ops.add_mcp_entries,
-        manifest_ops.update_manifest,
-        manifest_ops.set_mcp_secret_env,
+        section_ops.set_mcp_tool_filter,
+        section_ops.set_mcp_config,
+        section_ops.add_mcp_entries,
+        runtime_ops.update_manifest,
+        secret_env_ops.set_mcp_secret_env,
         config_ops.write_env,
         profile_ops.apply_profile,
     ],

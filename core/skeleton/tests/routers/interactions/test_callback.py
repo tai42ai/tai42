@@ -28,8 +28,9 @@ from tai42_skeleton.routers.interactions.pages import _render_awaiting_page, _re
 
 from ..._fakes.webhook_verifier import RecordingVerifier
 from ..._http_responses import response_data, response_error, response_json
+from ..._interaction_doors import wire_door_settings
 from ..._interactions_store import await_add_event
-from ...conversations.conftest import serve_routes
+from ...conversations.conftest import serve_routes, serve_stores
 from ._harness import (
     _BINDING,
     _answer_bound,
@@ -872,7 +873,7 @@ class _ConversationSteps:
     ) -> None:
         self.steps.append(f"pointer {medium_message_id}")
 
-    async def record_ask_reply(self, interaction_id: str, reply: AskReply):
+    async def record_ask_reply(self, interaction_id: str, reply: AskReply, masks_reply):
         self.steps.append(f"reply {reply.medium_message_id}")
         send_id, record = self.lookup
         if send_id is None:
@@ -906,8 +907,8 @@ def _conversation_steps(wired, lookup=None) -> list[str]:
     steps: list[str] = []
     store = _ConversationSteps(steps, lookup if lookup is not None else ("s-1", _ask_send()))
     wired.monkeypatch.setattr(callback_claim, "conversations_settings", lambda: SimpleNamespace(in_memory=False))
-    wired.monkeypatch.setattr(callback_claim, "get_conversations_manager", lambda: SimpleNamespace(records=store))
-    serve_routes(wired.monkeypatch)
+    manager = serve_stores(serve_routes(wired.monkeypatch), records=store)
+    wired.monkeypatch.setattr(callback_claim, "get_conversations_manager", lambda: manager)
     claim = InteractionStore.record_answer
 
     async def _claim(self, *args, **kwargs):
@@ -1339,7 +1340,7 @@ def _set_callback_words(wired, **env: str) -> None:
     for name, value in env.items():
         wired.monkeypatch.setenv(name, value)
     settings = InteractionsSettings()
-    wired.monkeypatch.setattr(router, "interactions_settings", lambda: settings)
+    wire_door_settings(wired.monkeypatch, settings)
 
 
 async def test_every_gone_answer_carries_the_deployments_gone_text(wired, verifier_registry):

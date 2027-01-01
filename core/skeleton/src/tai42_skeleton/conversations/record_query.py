@@ -14,9 +14,9 @@ from functools import partial
 from typing import Literal
 
 from redis.asyncio import Redis as AsyncRedis
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_keys import _member, _record_matches, _thread_address_suffix
 from tai42_skeleton.conversations.record_pages import (
@@ -31,6 +31,24 @@ from tai42_skeleton.utils.redis_typing import awaited
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after, walk_members, walk_merged
 
 logger = logging.getLogger(__name__)
+
+#: Newest members of a thread the listing will read for a summary before giving up on it.
+#: A thread whose newest members are all rowless is being reclaimed, not displayed.
+_THREAD_SUMMARY_SCAN = 20
+
+#: Candidate threads a FILTERED route-thread listing examines before it reports the page
+#: LOUDLY truncated. There is no per-route+status index, so a status/address filter is an
+#: app-side post-scan and each candidate costs a summary read; this bounds it to a fixed page.
+_FILTER_THREAD_SCAN = 500
+
+#: Candidate records a transcript ``q`` search — or a route-scoped message search — examines
+#: before it reports the page LOUDLY truncated. Each candidate costs one record read (a full
+#: HGETALL + parse, since the searched text lives inside the JSON content blob).
+_FILTER_RECORD_SCAN = 1_000
+
+#: Threads or records a filter scan reads in ONE ranged command, so no single reply carries a
+#: whole route or thread.
+_FILTER_SCAN_WINDOW = 200
 
 
 class _Passed(Enum):
@@ -96,7 +114,7 @@ class RecordQueryMixin(RecordStoreBase):
 
         The membership check a door takes before entering a thread it did not itself just create.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             score = await awaited(r.zscore(self.settings.keyspace.route_threads_key(route_name), thread_id))
         return score is not None
 
@@ -153,7 +171,7 @@ class RecordQueryMixin(RecordStoreBase):
         thread_key = self.settings.keyspace.thread_index_key(route_name, thread_id)
         depth = self.settings.thread_queue_depth
         counted = 0
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             async for position in walk_members(r, thread_key, descending=False, window=depth, after=created_at):
                 record = await self._load_searched_record(r, position.member)
                 if record is not None and record.origin == "send":
@@ -189,7 +207,7 @@ class RecordQueryMixin(RecordStoreBase):
         exhausted = [False] * len(thread_keys)
         while True:
             loaded: list[ConversationRecord] = []
-            async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+            async with client_ctx(RedisClient, self.settings.redis) as r:
                 for index, key in enumerate(thread_keys):
                     if windows[index] or exhausted[index]:
                         continue
@@ -217,7 +235,7 @@ class RecordQueryMixin(RecordStoreBase):
 
         A row that is gone or unparseable is logged and skipped by the shared loader.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             loaded = [await self._load_searched_record(r, message_id) for message_id in message_ids]
         return [record for record in loaded if record is not None]
 
@@ -244,7 +262,7 @@ class RecordQueryMixin(RecordStoreBase):
         :meth:`_filter_route_threads`).
         """
         key = self.settings.keyspace.route_threads_key(route_name)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             if status is None and address is None:
                 total = int(await awaited(r.zcard(key)))
                 read = await members_after(r, key, after, limit + 1, descending=True)
@@ -300,8 +318,8 @@ class RecordQueryMixin(RecordStoreBase):
                 return _Passed.NO_MATCH
             return summary
 
-        candidates = walk_members(r, key, descending=True, window=_records._FILTER_SCAN_WINDOW, after=after)
-        scan = await _scan(candidates, take, limit=limit, budget=_records._FILTER_THREAD_SCAN)
+        candidates = walk_members(r, key, descending=True, window=_FILTER_SCAN_WINDOW, after=after)
+        scan = await _scan(candidates, take, limit=limit, budget=_FILTER_THREAD_SCAN)
         page = ThreadPage(
             threads=scan.found,
             total=len(scan.found),
@@ -377,7 +395,7 @@ class RecordQueryMixin(RecordStoreBase):
         if q is not None:
             filters.append(partial(_record_matches, needle=q.lower()))
         merged: list[SortedSetPosition] = []
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             total = 0
             for key in thread_keys:
                 total += int(await awaited(r.zcard(key)))
@@ -434,10 +452,8 @@ class RecordQueryMixin(RecordStoreBase):
         page is then ``truncated``), or at the end of every index. ``next`` is the last candidate examined,
         so the next page passes over none.
         """
-        candidates = walk_merged(
-            r, thread_keys, descending=newest_first, window=_records._FILTER_SCAN_WINDOW, after=after
-        )
-        scan = await self._scan_records(r, candidates, keep, limit=limit, budget=_records._FILTER_RECORD_SCAN)
+        candidates = walk_merged(r, thread_keys, descending=newest_first, window=_FILTER_SCAN_WINDOW, after=after)
+        scan = await self._scan_records(r, candidates, keep, limit=limit, budget=_FILTER_RECORD_SCAN)
         page = TranscriptPage(
             records=scan.found,
             total=len(scan.found),
@@ -520,9 +536,9 @@ class RecordQueryMixin(RecordStoreBase):
         examined = unreadable = visited = 0
         truncated = False
         place: RouteSearchPosition | None = None
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             async for thread, behind in self._searched_threads(r, route_name, after):
-                if visited >= _records._FILTER_THREAD_SCAN:
+                if visited >= _FILTER_THREAD_SCAN:
                     truncated = True
                     break
                 visited += 1
@@ -530,11 +546,11 @@ class RecordQueryMixin(RecordStoreBase):
                     r,
                     self.settings.keyspace.thread_index_key(route_name, thread.member),
                     descending=True,
-                    window=_records._FILTER_SCAN_WINDOW,
+                    window=_FILTER_SCAN_WINDOW,
                     after=behind,
                 )
                 scan = await self._scan_records(
-                    r, records, matches, limit=limit - len(found), budget=_records._FILTER_RECORD_SCAN - examined
+                    r, records, matches, limit=limit - len(found), budget=_FILTER_RECORD_SCAN - examined
                 )
                 found += scan.found
                 examined += scan.examined
@@ -566,7 +582,7 @@ class RecordQueryMixin(RecordStoreBase):
             r,
             route_key,
             descending=True,
-            window=_records._FILTER_SCAN_WINDOW,
+            window=_FILTER_SCAN_WINDOW,
             after=None if after is None else after.thread,
         ):
             yield thread, None
@@ -583,7 +599,7 @@ class RecordQueryMixin(RecordStoreBase):
         Reads nothing back into the index.
         """
         thread_key = self.settings.keyspace.thread_index_key(route_name, thread_id)
-        for member in await awaited(r.zrevrange(thread_key, 0, _records._THREAD_SUMMARY_SCAN - 1)):
+        for member in await awaited(r.zrevrange(thread_key, 0, _THREAD_SUMMARY_SCAN - 1)):
             message_id = _member(member)
             hashed = await awaited(r.hgetall(self.settings.keyspace.record_key(message_id)))
             if not hashed:
@@ -612,6 +628,6 @@ class RecordQueryMixin(RecordStoreBase):
             "omitted from the listing, left for the prune pass",
             thread_id,
             route_name,
-            _records._THREAD_SUMMARY_SCAN,
+            _THREAD_SUMMARY_SCAN,
         )
         return None

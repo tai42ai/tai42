@@ -45,29 +45,29 @@ from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object, read_optional_json_object, validate_body
-from tai42_skeleton.operations.manifest import ManifestReplace, SetMcpSecretEnv
-from tai42_skeleton.operations.manifest import add_agents_entries as _add_agents_entries_op
-from tai42_skeleton.operations.manifest import add_mcp_entries as _add_mcp_entries_op
-from tai42_skeleton.operations.manifest import add_tools_entries as _add_tools_entries_op
-from tai42_skeleton.operations.manifest import deregister_mcp as _deregister_mcp_op
-from tai42_skeleton.operations.manifest import get_manifest as _get_manifest_op
-from tai42_skeleton.operations.manifest import get_manifest_preserved as _get_manifest_preserved_op
-from tai42_skeleton.operations.manifest import get_mcp_config_schema as _get_mcp_config_schema_op
-from tai42_skeleton.operations.manifest import get_mcp_env_refs as _get_mcp_env_refs_op
-from tai42_skeleton.operations.manifest import get_mcp_status as _get_mcp_status_op
-from tai42_skeleton.operations.manifest import list_failed_mcps as _list_failed_mcps_op
-from tai42_skeleton.operations.manifest import list_mcp_advertised_tools as _list_mcp_advertised_tools_op
-from tai42_skeleton.operations.manifest import reload_failed_mcps as _reload_failed_mcps_op
-from tai42_skeleton.operations.manifest import reload_mcp as _reload_mcp_op
-from tai42_skeleton.operations.manifest import remove_agents_entry as _remove_agents_entry_op
-from tai42_skeleton.operations.manifest import remove_mcp_entry as _remove_mcp_entry_op
-from tai42_skeleton.operations.manifest import remove_tools_entry as _remove_tools_entry_op
-from tai42_skeleton.operations.manifest import set_mcp_config as _set_mcp_config_op
-from tai42_skeleton.operations.manifest import set_mcp_secret_env as _set_mcp_secret_env_op
-from tai42_skeleton.operations.manifest import set_mcp_server_settings as _set_mcp_server_settings_op
-from tai42_skeleton.operations.manifest import set_mcp_tool_filter as _set_mcp_tool_filter_op
-from tai42_skeleton.operations.manifest import update_api_tools as _update_api_tools_op
-from tai42_skeleton.operations.manifest import update_manifest as _update_manifest_op
+from tai42_skeleton.operations.manifest.api_tools import update_api_tools as _update_api_tools_op
+from tai42_skeleton.operations.manifest.models import ManifestReplace, SetMcpSecretEnv
+from tai42_skeleton.operations.manifest.reads import get_manifest as _get_manifest_op
+from tai42_skeleton.operations.manifest.reads import get_manifest_preserved as _get_manifest_preserved_op
+from tai42_skeleton.operations.manifest.reads import get_mcp_config_schema as _get_mcp_config_schema_op
+from tai42_skeleton.operations.manifest.reads import get_mcp_env_refs as _get_mcp_env_refs_op
+from tai42_skeleton.operations.manifest.reads import get_mcp_status as _get_mcp_status_op
+from tai42_skeleton.operations.manifest.reads import list_failed_mcps as _list_failed_mcps_op
+from tai42_skeleton.operations.manifest.runtime import deregister_mcp as _deregister_mcp_op
+from tai42_skeleton.operations.manifest.runtime import list_mcp_advertised_tools as _list_mcp_advertised_tools_op
+from tai42_skeleton.operations.manifest.runtime import reload_failed_mcps as _reload_failed_mcps_op
+from tai42_skeleton.operations.manifest.runtime import reload_mcp as _reload_mcp_op
+from tai42_skeleton.operations.manifest.runtime import update_manifest as _update_manifest_op
+from tai42_skeleton.operations.manifest.secret_env import set_mcp_secret_env as _set_mcp_secret_env_op
+from tai42_skeleton.operations.manifest.sections import add_agents_entries as _add_agents_entries_op
+from tai42_skeleton.operations.manifest.sections import add_mcp_entries as _add_mcp_entries_op
+from tai42_skeleton.operations.manifest.sections import add_tools_entries as _add_tools_entries_op
+from tai42_skeleton.operations.manifest.sections import remove_agents_entry as _remove_agents_entry_op
+from tai42_skeleton.operations.manifest.sections import remove_mcp_entry as _remove_mcp_entry_op
+from tai42_skeleton.operations.manifest.sections import remove_tools_entry as _remove_tools_entry_op
+from tai42_skeleton.operations.manifest.sections import set_mcp_config as _set_mcp_config_op
+from tai42_skeleton.operations.manifest.sections import set_mcp_server_settings as _set_mcp_server_settings_op
+from tai42_skeleton.operations.manifest.sections import set_mcp_tool_filter as _set_mcp_tool_filter_op
 
 #: The manifest family's door.
 API_MANIFEST_DOOR = DoorDeclaration(

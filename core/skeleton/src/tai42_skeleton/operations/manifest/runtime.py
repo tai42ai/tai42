@@ -15,7 +15,7 @@ from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.bus.ops import DeregisterMcp, ReloadFailedMcps, ReloadMcp
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest.refusals import InvalidManifestError, parse_manifest_text
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, UpstreamError, operation
 from tai42_skeleton.operations._broadcast import apply_response, broadcast

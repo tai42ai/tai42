@@ -20,19 +20,15 @@ route adapter wraps them in ``{"data": ...}`` at the HTTP edge.
 
 The ``@operation`` doors, request models, body readers and the private helpers external
 modules and tests reach for are re-exported here, so ``tai42_skeleton.operations.presets``
-stays the one public path. ``advisory_names_lock`` and ``resolve_caller`` are bound as package
-attributes and read through this package object at call time by the door submodules, so a
-test's ``monkeypatch.setattr`` on the package alias holds across the split (and a hot reload).
+stays the one public path.
 """
 
 from __future__ import annotations
 
-from tai42_skeleton.db import advisory_names_lock as advisory_names_lock
 from tai42_skeleton.operations import BadRequestError as BadRequestError
 from tai42_skeleton.operations import ConflictError as ConflictError
 from tai42_skeleton.operations import NotFoundError as NotFoundError
 from tai42_skeleton.operations import NotSupportedError as NotSupportedError
-from tai42_skeleton.operations._authority import resolve_caller as resolve_caller
 from tai42_skeleton.operations.presets.authoring import (
     _enforce_registration_tier as _enforce_registration_tier,
 )
@@ -85,7 +81,6 @@ __all__ = [
     "PresetValidate",
     "PresetVersionSave",
     "PresetVersionTags",
-    "advisory_names_lock",
     "apply_preset_seeds",
     "create_preset",
     "delete_preset",
@@ -102,7 +97,6 @@ __all__ = [
     "read_output_schema",
     "read_state_binding",
     "rename_preset",
-    "resolve_caller",
     "rollback_preset",
     "save_version",
     "set_preset_version_tags",

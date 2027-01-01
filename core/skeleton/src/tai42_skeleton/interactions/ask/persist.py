@@ -10,12 +10,14 @@ from typing import Any, Literal
 
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, MediaItem
 from tai42_contract.tools import current_call_chain
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.access_control.user import acting_key
 from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.interactions.media import substitute_media
 from tai42_skeleton.interactions.origin import get_interaction_origin
+from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 
 from .errors import InteractionLimitError
@@ -164,9 +166,7 @@ async def persist_question(
     durable record carries). Reads the interactions settings at each use,
     never keeping an instance across an await.
     """
-    from tai42_skeleton.interactions import helper
-
-    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as r:
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
         # A data:image is decoded once and stored BY REFERENCE before the request is
         # built, so the durable record carries a served reference the inbox renders,
         # never the inline bytes. The media keys start at ``idle_ttl`` and ``add``
@@ -174,7 +174,7 @@ async def persist_question(
         # The record keeps the served reference as the platform's own; the address a channel's
         # reader fetches it by is made at the send.
         stored_media = (
-            await substitute_media(store, r, media, helper.interactions_settings().idle_ttl_seconds)
+            await substitute_media(store, r, media, interactions_settings().idle_ttl_seconds)
             if media is not None
             else None
         )
@@ -216,9 +216,7 @@ async def persist_question(
         # ``add``'s ``to`` denormalization onto the state hash, which the read/answer
         # surfaces gate on.
         cap = (
-            helper.interactions_settings().max_concurrent_caller
-            if to == "caller"
-            else helper.interactions_settings().max_concurrent
+            interactions_settings().max_concurrent_caller if to == "caller" else interactions_settings().max_concurrent
         )
         # The RUN's captured out-of-band address, denormalized onto the state hash alongside the
         # run's ``run_delivery_id``, so the answer path copies both onto the continuation-due
@@ -234,7 +232,7 @@ async def persist_question(
             await store.add(
                 r,
                 request,
-                helper.interactions_settings().idle_ttl_seconds,
+                interactions_settings().idle_ttl_seconds,
                 ticket=ticket,
                 ticket_ttl=ticket_ttl,
                 open_member_reserved=True,
@@ -248,7 +246,7 @@ async def persist_question(
             await store.add(
                 r,
                 request,
-                helper.interactions_settings().idle_ttl_seconds,
+                interactions_settings().idle_ttl_seconds,
                 ticket=ticket,
                 ticket_ttl=ticket_ttl,
                 continuation_fingerprint=park_binding.continuation_fingerprint,

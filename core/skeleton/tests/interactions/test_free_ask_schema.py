@@ -22,13 +22,12 @@ from tai42_skeleton.authz.execution_identity import reset_execution_identity, se
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import InteractionStore, ask, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
-from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.manifest import Manifest
 
 from .._fakes.mcp_surface import clean_server, remove_every_surface_tool
-from .._interactions_store import configure_interactions_store
+from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings
 from ._continuation_support import bind_no_identity
 
 _MOD = "tests.app._fixtures.resume_tool"
@@ -48,7 +47,9 @@ def _context() -> StateContext:
 def settings(monkeypatch, fake_redis, fake_client_ctx) -> InteractionsSettings:
     configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
-    for module in (helper_module, visit_module, continuation_module, continuation_due):
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
+    for module in (visit_module, continuation_module, continuation_due):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)

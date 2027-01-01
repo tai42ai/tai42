@@ -25,32 +25,10 @@ from tai42_skeleton.interactions.ask import payload as payload_shaping
 from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding
 from tai42_skeleton.interactions.ask.question_media import question_media
+from tai42_skeleton.interactions.ask.shape import AskShape
 from tai42_skeleton.interactions.ask.validate import AskValidation
+from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
-
-
-@dataclass(frozen=True)
-class AskShape:
-    """What an ask asks and how: the question, its format's arguments and its display, as its raiser passed them.
-
-    ``interaction_id`` is the id a raiser names for its ask where its link carries it; else the draft mints one.
-    """
-
-    question: str
-    options: list[str] | None = None
-    data: Any = None
-    pages: Any = None
-    reaction_tool: str | None = None
-    reactions: Any = None
-    wording: Any = None
-    link: str | Callable[[str], Awaitable[str]] | None = None
-    group_id: str | None = None
-    on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY
-    sensitive: bool = False
-    media: list[MediaItem | dict[str, Any]] | None = None
-    payload: dict[str, Any] | None = None
-    interaction_id: str | None = None
-    time_zone: str | None = None
 
 
 @dataclass(frozen=True)
@@ -255,24 +233,22 @@ async def draft_ask(
     channel, which claims a reply by the ticket, or the external format, answered at the public
     callback route, forces the ticket for every format.
     """
-    # The ask reads its settings through the helper's accessor at each use and keeps none across an
+    # The ask reads its settings through the cached accessor at each use and keeps none across an
     # await: a configuration reload in the meantime retires the instance a held local would pin.
-    from tai42_skeleton.interactions import helper
-
     require(
-        helper.interactions_settings().redis.redis_url,
+        interactions_settings().redis.redis_url,
         "the interactions store",
         "INTERACTIONS_REDIS_URL",
         "TAI_DEFAULT_REDIS_URL",
     )
     fmt = validation.fmt
-    window = timing.resolve_deadline(mode, timeout, expiry_at, helper.interactions_settings())
+    window = timing.resolve_deadline(mode, timeout, expiry_at, interactions_settings())
     caller_addressed = to == "caller"
     callback = (
         None
         if caller_addressed
         else timing.mint_callback_ticket(
-            helper.interactions_settings(), window, mode, force=validation.is_external or channel is not None
+            interactions_settings(), window, mode, force=validation.is_external or channel is not None
         )
     )
     if validation.is_external and not caller_addressed:
@@ -307,7 +283,7 @@ async def draft_ask(
         format_payload=format_payload,
         window=window,
         callback=callback,
-        store=InteractionStore(helper.interactions_settings().key_prefix),
+        store=InteractionStore(interactions_settings().key_prefix),
         channel=channel,
         recipient=recipient,
         sender_identity=sender_identity,
@@ -320,4 +296,4 @@ async def draft_ask(
     )
 
 
-__all__ = ["AskDraft", "AskShape", "PreparedAsk", "draft_ask"]
+__all__ = ["AskDraft", "PreparedAsk", "draft_ask"]

@@ -20,8 +20,8 @@ from tai42_contract.errors import CompletionOwedError, UnavailableError
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
 from tai42_skeleton.middleware import body_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.operations import OperationRegistry, adapter, operation, register_operation_route

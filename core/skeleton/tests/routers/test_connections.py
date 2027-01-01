@@ -26,6 +26,8 @@ from tai42_skeleton.connectors.oauth import state
 from tai42_skeleton.connectors.oauth.authorization import OAuthAuthorizationCancelledError
 from tai42_skeleton.connectors.oauth.crypto import ConnectorStateKeyConfigError
 from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.connectors.service.connection_service.persist import ConcurrentConnectionUpdateError
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.errors import standing_changed_refusal
 
@@ -109,7 +111,7 @@ async def test_start_connect_oauth(wiring, monkeypatch):
         assert (kw["origin"], kw["connector_id"], kw["way"], kw["fields"]) == ("https://app", "acme", "signin", {})
         return StartConnectResult(flow_id="f1", authorize_url="https://gh/auth")
 
-    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    monkeypatch.setattr(conn_ops, "_service_start_connect", _start)
     resp = await router.start_connect(json_body_stand_in({"connector_id": "acme", "way": "signin"}))
     assert response_data(resp) == {"flow_id": "f1", "authorize_url": "https://gh/auth"}
 
@@ -124,8 +126,8 @@ async def test_connect_doors_pass_an_omitted_return_url_through_unresolved(wirin
         return StartConnectResult(flow_id="f1", authorize_url="https://gh/auth")
 
     hold_connections(monkeypatch, _record())
-    monkeypatch.setattr(router.connection_service, "start_connect", _capture)
-    monkeypatch.setattr(router.connection_service, "start_reconnect", _capture)
+    monkeypatch.setattr(conn_ops, "_service_start_connect", _capture)
+    monkeypatch.setattr(conn_ops, "start_reconnect", _capture)
     await router.start_connect(json_body_stand_in({"connector_id": "acme", "way": "signin"}))
     await router.reconnect(json_body_stand_in({}, connection_id=CID))
     assert seen == {"start": None, CID: None}
@@ -140,7 +142,7 @@ async def test_connect_doors_pass_an_omitted_return_url_through_unresolved(wirin
             authorize_url="https://gh/auth",
         )
 
-    monkeypatch.setattr(router.connection_service, "patch_sub_services", _patch)
+    monkeypatch.setattr(conn_ops, "_service_patch_sub_services", _patch)
     await router.patch_sub_services(json_body_stand_in({"enabled_sub_services": ["repo"]}, connection_id=CID))
     assert seen["patch"] is None
 
@@ -151,7 +153,7 @@ async def test_start_connect_form_way_answers_the_connection(wiring, monkeypatch
         return make_form_record(connection_id=CID2)
 
     registry.register_connector(installed(make_form_stdio_descriptor()))
-    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    monkeypatch.setattr(conn_ops, "_service_start_connect", _start)
     resp = await router.start_connect(
         json_body_stand_in({"connector_id": "widgets", "way": "key", "fields": {"api_key": "k"}})
     )
@@ -188,7 +190,7 @@ async def test_a_form_connect_naming_an_ask_reads_it_first_and_answers_the_recor
         return make_form_record(connection_id=CID2)
 
     registry.register_connector(installed(make_form_stdio_descriptor()))
-    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    monkeypatch.setattr(conn_ops, "_service_start_connect", _start)
     body = {"connector_id": "widgets", "way": "key", "fields": {"api_key": "k"}, "ask": "a1"}
     resp = await router.start_connect(json_body_stand_in(body))
     assert resp.status_code == 200, response_json(resp)
@@ -205,7 +207,7 @@ async def test_a_form_connect_whose_ask_was_answered_carries_no_outcome_member(w
         return make_form_record(connection_id=CID2)
 
     registry.register_connector(installed(make_form_stdio_descriptor()))
-    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    monkeypatch.setattr(conn_ops, "_service_start_connect", _start)
     resp = await router.start_connect(json_body_stand_in({"connector_id": "widgets", "way": "key", "ask": "a1"}))
     answered = response_data(resp)
     assert "ask_held" not in answered
@@ -218,7 +220,7 @@ async def test_a_connect_whose_ask_the_read_refuses_answers_the_refusal_and_star
     async def _start(**kw):
         raise AssertionError("nothing starts on a refused ask")
 
-    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    monkeypatch.setattr(conn_ops, "_service_start_connect", _start)
     resp = await router.start_connect(json_body_stand_in({"connector_id": "acme", "way": "signin", "ask": "a1"}))
     assert resp.status_code == 400
     assert response_error(resp) == "ask a1 is not a connect ask of acme"
@@ -233,7 +235,7 @@ async def test_an_oauth_reconnect_reads_the_ask_against_the_connection_s_connect
         calls.append(("start", kw["ask"]))
         return StartConnectResult(flow_id="f1", authorize_url="https://gh/auth")
 
-    monkeypatch.setattr(router.connection_service, "start_reconnect", _reconnect)
+    monkeypatch.setattr(conn_ops, "start_reconnect", _reconnect)
     resp = await router.reconnect(json_body_stand_in({"ask": "a1"}, connection_id=CID))
     assert response_data(resp) == {"flow_id": "f1", "authorize_url": "https://gh/auth"}
     # An oauth way's flow ends at its sign-in's completion, which completes the ask.
@@ -266,7 +268,7 @@ async def test_start_connect_second_private_connection_409(wiring, monkeypatch):
     async def _start(**kw):
         raise ConnectionConflictError("you already have a connection for acme; reconnect or disconnect it")
 
-    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    monkeypatch.setattr(conn_ops, "_service_start_connect", _start)
     resp = await router.start_connect(json_body_stand_in({"connector_id": "acme", "way": "signin"}))
     assert resp.status_code == 409
 
@@ -278,7 +280,7 @@ async def test_start_connect_oauth_error_maps_to_400(wiring, monkeypatch):
     async def _start(**kw):
         raise oauth_client.RedirectUriNotAllowedError("origin off-list")
 
-    monkeypatch.setattr(router.connection_service, "start_connect", _start)
+    monkeypatch.setattr(conn_ops, "_service_start_connect", _start)
     resp = await router.start_connect(json_body_stand_in({"connector_id": "acme", "way": "signin"}))
     assert resp.status_code == 400
     assert "error" in response_json(resp)
@@ -290,7 +292,7 @@ async def test_reconnect_oauth_error_maps_to_400(wiring, monkeypatch):
     async def _reconnect(**kw):
         raise oauth_client.RedirectUriNotAllowedError("origin off-list")
 
-    monkeypatch.setattr(router.connection_service, "start_reconnect", _reconnect)
+    monkeypatch.setattr(conn_ops, "start_reconnect", _reconnect)
     resp = await router.reconnect(json_body_stand_in({"way": "signin"}, connection_id=CID))
     assert resp.status_code == 400
     assert "error" in response_json(resp)
@@ -302,7 +304,7 @@ async def test_patch_oauth_error_maps_to_400(wiring, monkeypatch):
     async def _patch(**kw):
         raise oauth_client.RedirectUriNotAllowedError("origin off-list")
 
-    monkeypatch.setattr(router.connection_service, "patch_sub_services", _patch)
+    monkeypatch.setattr(conn_ops, "_service_patch_sub_services", _patch)
     resp = await router.patch_sub_services(json_body_stand_in({"enabled_sub_services": ["repo"]}, connection_id=CID))
     assert resp.status_code == 400
     assert "error" in response_json(resp)
@@ -360,7 +362,7 @@ async def test_disconnect_answers_what_the_vendor_did_with_the_grant(wiring, mon
     async def _disc(**kw):
         return DisconnectResult(connection_id=CID, vendor_revocation="failed", vendor_status=503)
 
-    monkeypatch.setattr(router.connection_service, "disconnect", _disc)
+    monkeypatch.setattr(conn_ops, "_service_disconnect", _disc)
     resp = await router.disconnect(json_body_stand_in(connection_id=CID))
     assert response_data(resp) == {"connection_id": CID, "vendor_revocation": "failed", "vendor_status": 503}
 
@@ -378,7 +380,7 @@ async def test_a_lapsed_connection_is_disconnected_though_no_other_read_finds_it
     async def _disc(**kw):
         return DisconnectResult(connection_id=CID, vendor_revocation="revoked", vendor_status=200)
 
-    monkeypatch.setattr(router.connection_service, "disconnect", _disc)
+    monkeypatch.setattr(conn_ops, "_service_disconnect", _disc)
     assert (await router.connection(json_body_stand_in(connection_id=CID))).status_code == 404
     assert (await router.disconnect(json_body_stand_in(connection_id=CID))).status_code == 200
     assert reads == [(CID, False), (CID, True)]
@@ -434,7 +436,7 @@ async def test_oauth_complete_oauth_error(wiring, monkeypatch):
     async def _complete(**kw):
         raise oauth_client.OAuthError("exchange failed")
 
-    monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
+    monkeypatch.setattr(router, "complete_connect", _complete)
     resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
     assert resp.status_code == 400
     assert response_data(resp) == {"kind": "failed", "reason": "exchange failed"}
@@ -444,8 +446,8 @@ async def test_oauth_complete_oauth_error(wiring, monkeypatch):
     ("raised", "reason"),
     [
         (ConnectionConflictError("you already have a connection for acme"), "you already have a connection for acme"),
-        (router.connection_service.ConnectionNotFoundError(CID), "connection not found"),
-        (router.connection_service.ConcurrentConnectionUpdateError(CID), "was modified concurrently"),
+        (ConnectionNotFoundError(CID), "connection not found"),
+        (ConcurrentConnectionUpdateError(CID), "was modified concurrently"),
         (
             ConnectorClientRequiredError("remote", issuer="https://as.example.com", who="an administrator"),
             "the sign-in at https://as.example.com needs client credentials",
@@ -465,7 +467,7 @@ async def test_oauth_complete_a_refused_completion_is_failed_with_the_refusals_t
     async def _complete(**kw):
         raise raised
 
-    monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
+    monkeypatch.setattr(router, "complete_connect", _complete)
     resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
     assert resp.status_code == 400
     body = response_data(resp)
@@ -485,7 +487,7 @@ async def test_oauth_complete_hands_the_whole_redirect_to_the_completion(wiring,
             operation=FlowOperation.CONNECT,
         )
 
-    monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
+    monkeypatch.setattr(router, "complete_connect", _complete)
     resp = await router.oauth_complete(
         json_body_stand_in({"state": "ok", "code": "c", "iss": "https://as.example.com", "extras": {"account": "a-1"}})
     )
@@ -509,7 +511,7 @@ async def test_oauth_complete_an_error_with_a_state_reaches_the_completion(wirin
         seen.append(kw)
         raise OAuthAuthorizationCancelledError("the authorization server reported an error")
 
-    monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
+    monkeypatch.setattr(router, "complete_connect", _complete)
     resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "error": "access_denied"}))
     assert resp.status_code == 200
     assert response_data(resp)["kind"] == "cancelled"
@@ -548,7 +550,7 @@ async def test_oauth_complete_an_error_with_a_wrong_iss_is_failed_and_never_echo
     async def _pop(flow_id):
         return flow
 
-    monkeypatch.setattr(router.connection_service.state, "get_and_delete", _pop)
+    monkeypatch.setattr(state, "get_and_delete", _pop)
     resp = await router.oauth_complete(
         json_body_stand_in({"state": "ok", "error": "server-said-SECRET-THING", "iss": "https://evil.example.com"})
     )
@@ -576,7 +578,7 @@ async def test_oauth_complete_success(wiring, monkeypatch):
             operation=FlowOperation.CONNECT,
         )
 
-    monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
+    monkeypatch.setattr(router, "complete_connect", _complete)
     resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
     body = response_data(resp)
     assert body == {"kind": "success", "connection_id": CID, "return_url": "/connections"}
@@ -593,7 +595,7 @@ async def test_oauth_complete_success_carries_what_the_flow_says_of_its_ask(wiri
             ask_outcome=ConnectAskOutcome(ask="a1", ask_closed="ask a1 was withdrawn (cancelled)"),
         )
 
-    monkeypatch.setattr(router.connection_service, "complete_connect", _complete)
+    monkeypatch.setattr(router, "complete_connect", _complete)
     resp = await router.oauth_complete(json_body_stand_in({"state": "ok", "code": "c"}))
     assert response_data(resp) == {
         "kind": "success",

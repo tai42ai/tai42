@@ -15,7 +15,7 @@ from tai42_contract.publications import (
     UploadSource,
 )
 
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.backup.registry import BackupMode
 from tai42_skeleton.operations import backup as backup_ops
 from tai42_skeleton.publications.bodies import content_body, empty_body
@@ -30,7 +30,7 @@ _DEFAULTS = PublicationSettingsRow()
 
 @pytest.fixture
 def bound_app() -> Iterator[None]:
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         yield
 
 

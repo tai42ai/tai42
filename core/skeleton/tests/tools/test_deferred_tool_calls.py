@@ -41,10 +41,9 @@ from tai42_contract.states.models import StateContext, SubjectCandidates
 from tai42_contract.tools import RetryLevel, RunDelivery, run_delivery, tool_call_frame
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz import execution as execution_module
-from tai42_skeleton.authz.execution import IdentityAuthorityError, IdentityBindError
 from tai42_skeleton.authz.execution_identity import (
     capture_fire_identity,
     get_execution_identity,
@@ -52,6 +51,7 @@ from tai42_skeleton.authz.execution_identity import (
     set_execution_identity,
 )
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
+from tai42_skeleton.authz.refusals import IdentityAuthorityError, IdentityBindError
 from tai42_skeleton.connectors.structured_errors import CONNECTOR_ERROR_PREFIX
 from tai42_skeleton.interactions import InteractionStore, ask, continuation_frame
 from tai42_skeleton.interactions import helper as helper_module
@@ -72,7 +72,7 @@ from tai42_skeleton.tools.turn_budget import turn_budget
 from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import hold_keys_without_store
 from .._fakes.recording_monitoring import RecordingMonitoring
-from .._interactions_store import await_add_event, configure_interactions_store
+from .._interactions_store import await_add_event, configure_interactions_store, wire_ask_client
 
 _TRACE = "a" * 32
 _CALLER_SPAN = "b" * 16
@@ -171,7 +171,7 @@ def tools(recording_monitoring: RecordingMonitoring, monkeypatch: pytest.MonkeyP
     registry = _Tools({"echo": SimpleNamespace(meta={}, parameters=_ECHO_PARAMETERS)})
     monitoring = SimpleNamespace(active=recording_monitoring)
     process_app = SimpleNamespace(fastmcp=FastMCP("test"), _tool_binding=registry)
-    monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: process_app)
+    monkeypatch.setattr("tai42_skeleton.app.instance._app", process_app)
     with tai42_app.bound(SimpleNamespace(tools=registry, interactions=_Interactions("result"), monitoring=monitoring)):
         yield registry
 
@@ -549,7 +549,7 @@ async def test_a_turn_budget_never_cuts_a_deferred_call(
 def questions(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any) -> Iterator[InteractionStore]:
     """The store the asks of a deferred call are written to, a resuming driver bound around the call."""
     configure_interactions_store(monkeypatch)
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     token = set_resume_continuation_tool("resume_tool")
     yield InteractionStore(helper_module.interactions_settings().key_prefix)
     reset_resume_continuation_tool(token)

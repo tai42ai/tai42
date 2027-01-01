@@ -28,7 +28,7 @@ from tai42_skeleton.connectors.custom.edit import EditedConnector
 from tai42_skeleton.connectors.custom.entry import custom_connector_entry
 from tai42_skeleton.connectors.managed_listing import mounted_servers_of
 from tai42_skeleton.connectors.oauth.discovery import ProtectedResource, ServerProbe, _ProtectedResourceDocument
-from tai42_skeleton.connectors.providers import connectable, registry
+from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, connector_views
@@ -161,7 +161,7 @@ def stores(monkeypatch: pytest.MonkeyPatch, crypto_env: None) -> Iterator[Stores
     monkeypatch.setattr(connector_views, "read_variables", held.read_variables)
     monkeypatch.setattr(connector_views, "RedisPgConnectorTokenStore", lambda: held)
     monkeypatch.setattr(connector_views.client_store, "active_client_store", lambda: held)
-    monkeypatch.setattr(connectable, "connectors_through_things", held.held_by_things)
+    monkeypatch.setattr(registry, "_connectors_through_things", held.held_by_things)
     with registry.registrations_fresh():
         yield held
 

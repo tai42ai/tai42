@@ -22,7 +22,7 @@ from tai42_kit.sandbox import ProviderRef
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import STAYS_CLEAR_S, WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.db import locks as db_locks
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError

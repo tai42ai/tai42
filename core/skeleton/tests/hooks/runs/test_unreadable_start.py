@@ -7,8 +7,9 @@ import json
 import pytest
 from tai42_contract.interactions import VisitAct
 
-from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
 from tai42_skeleton.hooks.runs.models import StartSpec
+from tai42_skeleton.hooks.runs.spawn import spawn_attempt
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 from tai42_skeleton.operations.errors import NotFoundError
 
@@ -28,14 +29,13 @@ async def _set_start(backend, manager, run_id: str, start: str) -> None:
 async def _due_beside_good_ones(backend, manager, world, monkeypatch) -> tuple[str, list[str]]:
     """One run that started its tool and whose start cannot be read, due with two that did not act yet."""
     await manager.register(hook("a"))
-    spawn = runtime.spawn_attempt
     as_process(monkeypatch, "dead-host:1:aaaa")
-    monkeypatch.setattr(runtime, "spawn_attempt", lambda job: None)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", lambda job: None)
     ids = [(await manager.on_event("t", {"n": n})).run_ids[0] for n in range(3)]
     assert await manager._mark_acted(ids[0], "dead-host:1:aaaa", VisitAct("start", (), "before"), _START)
     await _set_start(backend, manager, ids[0], _REFUSED_START)
     as_process(monkeypatch, "live-host:2:bbbb")
-    monkeypatch.setattr(runtime, "spawn_attempt", spawn)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", spawn_attempt)
     return ids[0], ids[1:]
 
 

@@ -12,8 +12,9 @@ from tai42_contract.connectors.steps import Account, AfterConnectStep, Connectio
 
 from tai42_skeleton.connectors.connection_steps import register_connection_steps
 from tai42_skeleton.connectors.oauth import client as oauth_client
-from tai42_skeleton.connectors.service.connection_service import complete_connect, start_reconnect
+from tai42_skeleton.connectors.service.connection_service.complete import complete_connect
 from tai42_skeleton.connectors.service.connection_service.ending import end_connections, read_ending
+from tai42_skeleton.connectors.service.connection_service.start import start_reconnect
 
 from ..conftest import CID, CID2, OWNER, make_oauth_record
 from .conftest import ORIGIN, install_in_place, recording_order, two_way_descriptor
@@ -56,7 +57,7 @@ async def _reconnect_under(way: str) -> None:
 @pytest.mark.parametrize("cardinality", ["one", "many"])
 async def test_a_refused_reconnect_leaves_the_grant_it_holds_unrevoked(harness, monkeypatch, way, cardinality):
     """Another connection takes the owner's private slot, or the account, while the reconnect runs."""
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     if cardinality == "one":
         rival = make_oauth_record(connection_id=CID2)
         held = make_oauth_record(single=False)
@@ -77,7 +78,7 @@ async def test_a_refused_reconnect_leaves_the_grant_it_holds_unrevoked(harness, 
 
 
 async def test_the_new_credential_stands_with_no_answer_until_the_vendor_has_given_one(harness, monkeypatch, way):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     _install()
     records[CID] = make_oauth_record().rewritten({"vendor_revocation": "failed"})
     order = recording_order(monkeypatch, store)
@@ -95,7 +96,7 @@ async def test_the_new_credential_stands_with_no_answer_until_the_vendor_has_giv
 
 
 async def test_a_reconnect_stopped_at_the_vendor_leaves_the_new_credential(harness, monkeypatch, way):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     _install()
     records[CID] = make_oauth_record()
 
@@ -111,7 +112,7 @@ async def test_a_reconnect_stopped_at_the_vendor_leaves_the_new_credential(harne
 async def test_a_connection_ended_while_the_vendor_is_asked_stays_as_the_ending_wrote_it(
     harness, monkeypatch, caplog, way
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     _install()
     records[CID] = make_oauth_record(owner=OWNER)
     ended = []
@@ -131,7 +132,7 @@ async def test_a_connection_ended_while_the_vendor_is_asked_stays_as_the_ending_
 
 
 async def test_a_connection_gone_while_the_vendor_is_asked_is_not_written_back(harness, monkeypatch, way):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     _install()
     records[CID] = make_oauth_record()
 

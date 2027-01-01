@@ -16,14 +16,17 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplatedText
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, management, principal_lifecycle, roles
+from tai42_skeleton.access_control import api_key_lifecycle, management, principal_lifecycle
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
+from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.role_surface import seed_default_roles
-from tai42_skeleton.access_control.roles import EDITOR_ROLE, RESERVED_ADMIN_ROLE, ROLE_POINTER_KEY
+from tai42_skeleton.access_control.roles import EDITOR_ROLE, RESERVED_ADMIN_ROLE
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, DeploymentPrincipalAdminError
-from tai42_skeleton.operations import api_keys as api_keys_ops
+from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.operations._authority import Caller
+from tai42_skeleton.operations.api_keys import keys, policy_history
 from tai42_skeleton.operations.errors import ConflictError
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
@@ -57,8 +60,9 @@ def admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _resolve() -> Caller:
         return caller
 
-    monkeypatch.setattr(api_keys_ops, "resolve_caller", _resolve)
-    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    for doors in (keys, policy_history):
+        monkeypatch.setattr(doors, "resolve_caller", _resolve)
+        monkeypatch.setattr(doors, "access_control_settings", lambda: AccessControlSettings(enable=True))
 
 
 # -- the guard's one refusal, at every write -----------------------------------------
@@ -66,7 +70,7 @@ def admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_the_admin_role_is_refused(pg: FakeAccessControlPg, deployment: dict[str, Any]) -> None:
     with pytest.raises(DeploymentPrincipalAdminError, match=_REFUSAL):
-        await roles.apply_role(DEPLOYMENT_PRINCIPAL, RESERVED_ADMIN_ROLE)
+        await apply_role(DEPLOYMENT_PRINCIPAL, RESERVED_ADMIN_ROLE)
     assert pg.policy_body(DEPLOYMENT_PRINCIPAL) == deployment
 
 
@@ -91,7 +95,7 @@ async def test_a_rollback_to_an_admin_body_is_refused(pg: FakeAccessControlPg, d
 
 
 async def test_a_role_short_of_admin_is_applied(pg: FakeAccessControlPg, deployment: dict[str, Any]) -> None:
-    await roles.apply_role(DEPLOYMENT_PRINCIPAL, "viewer")
+    await apply_role(DEPLOYMENT_PRINCIPAL, "viewer")
     assert pg.policy_body(DEPLOYMENT_PRINCIPAL)["policy_data"][ROLE_POINTER_KEY] == "viewer"
 
 
@@ -103,7 +107,7 @@ async def test_a_policy_edit_short_of_admin_is_written(pg: FakeAccessControlPg, 
 
 async def test_another_principal_is_made_an_admin(pg: FakeAccessControlPg, deployment: dict[str, Any]) -> None:
     pg.add_principal("alice", kind="human", display_name="alice")
-    await roles.apply_role("alice", RESERVED_ADMIN_ROLE)
+    await apply_role("alice", RESERVED_ADMIN_ROLE)
     assert pg.policy_body("alice")["scopes"] == ["*"]
     assert pg.policy_body("alice")["condition"] is None
 
@@ -115,7 +119,7 @@ async def test_the_edit_door_answers_409(
     pg: FakeAccessControlPg, deployment: dict[str, Any], admin_caller: None
 ) -> None:
     with pytest.raises(ConflictError, match=_REFUSAL):
-        await api_keys_ops.edit_api_key(DEPLOYMENT_PRINCIPAL, {"condition": None})
+        await keys.edit_api_key(DEPLOYMENT_PRINCIPAL, {"condition": None})
     assert pg.policy_body(DEPLOYMENT_PRINCIPAL) == deployment
 
 
@@ -124,12 +128,12 @@ async def test_the_scope_edit_door_answers_409(
 ) -> None:
     # A condition-free policy short of admin: only the universal scope would make it one.
     pg.add_route("/x", "things")
-    await api_keys_ops.edit_api_key(DEPLOYMENT_PRINCIPAL, {"scopes": ["things"], "condition": None})
+    await keys.edit_api_key(DEPLOYMENT_PRINCIPAL, {"scopes": ["things"], "condition": None})
     edited = pg.policy_body(DEPLOYMENT_PRINCIPAL)
     assert edited["scopes"] == ["things"]
     assert edited["condition"] is None
     with pytest.raises(ConflictError, match=_REFUSAL):
-        await api_keys_ops.modify_api_key_scopes(DEPLOYMENT_PRINCIPAL, add=["*"], remove=[])
+        await keys.modify_api_key_scopes(DEPLOYMENT_PRINCIPAL, add=["*"], remove=[])
     assert pg.policy_body(DEPLOYMENT_PRINCIPAL) == edited
 
 
@@ -143,9 +147,9 @@ async def test_the_rollback_door_answers_409(
         async def rollback(self, _user_id: str, _version: int) -> None:  # pragma: no cover - refused first
             raise AssertionError("the history pointer must not move on a refusal")
 
-    monkeypatch.setattr(api_keys_ops, "ac_policy_store", lambda: _History())
+    monkeypatch.setattr(policy_history, "ac_policy_store", lambda: _History())
     with pytest.raises(ConflictError, match=_REFUSAL):
-        await api_keys_ops.rollback_policy(DEPLOYMENT_PRINCIPAL, 1)
+        await policy_history.rollback_policy(DEPLOYMENT_PRINCIPAL, 1)
     assert pg.policy_body(DEPLOYMENT_PRINCIPAL) == deployment
 
 

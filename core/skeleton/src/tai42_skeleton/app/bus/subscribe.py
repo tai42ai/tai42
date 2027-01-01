@@ -12,11 +12,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import sys
 import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.error_text import named_error_text
 
@@ -48,11 +48,6 @@ class OpApplier(Protocol):
 OpFailurePayload = Callable[[dict[str, Any], Exception], Any]
 """States what a delivered op's failure leaves: its ``failed`` reply's payload for ``(op, failure)``, or ``None``."""
 
-
-# The seam-package object this submodule reads ``client_ctx`` through at call time, so a
-# ``monkeypatch.setattr`` on the ``tai42_skeleton.app.bus`` alias bites the pooled
-# connection opened here. Captured as this package instance's own object.
-_pkg = sys.modules["tai42_skeleton.app.bus"]
 
 # How long one idle pub/sub poll blocks in the subscribe loop; bounds the latency
 # of noticing a cancellation and of the next presence refresh.
@@ -177,7 +172,7 @@ class WorkerBusSubscribeMixin(WorkerBusLifeMixin):
         # reconnect+resync self-heal; a reconnect the retry hides (the pub/sub reconnects
         # and re-subscribes inside a read) sets ``reconnected`` and the loop runs the
         # same resync, since an op published while it was disconnected is never delivered.
-        async with _pkg.client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
+        async with client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
             r: Any = conn
             reconnected = False
 

@@ -28,13 +28,10 @@ from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.access_control.user import acting_key
 from tai42_skeleton.operations import BadRequestError, ConflictError, LimitReachedError, NotFoundError, operation
-from tai42_skeleton.operations.limits import (
-    EffectiveLimits,
-    EnvironmentReach,
-    effective_limits,
-    person_count_lock,
-    register_usage_count,
-)
+from tai42_skeleton.operations.limits.count_lock import person_count_lock
+from tai42_skeleton.operations.limits.defaults import EnvironmentReach
+from tai42_skeleton.operations.limits.effective import EffectiveLimits, effective_limits
+from tai42_skeleton.operations.limits.usage import register_usage_count
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import SessionView
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim, claim_entry, serving_session

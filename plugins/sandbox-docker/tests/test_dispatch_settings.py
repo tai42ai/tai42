@@ -6,7 +6,7 @@ from collections.abc import Iterator
 
 import pytest
 from tai42_kit.settings import UnknownOwnedSettingError, refuse_unknown_owned_env
-from tai42_kit.settings.registry import registered_only
+from tai42_kit.settings.testing import registered_only
 
 from tai42_sandbox_docker.settings import DockerSandboxSettings
 

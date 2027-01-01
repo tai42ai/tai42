@@ -1,4 +1,4 @@
-"""Unit oracles for :class:`~tai42_skeleton.config.service.ConfigService` — the env doors:
+"""Unit oracles for :class:`~tai42_skeleton.config.service.service.ConfigService` — the env doors:
 ``apply_env_change`` (an env override) and ``apply_env_and_change`` (the combined
 env-write + manifest-mutate seam), plus ``apply_replace``.
 
@@ -25,7 +25,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleError, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
-from tai42_skeleton.config.service import OrphanEnvWriteError
+from tai42_skeleton.config.errors import OrphanEnvWriteError
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 

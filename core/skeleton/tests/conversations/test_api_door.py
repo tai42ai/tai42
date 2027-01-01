@@ -10,13 +10,16 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import errors as errors_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 
+from .._fakes.conversation_operations import serve_operations_manager
 from .conftest import (
     DeclaresNoRunKind,
     EchoTool,
@@ -56,9 +59,9 @@ async def test_api_wait_fast_returns_answer_and_suppresses_callback(conversation
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     _wire_tool(monkeypatch, echo)
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
@@ -87,9 +90,9 @@ async def test_an_api_error_outcome_carries_the_route_reply_texts_error(conversa
     async def _post(url, body, signature, timeout_seconds):
         return 200
 
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _post)
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
@@ -110,12 +113,12 @@ async def test_api_no_wait_returns_202_then_posts_signed_callback(conversations_
     posted: list = []
 
     monkeypatch.setattr(
-        delivery_module,
+        delivery_api_module,
         "_post_callback",
         _accepting_callback(posted, record=lambda url, body, signature: (url, signature)),
     )
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=0, client_connected=_connected
     )
     assert result.answer is None  # 202
@@ -138,9 +141,9 @@ async def test_api_slow_wait_returns_202_then_posts_the_callback(conversations_e
 
     serve_tool(monkeypatch, _SlowTool(release))
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=1, client_connected=_connected
     )
     assert result.answer is None  # the wait elapsed before the turn finished: 202
@@ -158,10 +161,10 @@ async def test_the_sync_wait_ends_at_the_route_s_own_max(conversations_env, monk
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool", sync_wait_max_seconds=1)))
     release = asyncio.Event()
     serve_tool(monkeypatch, _SlowTool(release))
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
     async with asyncio.timeout(WAIT_TIMEOUT_S):
-        result = await turn_module.submit_api_message(
+        result = await api_door_module.submit_api_message(
             "chat", "user-7", "hello", "alice", wait_seconds=99999, client_connected=_connected
         )
 
@@ -178,15 +181,15 @@ async def test_api_no_callback_slow_wait_202_then_readable_by_poll_and_no_callba
 
     route = _api_route_no_callback()
     _wire(monkeypatch, FakeManager(route))
-    monkeypatch.setattr(ops_module, "get_conversations_manager", lambda: FakeManager(route))
+    serve_operations_manager(monkeypatch, lambda: FakeManager(route))
 
     release = asyncio.Event()
 
     serve_tool(monkeypatch, _SlowTool(release))
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=1, client_connected=_connected
     )
     assert result.answer is None  # the wait elapsed before the turn finished: 202
@@ -222,12 +225,12 @@ async def test_api_wait_gone_client_falls_to_the_signed_callback(conversations_e
     posted: list = []
 
     monkeypatch.setattr(
-        delivery_module,
+        delivery_api_module,
         "_post_callback",
         _accepting_callback(posted, record=lambda url, body, signature: (url, signature)),
     )
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_gone
     )
     assert result.answer is None  # no inline answer written to a gone client
@@ -247,12 +250,12 @@ async def test_api_wait_gone_client_poll_only_is_terminal_readable_and_posts_not
 
     route = _api_route_no_callback()
     _wire(monkeypatch, FakeManager(route))
-    monkeypatch.setattr(ops_module, "get_conversations_manager", lambda: FakeManager(route))
+    serve_operations_manager(monkeypatch, lambda: FakeManager(route))
     _wire_tool(monkeypatch, echo)
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_gone
     )
     assert result.answer is None
@@ -276,12 +279,12 @@ async def test_api_wait_zero_never_evaluates_the_probe(conversations_env, monkey
     async def _post(url, body, signature, timeout_seconds):
         return 200
 
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _post)
 
     async def _must_not_run() -> bool:
         raise AssertionError("the probe must not be evaluated when wait_seconds == 0")
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=0, client_connected=_must_not_run
     )
     assert result.answer is None  # 202
@@ -296,7 +299,7 @@ async def test_api_wait_probe_that_raises_propagates(conversations_env, monkeypa
     async def _post(url, body, signature, timeout_seconds):
         return 200
 
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _post)
 
     class _ProbeError(RuntimeError):
         pass
@@ -305,7 +308,7 @@ async def test_api_wait_probe_that_raises_propagates(conversations_env, monkeypa
         raise _ProbeError("probe failed")
 
     with pytest.raises(_ProbeError):
-        await turn_module.submit_api_message(
+        await api_door_module.submit_api_message(
             "chat", "user-7", "hello", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_boom
         )
     await _settle()
@@ -323,9 +326,9 @@ async def test_api_callback_retries_then_fails(conversations_env, monkeypatch):
         posted.append(url)
         return 500
 
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _post)
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=0, client_connected=_connected
     )
     await _settle()
@@ -343,13 +346,13 @@ async def test_a_caller_cannot_reach_another_callers_thread_by_naming_its_end_us
     agent = MemoryTool()
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     serve_tool(monkeypatch, agent)
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    alice = await turn_module.submit_api_message(
+    alice = await api_door_module.submit_api_message(
         "chat", "shared-user", "my lucky number is 4111", "alice", 5, client_connected=_connected
     )
     await _settle()
-    bob = await turn_module.submit_api_message(
+    bob = await api_door_module.submit_api_message(
         "chat", "shared-user", "what did I say?", "bob", WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
@@ -393,20 +396,20 @@ async def test_an_api_caller_cannot_outrun_its_cap_by_varying_the_end_user_id(co
     caps_module._CAPS_CACHE.clear()
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     _wire_tool(monkeypatch, echo)
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     store = _store()
 
     for index in range(2):
-        await turn_module.submit_api_message("chat", f"u-{index}", "hi", "alice", 0, client_connected=_connected)
+        await api_door_module.submit_api_message("chat", f"u-{index}", "hi", "alice", 0, client_connected=_connected)
     await _settle()
 
     with pytest.raises(caps_module.AddressRateLimitedError, match="alice"):
-        await turn_module.submit_api_message("chat", "u-2", "hi", "alice", 0, client_connected=_connected)
+        await api_door_module.submit_api_message("chat", "u-2", "hi", "alice", 0, client_connected=_connected)
     # The refusal wrote nothing: only the two admitted messages left records.
     assert len(await _all_record_ids(store)) == 2
 
     # A different caller has its own budget.
-    await turn_module.submit_api_message("chat", "u-0", "hi", "bob", 0, client_connected=_connected)
+    await api_door_module.submit_api_message("chat", "u-0", "hi", "bob", 0, client_connected=_connected)
     await _settle()
     assert len(await _all_record_ids(store)) == 3
 
@@ -420,16 +423,18 @@ async def test_an_api_caller_cannot_drain_a_channel_addresss_bucket(conversation
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool"), _api_route(target_kind="tool")), channel)
     serve_tool(monkeypatch, agent)
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
     # The caller spends its own single token naming the phone number as its end user.
-    await turn_module.submit_api_message("chat", "+15550002222", "hi", "alice", 0, client_connected=_connected)
+    await api_door_module.submit_api_message("chat", "+15550002222", "hi", "alice", 0, client_connected=_connected)
     await _settle()
     with pytest.raises(caps_module.AddressRateLimitedError):
-        await turn_module.submit_api_message("chat", "+15550002222", "again", "alice", 0, client_connected=_connected)
+        await api_door_module.submit_api_message(
+            "chat", "+15550002222", "again", "alice", 0, client_connected=_connected
+        )
 
     # The real phone user is untouched: it is admitted and answered.
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -458,7 +463,7 @@ async def test_two_routes_sharing_an_address_have_independent_buckets(conversati
     serve_tool(monkeypatch, agent)
     store = _store()
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -470,7 +475,7 @@ async def test_two_routes_sharing_an_address_have_independent_buckets(conversati
     )
     await _settle()
     # The address is now over its cap ON THAT ROUTE: the next message buys a slow-down reply.
-    shed = await turn_module.accept(
+    shed = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -486,7 +491,7 @@ async def test_two_routes_sharing_an_address_have_independent_buckets(conversati
     assert shed_record.answer == built_in_text("slow_down")
 
     # The same address on the other route still gets its own turn.
-    admitted = await turn_module.accept(
+    admitted = await intake_module.accept(
         "twilio",
         "+15550009999",
         "+15550002222",
@@ -515,7 +520,7 @@ async def test_two_addresses_sharing_a_cap_key_share_one_turn_bucket(conversatio
     serve_tool(monkeypatch, agent)
     store = _store()
 
-    first = await turn_module.accept(
+    first = await intake_module.accept(
         "twilio",
         "+15550001111",
         "visitor-A",
@@ -531,7 +536,7 @@ async def test_two_addresses_sharing_a_cap_key_share_one_turn_bucket(conversatio
     assert first_record.answer == "echo: one"
 
     # A DIFFERENT identity under the SAME cap key is already over the shared cap: it sheds.
-    shed = await turn_module.accept(
+    shed = await intake_module.accept(
         "twilio",
         "+15550001111",
         "visitor-B",
@@ -557,16 +562,16 @@ async def test_two_api_routes_give_a_caller_independent_buckets(conversations_en
     caps_module._CAPS_CACHE.clear()
     _wire(monkeypatch, FakeManager(_api_route("chat", target_kind="tool"), _api_route("account", target_kind="tool")))
     _wire_tool(monkeypatch, echo)
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    await turn_module.submit_api_message("chat", "u-1", "hi", "alice", 0, client_connected=_connected)
+    await api_door_module.submit_api_message("chat", "u-1", "hi", "alice", 0, client_connected=_connected)
     await _settle()
     # alice has spent her single token on ``chat``; a second there is refused.
     with pytest.raises(caps_module.AddressRateLimitedError, match="chat"):
-        await turn_module.submit_api_message("chat", "u-2", "hi", "alice", 0, client_connected=_connected)
+        await api_door_module.submit_api_message("chat", "u-2", "hi", "alice", 0, client_connected=_connected)
 
     # ``account``'s budget for alice is untouched: her message there is admitted and answered.
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "account", "u-1", "hi", "alice", WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
@@ -581,16 +586,16 @@ async def test_an_api_route_override_raises_the_cap_and_the_503_quotes_it(conver
     caps_module._CAPS_CACHE.clear()
     _wire(monkeypatch, FakeManager(_api_route("chat", turns_per_hour_override=3, target_kind="tool")))
     _wire_tool(monkeypatch, echo)
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
     # The override grants three turns where the global cap would have allowed one.
     for index in range(3):
-        await turn_module.submit_api_message("chat", f"u-{index}", "hi", "alice", 0, client_connected=_connected)
+        await api_door_module.submit_api_message("chat", f"u-{index}", "hi", "alice", 0, client_connected=_connected)
     await _settle()
 
     # The fourth is refused, and the 503 quotes the override rate of 3/hour, not the global 1.
     with pytest.raises(caps_module.AddressRateLimitedError, match="3/hour"):
-        await turn_module.submit_api_message("chat", "u-3", "hi", "alice", 0, client_connected=_connected)
+        await api_door_module.submit_api_message("chat", "u-3", "hi", "alice", 0, client_connected=_connected)
 
 
 async def test_a_channel_route_override_raises_the_cap_through_the_accept_path(conversations_env, monkeypatch):
@@ -607,7 +612,7 @@ async def test_a_channel_route_override_raises_the_cap_through_the_accept_path(c
 
     # The override grants three turns where the global cap of 1 would have shed the second.
     for index in range(3):
-        admitted = await turn_module.accept(
+        admitted = await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -624,7 +629,7 @@ async def test_a_channel_route_override_raises_the_cap_through_the_accept_path(c
 
     # Only the fourth message — past the override budget, not the global one — buys the
     # slow-down reply.
-    shed = await turn_module.accept(
+    shed = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -648,8 +653,8 @@ async def test_an_api_message_without_an_authenticated_caller_is_refused(convers
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     serve_tool(monkeypatch, agent)
 
-    with pytest.raises(turn_module.UnauthenticatedApiCallerError):
-        await turn_module.submit_api_message("chat", "u-7", "hi", principal, 5, client_connected=_connected)
+    with pytest.raises(errors_module.UnauthenticatedApiCallerError):
+        await api_door_module.submit_api_message("chat", "u-7", "hi", principal, 5, client_connected=_connected)
     await _settle()
 
     assert agent.calls == []
@@ -666,12 +671,12 @@ async def test_api_callback_signature_verifies_under_the_row_secret(conversation
     captured: list[tuple[bytes, str]] = []
 
     monkeypatch.setattr(
-        delivery_module,
+        delivery_api_module,
         "_post_callback",
         _accepting_callback(captured, record=lambda url, body, signature: (body, signature)),
     )
 
-    await turn_module.submit_api_message(
+    await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=0, client_connected=_connected
     )
     await _settle()
@@ -692,7 +697,7 @@ async def test_a_pairing_code_is_stored_masked_and_answered_inline(conversations
     _wire_tool(monkeypatch, echo)
 
     async def _submitted(text: str):
-        result = await turn_module.submit_api_message(
+        result = await api_door_module.submit_api_message(
             "chat", "user-7", text, "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
         )
         await _settle()

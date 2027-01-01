@@ -14,11 +14,12 @@ from tests._route_generations import ProbeRoute, record_route
 
 from tai42_skeleton.access_control import role_gate
 from tai42_skeleton.access_control.backend import AuthorizationError
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.role_gate import DenialCause
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.startup import check_fenced_routes_resolvable
-from tai42_skeleton.app.route_registry import RouteAction, route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 from ._auth_backend import authenticate_and_decide, http_connection
 

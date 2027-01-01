@@ -36,7 +36,8 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.app import applied_env, boot_rules
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin, lifespan
+from tai42_skeleton.app.lifecycle import lifespan
+from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.app.server import ServingCore
 from tai42_skeleton.cli import mcp_app
 from tai42_skeleton.manifest import Manifest as ConcreteManifest

@@ -24,7 +24,8 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, open_writer_exit_scope, writer_exit_scope
 from tai42_skeleton.config.deployment_env import fleet_deployment_ownership
-from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
+from tai42_skeleton.config.service.results import ProfileApplyOutcome
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, versioning_gate
 from tai42_skeleton.operations import settings_profiles as profile_ops

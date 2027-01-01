@@ -7,8 +7,8 @@ from tai42_contract.conversations import ConversationAnswer, ThreadQueueOverflow
 
 from tai42_skeleton.conversations.caps import AddressRateLimitedError
 from tai42_skeleton.conversations.models import PersonThreadClosedError
-from tai42_skeleton.conversations.turn import (
-    ApiSubmitResult,
+from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
+from tai42_skeleton.conversations.turn.errors import (
     ConversationRouteResolutionError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,

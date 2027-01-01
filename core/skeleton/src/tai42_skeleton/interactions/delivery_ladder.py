@@ -30,7 +30,7 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.interactions.park_turn_writes import finish_turn_writes_unmade, held_turn
 from tai42_skeleton.interactions.run_completion import apply_deferred_binding, run_completion_id
 from tai42_skeleton.interactions.settings import interactions_settings

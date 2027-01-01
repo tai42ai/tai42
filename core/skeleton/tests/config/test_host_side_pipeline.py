@@ -20,15 +20,14 @@ from tai42_contract.manifest import ApiToolsConfig
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import load_manifest
 
-import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.file_manager import FileConfigManager
-from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideChecks
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest.curated_operation import CuratedOperation
 
-from .._fakes.client_ctx import client_ctx_on_server
+from .._fakes.client_ctx import client_ctx_on_server, serve_bus
 from .._worker_bus import disable_bus, enable_bus
 
 pytestmark = pytest.mark.usefixtures("process_env_restored")
@@ -92,7 +91,7 @@ async def test_a_host_side_write_after_the_boot_read_persists_under_the_write_sp
     monkeypatch.setattr(app, "_bus", None)
     if with_bus:
         enable_bus(monkeypatch)
-        monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(fakeredis.FakeServer()))
+        serve_bus(monkeypatch, client_ctx_on_server(fakeredis.FakeServer()))
     else:
         disable_bus(monkeypatch)
     manifest = {

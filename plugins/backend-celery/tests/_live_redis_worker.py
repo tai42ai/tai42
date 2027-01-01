@@ -194,8 +194,12 @@ def run_worker() -> Iterator[Any]:
         for thread in threads:
             thread.join(timeout=15)
         state.should_stop = None
-        # A collected result unsubscribes from its app's result channel, so results are
-        # collected while their app is still connected; then each app's connections close.
+        # A collected result unsubscribes over its app's result connection, and opens a new one
+        # when that is closed, so results are collected before each app's connections close. The
+        # metadata celery buffers for a result that had failed before its ``get`` keeps that
+        # result alive, its error carrying the traceback of the ``get``: the buffers go first.
+        for app in apps:
+            app.backend._pending_messages.clear()
         gc.collect()
         for app in apps:
             app.backend.result_consumer.stop()

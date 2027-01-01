@@ -59,7 +59,7 @@ from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data.jq_library import bound_view
 from tai42_kit.utils.data.jq_util import compile_check
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.ownership.standing import acting_owner
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
 from tai42_skeleton.template.stored_refs import binding_template_refs

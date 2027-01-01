@@ -48,12 +48,11 @@ from tai42_kit.db import component_store_configured
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.connectors.oauth import state
 from tai42_skeleton.connectors.oauth.authorization import OAuthAuthorizationCancelledError
 from tai42_skeleton.connectors.oauth.redirect import compute_deployment_origin
-from tai42_skeleton.connectors.service import connection_service
-from tai42_skeleton.connectors.service.connection_service.complete import FLOW_GONE
+from tai42_skeleton.connectors.service.connection_service.complete import FLOW_GONE, complete_connect
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import (
     operation_metadata_of,
@@ -377,7 +376,7 @@ async def oauth_complete(request: Request) -> Response:
             # The completion checks the redirect's issuer against the login before it
             # acts on a provider error or the code.
             try:
-                result = await connection_service.complete_connect(
+                result = await complete_connect(
                     flow_id=flow_id,
                     code=redirect.code,
                     iss=redirect.iss,

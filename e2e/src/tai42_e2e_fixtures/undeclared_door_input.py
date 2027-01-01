@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.errors import OperationError
 from tai42_contract.sessions import SessionInput
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.operations.response_models.sessions import InputAccepted
 from tai42_skeleton.operations.sessions import send_session_input
 from tai42_skeleton.operations.sessions.doors import API_SESSIONS_DOOR

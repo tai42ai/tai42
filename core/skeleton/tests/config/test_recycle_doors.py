@@ -1,7 +1,7 @@
 """The env-writing doors restart the same workers for the same fleet reports: one decision serves them all.
 
-``write_env`` (:meth:`~tai42_skeleton.config.service.ConfigService.apply_env_change`) and
-``apply_profile`` (:meth:`~tai42_skeleton.config.service.ConfigService.apply_replace_env`) run
+``write_env`` (:meth:`~tai42_skeleton.config.service.service.ConfigService.apply_env_change`) and
+``apply_profile`` (:meth:`~tai42_skeleton.config.service.service.ConfigService.apply_replace_env`) run
 against one fixture set — a serve writer, a serve sibling and a backend sibling, each answering
 the reload with the recycle-class keys it still holds off their bound value — and each case
 expects the same roll and the same reply from both doors.

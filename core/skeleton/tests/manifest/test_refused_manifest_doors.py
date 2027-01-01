@@ -20,7 +20,7 @@ from tai42_skeleton import asgi
 from tai42_skeleton.app import instance
 from tai42_skeleton.cli import backend_runtime, mcp_app
 from tai42_skeleton.config.file_manager import FileConfigManager
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.manifest.refusals import InvalidManifestError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
@@ -64,8 +64,8 @@ def starting_app(manifest_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for module in (mcp_app, backend_runtime):
         monkeypatch.setattr(module, "register_connector_log_redaction", lambda: None)
         monkeypatch.setattr(module, "install_record_redaction", lambda **_scope: None)
-    monkeypatch.setattr(instance, "register_cli_process_state", lambda: None)
-    monkeypatch.setattr(instance, "build_app", lambda: starting)
+        monkeypatch.setattr(module, "register_cli_process_state", lambda: None)
+    monkeypatch.setattr(instance, "_app", starting)
     monkeypatch.setattr(asgi, "_app_active", False)
 
 

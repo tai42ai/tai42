@@ -13,7 +13,7 @@ from fastmcp.exceptions import ToolError
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
-from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.routers import interactions as router
 
 from ..._http_responses import response_error

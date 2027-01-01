@@ -25,12 +25,12 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import migration as migration_mod
 
 from .._env_gated_tiers import require_real_pg
+from .._fakes.states_gate import set_states_service_gate
 from .._platform_chains import apply_platform_chains
 from .._store_sql import fetch_store_value
 from .fake_service_store import _FakeApp, _template_doc
@@ -82,7 +82,7 @@ async def filled(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[StatesS
     require_real_pg("one transaction + row locking")
     reset_all_settings()
     await apply_platform_chains()
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     state = f"st_{uuid.uuid4().hex[:12]}"
     svc = StatesService()
     await svc.put_declaration(_decl(state, _OLD))

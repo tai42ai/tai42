@@ -39,7 +39,8 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations.adapter import validate_body
-from tai42_skeleton.operations.limits import effective_limits, person_count_lock
+from tai42_skeleton.operations.limits.count_lock import person_count_lock
+from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.response_models.agent_templates import (
     AgentTemplateDeleted,

@@ -29,7 +29,6 @@ from tai42_contract.interactions import (
     MediaKind,
 )
 
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, MemoryAppended, TurnTarget
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -345,7 +344,7 @@ async def test_a_person_thread_reads_every_route_the_person_spans(thread, conver
 
 
 async def test_a_walk_past_the_budget_is_truncated_and_warned(thread, monkeypatch, caplog):
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 3)
+    monkeypatch.setattr(unseen_module, "_FILTER_RECORD_SCAN", 3)
     await seed(*(_before_kind(f"c{n}", THREAD_BASE_EPOCH + n) for n in range(5)))
 
     with caplog.at_level(logging.WARNING):
@@ -359,7 +358,7 @@ async def test_a_walk_past_the_budget_is_truncated_and_warned(thread, monkeypatc
 
 
 async def test_a_reread_past_the_budget_warns_with_the_unseen_records_handed(thread, monkeypatch, caplog):
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 4)
+    monkeypatch.setattr(unseen_module, "_FILTER_RECORD_SCAN", 4)
     await seed(
         *(_before_kind(f"a{n}", THREAD_BASE_EPOCH + n) for n in range(1, 4)),
         _started("s", THREAD_BASE_EPOCH + 4, unseen_pending=["a1", "a2", "a3"]),

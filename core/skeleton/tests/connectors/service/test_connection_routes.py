@@ -38,7 +38,7 @@ from .conftest import ORIGIN, install_in_place, recording_order, two_way_descrip
 @pytest.fixture
 def held(harness, http_edge, monkeypatch) -> Iterator[SimpleNamespace]:
     """The connections the store holds, and the store, behind the routes."""
-    _, records, store, *_ = harness
+    records, store, *_ = harness
     monkeypatch.setattr(router, "compute_deployment_origin", lambda request: ORIGIN)
     yield SimpleNamespace(records=records, store=store)
     reset_all_settings()
@@ -334,7 +334,7 @@ async def test_a_list_tools_lists_as_the_caller_and_answers_the_connection(held,
         asked.append((connection_id, principal))
 
     held.records[CID] = make_form_record(visibility="shared")
-    monkeypatch.setattr(router.connection_service, "list_tools_again", _list)
+    monkeypatch.setattr(conn_ops, "list_tools_again", _list)
     with executing_as(caller_identity(BOB)):
         answered = await router.list_connection_tools(json_body_stand_in(connection_id=CID))
     assert (response_data(answered)["connection_id"], asked) == (CID, [(CID, BOB)])

@@ -15,6 +15,7 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from . import runtime
 from .metrics import hook_run_metrics
+from .spawn import attempt_count, drain_hook_runs, live_attempt_ids, spawn_attempt
 
 logger = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ async def sweep_tick() -> None:
     """One sweep tick: claim the due jobs this process has room for, spawn their attempts, set the gauge."""
     mgr = runtime.manager()
     if not runtime.stopping():
-        free = max(0, mgr.settings.max_workers - runtime.attempt_count())
+        free = max(0, mgr.settings.max_workers - attempt_count())
         if free:
             now = runtime.now()
             claimed = await mgr._claim_due_runs(
@@ -33,10 +34,10 @@ async def sweep_tick() -> None:
                 free,
                 runtime.claimed_by(),
                 now + mgr.settings.run_lease_seconds,
-                runtime.live_attempt_ids(),
+                live_attempt_ids(),
             )
             for job in claimed:
-                runtime.spawn_attempt(job)
+                spawn_attempt(job)
     counts = await mgr.count_hook_runs()
     metrics = hook_run_metrics()
     metrics.runs.labels(status="outstanding").set(counts.outstanding)
@@ -119,7 +120,7 @@ async def stop_hook_runs_sweep() -> None:
     if task is not None and not task.done():
         await cancel_and_wait(task)
     grace = runtime.manager().settings.run_shutdown_grace_seconds
-    still = await runtime.drain_hook_runs(timeout=grace)
+    still = await drain_hook_runs(timeout=grace)
     if not still:
         return
     for left in still:

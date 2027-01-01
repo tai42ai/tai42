@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from tai42_contract.sessions import AgentTemplate, TemplateTools
 
-from tai42_skeleton.interactions.session_ask import current_session_asker
+from tai42_skeleton.interactions.asker_context import current_session_asker
 from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.tool_reach import bound_tool_reach, template_tool_reach, template_tools

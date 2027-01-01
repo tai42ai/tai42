@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
-from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.thread_ids import address_thread_id, person_id_of, person_thread_id, route_thread_id
 
 if TYPE_CHECKING:
@@ -94,7 +93,9 @@ async def newest_person_route_record(
     return await _newest_from_the_person(store, person, [route_name], thread_ids)
 
 
-async def key_address(store: ConversationRecordStore, route_name: str, key: str) -> str | None:
+async def key_address(
+    store: ConversationRecordStore, persons: ConversationPersonStore, route_name: str, key: str
+) -> str | None:
     """The address a route's address key answers at: the address it is, or where a linked person last wrote from on it.
 
     A linked person's key names the person's thread; its newest record on the route from an address the person holds
@@ -105,7 +106,7 @@ async def key_address(store: ConversationRecordStore, route_name: str, key: str)
     person_id = person_id_of(thread_id)
     if person_id is None:
         return key
-    person = await cache.get_conversations_manager().persons.get_by_id_or_survivor(person_id)
+    person = await persons.get_by_id_or_survivor(person_id)
     if person is None:
         raise LookupError(f"conversations: thread {thread_id!r} names person {person_id!r}, which does not exist")
     newest = await newest_person_route_record(store, person, route_name, thread_id)

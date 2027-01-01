@@ -1,7 +1,8 @@
 """The shared surface every record-store concern mixin is typed against.
 
-The settings a mixin reads, the key-layout/codec primitives one concern implements and the others call
-on the composed store, and the answer every write that can land a delivery outcome returns.
+The settings a mixin reads, the manager that built the store, the key-layout/codec primitives one
+concern implements and the others call on the composed store, and the answer every write that can land
+a delivery outcome returns.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from tai42_skeleton.conversations.delivery_events import (
     announce_delivery_status,
@@ -19,6 +21,9 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.outcome_settle import arm_outcome_writes, settle_outcome_writes
 from tai42_skeleton.conversations.record_scripts import _F_STATUS
 from tai42_skeleton.conversations.settings import ConversationsSettings
+
+if TYPE_CHECKING:
+    from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 
 logger = logging.getLogger(__name__)
 
@@ -50,13 +55,13 @@ def decode_landing(reply: list) -> Landing:
 class RecordStoreBase(ABC):
     """The persistence contract every concern mixin shares.
 
-    The conversations settings, the three key-layout/codec primitives implemented once (by the write concern),
-    the sweep-owned terminal transition the index concern reaches through ``self``, and the announce step
-    every write that lands a delivery outcome takes — all shared by the delivery, send, write, index and
-    query concerns on the composed store.
+    The conversations settings, the manager that built the store, the three key-layout/codec primitives
+    implemented once (by the write concern), the sweep-owned terminal transition the index concern
+    reaches through ``self``, and the announce step every write that lands a delivery outcome takes.
     """
 
     settings: ConversationsSettings
+    manager: BaseConversationsManager
 
     @abstractmethod
     def _record_keys(

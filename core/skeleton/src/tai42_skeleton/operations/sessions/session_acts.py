@@ -19,7 +19,7 @@ from tai42_contract.sessions import SessionInput, SessionRecord, SessionState
 from tai42_skeleton.access_control.user import restricted_identity
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations.adapter import validate_body
-from tai42_skeleton.operations.limits import effective_limits
+from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.sessions import (
     InputAccepted,

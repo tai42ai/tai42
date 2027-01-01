@@ -14,7 +14,7 @@ from tai42_kit.backend import stored_schedules
 from tai42_kit.registry import NamedFactoryRegistry, StagedGeneration, StagedSlot
 
 from tai42_skeleton.app import registry_staging
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.connectors import connect_ask_steps, connection_steps
 from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.monitoring import NoOpReader, NoOpWriter

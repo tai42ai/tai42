@@ -20,14 +20,10 @@ from urllib.parse import parse_qs, urlsplit
 
 from tai42_kit.clients.settings import RedisConnectionSettings
 from tai42_kit.llm.checkpoint.ledger import as_utc
-from tai42_kit.llm.checkpoint.providers import (
-    CheckpointProvider,
-    CheckpointProviderFacts,
-    CheckpointWrite,
-    register_checkpoint_provider,
-)
+from tai42_kit.llm.checkpoint.providers import CheckpointProvider, CheckpointProviderFacts, register_checkpoint_provider
 from tai42_kit.llm.checkpoint.store_format import generation_marker
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
+from tai42_kit.llm.checkpoint.write import CheckpointWrite
 from tai42_kit.llm.settings import llm_checkpoint_connection_options, llm_provider_settings
 from tai42_kit.settings import NotConfiguredError, not_configured_message
 
@@ -150,7 +146,7 @@ def _record(blob: StoredBlob) -> bytes:
 
 
 def _blob(raw: Any, key: str) -> StoredBlob:
-    from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
+    from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 
     if not isinstance(raw, bytes):
         raise CheckpointSerializationError(f"checkpoint value key {key} holds {type(raw).__name__}, not bytes")
@@ -425,7 +421,8 @@ class RedisCheckpointProvider(CheckpointProvider):
         self, saver: BaseCheckpointSaver, compress_threshold: int | None
     ) -> tuple[Any, CheckpointCodec | None]:
         """The faithful JSON serializer and codec: the library's JSON degrades most Python values."""
-        from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer, RedisFaithfulCodec
+        from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer
+        from tai42_kit.llm.checkpoint.redis_codec import RedisFaithfulCodec
 
         return FaithfulRedisSerializer(), RedisFaithfulCodec(compress_threshold)
 

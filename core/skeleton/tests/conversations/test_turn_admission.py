@@ -27,7 +27,7 @@ from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.conversations.caps import AddressRateLimitedError, TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import admission, api_door, event_door, intake
-from tai42_skeleton.states.outbox.drain import outbox_apply_scope
+from tai42_skeleton.states.outbox.apply import outbox_apply_scope
 
 from .conftest import _tool_api_route, fixed_settings
 

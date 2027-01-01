@@ -54,9 +54,11 @@ from tai42_skeleton.interactions.ask.errors import (
     InteractionLimitError,
     InteractionTimeoutError,
 )
-from tai42_skeleton.interactions.ask.prepared import AskShape, draft_ask
+from tai42_skeleton.interactions.ask.prepared import draft_ask
+from tai42_skeleton.interactions.ask.shape import AskShape
+from tai42_skeleton.interactions.asker_context import current_session_asker
 from tai42_skeleton.interactions.deferred_run import refuse_park_in_deferred_run
-from tai42_skeleton.interactions.session_ask import current_session_asker, refuse_elsewhere
+from tai42_skeleton.interactions.session_ask import refuse_elsewhere
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -64,23 +66,14 @@ if TYPE_CHECKING:
     from redis.asyncio import Redis
 
 __all__ = [
-    "DELIVERY_FAILED_EVENT_TOPIC",
     "InteractionCancelledError",
     "InteractionLimitError",
     "InteractionTimeoutError",
     "ask",
     "cancel_parks_for_thread",
-    "client_ctx",
     "rekey_park_subjects",
     "secrets",
 ]
-
-# The platform-event topic emitted when a channel delivery of a question is
-# TERMINALLY abandoned (retries exhausted / non-retryable / no budget left). Core
-# states the fact; a deployment wires a hook (topic -> a tool such as notify_user, a
-# ticket) in config to decide what an operator sees. It RIDES ALONGSIDE the unchanged
-# raise that propagates the failure — it never replaces the error path.
-DELIVERY_FAILED_EVENT_TOPIC = "interactions_delivery_failed"
 
 
 @contextmanager

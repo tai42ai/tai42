@@ -17,8 +17,8 @@ from tai42_kit.time_testing import park_until, poll_until
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
-from tai42_skeleton.states.outbox.apply import in_flight_tasks, spawn_tracked
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
+from tai42_skeleton.states.outbox.tasks import in_flight_tasks, spawn_tracked
 
 
 @pytest.fixture(autouse=True)

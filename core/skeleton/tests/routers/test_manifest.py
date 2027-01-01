@@ -448,9 +448,9 @@ async def test_secret_env_generated_key_refuses_when_its_root_is_owned(fake):
 
     from pydantic_settings import SettingsConfigDict
     from tai42_kit.settings import TaiBaseSettings
-    from tai42_kit.settings import registry as settings_registry
+    from tai42_kit.settings.testing import registrations_kept
 
-    with settings_registry.registrations_kept():
+    with registrations_kept():
 
         class _SecretRootSettings(TaiBaseSettings):
             model_config = SettingsConfigDict(env_prefix="SECRET_")

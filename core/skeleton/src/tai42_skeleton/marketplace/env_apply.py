@@ -22,7 +22,8 @@ from tai42_kit.plugins import accepts_env, required_env_for_spec
 from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.app.lifecycle.config_reload import stored_env
 from tai42_skeleton.config.errors import ManifestSchemaError
-from tai42_skeleton.config.service import ApplyResult, ConfigService
+from tai42_skeleton.config.service.results import ApplyResult
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace.errors import EnvRevertConflictError, InstallEnvError, InstallStateError
 from tai42_skeleton.marketplace.manifest_apply import apply_composed, composed_manifest_invalid
 from tai42_skeleton.marketplace.provides import env_manifest_pointer
@@ -116,7 +117,7 @@ async def apply_provides_change(
     A change that carries env — supplied ``env`` / ``secret_keys``, for any spec, or a spec
     that references env itself (:func:`~tai42_kit.plugins.accepts_env`) — routes through
     the COMBINED env+manifest pipeline
-    (:meth:`~tai42_skeleton.config.service.ConfigService.apply_env_and_change`): the
+    (:meth:`~tai42_skeleton.config.service.service.ConfigService.apply_env_and_change`): the
     supplied env values land in the store and the provides entry is written in ONE
     unit, so the entry is written exactly once (the standalone ``apply_provides``
     never runs a second time). Every supplied value is written, a key the stored env

@@ -6,7 +6,7 @@ deliver -> answer at the callback route -> claim -> resume, proven
 with no network and no external stack.
 
 Handlers are driven directly (the router-test pattern); Redis is the shared
-in-memory fake, wired at the router's, the claim's and the helper's ``client_ctx``
+in-memory fake, wired at the doors', the claim's and the ask's ``client_ctx``
 seams so the blocked ``ask`` caller and the callback door share one store.
 """
 
@@ -42,7 +42,7 @@ from tai42_skeleton.interactions import (
 )
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
-from tai42_skeleton.interactions import helper as helper_module
+from tai42_skeleton.interactions.ask.delivery import DELIVERY_FAILED_EVENT_TOPIC
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.routers import interactions as router
@@ -51,7 +51,8 @@ from .._deployment_settings import set_public_base_url
 from .._fakes.addressing_channels import DeliverOnlyChannel
 from .._fakes.hooks_manager import RecordingHooksManager
 from .._http_responses import response_data
-from .._interactions_store import await_add_event, configure_interactions_store
+from .._interaction_doors import wire_door_client, wire_door_settings
+from .._interactions_store import await_add_event, configure_interactions_store, wire_ask_client, wire_ask_settings
 from ..interactions._continuation_support import bind_no_identity
 from ..routers.interactions._harness import make_request
 
@@ -97,11 +98,12 @@ class FormChannel(FakeChannel):
 def wired(monkeypatch, fake_redis, fake_client_ctx):
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
-    for module in (router, callback_claim):
-        monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
-        monkeypatch.setattr(module, "interactions_settings", lambda: settings)
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_door_client(monkeypatch, fake_client_ctx)
+    wire_door_settings(monkeypatch, settings)
+    monkeypatch.setattr(callback_claim, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(callback_claim, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     # The detached continuation fire clears its durable due-record through the
     # continuation module's own client seam — point it at the same fake.
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
@@ -135,8 +137,8 @@ def _tune(monkeypatch, wired, **overrides) -> InteractionsSettings:
     """Re-point both seams at a copy of the wired settings carrying ``overrides``
     (the retry knobs, dialled down so a test never waits whole seconds)."""
     settings = wired.settings.model_copy(update=overrides)
-    monkeypatch.setattr(router, "interactions_settings", lambda: settings)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_door_settings(monkeypatch, settings)
+    wire_ask_settings(monkeypatch, settings)
     return settings
 
 
@@ -640,8 +642,8 @@ async def test_channel_text_delivery_carries_suggested_reply_options(wired, fake
 async def test_channel_requires_public_base_url(monkeypatch, fake_redis, fake_client_ctx, fake_channel):
     set_public_base_url(monkeypatch, None)
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     with pytest.raises(RuntimeError, match="TAI_PUBLIC_BASE_URL"):
         await ask("q", channel="fake", timeout=5)
 
@@ -674,10 +676,10 @@ async def test_terminal_delivery_failure_emits_delivery_failed_once(wired, monke
     # exactly one ``interactions_delivery_failed`` event carrying the channel, the
     # interaction id, the recipient, and the error text — and the original delivery
     # error still propagates unchanged (the event rides alongside, never replaces it).
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     captured: dict[str, str] = {}
 
     class CapturingFailer(DeliverOnlyChannel):
@@ -691,7 +693,7 @@ async def test_terminal_delivery_failure_emits_delivery_failed_once(wired, monke
 
     assert len(hooks.events) == 1
     event = hooks.events[0]
-    assert event.topic == helper_module.DELIVERY_FAILED_EVENT_TOPIC == "interactions_delivery_failed"
+    assert event.topic == DELIVERY_FAILED_EVENT_TOPIC == "interactions_delivery_failed"
     assert event.payload == {
         "channel": "boom",
         "interaction_id": captured["iid"],
@@ -705,10 +707,10 @@ async def test_terminal_delivery_failure_emits_delivery_failed_once(wired, monke
 async def test_delivery_success_after_retry_emits_no_delivery_failed(wired, monkeypatch, register_channel):
     # A transient failure that RECOVERS on the retry (the second attempt delivers and
     # the answer lands) is not a terminal abandonment: no ``delivery_failed`` event.
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     _tune(monkeypatch, wired, delivery_retry_backoff_seconds=0.01)
     attempts: list[ChannelDelivery] = []
 
@@ -735,10 +737,10 @@ async def test_delivery_success_after_retry_emits_no_delivery_failed(wired, monk
 async def test_cancelled_delivery_emits_no_delivery_failed(wired, monkeypatch, register_channel):
     # Cancellation is not a delivery failure — the caller went away — so the terminal
     # path propagates the CancelledError WITHOUT stating a ``delivery_failed`` event.
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
 
     class CancelledChannel(DeliverOnlyChannel):
         async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
@@ -778,10 +780,10 @@ async def test_delivery_failure_after_recorded_answer_falls_through(wired, monke
     # recorded answer is returned, never discarded, and nothing raises. And the
     # answered/gone fall-through emits NO delivery_failed event: the human WAS
     # reached, so there is no participant-impacting failure fact to state.
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
 
     class AnswerThenFail(DeliverOnlyChannel):
         async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:

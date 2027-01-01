@@ -31,6 +31,7 @@ from tai42_kit.utils.data import jq_util
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import _apply_preset_tool_reload
 from tai42_skeleton.app.bus import (
     FleetResult,
     OpOutcome,
@@ -2139,7 +2140,7 @@ def test_preset_tool_reloader_remove_conflicted_spares_foreign_tool(versioning_p
             assert instance.app.preset_manager.is_quarantined("weather")
 
             # Drive the reloader's remove path exactly as the fan-out delivers it.
-            await instance._apply_preset_tool_reload("remove", "weather")
+            await _apply_preset_tool_reload("remove", "weather")
 
             # The foreign tool STILL runs and the quarantine entry is dropped.
             assert await instance.app.tools.run_tool("weather", {"city": "x"}) == {"city": "x", "units": "metric"}

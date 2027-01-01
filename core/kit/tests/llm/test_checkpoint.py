@@ -17,6 +17,7 @@ import pytest
 
 from tai42_kit.llm.checkpoint import checkpoint as cp
 from tai42_kit.llm.checkpoint import checkpoint_provider
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 from tai42_kit.llm.checkpoint.stores import postgres as postgres_store_mod
 from tai42_kit.llm.checkpoint.stores import redis as redis_store_mod
 from tai42_kit.llm.checkpoint.stores import sqlite as sqlite_store_mod
@@ -730,7 +731,8 @@ def test_every_store_hands_a_graph_its_saver_guarded_wrapped_and_timed():
 
 
 def test_the_redis_store_hands_its_own_saver_with_the_faithful_codec():
-    from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer, RedisFaithfulCodec
+    from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer
+    from tai42_kit.llm.checkpoint.redis_codec import RedisFaithfulCodec
 
     saver = _FakeSaver()
     out: Any = cp.get_saver_from_resource(
@@ -868,7 +870,7 @@ def test_guard_tool_call_args_overflow_raises_typed_error_naming_path():
     # args aborts msgpack; the guard names the exact path instead of crashing.
     serde = _guarded_memory_serde()
     value = {"messages": [{"tool_calls": [{"args": {"count": _OVERSIZED_INT}}]}]}
-    with pytest.raises(cp.CheckpointSerializationError) as excinfo:
+    with pytest.raises(CheckpointSerializationError) as excinfo:
         serde.dumps_typed(value)
     message = str(excinfo.value)
     assert "['messages'][0]['tool_calls'][0]['args']['count']" in message
@@ -880,7 +882,7 @@ def test_guard_tool_result_into_graph_state_overflow_raises_typed_error_naming_p
     # result routed onto a graph-state channel aborts msgpack; the guard names it.
     serde = _guarded_memory_serde()
     value = {"graph_state": {"result": [0, {"total": -(2**63) - 1}]}}
-    with pytest.raises(cp.CheckpointSerializationError) as excinfo:
+    with pytest.raises(CheckpointSerializationError) as excinfo:
         serde.dumps_typed(value)
     assert "['graph_state']['result'][1]['total']" in str(excinfo.value)
 
@@ -898,7 +900,7 @@ def test_guard_names_the_true_msgpack_culprit_not_the_uint64():
     # names the true culprit rather than the in-range uint64.
     serde = _guarded_memory_serde()
     value = {"uint": 2**64 - 1, "huge": 2**64}
-    with pytest.raises(cp.CheckpointSerializationError) as excinfo:
+    with pytest.raises(CheckpointSerializationError) as excinfo:
         serde.dumps_typed(value)
     message = str(excinfo.value)
     assert "['huge']" in message
@@ -926,7 +928,7 @@ async def test_guarded_saver_write_raises_typed_error_naming_path():
     checkpoint = empty_checkpoint()
     checkpoint["channel_values"] = {"payload": {"count": 2**64}}
     config: Any = {"configurable": {"thread_id": "t1", "checkpoint_ns": ""}}
-    with pytest.raises(cp.CheckpointSerializationError) as excinfo:
+    with pytest.raises(CheckpointSerializationError) as excinfo:
         await saver.aput(config, checkpoint, {}, {"payload": 1})
     message = str(excinfo.value)
     assert "['count']" in message
@@ -937,7 +939,7 @@ def test_guard_non_integer_encode_failure_still_raises_typed_error():
     # A value msgpack cannot encode for a reason other than integer overflow still
     # becomes the loud typed error — never a silent pickle fallback.
     serde = _guarded_memory_serde()
-    with pytest.raises(cp.CheckpointSerializationError, match="could not be msgpack-encoded"):
+    with pytest.raises(CheckpointSerializationError, match="could not be msgpack-encoded"):
         serde.dumps_typed({"handle": object()})
 
 

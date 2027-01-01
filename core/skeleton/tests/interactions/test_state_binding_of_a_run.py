@@ -91,7 +91,7 @@ class _Runs:
 
         self.tools = _Resuming({})
         monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=self.tools, interactions=facet))
-        monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: self.app)
+        monkeypatch.setattr("tai42_skeleton.app.instance._app", self.app)
 
     @property
     def writes(self) -> list[tuple[str | None, Any]]:

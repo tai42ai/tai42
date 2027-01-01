@@ -14,7 +14,7 @@ from typing import ClassVar, cast
 import pytest
 from tai42_contract.plugins import RouteDecl
 
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
+from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.app.server import ServingCore
 from tai42_skeleton.manifest import Manifest
 
@@ -84,10 +84,10 @@ async def test_reload_registries_audits_dropped_plugin_routes(monkeypatch: pytes
     # Drives the REAL _reload_registries; the sibling-cache bug is injected at the
     # narrowest realistic seam — start() re-imports the leaf ALONE (bypassing the
     # recorded sibling extra), so the cached sibling never re-fires.
-    from tai42_skeleton.app import route_registry as rr_module
     from tai42_skeleton.app.importer import import_or_reload_package
     from tai42_skeleton.app.mount_map import MountBinding, MountRegistrationError, bind_module
-    from tai42_skeleton.app.route_registry import EpochRouteAuditError, RouteRegistry
+    from tai42_skeleton.app.route_registry.metadata import EpochRouteAuditError
+    from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
     leaf = "route_sibling_plugin.register"
     served_path = "/api/channels/web/inbound"
@@ -99,8 +99,9 @@ async def test_reload_registries_audits_dropped_plugin_routes(monkeypatch: pytes
     )
 
     registry = RouteRegistry()
-    monkeypatch.setattr(rr_module, "route_registry", registry)
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.route_registry", registry)
+    monkeypatch.setattr("tai42_skeleton.app.route_registry.registry.route_registry", registry)
+    for mixin in ("boot", "component_import"):
+        monkeypatch.setattr(f"tai42_skeleton.app.lifecycle.{mixin}.route_registry", registry)
     monkeypatch.syspath_prepend(str(_PLUGIN_DIST_ROOT))
     prefixes = ("route_sibling_plugin", "_regprobe")
     _forget(prefixes)

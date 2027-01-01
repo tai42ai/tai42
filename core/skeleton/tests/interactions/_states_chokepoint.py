@@ -14,13 +14,13 @@ from tai42_contract.states import StateAttach, StateBinding, StateDeclaration, S
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 
 from .._fakes.caller_identity import deployment_caller
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.states_gate import set_states_service_gate
 from ..states.conftest import FakeStatesPg
 
 _STATE = "probe-status"
@@ -43,7 +43,7 @@ def door_binding() -> StateBinding:
 
 async def serve_states_chokepoint(monkeypatch: pytest.MonkeyPatch, pg: FakeStatesPg) -> None:
     """Serve the process app's states through a real service over ``pg``, holding every save back."""
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     set_ownership_gate(monkeypatch, enable=False)
     service = StatesService(store=PostgresStatesStore())
     monkeypatch.setattr(instance.app._serving_core, "_states_service", service)  # pyright: ignore[reportPrivateUsage]

@@ -12,7 +12,7 @@ from tai42_contract.presets import PresetSpec
 from tai42_kit.presets.testing import StoredPresets
 
 import tai42_skeleton.runs.chokepoint as chokepoint
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 
 from .._fakes.mcp_surface import presets_and_tools_removed_after
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET
@@ -46,7 +46,7 @@ def stored_presets() -> Iterator[StoredPresets]:
 
 async def register_deployment_preset(name: str, base_tool: str, fixed_kwargs: dict) -> None:
     """Store a deployment-owned preset over ``base_tool`` and register its active body on the process app."""
-    app = instance.build_app()
+    app = build_app()
     await app.presets.store.create_preset(
         PresetSpec(name=name, description="d", base_tool=base_tool, fixed_kwargs=fixed_kwargs),
         extensions=[],

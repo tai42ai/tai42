@@ -89,7 +89,7 @@ def remounted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(edit, "require_connector_store", lambda: None)
     monkeypatch.setattr(save, "command_server_refusal", AsyncMock(return_value=None))
     monkeypatch.setattr(save, "refuse_taken_name", AsyncMock())
-    monkeypatch.setattr(edit.JudgedConfig, "live", AsyncMock())
+    monkeypatch.setattr(edit, "live_judged_config", AsyncMock())
     serve_stored_settings(monkeypatch)
     _held(monkeypatch)
     told: list[str] = []
@@ -224,7 +224,7 @@ async def test_a_preset_on_a_branch_of_a_tool_holds_it_though_no_worker_bound_th
         return await JudgedConfig.build(StoredPresets({"notify": on_branch}), {}, {}, extensions)
 
     monkeypatch.setattr(edit, "read_mounted_settings", AsyncMock(return_value=[stored]))
-    monkeypatch.setattr(edit.JudgedConfig, "live", live)
+    monkeypatch.setattr(edit, "live_judged_config", live)
     monkeypatch.setattr(edit, "unpick_holders", unpick_holders)
     shared = FixtureRecord(owner="maker", visibility="shared", shared_with="*")
     registered_records(monkeypatch, {"presets": {"notify": shared}})

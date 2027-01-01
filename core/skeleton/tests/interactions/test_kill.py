@@ -578,10 +578,10 @@ async def test_a_kill_redelivered_off_its_record_delivers_the_terminal_as_the_pa
 
 @pytest.fixture
 def events(monkeypatch) -> RecordingHooksManager:
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     return hooks
 
 
@@ -1085,10 +1085,10 @@ async def test_expiry_resume_takes_the_continuation_path_not_the_kill(wired, mon
 async def test_retention_sweep_drops_an_aged_untaken_outcome_once(wired, monkeypatch, kill_handlers, caplog):
     import logging
 
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     caplog.set_level(logging.ERROR)
     cands = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pS"})
     await wired.store.add_outcome(
@@ -1123,10 +1123,10 @@ async def test_retention_sweep_drops_an_aged_untaken_outcome_once(wired, monkeyp
 
 
 async def test_retention_sweep_never_emits_for_a_taken_outcome(wired, monkeypatch, kill_handlers):
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     cands = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pT"})
     await wired.store.add_outcome(
         wired.fake,
@@ -1148,10 +1148,10 @@ async def test_retention_sweep_never_emits_for_a_taken_outcome(wired, monkeypatc
 async def test_retention_sweep_reconciles_an_index_member_whose_row_is_gone(wired, monkeypatch, kill_handlers, caplog):
     import logging
 
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     caplog.set_level(logging.ERROR)
     cands = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pO"})
     await wired.store.add_outcome(

@@ -142,7 +142,7 @@ def start_advisories_poll() -> None:
     branch that starts nothing cancels a poll an earlier generation started and logs one
     INFO line.
     """
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     if not route_registry.serves_operation("marketplace_advisories"):
         cancel_poll()

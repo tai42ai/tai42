@@ -8,7 +8,7 @@ from starlette.types import Message, Receive, Scope, Send
 from tai42_kit.interactions import media_ingest_settings
 from tai42_kit.sandbox.settings import sandbox_settings
 
-from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.middleware import body_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 

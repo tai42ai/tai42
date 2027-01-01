@@ -18,7 +18,7 @@ from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.operations.limits import Person
+from tai42_skeleton.operations.limits.person import Person
 from tai42_skeleton.operations.sessions import fork_session, move_session_version, open_session
 from tai42_skeleton.sessions.actor import turn_binds
 from tai42_skeleton.sessions.template_store import agent_template_store

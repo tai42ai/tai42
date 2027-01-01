@@ -101,6 +101,7 @@ import tai42_skeleton.states.db as states_db
 import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import instance as app_instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.core_doors import declare_core_doors
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.lifecycle.lifespan import LifespanMixin
@@ -141,7 +142,7 @@ from ._fakes.schedule_store import FakeScheduleStore, register_fake_schedule_sto
 from ._identity_provider import DEFAULT_IDENTITY_PROVIDER, keep_identity_provider_registered
 from ._integration_loop_release import integration_test_releases_its_loop, loop_resources_released
 from ._interactions_store import configure_interactions_store
-from ._module_identity import preserved_own_modules, restore_states_module_identity
+from ._module_identity import preserved_own_modules
 from ._probe_state import declare_probe_state
 from ._process_app import sole_active_auth_providers
 from ._route_door import TEST_ROUTES_DOOR
@@ -225,7 +226,7 @@ def pytest_make_collect_report(collector: pytest.Collector) -> Iterator[Any]:
     A sub-folder's conftest loads before this hook reaches the folder, so one importing such a
     module binds the process app around that import itself.
     """
-    with shut_out_host_database_and_env_file(), tai42_app.bound(app_instance.build_app()):
+    with shut_out_host_database_and_env_file(), tai42_app.bound(build_app()):
         return (yield)
 
 
@@ -242,7 +243,7 @@ def _process_app_unbound() -> Iterator[None]:
 @pytest.fixture
 def process_app_bound() -> Iterator[TaiMCP]:
     """The process app bound onto ``tai42_app`` for the test, the binding on entry restored after it."""
-    app = app_instance.build_app()
+    app = build_app()
     with tai42_app.bound(app):
         yield app
 
@@ -315,8 +316,8 @@ def parkable_tool_call() -> Iterator[None]:
 @pytest.fixture
 def preset_use_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
     """A preset dispatched or listed with no record its caller may use: the use check is not what the test proves."""
-    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.assert_dispatch_usable", admit_every_use)
-    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.usable_preset_names", every_registered_preset)
+    monkeypatch.setattr("tai42_skeleton.presets.usable.assert_dispatch_usable", admit_every_use)
+    monkeypatch.setattr("tai42_skeleton.presets.usable.usable_preset_names", every_registered_preset)
     monkeypatch.setattr("tai42_skeleton.tools.held_names.HeldNames.owner_holding", held_by_no_record)
 
 
@@ -565,9 +566,8 @@ def serve_tools(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     a test whose door stores a name its fakes run calls ``serve_tools("name", ...)`` first.
     The full listing ``get_tools`` serves the same names.
     """
-    from tai42_skeleton.app import instance
 
-    facet = type(instance.build_app().tools)
+    facet = type(build_app().tools)
     real_get_tools = facet.get_tools
     real_has_tool = facet.has_tool
     served: dict[str, object] = {}
@@ -608,12 +608,11 @@ def bind_sub_mcp_router(monkeypatch: pytest.MonkeyPatch) -> Callable[[object], N
     """Make the process app's sub-MCP router the given fake, for this test.
 
     The store-first sub-MCP service binds through the process app's own router
-    (``build_app().sub_app.mcp_sub_app_router``), not through ``tai42_app``.
+    (``running_app().sub_app.mcp_sub_app_router``), not through ``tai42_app``.
     """
-    from tai42_skeleton.app import instance
 
     def _bind(router: object) -> None:
-        monkeypatch.setattr(instance.build_app(), "_mcp_sub_app_router", router)
+        monkeypatch.setattr(build_app(), "_mcp_sub_app_router", router)
 
     return _bind
 
@@ -891,7 +890,7 @@ def route_registry_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     cold boot clears the committed one in place), so a route a test adds or a generation it builds
     would otherwise outlive the test.
     """
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     committed = route_registry._generation.committed()
     kept = (dict(committed.served), list(committed.shapes), committed.control_plane_mount)
@@ -938,7 +937,7 @@ def _load_full_route_universe():
     never removed, and a narrow boot only pops and re-registers its own subset — so one
     load per worker keeps every offline reader enumerating the full surface each expects,
     independent of boot order."""
-    from tai42_skeleton.app.route_registry import _import_all_router_modules, _SpecApp
+    from tai42_skeleton.app.route_registry.scan import _import_all_router_modules, _SpecApp
 
     with tai42_app.bound(_SpecApp()):
         _import_all_router_modules()
@@ -1246,7 +1245,7 @@ def unbound_with_registries_restored():
 
     An app left bound reports ``effective_routers`` as its own router alone, pinning every later
     ``load_*_routes()`` in the process to the registry restored here."""
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
     from tai42_skeleton.operations.registry import operation_registry
 
     routes_snapshot = dict(route_registry._routes)
@@ -1286,10 +1285,6 @@ _TEST_DEPLOYMENT = pytest.StashKey[ExitStack]()
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
-    # Restore the states package's submodules to their canonical objects before every test, so
-    # an orphaned re-import left by an earlier suite's reload exercise cannot answer the states
-    # feature gate (which resolves through the parent package). Runs before the item's fixtures.
-    restore_states_module_identity()
     deployment = item.stash[_TEST_DEPLOYMENT] = ExitStack()
     deployment.enter_context(shut_out_host_database_and_env_file())
 

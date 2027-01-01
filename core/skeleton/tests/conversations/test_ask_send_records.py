@@ -45,24 +45,23 @@ from tai42_kit.utils.state_context import state_context
 from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.channels import notify as notify_module
-from tai42_skeleton.conversations import route_connection, working_signal
+from tai42_skeleton.conversations import completion_target, route_connection, working_signal
 from tai42_skeleton.conversations import sends as sends_module
 from tai42_skeleton.conversations.drawn_replies import DrawnReplies
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.send_models import AskReply, AskSend
 from tai42_skeleton.conversations.thread_ids import route_thread_id
-from tai42_skeleton.conversations.turn import completion_delivery
 from tai42_skeleton.interactions import InteractionStore, callback_claim, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
-from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.ask import delivery as ask_delivery
 from tai42_skeleton.interactions.ask import wait as wait_module
-from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
+from tai42_skeleton.interactions.ask.shape import AskShape
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
+from tai42_skeleton.interactions.callback_claim import _masks_reply
 from tai42_skeleton.interactions.session_ask import (
     AnsweredAddress,
     SessionAskPlace,
@@ -78,7 +77,7 @@ from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.mcp_surface import remove_every_surface_tool
 from .._fakes.principal_rows import principal_rows
-from .._interactions_store import configure_interactions_store
+from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings
 from .._refused_characters import refused_characters
 from ._working_signal_support import CountingChannel, actives, install_app, settle, stop_all
 from .conftest import LuaEnv, _channel_route, create_record, keys_naming, past_deadline
@@ -149,7 +148,9 @@ def interactions(monkeypatch, fake_redis, fake_client_ctx):
     configure_interactions_store(monkeypatch)
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings(delivery_max_attempts=3, delivery_retry_backoff_seconds=0.01)
-    for module in (helper_module, callback_claim, continuation_module, continuation_due, interaction_ops):
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
+    for module in (callback_claim, continuation_module, continuation_due, interaction_ops):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
 
@@ -397,7 +398,7 @@ async def test_a_cancellation_in_the_backoff_ends_by_the_attempt_history(
     first, status, timed_out, lua_env, interactions, monkeypatch, caplog
 ):
     slow = interactions.settings.model_copy(update={"delivery_retry_backoff_seconds": 30})
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: slow)
+    wire_ask_settings(monkeypatch, slow)
     channel = _AskChannel(first, "ok")
     backoff = _PublishedSleep()
     monkeypatch.setattr(ask_delivery, "asyncio", backoff)
@@ -540,7 +541,7 @@ async def test_a_reply_after_the_ask_ended_without_an_outcome_moves_it_to_delive
     assert ended.error is not None
 
     reply = AskReply(answer="yes", medium_message_id="reply-mid-1", answered_at=datetime.now(UTC))
-    assert await lua_env.store.record_ask_reply(_INTERACTION, reply) == ("recorded", ended.message_id)
+    assert await lua_env.store.record_ask_reply(_INTERACTION, reply, _masks_reply) == ("recorded", ended.message_id)
 
     record = await _the_record(lua_env)
     assert record.delivery_status is DeliveryStatus.DELIVERED
@@ -566,7 +567,7 @@ async def test_a_reply_on_a_sending_ask_is_kept_and_its_end_writes_delivered(scr
     async def during(call):
         if call == len(script):
             reply = AskReply(answer="yes", medium_message_id=None, answered_at=datetime.now(UTC))
-            outcome, _ = await lua_env.store.record_ask_reply(_INTERACTION, reply)
+            outcome, _ = await lua_env.store.record_ask_reply(_INTERACTION, reply, _masks_reply)
             assert outcome == "recorded"
             assert (await _the_record(lua_env)).delivery_status is DeliveryStatus.SENDING
 
@@ -736,9 +737,9 @@ async def test_a_sync_ask_answered_through_the_door_frames_the_answers_message(l
     install_app(monkeypatch, channel)
 
     async def _target(route_name: str, client_address: str):
-        return completion_delivery.CompletionTarget(_channel_route(our_identity=_IDENTITY), _ADDRESS)
+        return completion_target.CompletionTarget(_channel_route(our_identity=_IDENTITY), _ADDRESS)
 
-    monkeypatch.setattr(completion_delivery, "resolve_completion_target", _target)
+    monkeypatch.setattr(completion_target, "resolve_completion_target", _target)
     await _ask(lua_env, interactions, _AskChannel("ok"))
     newest_at_claim: list[str | None] = []
     record_answer = InteractionStore.record_answer

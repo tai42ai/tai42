@@ -21,13 +21,13 @@ from tai42_contract.presets import PRESET_KIND
 from tai42_contract.states import StateContext
 from tai42_contract.storage import Storage
 
+from tai42_skeleton.app.media_claiming_kinds import file_names_result
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import (
     CONVERSION_MEDIA_KIND,
     ConversionOutcome,
     InboundMediaMetaStore,
-    file_names_result,
     inbound_media_blob_path,
 )
 from tai42_skeleton.conversations.settings import conversations_settings

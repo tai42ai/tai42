@@ -9,11 +9,14 @@ from __future__ import annotations
 import inspect
 import logging
 from contextlib import asynccontextmanager
+from functools import partial
 
 import pytest
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.app.instance as instance
+from tai42_skeleton.app import build
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.server import TaiMCP
 
 
@@ -22,16 +25,26 @@ def test_app_singleton_is_taimcp():
     assert instance.app.fastmcp.name == "Tai"
 
 
+def test_reading_the_running_app_while_none_is_built_is_refused_and_builds_none(monkeypatch):
+    # Only an entry point builds the app: a read before it says so instead of building one on the side.
+    monkeypatch.setattr(instance, "_app", None)
+    with pytest.raises(RuntimeError, match="no process app is built"):
+        instance.running_app()
+    with pytest.raises(RuntimeError, match="no process app is built"):
+        _ = instance.app
+    assert instance.built_app() is None
+
+
 def test_build_app_is_idempotent():
-    assert instance.build_app() is instance.build_app()
-    assert instance.build_app() is instance.app
+    assert build_app() is build_app()
+    assert build_app() is instance.app
 
 
 def test_rehydrate_presets_wired_as_startup_and_reload():
     # Versioned presets rehydrate at boot AND on every in-place reload, so a
     # persisted preset survives a restart and a reload_config().
-    assert instance.rehydrate_versioned_presets_if_store_in_use in instance.app._startup_handlers.values()
-    assert instance.rehydrate_versioned_presets_if_store_in_use in instance.app._reload_handlers.values()
+    assert build.rehydrate_versioned_presets_if_store_in_use in instance.app._startup_handlers.values()
+    assert build.rehydrate_versioned_presets_if_store_in_use in instance.app._reload_handlers.values()
 
 
 def test_platform_tool_referees_wired_as_startup_and_reload():
@@ -54,11 +67,12 @@ def test_the_route_connection_referee_and_the_connect_ask_binding_are_armed_at_s
 
 def test_the_media_claiming_kinds_register_at_startup_and_reload(monkeypatch):
     # A read, a claim and the reaper ask a claim's kind through its registered reader, so every epoch registers them.
-    from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
-    from tai42_skeleton.conversations.media_meta import CONVERSION_MEDIA_KIND, file_names_result
+    from tai42_skeleton.app.media_claiming_kinds import file_names_result, register_platform_claiming_kinds
+    from tai42_skeleton.conversations.media_meta import CONVERSION_MEDIA_KIND
     from tai42_skeleton.conversations.settings import conversations_settings
     from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND, record_names_media
     from tai42_skeleton.interactions import media_claims
+    from tai42_skeleton.interactions.ask.question_media import stored_question_media
     from tai42_skeleton.operations.hooks import hook_names_media
     from tai42_skeleton.operations.schedules import schedule_names_media
     from tai42_skeleton.sessions.inputs import INPUT_MEDIA_KIND, input_names_media
@@ -73,6 +87,13 @@ def test_the_media_claiming_kinds_register_at_startup_and_reload(monkeypatch):
         "hook": hook_names_media,
         CONVERSION_MEDIA_KIND: file_names_result,
     }
+    record_reader = media_claims._KINDS[ROUTE_RECORD_MEDIA_KIND].names_media
+    assert isinstance(record_reader, partial)
+    assert (record_reader.func, record_reader.args, record_reader.keywords) == (
+        record_names_media,
+        (stored_question_media,),
+        {},
+    )
     assert {
         **{
             name: media_claims.ClaimingKind(name=name, names_media=reader, retention_seconds=None)
@@ -80,7 +101,7 @@ def test_the_media_claiming_kinds_register_at_startup_and_reload(monkeypatch):
         },
         ROUTE_RECORD_MEDIA_KIND: media_claims.ClaimingKind(
             name=ROUTE_RECORD_MEDIA_KIND,
-            names_media=record_names_media,
+            names_media=record_reader,
             retention_seconds=conversations_settings().answer_retention_ttl_seconds,
         ),
     } == media_claims._KINDS
@@ -136,7 +157,7 @@ def test_an_access_control_handler_runs_only_while_the_gate_is_enabled(monkeypat
     def check_something() -> None:
         calls.append("ran")
 
-    gated = instance._when_access_control_enabled(check_something)
+    gated = build._when_access_control_enabled(check_something)
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", enable)
     reset_all_settings()
     try:
@@ -155,8 +176,8 @@ def test_mount_change_listener_invalidates_the_policy_cache():
     # listener the composition root wires on the sub-MCP write chokepoint.
     from tai42_skeleton.sub_mcp import service
 
-    instance.build_app()
-    assert service._mount_change_listeners.count(instance._invalidate_policy_cache) == 1
+    build_app()
+    assert service._mount_change_listeners.count(build._invalidate_policy_cache) == 1
 
 
 async def test_invalidate_policy_cache_bumps_the_policy_version(monkeypatch):
@@ -169,11 +190,11 @@ async def test_invalidate_policy_cache_bumps_the_policy_version(monkeypatch):
         return len(bumps)
 
     monkeypatch.setattr(policy_version, "bump_policy_version", _bump)
-    await instance._invalidate_policy_cache()
+    await build._invalidate_policy_cache()
     assert bumps == [1]
 
 
-# --- connectors gate --------------------------------------------------------
+# --- versioned-preset rehydration gate --------------------------------------
 
 
 def _clear_database_env(monkeypatch) -> None:
@@ -187,30 +208,13 @@ def _clear_database_env(monkeypatch) -> None:
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
 
 
-def test_connectors_gate_off_when_store_unconfigured(monkeypatch):
-    # The connectors gate is the store-configured gate alone: with the skeleton
-    # database unconfigured, connectors read OFF.
-    _clear_database_env(monkeypatch)
-    assert instance.connectors_in_use() is False
-
-
-def test_connectors_gate_on_when_store_configured(monkeypatch):
-    # The bound-database password is the single signal that flips connectors ON.
-    _clear_database_env(monkeypatch)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    assert instance.connectors_in_use() is True
-
-
-# --- versioned-preset rehydration gate --------------------------------------
-
-
 def _record_rehydrate(monkeypatch) -> list[bool]:
     calls: list[bool] = []
 
     async def fake_rehydrate() -> None:
         calls.append(True)
 
-    monkeypatch.setattr(instance.build_app().preset_manager, "rehydrate", fake_rehydrate)
+    monkeypatch.setattr(build_app().preset_manager, "rehydrate", fake_rehydrate)
     return calls
 
 
@@ -219,7 +223,7 @@ async def test_rehydrate_skipped_when_versioning_store_unused(monkeypatch):
     _clear_database_env(monkeypatch)
     calls = _record_rehydrate(monkeypatch)
 
-    await instance.rehydrate_versioned_presets_if_store_in_use()
+    await build.rehydrate_versioned_presets_if_store_in_use()
 
     assert calls == []
 
@@ -229,7 +233,7 @@ async def test_rehydrate_runs_when_versioning_store_env_present(monkeypatch):
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     calls = _record_rehydrate(monkeypatch)
 
-    await instance.rehydrate_versioned_presets_if_store_in_use()
+    await build.rehydrate_versioned_presets_if_store_in_use()
 
     assert calls == [True]
 
@@ -250,18 +254,18 @@ def test_apply_logging_wired_only_by_cli_seam_registration(monkeypatch):
     monkeypatch.setattr(instance, "_app", None)
     monkeypatch.setattr(cache_registry, "_RESET_HOOKS", {})
 
-    app = instance.build_app()
-    assert instance.apply_logging_settings not in app._reload_handlers.values()
-    assert instance.apply_logging_settings not in app._boot_env_handlers.values()
-    assert instance.apply_logging_settings not in app._startup_handlers.values()
-    assert instance.follow_applied_env not in cache_registry._RESET_HOOKS.values()
+    app = build_app()
+    assert build.apply_logging_settings not in app._reload_handlers.values()
+    assert build.apply_logging_settings not in app._boot_env_handlers.values()
+    assert build.apply_logging_settings not in app._startup_handlers.values()
+    assert build.follow_applied_env not in cache_registry._RESET_HOOKS.values()
 
-    instance.register_cli_process_state()
-    assert instance.apply_logging_settings in app._reload_handlers.values()
-    assert instance.apply_logging_settings in app._boot_env_handlers.values()
-    assert instance.apply_logging_settings not in app._startup_handlers.values()
+    build.register_cli_process_state()
+    assert build.apply_logging_settings in app._reload_handlers.values()
+    assert build.apply_logging_settings in app._boot_env_handlers.values()
+    assert build.apply_logging_settings not in app._startup_handlers.values()
     # The step every env apply ends with, before a generation's server is built.
-    assert instance.follow_applied_env in cache_registry._RESET_HOOKS.values()
+    assert build.follow_applied_env in cache_registry._RESET_HOOKS.values()
 
 
 def test_build_app_registers_the_connector_log_rule_again_on_every_settings_reset(monkeypatch):
@@ -272,9 +276,9 @@ def test_build_app_registers_the_connector_log_rule_again_on_every_settings_rese
     monkeypatch.setattr(instance, "_app", None)
     monkeypatch.setattr(cache_registry, "_RESET_HOOKS", {})
 
-    instance.build_app()
+    build_app()
 
-    assert instance.follow_connector_meta_token_key in cache_registry._RESET_HOOKS.values()
+    assert build.follow_connector_meta_token_key in cache_registry._RESET_HOOKS.values()
 
 
 def test_build_app_installs_redactor_at_tai_scope(monkeypatch):
@@ -292,7 +296,7 @@ def test_build_app_installs_redactor_at_tai_scope(monkeypatch):
     kit_redaction._SCOPE = "tai"
     monkeypatch.setattr(instance, "_app", None)
     try:
-        instance.build_app()
+        build_app()
 
         factory = logging.getLogRecordFactory()
         secret = '{"_meta": {"tai_hub.access_token": "WIRE-SECRET"}}'
@@ -309,7 +313,7 @@ def test_apply_logging_settings_applies_configured_level(monkeypatch, root_logge
     monkeypatch.setenv("TAI_LOG_LEVEL", "debug")
     reset_all_settings()
 
-    instance.apply_logging_settings()
+    build.apply_logging_settings()
 
     assert root_logger_restored.level == logging.DEBUG
     # A root handler with the kit format (which names the logger) is installed.
@@ -323,12 +327,12 @@ def test_apply_logging_settings_reapplies_after_level_change(monkeypatch, root_l
     # TAI_LOG_LEVEL is re-read and re-applied without a process restart.
     monkeypatch.setenv("TAI_LOG_LEVEL", "warning")
     reset_all_settings()
-    instance.apply_logging_settings()
+    build.apply_logging_settings()
     assert root_logger_restored.level == logging.WARNING
 
     monkeypatch.setenv("TAI_LOG_LEVEL", "error")
     reset_all_settings()
-    instance.apply_logging_settings()
+    build.apply_logging_settings()
     assert root_logger_restored.level == logging.ERROR
 
 
@@ -347,7 +351,7 @@ async def test_lifespan_enters_and_exits_router_lifespan(monkeypatch):
 
     monkeypatch.setattr(instance.app.sub_app.mcp_sub_app_router, "lifespan", fake_router_lifespan)
 
-    async with instance.lifespan(instance.app):
+    async with build.lifespan(instance.app):
         assert events == ["router-open"]
 
     assert events == ["router-open", "router-close"]
@@ -361,13 +365,13 @@ def test_a_rebuilt_singleton_declares_its_readiness_and_drain_again(monkeypatch)
     # tool-runs drain budget on the app it builds, so a reset singleton rebuilds cleanly
     # and the fresh app carries its own declarations.
     monkeypatch.setattr(instance, "_app", None)
-    first = instance.build_app()
+    first = build_app()
     monkeypatch.setattr(instance, "_app", None)
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://conversations")
     monkeypatch.setenv("TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS", "23")
     reset_all_settings()
     try:
-        second = instance.build_app()
+        second = build_app()
         assert second is not first
         assert "conversations" in [target.name for target in second.readiness.wired_targets()]
         assert second.drain_budgets.budget() == 23.0
@@ -379,7 +383,7 @@ def test_a_rebuilt_singleton_declares_its_readiness_and_drain_again(monkeypatch)
 
 def test_a_duplicate_declaration_within_one_app_is_refused(monkeypatch):
     monkeypatch.setattr(instance, "_app", None)
-    app = instance.build_app()
+    app = build_app()
     with pytest.raises(ValueError, match="'bus'"):
         app.readiness.register("bus", list)
     with pytest.raises(ValueError, match="'tool_runs'"):
@@ -394,8 +398,8 @@ def test_a_failed_build_raises_its_own_error_again_on_the_next_build(monkeypatch
     def _failing_install() -> None:
         raise RuntimeError("the redactor could not be installed")
 
-    monkeypatch.setattr(instance, "register_connector_log_redaction", _failing_install)
+    monkeypatch.setattr(build, "register_connector_log_redaction", _failing_install)
     for _ in range(2):
         with pytest.raises(RuntimeError, match="the redactor could not be installed"):
-            instance.build_app()
+            build_app()
     assert instance._app is None

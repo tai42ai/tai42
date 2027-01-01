@@ -23,7 +23,6 @@ from tai42_contract.access_control.context import (
 
 from tai42_skeleton.access_control.request_scopes import get_request_effective_scopes, get_request_identity_claims
 from tai42_skeleton.authz.execution import (
-    IdentityBindError,
     bind_execution_identity,
     bind_internal_identity,
     build_execution_identity,
@@ -38,6 +37,7 @@ from tai42_skeleton.authz.identity import (
     CallerIdentity,
     resolve_caller_identity,
 )
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 from .._fakes.access_control_gate import set_execution_gate

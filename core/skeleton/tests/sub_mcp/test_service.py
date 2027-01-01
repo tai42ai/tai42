@@ -58,14 +58,14 @@ class _CountingListener:
 
 @pytest.fixture
 def wired(monkeypatch):
-    """Install a fresh in-memory store + a fake router behind ``tai42_app`` and ``build_app``."""
+    """Install a fresh in-memory store + a fake router behind ``tai42_app`` and the process app."""
 
     def _wire(router: _FakeRouter) -> InMemorySubMcpStore:
         fresh = InMemorySubMcpStore()
         monkeypatch.setattr(store_mod, "_IN_MEMORY_STORE", fresh)
         app = SimpleNamespace(sub_app=SimpleNamespace(mcp_sub_app_router=router))
         monkeypatch.setattr(tai42_app, "_impl", app)
-        monkeypatch.setattr(instance_mod, "build_app", lambda: app)
+        monkeypatch.setattr(instance_mod, "_app", app)
         return fresh
 
     return _wire

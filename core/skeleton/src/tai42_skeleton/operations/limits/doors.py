@@ -26,16 +26,13 @@ from tai42_skeleton.operations.limits.defaults import (
 )
 from tai42_skeleton.operations.limits.effective import effective_limits, override_of, values_in_effect
 from tai42_skeleton.operations.limits.models import CountedLimitFigure, MyLimits, PersonLimits
-from tai42_skeleton.operations.limits.person import Person, person_named
+from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS, Person, person_named
 from tai42_skeleton.operations.limits.store import (
     OVERRIDE_FIELDS,
     PersonLimitsOverride,
     person_limits_store,
 )
 from tai42_skeleton.operations.limits.usage import CountedLimit, usage_of
-
-#: The sentence of every refusal that needs a person's settings where no principal acts.
-NO_PRINCIPAL_ACTS: Final = "no principal acts, so no person's limits apply"
 
 #: The override's fields whose value is one of a fixed set, each with the values it admits.
 _LITERAL_FIELDS: Final[dict[str, tuple[str, ...]]] = {
@@ -182,4 +179,4 @@ async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any
     return _person_limits(resolved, written, defaults)
 
 
-__all__ = ["NO_PRINCIPAL_ACTS", "get_my_limits", "get_person_limits", "set_person_limits"]
+__all__ = ["get_my_limits", "get_person_limits", "set_person_limits"]

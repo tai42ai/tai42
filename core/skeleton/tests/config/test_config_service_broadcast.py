@@ -1,4 +1,4 @@
-"""Unit oracles for :class:`~tai42_skeleton.config.service.ConfigService` — the post-persist
+"""Unit oracles for :class:`~tai42_skeleton.config.service.service.ConfigService` — the post-persist
 broadcast tail and its failure discipline: a build that fails persists and broadcasts
 nothing; a raw broadcast
 fault becomes a :class:`~tai42_skeleton.operations._broadcast.FleetBroadcastError` carrying
@@ -173,12 +173,12 @@ async def test_a_roll_hand_off_that_fails_after_the_persist_raises_the_landed_ch
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-b"], remote_payload={"awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"]})
     service, _admin, _bus = _service(store, bus=bus)
-    monkeypatch.setattr(instance, "_app", None)
 
     def add_server(document: dict[str, Any]) -> None:
         document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
 
-    with caplog.at_level(logging.ERROR):
+    with caplog.at_level(logging.ERROR), monkeypatch.context() as unbuilt:
+        unbuilt.setattr(instance, "_app", None)
         async with bounded_run(60):
             with pytest.raises(FleetBroadcastError) as exc:
                 await service.apply_change(add_server)
@@ -209,15 +209,15 @@ async def test_a_failed_roll_hand_off_states_the_workers_still_awaiting_a_respaw
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-b"], remote_payload={"awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"]})
     service, _admin, _bus = _service(store, bus=bus)
-    app = instance._app
-    monkeypatch.setattr(instance, "_app", None)
 
     def add_server(document: dict[str, Any]) -> None:
         document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
 
-    async with bounded_run(60):
-        with pytest.raises(FleetBroadcastError) as exc:
-            await service.apply_change(add_server)
+    with monkeypatch.context() as unbuilt:
+        unbuilt.setattr(instance, "_app", None)
+        async with bounded_run(60):
+            with pytest.raises(FleetBroadcastError) as exc:
+                await service.apply_change(add_server)
 
     awaiting = [{"name": "serve-b", "keys": ["TAI_BUS_HEARTBEAT_TTL"]}]
     assert roll_outcome_body(exc.value.roll) == {
@@ -227,7 +227,6 @@ async def test_a_failed_roll_hand_off_states_the_workers_still_awaiting_a_respaw
         "roll_deferred_to": None,
     }
     # The backup import reports the section from the same error.
-    monkeypatch.setattr(instance, "_app", app)
     monkeypatch.setattr(instance.app, "_bus", bus)
     section = _landed_change_report("manifest", exc.value, updated=1)
     assert [worker.model_dump() for worker in section.awaiting_respawn] == awaiting
@@ -342,7 +341,7 @@ async def test_a_failed_broadcast_whose_roll_answer_is_unknown_says_so_on_the_ba
     # report's error: its errors keep the broadcast's failure, its fan-out error says the roll may
     # have been sent and its answer is not known, next to the roll fields deferring it to the member.
     from tai42_skeleton.backup.sections import _import_manifest
-    from tai42_skeleton.config.service import ConfigService
+    from tai42_skeleton.config.service.service import ConfigService
 
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})

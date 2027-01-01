@@ -25,11 +25,11 @@ from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations import templates as templates_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.routers import storage as storage_router
+from tai42_skeleton.storage.kind_registration import stored_file_registration
 from tai42_skeleton.storage.ownership import (
     FILE_KIND,
     StoredFileOwnership,
     StoredFileRecordHomeRefusalError,
-    stored_file_registration,
 )
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX
 from tai42_skeleton.storage.stored_files import (

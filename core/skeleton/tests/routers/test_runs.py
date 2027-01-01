@@ -134,7 +134,7 @@ def caller(monkeypatch) -> dict[str, object]:
     monkeypatch.setattr(ops, "acts_as_every_owner", lambda: facts["every"])
     monkeypatch.setattr(ops, "restricted_identity", lambda: facts["restricted"])
     monkeypatch.setattr(ops, "acting_principal", lambda: facts["principal"])
-    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.readable_preset_names", readable)
+    monkeypatch.setattr("tai42_skeleton.presets.ownership.readable_preset_names", readable)
     return facts
 
 
@@ -353,7 +353,7 @@ async def test_the_trace_check_reads_the_callers_whole_scope_and_no_preset_recor
     async def no_preset_read() -> set[str]:
         raise AssertionError("the trace check reads no preset record")
 
-    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.readable_preset_names", no_preset_read)
+    monkeypatch.setattr("tai42_skeleton.presets.ownership.readable_preset_names", no_preset_read)
     assert await ops.caller_reads_trace("trace-x") is True
     assert store.trace_scopes == [RunScope(principal="person-1")]
 

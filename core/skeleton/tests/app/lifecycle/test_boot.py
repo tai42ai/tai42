@@ -500,7 +500,7 @@ def test_start_fails_when_kind_status_collector_raises(monkeypatch):
     def _boom():
         raise RuntimeError("collector exploded")
 
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.collect_kind_status", _boom)
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.boot.collect_kind_status", _boom)
 
     async def run():
         async with app.app_context(Manifest.model_validate({})):

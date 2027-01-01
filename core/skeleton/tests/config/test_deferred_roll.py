@@ -9,8 +9,7 @@ import pytest
 import tai42_skeleton.backend.settings  # noqa: F401  — declares BACKEND_MANIFEST_KEY
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.app.writer_exit import WriterExitScope
-from tai42_skeleton.config.service import DeferredRolls, deferring_rolls
-from tai42_skeleton.config.service.deferred_roll import DeferredReload
+from tai42_skeleton.config.service.deferred_roll import DeferredReload, DeferredRolls, deferring_rolls
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from .._fakes.bus import FakeBus, _row

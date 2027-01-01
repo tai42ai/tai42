@@ -15,7 +15,7 @@ from tai42_contract.app.responses import ApplyResponse
 from tai42_contract.errors import UnavailableError
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.managed_listing import MountedServer
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, UpstreamError, operation

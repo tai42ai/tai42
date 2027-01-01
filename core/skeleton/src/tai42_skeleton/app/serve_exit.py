@@ -159,7 +159,7 @@ async def end_streams_after_in_flight_replies(server: uvicorn.Server) -> None:
     drained and closed the previous generation, or handed it to a deferred retire tail),
     waits until the serving generation is answered
     (:meth:`~tai42_skeleton.app.epoch.Epoch.wait_answered`), every tool run it admitted in this
-    process has ended (:func:`~tai42_skeleton.operations.tool_runs.wait_supervisors`, which
+    process has ended (:func:`~tai42_skeleton.operations.tool_runs.supervisor.wait_supervisors`, which
     cancels nothing) and every deferred retire tail is done, and repeats until a pass finds all
     of it settled. No bound of its own: uvicorn's graceful-shutdown cap bounds the stop.
     """
@@ -172,9 +172,9 @@ async def end_streams_after_in_flight_replies(server: uvicorn.Server) -> None:
         epoch = current_epoch_or_none()
         if epoch is not None:
             await epoch.wait_answered()
-            # Imported here: the tool-runs package is rebuilt by a reload, and its serving
-            # generation's registry holds the runs this generation admitted.
-            from tai42_skeleton.operations.tool_runs import wait_supervisors
+            # Imported here: the tool-runs package registers its shutdown drain on the bound app
+            # as it is imported.
+            from tai42_skeleton.operations.tool_runs.supervisor import wait_supervisors
 
             await wait_supervisors(epoch=epoch.number)
         tails = deferred_retires()

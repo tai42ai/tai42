@@ -320,7 +320,7 @@ async def test_start_poll_twice_leaves_exactly_one_task_alive(monkeypatch: pytes
 
 
 def _serving(monkeypatch: pytest.MonkeyPatch, *, served: bool, store: bool) -> list[bool]:
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     monkeypatch.setattr(route_registry, "serves_operation", lambda name: served and name == "marketplace_advisories")
     monkeypatch.setattr(advisories, "component_store_configured", lambda component: store)

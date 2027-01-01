@@ -21,16 +21,18 @@ from tai42_contract.connectors.models import ConnectionRecord, ConnectionState, 
 from tai42_contract.connectors.providers import McpServerDescriptor, SubServiceDescriptor
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.app.instance import app
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.managed_listing import mounted_title
 from tai42_skeleton.manifest import Manifest
 
 from ..._fakes.bus import FakeBus
 from ...config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 from ...connectors.credential_path import CredentialPath
+
+app = build_app()
 
 # Every probe budget these tests run with (boot, targeted and reload): far above a loopback listing's round trip on
 # a loaded host, so only a listing that hangs reaches it.

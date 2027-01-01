@@ -16,12 +16,11 @@ import fakeredis
 import pytest
 from fakeredis import aioredis
 
-import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState, _PresenceValue
 from tai42_skeleton.app.bus.ops import Recycle
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 
-from .._fakes.client_ctx import client_ctx_on_server
+from .._fakes.client_ctx import client_ctx_on_server, serve_bus
 from ._lifecycle_without_server import LifecycleWithoutServer
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
@@ -259,7 +258,7 @@ async def test_recycle_dispatch_writes_recycling_state_before_arming(monkeypatch
     # mark_recycling a no-op; deleting it there fails nothing — this asserts the write.)
     server = fakeredis.FakeServer()
 
-    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server, aioredis.FakeRedis))
+    serve_bus(monkeypatch, client_ctx_on_server(server, aioredis.FakeRedis))
 
     bus = _make_bus(WorkerKind.serve)
     # Claim the slot on the shared server (so the renew-gated presence write succeeds)

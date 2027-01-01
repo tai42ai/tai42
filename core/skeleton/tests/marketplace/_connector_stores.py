@@ -15,8 +15,7 @@ from tai42_contract.manifest import ExtensionElement
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth.client import RevokeOutcome
-from tai42_skeleton.connectors.service import connection_service
-from tai42_skeleton.connectors.service.connection_service import letting_go
+from tai42_skeleton.connectors.service.connection_service import ending, letting_go
 from tai42_skeleton.connectors.service.connection_service.letting_go import LettingGo
 from tai42_skeleton.connectors.store import client_store
 from tai42_skeleton.connectors.store.listing_store import KeptListing
@@ -52,7 +51,7 @@ class ConnectorStores:
         monkeypatch.setattr(
             connector_rules, "tool_meta_store", lambda: SimpleNamespace(delete_meta=self._delete_overlay)
         )
-        monkeypatch.setattr(connection_service, "connection_lock", _unlocked)
+        monkeypatch.setattr(ending, "connection_lock", _unlocked)
         monkeypatch.setattr(letting_go, "revoke_grant", self.vendor_revokes)
 
     async def vendor_revokes(self, record: ConnectionRecord, means: LettingGo | None = None) -> RevokeOutcome:

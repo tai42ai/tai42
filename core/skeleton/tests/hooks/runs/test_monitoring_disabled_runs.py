@@ -19,8 +19,9 @@ import pytest
 from tai42_contract.monitoring import MonitoringExportHealth
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
-from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
+from tai42_skeleton.hooks.runs.spawn import spawn_attempt
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 from tai42_skeleton.monitoring import NoOpWriter, init_monitoring, registry, reset_monitoring
 
@@ -173,12 +174,11 @@ async def test_a_reclaim_runs_with_monitoring_off(backend, world, hook_runs, clo
     manager = hook_runs.use(backend.manager())
     await manager.register(hook("a"))
     seen = _probe(world)
-    spawn = runtime.spawn_attempt
     as_process(monkeypatch, "dead-host:1:aaaa")
-    monkeypatch.setattr(runtime, "spawn_attempt", lambda job: None)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", lambda job: None)
     run_id = await _accept(manager, monitoring_disabled=True)
     as_process(monkeypatch, "live-host:2:bbbb")
-    monkeypatch.setattr(runtime, "spawn_attempt", spawn)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", spawn_attempt)
 
     hook_runs.use(backend.peer(manager))
     clock.advance(manager.settings.run_lease_seconds + 1)

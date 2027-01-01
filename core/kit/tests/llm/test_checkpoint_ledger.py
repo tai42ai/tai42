@@ -13,12 +13,12 @@ import fakeredis
 import pytest
 
 from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider
-from tai42_kit.llm.checkpoint import ledger as ledger_mod
+from tai42_kit.llm.checkpoint import thread_marks as thread_marks_mod
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
-from tai42_kit.llm.checkpoint.ledger import mark_threads_active, mark_threads_finished
 from tai42_kit.llm.checkpoint.stores.memory import MemoryFinishedThreadLedger
 from tai42_kit.llm.checkpoint.stores.redis import REDIS_FINISHED_THREADS_KEY, RedisFinishedThreadLedger
 from tai42_kit.llm.checkpoint.stores.sqlite import SqliteFinishedThreadLedger, SqliteHandle
+from tai42_kit.llm.checkpoint.thread_marks import mark_threads_active, mark_threads_finished
 from tai42_kit.settings import reset_all_settings
 
 from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
@@ -276,7 +276,7 @@ async def test_an_empty_sequence_builds_no_store(monkeypatch):
         built.append(args)
         raise AssertionError("no store is built for an empty sequence")
 
-    monkeypatch.setattr(ledger_mod, "_ledger", _no_ledger)
+    monkeypatch.setattr(thread_marks_mod, "_ledger", _no_ledger)
     await mark_threads_finished([])
     await mark_threads_active([])
     assert built == []

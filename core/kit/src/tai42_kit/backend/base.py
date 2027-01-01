@@ -27,7 +27,7 @@ from tai42_contract.backend.runtime import (
     ProgressLiveness,
 )
 
-from tai42_kit.backend.conformance import OVERRIDDEN_LAUNCH_VERDICT, check_runtime_declarations
+from tai42_kit.backend.declarations import OVERRIDDEN_LAUNCH_VERDICT, check_runtime_declarations
 from tai42_kit.backend.reshaped_threads import future_chaining_bound
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.liveness import LivenessFile, backend_liveness_settings

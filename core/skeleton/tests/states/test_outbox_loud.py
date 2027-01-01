@@ -18,8 +18,7 @@ import tai42_skeleton.runs.store as runs_store
 from tai42_skeleton.app import instance
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels.notifications_sink import NotificationSubject
-from tai42_skeleton.hooks import cache as hooks_cache
-from tai42_skeleton.hooks import platform_events
+from tai42_skeleton.hooks import manager_reach, platform_events
 from tai42_skeleton.interactions import settings as interactions_settings
 from tai42_skeleton.states.outbox import loud
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
@@ -120,7 +119,7 @@ async def test_a_failed_save_is_logged_written_to_the_feed_and_emitted(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     hooks = _Hooks()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     with caplog.at_level(logging.ERROR, logger=loud.__name__):
         await loud.report_failed(_failed_row(), error_kind="validation")
     assert "pending save 11 failed in its records phase (run None" in caplog.text
@@ -181,7 +180,7 @@ async def test_an_event_emit_that_raises_is_logged(
     feed: list[tuple[str, NotificationSubject | None]],
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: _Hooks(fail=True))
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: _Hooks(fail=True))
     with caplog.at_level(logging.WARNING, logger=platform_events.__name__):
         await loud.report_failed(_failed_row(), error_kind=None)
     assert "failed to emit 'states_outbox_save_failed' for pending save 11" in caplog.text
@@ -193,7 +192,7 @@ async def test_a_failed_save_staged_in_a_run_is_about_the_run_read_by_its_princi
     feed: list[tuple[str, NotificationSubject | None]],
     run_index: runs_store.PostgresRunIndexStore,
 ) -> None:
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: _Hooks())
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: _Hooks())
     await loud.report_failed(_failed_row("run-1"), error_kind=None)
     [(message, subject)] = feed
     assert "Save 11, run run-1, phase records" in message

@@ -80,14 +80,14 @@ def platform_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_the_platform_declares_each_shutdown_steps_bound(platform_defaults: None) -> None:
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
     from tai42_skeleton.connectors.runtime import refresh_owner
     from tai42_skeleton.hooks.runs import sweep as hook_runs_sweep
     from tai42_skeleton.operations.tool_runs import supervisor
     from tai42_skeleton.sessions.settings import sessions_settings
     from tai42_skeleton.states.outbox import sweep as outbox_sweep
 
-    exit_drain = instance.build_app().exit_drain
+    exit_drain = build_app().exit_drain
     declared = {owner: seconds() for owner, seconds in exit_drain._shutdown.items()}
 
     assert declared == {
@@ -110,9 +110,9 @@ def test_the_platform_exit_drain_is_the_runtime_phase_plus_its_shutdown_bounds(
 ) -> None:
     from tai42_kit.settings import reset_all_settings
 
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
 
-    app = instance.build_app()
+    app = build_app()
     # The runtime phase a serve or backend process declares, stood in for here.
     monkeypatch.setattr(app.exit_drain, "_seconds", lambda: 5.0)
     retire_budget = app.drain_budgets.budget()

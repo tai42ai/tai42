@@ -23,7 +23,9 @@ from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app.route_registry import GenerationView, RouteMatcherTable, RouteRegistry
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable
 from tai42_skeleton.middleware import rate_limit
 from tai42_skeleton.settings.audit_log import AuditLogSettings
 from tai42_skeleton.settings.rate_limit import RateLimitSettings
@@ -149,7 +151,7 @@ def test_a_declared_budget_is_charged(registry: RouteRegistry, monkeypatch: pyte
 
 
 def test_the_skeleton_doors_declare_sixty_and_ten() -> None:
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     routes = {meta.path: meta for meta in load_all_routes()}
     for path in (

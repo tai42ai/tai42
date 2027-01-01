@@ -11,13 +11,15 @@ import logging
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from redis.asyncio import Redis as AsyncRedis
 from tai42_contract.conversations import ConversationRoute
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import TERMINAL_STATUSES
+from tai42_skeleton.conversations.person_thread import person_routes
 from tai42_skeleton.conversations.record_keys import _member, _resume_at
 from tai42_skeleton.conversations.record_scripts import (
     _DELETE_LUA,
@@ -34,23 +36,31 @@ from tai42_skeleton.conversations.route_settings import route_settings
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
+if TYPE_CHECKING:
+    from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
+
 logger = logging.getLogger(__name__)
 
+#: Members of one thread's index, and threads of one route's index, a prune pass reads in
+#: ONE command. Both bound a single reply, so no pass ever asks Redis for a whole index.
+_PRUNE_MEMBERS_PER_BATCH = 200
+_PRUNE_THREADS_PER_BATCH = 200
 
-async def _written_elsewhere(route_name: str, thread_id: str) -> bool:
+#: Units of work one prune pass spends. A thread costs one unit to EXAMINE plus one per
+#: candidate member it offers, so a route of a hundred thousand HEALTHY threads is bounded
+#: too; what is left over drains on the passes that follow.
+_PRUNE_WORK_PER_PASS = 5_000
+
+
+async def _written_elsewhere(manager: BaseConversationsManager, route_name: str, thread_id: str) -> bool:
     """Whether ``thread_id`` is a person's thread they write in on a standing route other than ``route_name``.
 
     Read off the person's present addresses, never the thread indexes: a route the person has no record on
     yet counts, and a name whose route is gone does not.
     """
-    # Deferred: the manager builds the record store this module is a part of.
-    from tai42_skeleton.conversations.cache import get_conversations_manager
-    from tai42_skeleton.conversations.person_thread import person_routes
-
     person_id = person_id_of(thread_id)
     if person_id is None:
         return False
-    manager = get_conversations_manager()
     person = await manager.persons.get_by_id(person_id)
     if person is None:
         return False
@@ -140,9 +150,9 @@ class RecordPruneMixin(RecordStoreBase):
         :data:`PRUNE_START`.
         """
         now = time.time()
-        budget = _records._PRUNE_WORK_PER_PASS
+        budget = _PRUNE_WORK_PER_PASS
         names = _resume_at(list(routes), cursor.route_name)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             for status in TERMINAL_STATUSES:
                 await awaited(r.zremrangebyscore(self.settings.keyspace.status_index_key(status.value), "-inf", now))
             for position, route_name in enumerate(names):
@@ -197,7 +207,7 @@ class RecordPruneMixin(RecordStoreBase):
         resume_member = member_rank
         resume_thread = member_thread
         while spent < budget:
-            members = await awaited(r.zrange(key, rank, rank + _records._PRUNE_THREADS_PER_BATCH - 1))
+            members = await awaited(r.zrange(key, rank, rank + _PRUNE_THREADS_PER_BATCH - 1))
             if not members:
                 return spent, None
             for member in members:
@@ -262,9 +272,7 @@ class RecordPruneMixin(RecordStoreBase):
             candidates = [
                 _member(member)
                 for member in await awaited(
-                    r.zrangebyscore(
-                        thread_key, "-inf", expired_before, start=rank, num=_records._PRUNE_MEMBERS_PER_BATCH
-                    )
+                    r.zrangebyscore(thread_key, "-inf", expired_before, start=rank, num=_PRUNE_MEMBERS_PER_BATCH)
                 )
             ]
             if not candidates:
@@ -277,7 +285,7 @@ class RecordPruneMixin(RecordStoreBase):
             rank += len(candidates) - int(removed)
             if int(remaining) == 0:
                 return _ThreadPruneStep(spent, None, emptied=True)
-            if len(candidates) < _records._PRUNE_MEMBERS_PER_BATCH:
+            if len(candidates) < _PRUNE_MEMBERS_PER_BATCH:
                 return _ThreadPruneStep(spent, None, emptied=False)
             if spent >= budget:
                 return _ThreadPruneStep(spent, rank, emptied=False)
@@ -288,7 +296,7 @@ class RecordPruneMixin(RecordStoreBase):
         The count the delete door reads to tell an unknown route from one whose reclamation was
         interrupted and is owed.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return int(await awaited(r.zcard(self.settings.keyspace.route_threads_key(route_name))))
 
     async def route_thread_ids(self, route_name: str) -> list[str]:
@@ -299,7 +307,7 @@ class RecordPruneMixin(RecordStoreBase):
         reclaims nothing; the index itself is walked and dropped by ``drop_route_threads``. Read
         in full because the cascade must reach every thread the route owns, not a page of them.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             key = self.settings.keyspace.route_threads_key(route_name)
             return [_member(member) for member in await awaited(r.zrange(key, 0, -1))]
 
@@ -330,18 +338,17 @@ class RecordPruneMixin(RecordStoreBase):
         """
         keyspace = self.settings.keyspace
         threads_key = keyspace.route_threads_key(route_name)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             while True:
                 window = [
-                    _member(member)
-                    for member in await awaited(r.zrange(threads_key, 0, _records._PRUNE_THREADS_PER_BATCH - 1))
+                    _member(member) for member in await awaited(r.zrange(threads_key, 0, _PRUNE_THREADS_PER_BATCH - 1))
                 ]
                 if not window:
                     return
                 keys = [keyspace.route_key(route_name), threads_key]
                 for thread_id in window:
                     keys.append(keyspace.thread_index_key(route_name, thread_id))
-                    if not await _written_elsewhere(route_name, thread_id):
+                    if not await _written_elsewhere(self.manager, route_name, thread_id):
                         keys += [keyspace.mode_key(thread_id), keyspace.thread_locale_key(thread_id)]
                 dropped = int(await eval_script(r, _DROP_ROUTE_THREADS_LUA, len(keys), *keys, *window))
                 if dropped == _ROUTE_STANDS:
@@ -356,7 +363,7 @@ class RecordPruneMixin(RecordStoreBase):
         """
         inflight = self.settings.keyspace.route_sending_key(route_name)
         marked = 0
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             for member in await awaited(r.smembers(inflight)):
                 message_id = _member(member)
                 marked += int(
@@ -375,12 +382,12 @@ class RecordPruneMixin(RecordStoreBase):
     async def add_thread_memory(self, thread_id: str, provider: str, checkpoint_thread_id: str) -> None:
         """Record that ``thread_id``'s turns are kept in ``checkpoint_thread_id`` on ``provider``; idempotent."""
         member = json.dumps([provider, checkpoint_thread_id], separators=(",", ":"))
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             await awaited(r.sadd(self.settings.keyspace.thread_memories_key(thread_id), member))
 
     async def thread_memories(self, thread_id: str) -> list[tuple[str, str]]:
         """Each ``(provider, checkpoint_thread_id)`` ``thread_id``'s turns were kept in, sorted."""
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             members = await awaited(r.smembers(self.settings.keyspace.thread_memories_key(thread_id)))
         memories: list[tuple[str, str]] = []
         for member in members:
@@ -417,11 +424,10 @@ class RecordPruneMixin(RecordStoreBase):
         status_keys = [self.settings.keyspace.status_index_key(status.value) for status in _INDEXED_STATUSES]
         flag_prefixes = self.settings.keyspace.receipt_flag_prefixes()
         removed = 0
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             while True:
                 members = [
-                    _member(member)
-                    for member in await awaited(r.zrange(thread_key, 0, _records._PRUNE_MEMBERS_PER_BATCH - 1))
+                    _member(member) for member in await awaited(r.zrange(thread_key, 0, _PRUNE_MEMBERS_PER_BATCH - 1))
                 ]
                 if not members:
                     break

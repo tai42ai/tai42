@@ -59,9 +59,9 @@ from tai42_skeleton.sessions.actor.running_holders import _HOLDERS, held_here
 from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.states import db as states_db
-from tai42_skeleton.states import service as states_service
 
 from .._fakes.caller_identity import caller_identity, deployment_caller
+from .._fakes.states_gate import set_states_service_gate
 from ..media_formats._converting import TO_TEXT
 from ._converting_world import PRINCIPAL, ConvertCall, Converting, converting_world
 from .conftest import (
@@ -366,8 +366,8 @@ async def test_the_one_call_covers_the_files_a_program_added_and_those_of_the_mi
 async def test_the_one_call_covers_the_file_a_binding_added(
     converting: Converting, monkeypatch: pytest.MonkeyPatch, empty_jq_library: None
 ) -> None:
-    for module in (states_db, states_service):
-        monkeypatch.setattr(module, "states_store_configured", lambda: True)
+    monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     named, added = [await converting.held_by_a_hook() for _ in range(2)]
     session_id = await converting.world.opened(agent=converting.agent)
     state = f"st_{uuid.uuid4().hex[:12]}"

@@ -9,7 +9,7 @@ owner's right to nothing.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -41,6 +41,25 @@ class HoldingRecord:
     tools: frozenset[str]
 
 
+#: By the key of a kind, the check of its record in flight by name: the record as it stands, ``None`` where it is gone.
+type InFlightChecks = Mapping[str, Callable[[str], Awaitable[HoldingRecord | None]]]
+
+_in_flight_checks: InFlightChecks | None = None
+
+
+def install_in_flight_checks(checks: InFlightChecks) -> None:
+    """Install the check of a record in flight of each kind a dispatch runs under."""
+    global _in_flight_checks
+    _in_flight_checks = checks
+
+
+def in_flight_checks() -> InFlightChecks:
+    """The installed checks of a record in flight; raises while none are installed."""
+    if _in_flight_checks is None:
+        raise RuntimeError("in_flight_checks is not installed: the build of the process app installs it")
+    return _in_flight_checks
+
+
 def with_origins(names: Collection[str]) -> frozenset[str]:
     """``names`` with the tools each extension branch among them stands on, which it may call by name."""
     return frozenset(names).union(*(instance.app.tools.tools_beneath(name) for name in names))
@@ -48,14 +67,7 @@ def with_origins(names: Collection[str]) -> frozenset[str]:
 
 async def _read(frame: RecordFrame) -> HoldingRecord | None:
     """The record ``frame`` names as it stands, ``None`` where none does."""
-    # Both kinds' records are read below modules that reach this seam.
-    if frame.kind == PRESET_KIND.key:
-        from tai42_skeleton.operations.presets.ownership import preset_in_flight
-
-        return await preset_in_flight(frame.name)
-    from tai42_skeleton.sessions.template_reach import template_in_flight
-
-    return await template_in_flight(frame.name)
+    return await in_flight_checks()[frame.kind](frame.name)
 
 
 class HeldNames:
@@ -116,4 +128,4 @@ class HeldNames:
             raise UnreachedToolError(asked) from exc
 
 
-__all__ = ["HeldNames", "HoldingRecord", "with_origins"]
+__all__ = ["HeldNames", "HoldingRecord", "in_flight_checks", "install_in_flight_checks", "with_origins"]

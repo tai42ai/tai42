@@ -83,7 +83,7 @@ _RECORD = {"title": "one"}
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch):
     with guarded_service(monkeypatch) as service:
-        monkeypatch.setattr(instance, "build_app", lambda: door_app(service))
+        monkeypatch.setattr(instance, "_app", door_app(service))
         yield service
 
 

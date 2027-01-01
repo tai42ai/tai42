@@ -27,7 +27,9 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 import tai42_skeleton.access_control.roles as roles_module
 import tai42_skeleton.access_control.store as ac_store_module
 from tai42_skeleton.access_control.management import hold_principal_condition_files
+from tai42_skeleton.access_control.role_apply import hold_role_condition_files
 from tai42_skeleton.app import instance, template_delete_referees
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
 from tai42_skeleton.operations import ConflictError, OperationFailedError
 from tai42_skeleton.operations import storage as storage_ops
@@ -73,7 +75,7 @@ class _Configurations:
 
 @pytest.fixture
 def files(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership]:
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         records = stage_gated_stored_files(monkeypatch)
         stage_stored_file(records, NAMED, "v1", owner=CALLER, visibility="shared", shared_with="*")
         stage_stored_file(records, PRIVATE, "v1", owner=CALLER)
@@ -546,7 +548,7 @@ def _configuration_write(
 
     if kind == "role":
         return _ConfigurationWrite(
-            lambda: roles_module.hold_role_condition_files("viewer", _condition(NAMED), ValueError),
+            lambda: hold_role_condition_files("viewer", _condition(NAMED), ValueError),
             land_role,
             f"- role 'viewer' names '{NAMED}' at condition",
         )

@@ -20,8 +20,8 @@ from tai42_contract.states.models import StateDeclaration, StateSubject
 from tai42_contract.states.ownership import StateOwnership
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.outbox import outcome as outcome_mod
@@ -260,7 +260,7 @@ async def test_a_message_whose_run_s_state_was_deleted_fails_alone_and_the_threa
     records: list[ConversationRecord] = []
     for text in ("first", "second"):
         with held_door(_TURN_DOOR):
-            message_id = await turn_module.accept(
+            message_id = await intake_module.accept(
                 "twilio",
                 "+15550001111",
                 SENDER,

@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from typing import Any, Literal
 
 import pytest
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.principals import disable_principal, principal_row, remove_principal

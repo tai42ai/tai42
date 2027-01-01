@@ -1,6 +1,6 @@
 """An env write leaving a value its settings group refuses: refused before anything is written, naming the setting.
 
-The env writes of :class:`~tai42_skeleton.config.service.ConfigService` are read: the save
+The env writes of :class:`~tai42_skeleton.config.service.service.ConfigService` are read: the save
 (``apply_env_change``), the derived change, the combined env and manifest write, a profile's save
 and a profile's apply; the marketplace's own write and its undo, and the apply of ``@previous``, are
 not. The settings of each named database, FastMCP's and the checkpoint store's default connection are
@@ -21,14 +21,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from tai42_contract.settings_profiles import SettingsProfileBody
 from tai42_kit.logging.settings import LoggingSettings
 from tai42_kit.settings import TaiBaseSettings, registered_settings, settings_value_refusals
-from tai42_kit.settings.registry import registrations_kept
+from tai42_kit.settings.testing import registrations_kept
 
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.boundary import refuse_incomplete_admin_pair
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
-from tai42_skeleton.config.service import ConfigService, validation
+from tai42_skeleton.config.service import validation
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace.env_apply import EnvWrite, apply_provides_change
 from tai42_skeleton.marketplace.unwind import _put_config_back
 from tai42_skeleton.operations import BadRequestError, versioning_gate

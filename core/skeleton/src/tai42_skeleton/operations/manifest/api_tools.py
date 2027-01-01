@@ -7,7 +7,7 @@ from typing import Any
 from tai42_contract.app.responses import ApplyResponse
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._broadcast import apply_response
 

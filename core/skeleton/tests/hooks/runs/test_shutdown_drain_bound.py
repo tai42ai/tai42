@@ -16,6 +16,7 @@ import pytest
 from tai42_kit.time_testing import in_virtual_time
 
 from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
 from tai42_skeleton.hooks.runs.sweep import shutdown_drain_seconds, stop_hook_runs_sweep
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
@@ -27,7 +28,7 @@ def attempts(monkeypatch: pytest.MonkeyPatch) -> dict[str, asyncio.Task[None]]:
     """A process running stand-in attempts under a short shutdown grace."""
     registry: dict[str, asyncio.Task[None]] = {}
     manager = SimpleNamespace(settings=SimpleNamespace(run_shutdown_grace_seconds=_GRACE))
-    monkeypatch.setattr(runtime, "_ATTEMPTS", registry)
+    monkeypatch.setattr(spawn_module, "_ATTEMPTS", registry)
     monkeypatch.setattr(runtime, "_STOPPING", False)
     monkeypatch.setattr(runtime, "manager", lambda: manager)
     return registry

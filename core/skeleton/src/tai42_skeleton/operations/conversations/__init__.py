@@ -14,13 +14,6 @@ the door submodules stay internal and the whole surface is reached as
 
 from __future__ import annotations
 
-# Package-alias test-double seam: these symbols are patched at this package alias by tests, so
-# they are bound as package attributes BEFORE the door submodules import and every door reads
-# them THROUGH this package object at call time.
-from tai42_skeleton.conversations.cache import get_conversations_manager as get_conversations_manager
-from tai42_skeleton.operations._authority import assert_runs_as_bindable as assert_runs_as_bindable
-from tai42_skeleton.operations._authority import resolve_caller as resolve_caller
-
 from .mode import get_conversation_thread_mode, set_conversation_thread_mode
 from .models import MAX_THREAD_PAGE_SIZE
 from .operator_send import send_conversation_thread_message

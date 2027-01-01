@@ -25,11 +25,11 @@ from tai42_contract.states.models import (
 )
 from tai42_kit.states.record_validation import RecordValidator
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import records as records_mod
 
+from .._fakes.states_gate import set_states_service_gate
 from .conftest import FakeStatesPg
 from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject, _template_doc, counted_begins
 
@@ -282,7 +282,7 @@ async def test_validate_record_undeclared_raises(svc: StatesService) -> None:
 
 
 async def test_validate_record_501_when_off(svc: StatesService, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: False)
+    set_states_service_gate(monkeypatch, configured=False)
     with pytest.raises(StatesNotConfiguredError):
         await svc.validate_record("alerts", {"n": 1})
 
@@ -333,7 +333,7 @@ async def test_check_records_undeclared_raises(svc: StatesService) -> None:
 
 
 async def test_check_records_501_when_off(svc: StatesService, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: False)
+    set_states_service_gate(monkeypatch, configured=False)
     with pytest.raises(StatesNotConfiguredError):
         await svc.check_records("alerts")
 
@@ -361,7 +361,9 @@ async def test_prune_expired_also_sweeps_the_op_ledger(svc: StatesService, monke
 async def test_prune_expired_refuses_a_misconfigured_default(
     svc: StatesService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service_mod, "store_settings_default_retention", lambda: 0)
+    from tai42_skeleton.states.service import records as records_mod
+
+    monkeypatch.setattr(records_mod, "store_settings_default_retention", lambda: 0)
     with pytest.raises(ValueValidationError, match="DEFAULT_RETENTION_DAYS"):
         await svc.prune_expired()
 

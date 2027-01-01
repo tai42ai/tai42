@@ -23,9 +23,17 @@ from tests._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.versioning as versioning_module
-from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version, principal_lifecycle, roles
+from tai42_skeleton.access_control import (
+    api_key_lifecycle,
+    management,
+    policy_version,
+    principal_lifecycle,
+    role_apply,
+    roles,
+)
 from tai42_skeleton.access_control.owed_completions import OwnedKeysNotRevokedError
 from tai42_skeleton.access_control.policy import policy_enforcer
+from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.role_surface import seed_default_roles
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.standing import (
@@ -36,7 +44,7 @@ from tai42_skeleton.access_control.standing import (
 )
 from tai42_skeleton.access_control.user import DeploymentPrincipalRemovalError
 from tai42_skeleton.access_control.write_audience import Addressee
-from tai42_skeleton.app.route_registry import _SpecApp
+from tai42_skeleton.app.route_registry.scan import _SpecApp
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels.notifications_sink import read_notifications, record_notification
 from tai42_skeleton.media_formats.referees import media_conversion_referee
@@ -439,7 +447,7 @@ async def test_the_listing_carries_each_principal_s_role(
     pg.add_principal("adm", kind="service", display_name="Adm")
     pg.add_policy("adm", scopes=["*"])
     pg.add_principal("ed", kind="human", display_name="Ed")
-    await roles.apply_role("ed", "editor")
+    await apply_role("ed", "editor")
     pg.add_principal("raw", kind="service", display_name="Raw")
     pg.add_policy("raw", scopes=["read"])
 
@@ -1143,7 +1151,7 @@ async def test_a_role_write_whose_completion_is_owed_is_503_with_the_role_standi
     if fail == "bump":
         monkeypatch.setattr(policy_version, "bump_policy_version", down)
     else:
-        monkeypatch.setattr(roles, "ac_policy_store", lambda: SimpleNamespace(write=down))
+        monkeypatch.setattr(role_apply, "ac_policy_store", lambda: SimpleNamespace(write=down))
 
     with pytest.raises(CompletionOwedError) as owed_error:
         await principals_ops.update_principal(user_id="s", role="viewer", display_name="Renamed")

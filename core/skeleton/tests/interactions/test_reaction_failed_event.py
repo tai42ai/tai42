@@ -19,7 +19,7 @@ from tai42_contract.interactions import (
     InteractionRequest,
 )
 
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions import InteractionStore, continuation_frame, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions.reaction import SubmittedCheckRejectedError, enforce_submitted_check, react
@@ -41,7 +41,7 @@ _CHANGED = {"kind": "field_changed", "field": "name"}
 @pytest.fixture
 def hooks(monkeypatch: pytest.MonkeyPatch) -> RecordingHooksManager:
     manager = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: manager)
     return manager
 
 
@@ -183,7 +183,7 @@ async def test_failures_at_the_same_time_are_told_once(forms, hooks):
 
 async def test_a_hooks_manager_that_fails_leaves_the_door_its_error(forms, monkeypatch):
     manager = FailingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: manager)
     await forms.opened("r1")
     forms.program(_raises)
     with pytest.raises(FormReactionHandlerError, match="'react_tool' failed"):

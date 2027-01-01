@@ -29,6 +29,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.states.backup import export_states, import_states
 from tai42_skeleton.states.db import STATES_COMPONENT
@@ -84,7 +85,7 @@ async def run_token() -> AsyncIterator[str]:
     await _wipe(token)
     # The section's import writes through the ``tai42_app.states`` facet doors, so a real
     # app must be bound for the duration of the exercise, holding the bus its writes lock on.
-    app = instance.build_app()
+    app = build_app()
     with tai42_app.bound(app), bus_built_as_the_boot_read(app):
         yield token
     await _wipe(token)

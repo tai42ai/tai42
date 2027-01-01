@@ -26,8 +26,7 @@ from tests._fakes.plugin_environment_dists import lay_layer_requirements, lay_se
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerResult
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.errors import UnstartableConfigError
-from tai42_skeleton.config.service import ApplyResult, PersistedChange
-from tai42_skeleton.config.service.results import BuiltGeneration
+from tai42_skeleton.config.service.results import ApplyResult, BuiltGeneration, PersistedChange
 from tai42_skeleton.config.service.validation import validated_manifest
 from tai42_skeleton.marketplace.environments import build as build_module
 from tai42_skeleton.marketplace.environments.layout import EnvironmentDir, layer_dir, read_build_record, server_dir

@@ -19,10 +19,10 @@ from tai42_contract.hooks import HookParams
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.oauth.crypto import decrypt
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.connectors.service import connection_service
+from tai42_skeleton.connectors.service.connection_service import start
 from tai42_skeleton.connectors.store.persistence import open_record
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.operations import config as config_operations
@@ -124,7 +124,7 @@ async def platform(
         """A connection's servers, asked for no listing."""
 
     monkeypatch.setattr(variable_operations, "shown_principal_name", one_name)
-    monkeypatch.setattr(connection_service.start, "list_the_acts_entries", listed)
+    monkeypatch.setattr(start, "list_the_acts_entries", listed)
     caplog.set_level(logging.DEBUG)
     models, config = RigStores(), FakeConfigStore()
     bind_rig_stores(monkeypatch, models)

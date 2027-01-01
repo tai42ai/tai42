@@ -17,7 +17,7 @@ from tai42_contract.sandbox_profiles import DEFAULT_SANDBOX_PROFILE, SandboxProf
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.sandbox_profiles.backup import export_sandbox_profiles, import_sandbox_profiles
 from tai42_skeleton.sandbox_profiles.ownership import sandbox_profile_registration, stored_profile
 from tai42_skeleton.sandbox_profiles.store import (

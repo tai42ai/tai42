@@ -12,11 +12,13 @@ from tai42_contract.conversations import (
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils import render as door_contract_module
 
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
+from tai42_skeleton.conversations.turn import operator_send as operator_send_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import route_reply as route_reply_module
@@ -156,7 +158,7 @@ async def test_tool_route_array_reply_delivers_ordered_parts(conversations_env, 
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"messages": ["first", "second", "third"]})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -184,7 +186,7 @@ async def test_tool_route_direct_list_result_mixes_string_and_part_object(conver
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda kw: ["plain", {"message": "rich object"}])
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -220,7 +222,7 @@ async def test_tool_route_mixed_text_and_media_parts_deliver_in_order(conversati
         },
     )
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -252,7 +254,7 @@ async def test_tool_route_empty_array_reply_is_a_loud_error(conversations_env, m
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"parts": []})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -280,7 +282,7 @@ async def test_tool_route_blank_array_element_is_a_loud_error(conversations_env,
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"parts": ["ok", blank]})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -308,7 +310,7 @@ async def test_tool_route_malformed_part_object_is_a_loud_error(conversations_en
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"parts": [{"message": "hi", "bogus": 1}]})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -334,7 +336,7 @@ async def test_tool_payload_carries_params_when_passed(conversations_env, monkey
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -374,7 +376,7 @@ async def test_tool_payload_omits_params_when_none_or_empty(conversations_env, m
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -414,7 +416,7 @@ async def test_a_param_named_like_a_root_field_stays_under_params_only(conversat
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -440,9 +442,9 @@ async def test_api_path_params_reach_the_tool_payload(conversations_env, monkeyp
     route = _tool_api_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    await turn_module.submit_api_message(
+    await api_door_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", 5, {"token": "xyz"}, client_connected=_connected
     )
     await _settle()
@@ -460,7 +462,7 @@ async def test_payload_mapping_failure_is_value_free_in_log_and_record(conversat
 
     secret = "super-secret-param-value"
     with caplog.at_level(logging.ERROR):
-        message_id = await turn_module.accept(
+        message_id = await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -490,7 +492,7 @@ async def test_turn_block_on_the_channel_door(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -529,9 +531,9 @@ async def test_turn_block_on_the_channel_door(conversations_env, monkeypatch):
 async def test_turn_block_on_the_api_door(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected
     )
     await _settle()
@@ -567,7 +569,7 @@ async def test_operator_send_runs_no_tool_turn_and_carries_no_turn_block(convers
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.operator_send(
+    message_id = await operator_send_module.operator_send(
         route=route,
         thread_id="bridge:tool-line:+15550002222",
         client_address="+15550002222",
@@ -593,7 +595,7 @@ async def test_conversation_state_context_deposited_for_the_tool_branch(conversa
     seen: list = []
     _wire_tool(monkeypatch, lambda kw: seen.append(current_state_context()) or "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -660,7 +662,7 @@ async def test_every_reply_of_a_turn_keeps_its_code_masked_and_sends_it(
     _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".parts")), channel)
     _wire_tool(monkeypatch, lambda kw: {"parts": ["first LINK-ABCD1234", "second"]})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",

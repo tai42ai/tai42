@@ -17,6 +17,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import reference_graph
 from tai42_skeleton.operations.holders import JudgedConfig
+from tai42_skeleton.operations.live_config import live_judged_config
 from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.tools import holder_kinds
 
@@ -153,7 +154,7 @@ async def test_the_live_configuration_reads_the_deployment_settings_and_the_live
 
     monkeypatch.setattr(reference_graph, "deployment_settings_references", walk)
 
-    config = await JudgedConfig.live("test_live_configuration")
+    config = await live_judged_config("test_live_configuration")
 
     assert [env[HANDLER_ENV] for env in walked] == ["{}"]
     assert config.tool_extensions == {"echo": [["ext-a"]]}

@@ -17,7 +17,8 @@ paired-``finally`` discipline the path of least resistance, mirroring how
 So the package root publishes only the tool-edge decision itself — :func:`check` and its
 ``synthesize_path`` helper, the two names a root consumer reaches through. Every other
 authz surface stays on its submodule: the identity types on ``authz.identity``, the
-request caller's decision on ``authz.caller``, the fire-time binding on ``authz.execution`` /
+refusals of a bound identity on ``authz.refusals``, the request caller's decision on
+``authz.caller``, the fire-time binding on ``authz.execution`` /
 ``authz.execution_identity`` (above), and ``authz.resolver`` — the name→operation
 resolution both edges run before the decision, and the retriable refusal it raises while
 the operation surface is mid-rebuild. Every consumer imports each from its own module,

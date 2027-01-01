@@ -30,8 +30,8 @@ def _teardown_mixin(monkeypatch):
     release = AsyncMock(side_effect=lambda: steps.append("loop-bound kit resources"))
     writer = MagicMock()
     writer.flush.side_effect = lambda: steps.append("monitoring flush")
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.release_loop_bound_resources", release)
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.get_monitoring", lambda: MagicMock(writer=writer))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.lifespan.release_loop_bound_resources", release)
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.lifespan.get_monitoring", lambda: MagicMock(writer=writer))
     return m, steps, release, writer
 
 

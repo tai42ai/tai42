@@ -35,6 +35,7 @@ from tai42_skeleton.presets.store import PresetStoreView
 from tai42_skeleton.sessions.template_reach import reached_build_sources
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.sessions.tool_reach import deleted_tools, template_tool_reach
+from tai42_skeleton.tools import held_names
 from tai42_skeleton.tools.binding.errors import UnreachedToolError
 from tai42_skeleton.tools.dispatch_gate import own_view, tools_in_reach
 from tai42_skeleton.tools.stage_frames import record_frame
@@ -67,6 +68,12 @@ async def _refused(name: str) -> str:
         await _run(name)
     assert (caught.value.status, caught.value.tool_name) == (404, name)
     return str(caught.value)
+
+
+def test_no_check_of_a_record_in_flight_is_answered_before_they_are_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(held_names, "_in_flight_checks", None)
+    with pytest.raises(RuntimeError, match="in_flight_checks is not installed"):
+        held_names.in_flight_checks()
 
 
 def test_a_shared_preset_uses_the_presets_it_holds_with_its_owner_s_right() -> None:

@@ -10,7 +10,7 @@ import pytest
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.errors import ManifestSchemaError
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError

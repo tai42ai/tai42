@@ -20,13 +20,15 @@ from tests.tools.conftest import client_tool_handle
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import tool_runs as ops
+from tai42_skeleton.operations.tool_runs import doors
+from tai42_skeleton.operations.tool_runs.in_flight import _SUPERVISORS
 from tai42_skeleton.routers import tool_runs as tool_runs_router
 from tai42_skeleton.routers import tools as tools_router
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 
 from .._fakes.mcp_surface import clean_server
 from .._fakes.tool_runs_redis import FakeRedis
+from .._fakes.tool_runs_wiring import wire_tool_runs
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_json
 
@@ -52,9 +54,8 @@ def _recorded_runs(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     settings = ToolRunsSettings()
-    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(FakeRedis()))
-    monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
-    monkeypatch.setattr(ops, "authorize_submitted_tool", admitted)
+    wire_tool_runs(monkeypatch, client_ctx=client_ctx_yielding(FakeRedis()), settings=settings)
+    monkeypatch.setattr(doors, "authorize_submitted_tool", admitted)
 
 
 def _failing_with(outcome: Any) -> Callable[[], Awaitable[Any]]:
@@ -107,7 +108,7 @@ async def _background() -> dict[str, Any]:
     submitted = await tool_runs_router.submit_run(
         http_request("POST", "/api/tool-runs", body=b'{"tool_name": "deep_job"}', after_body="disconnect")
     )
-    await asyncio.wait_for(asyncio.gather(*ops._SUPERVISORS, return_exceptions=True), WAIT_TIMEOUT_S)
+    await asyncio.wait_for(asyncio.gather(*_SUPERVISORS, return_exceptions=True), WAIT_TIMEOUT_S)
     return response_data(await tool_runs_router.get_run(path_params_request(run_id=response_data(submitted)["run_id"])))
 
 

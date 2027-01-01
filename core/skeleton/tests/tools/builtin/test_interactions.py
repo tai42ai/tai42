@@ -25,7 +25,7 @@ from tai42_skeleton.tools.builtin import interactions as builtin_interactions
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.client_ctx import client_ctx_recording
 from ..._fakes.principal_rows import principal_rows
-from ..._interactions_store import await_add_event, configure_interactions_store
+from ..._interactions_store import await_add_event, configure_interactions_store, wire_ask_client
 
 
 @pytest.fixture(autouse=True)
@@ -381,7 +381,7 @@ async def _persisted_addressee(
 
 def _no_connection(monkeypatch: pytest.MonkeyPatch) -> list:
     calls: list = []
-    monkeypatch.setattr(helper_module, "client_ctx", client_ctx_recording(calls))
+    wire_ask_client(monkeypatch, client_ctx_recording(calls))
     return calls
 
 
@@ -434,7 +434,7 @@ async def test_an_ask_naming_no_principal_is_refused_before_any_state(monkeypatc
 async def test_the_ask_s_record_carries_the_addressee_its_kind_and_the_raising_key(
     monkeypatch, fake_redis, fake_client_ctx, writer: dict, audience: str | None, addressee: tuple
 ) -> None:
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     store = InteractionStore(helper_module.interactions_settings().key_prefix)
     with bound_caller_identity(**writer):
         assert await _persisted_addressee(fake_redis, store, audience=audience) == addressee

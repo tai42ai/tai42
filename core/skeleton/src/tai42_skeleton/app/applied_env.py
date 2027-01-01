@@ -1,7 +1,7 @@
 """The stored env the process applied to ``os.environ``, which a serving epoch is built under.
 
 The cold-boot env bridge applies the stored env before anything is bound; every epoch build
-applies the proposed env it builds under (:func:`~tai42_skeleton.app.epoch.build_and_swap_epoch`)
+applies the proposed env it builds under (:func:`~tai42_skeleton.app.epoch_build.build_and_swap_epoch`)
 and a discarded build restores the previous one (:func:`restore_env`). Every apply keeps the
 value the deployment sets: a stored key the deployment owns is never applied, and a key that
 becomes owned after it was applied — a worker's join names it, or a settings group described

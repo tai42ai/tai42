@@ -36,7 +36,6 @@ from tai42_kit.utils.run_bound import bounded_run
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
 import tai42_skeleton.app.bus_settings  # noqa: F401
 import tai42_skeleton.app.lifecycle.carried_roll as carried_roll_module
-from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.app.bus.ops import CarryRoll
 from tai42_skeleton.app.graceful_exit import leave_when_settled
@@ -456,7 +455,7 @@ async def test_a_run_off_the_serving_loop_cancelled_after_the_member_accepted_is
     seen: list[str | None] = []
     _rolls(monkeypatch, seen, bus)
     # The member's own app takes the op; the roll's drain budgets stay those of the built app.
-    monkeypatch.setattr(instance, "built_app", lambda: lifecycle)
+    monkeypatch.setattr(roll_handoff, "_member_app", lambda _op, _member: lifecycle)
     lifecycle.bind_serving_loop()
     callers: list[asyncio.Task[None]] = []
     ends: list[str] = []
@@ -618,7 +617,7 @@ async def test_a_run_on_the_serving_loop_cut_before_the_member_took_the_holds_lo
     lifecycle, bus = member
     seen: list[str | None] = []
     _rolls(monkeypatch, seen, bus)
-    monkeypatch.setattr(instance, "built_app", lambda: lifecycle)
+    monkeypatch.setattr(roll_handoff, "_member_app", lambda _op, _member: lifecycle)
     lifecycle.bind_serving_loop()
     gated = _GatedHold(monkeypatch, entry_passes=False)
     processed = _released_in_this_process(monkeypatch, lifecycle)
@@ -649,7 +648,7 @@ async def test_a_run_off_the_serving_loop_cut_before_the_member_took_the_holds_l
     lifecycle, bus = member
     seen: list[str | None] = []
     _rolls(monkeypatch, seen, bus)
-    monkeypatch.setattr(instance, "built_app", lambda: lifecycle)
+    monkeypatch.setattr(roll_handoff, "_member_app", lambda _op, _member: lifecycle)
     lifecycle.bind_serving_loop()
     gated = _GatedHold(monkeypatch, entry_passes=False)
     processed = _released_in_this_process(monkeypatch, lifecycle)

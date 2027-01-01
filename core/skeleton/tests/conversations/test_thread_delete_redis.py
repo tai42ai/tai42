@@ -12,15 +12,13 @@ from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.conversations.records import ConversationRecordStore
-from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.monitoring import NoOpMonitoring
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.model_call.names import stored_thread_name
 
 from .._env_gated_tiers import require_real_redis
-from .conftest import MODEL_CALL_BASE
+from .conftest import MODEL_CALL_BASE, _store
 from .thread_delete_harness import seed_delivered_record
 
 # No database is configured, so no states store either: the delete's state step forgets nothing.
@@ -49,7 +47,7 @@ async def test_a_thread_whose_address_holds_a_comma_and_capitals_is_forgotten_wh
             callback_url="https://example.com/cb",
         )
         await seed_delivered_record(message_id="m0", route_name="chat", thread_id=thread)
-        await ConversationRecordStore(ConversationsSettings()).add_thread_memory(thread, "redis", memory)
+        await _store().add_thread_memory(thread, "redis", memory)
         saver = await registry.get_checkpointer("redis", url)
         for name in (thread, memory):
             config: Any = {"configurable": {"thread_id": name, "checkpoint_ns": ""}}

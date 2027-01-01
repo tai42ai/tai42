@@ -21,8 +21,8 @@ from tai42_kit.logging import install_record_redaction, logging_settings, setup_
 from uvicorn.config import STARTUP_FAILURE
 
 from tai42_skeleton import asgi
-from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR, require_bus_for_shared_config
+from tai42_skeleton.app.build import build_app, register_cli_process_state
 from tai42_skeleton.app.serve_exit import arm_serve_exit
 from tai42_skeleton.app.serving_core import MCP_DOOR
 from tai42_skeleton.authz.execution import deployment_identity_scope
@@ -83,7 +83,7 @@ def create_app():
     # settings are read again once the bridge has applied it. The public factory
     # registers nothing, so an embedded host's root logger and fastmcp settings stay
     # untouched.
-    instance.register_cli_process_state()
+    register_cli_process_state()
 
     # This CLI-owned worker owns its whole logging surface, so the connector-secret
     # redactor covers every record in the process, not just the tai logger family.
@@ -104,7 +104,7 @@ def create_app():
     # its server's stop phase is bounded by uvicorn's graceful-shutdown cap, declared as the
     # runtime phase of its exit drain. uvicorn runs this factory inside its signal capture; the
     # public factory arms nothing, so an embedded host keeps its own.
-    app = instance.build_app()
+    app = build_app()
     arm_serve_exit(app.exit_drain, app.stop_began)
     return served
 
@@ -133,11 +133,11 @@ async def run_stdio():
 
     assert_multiproc_value_class()
 
-    app = instance.build_app()
+    app = build_app()
     # This CLI-configured process keeps its root logger on the applied env: once the
     # boot env bridge has applied the stored env, and across config reloads; fastmcp's
     # settings are read again once the bridge has applied it.
-    instance.register_cli_process_state()
+    register_cli_process_state()
     # stdio has no swappable serving surface and no fleet, so a profile apply / reload
     # is refused loudly rather than silently applied to a surface it cannot swap.
     app.lifecycle.on_reload(_refuse_stdio_profile_apply)
@@ -159,7 +159,7 @@ async def serve_stdio(app: "TaiMCP", manifest: "Manifest") -> None:
     No guard fronts stdio, so no request binds an identity: the serve binds the deployment's own once,
     and every request it handles inherits it — with access control off the one principal there is,
     with it on the identity its live grant builds. A deployment's own that cannot carry authority
-    (disabled, or with no policy) raises :class:`~tai42_skeleton.authz.execution.IdentityBindError` before
+    (disabled, or with no policy) raises :class:`~tai42_skeleton.authz.refusals.IdentityBindError` before
     any request is served.
     """
     async with app.app_context(manifest), deployment_identity_scope(MCP_DOOR.name):

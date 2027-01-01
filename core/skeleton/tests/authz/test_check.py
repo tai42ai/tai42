@@ -25,12 +25,13 @@ from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path, request_canonical_path
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
 from tai42_skeleton.access_control.role_surface import grantable_feature_tags
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
-from tai42_skeleton.app.route_registry import load_all_routes, route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.authz import check, synthesize_path
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity, resolve_caller_identity
@@ -1206,7 +1207,7 @@ def test_any_authenticated_operation_admits_a_scoped_key_at_both_edges(ac_env, b
     the tool edge drops the scope test for it the same way. The jq fences and the per-tag
     LEVEL pass still run at both edges."""
     from tai42_skeleton.operations import operation_metadata_of
-    from tai42_skeleton.operations.api_keys import get_me
+    from tai42_skeleton.operations.api_keys.me import get_me
 
     settings = AccessControlSettings()
     meta = operation_metadata_of(get_me)
@@ -1247,7 +1248,7 @@ def test_any_authenticated_operation_admits_a_scoped_key_at_both_edges(ac_env, b
 
 def _advertised_tools_meta():
     from tai42_skeleton.operations import operation_metadata_of
-    from tai42_skeleton.operations.manifest import list_mcp_advertised_tools
+    from tai42_skeleton.operations.manifest.runtime import list_mcp_advertised_tools
 
     meta = operation_metadata_of(list_mcp_advertised_tools)
     assert meta.route_template == "/api/mcp-status/{title}/advertised-tools"
@@ -1312,7 +1313,8 @@ def test_a_self_service_operation_needs_no_level_at_the_tool_edge(ac_env, bound_
     # holds no tag still dispatches a self-service operation (minting its own key), while a
     # non-self-service write under the same prefix stays denied for want of a level.
     from tai42_skeleton.operations import operation_metadata_of
-    from tai42_skeleton.operations.api_keys import add_scope_url, create_api_key
+    from tai42_skeleton.operations.api_keys.keys import create_api_key
+    from tai42_skeleton.operations.api_keys.scopes import add_scope_url
 
     settings = AccessControlSettings()
 

@@ -17,7 +17,7 @@ from tai42_contract.connectors.providers import ConnectorWay
 from tai42_contract.connectors.service import FlowOperation, StartConnectResult
 from tai42_contract.connectors.types import OAuthCredential
 
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.connectors.connection_steps import exchange_step
 from tai42_skeleton.connectors.custom.store import read_custom_connector
 from tai42_skeleton.connectors.oauth import authorization, redirect, state

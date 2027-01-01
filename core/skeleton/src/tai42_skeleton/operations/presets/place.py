@@ -9,11 +9,11 @@ from tai42_contract.presets import PRESET_KIND
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.media_formats.places import ConversionPlaceKind, ConversionPlaceRecord
-from tai42_skeleton.operations.presets.ownership import stored_ownership
 from tai42_skeleton.operations.presets.reach import presets_read_in_reach
 from tai42_skeleton.operations.presets.read import list_presets
 from tai42_skeleton.operations.presets.versions import _save_version_core, save_version
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
+from tai42_skeleton.presets.ownership import stored_ownership
 from tai42_skeleton.presets.version_draft import VersionDraft
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.schema import marks_a_file

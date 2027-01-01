@@ -43,7 +43,6 @@ from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import drive_end as drive_end_module
-from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import kill as kill_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -56,6 +55,7 @@ from tai42_skeleton.states.context import current_state_context
 from .._fakes.interactions_redis import FakeRedis
 from .._fakes.mcp_surface import remove_every_surface_tool
 from .._fakes.settled_attaches import settled
+from .._interactions_store import wire_ask_client, wire_ask_settings
 
 # The door a conversation turn that parked entered through; its thread is the park's thread.
 PARK_DOOR = channel_door("web")
@@ -81,11 +81,11 @@ def make_wired(monkeypatch, fake_redis, fake_client_ctx) -> SimpleNamespace:
     # redelivery clear) and reads the retention horizon; point both at the same fake/settings.
     monkeypatch.setattr(kill_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(kill_module, "interactions_settings", lambda: settings)
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     # A drive's end reads its run's taken-down mark on its own client.
     monkeypatch.setattr(drive_end_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(drive_end_module, "interactions_settings", lambda: settings)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_settings(monkeypatch, settings)
     monkeypatch.setattr(door_delivery, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(door_delivery, "interactions_settings", lambda: settings)
     monkeypatch.setattr(waiter_doors, "client_ctx", fake_client_ctx)

@@ -17,8 +17,10 @@ from starlette.responses import Response
 from tai42_skeleton.app import instance
 from tai42_skeleton.cli.openapi import build_openapi_spec
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations.limits import EffectiveLimits, Person, PersonLimitsOverride, PersonSettingsDefaults
-from tai42_skeleton.operations.limits.effective import values_in_effect
+from tai42_skeleton.operations.limits.defaults import PersonSettingsDefaults
+from tai42_skeleton.operations.limits.effective import EffectiveLimits, values_in_effect
+from tai42_skeleton.operations.limits.person import Person
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from tai42_skeleton.operations.sessions import template_reads, template_writes
 from tai42_skeleton.routers import agents as router
 from tai42_skeleton.sessions import kind_registry

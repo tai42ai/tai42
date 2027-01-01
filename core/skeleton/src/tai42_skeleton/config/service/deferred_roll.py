@@ -4,13 +4,13 @@ A caller whose own work must be finished before any worker restarts opens a
 :func:`deferring_rolls` scope around its changes. Inside it, every pipeline run builds, persists,
 broadcasts and pins the census as always, then records its reload in the scope's
 :class:`DeferredRolls` (:class:`DeferredReload`: the writer, the pin, the reload report) instead
-of deciding and rolling; its :class:`~tai42_skeleton.config.service.ApplyResult` reads
+of deciding and rolling; its :class:`~tai42_skeleton.config.service.results.ApplyResult` reads
 ``roll_deferred`` and carries no verdict yet. A run whose propagation raised records its reload
 too, so the scope's decision reads the latest statement of the fleet. Once the caller's work is
 done it decides and rolls ONCE over the scope
-(:meth:`~tai42_skeleton.config.service.ConfigService.run_deferred_rolls`) and folds the
+(:meth:`~tai42_skeleton.config.service.service.ConfigService.run_deferred_rolls`) and folds the
 :class:`~tai42_skeleton.config.recycle_roll.RollOutcome` into its result (:meth:`ApplyResult.rolled
-<tai42_skeleton.config.service.ApplyResult.rolled>`). Outside a scope every run decides inline.
+<tai42_skeleton.config.service.results.ApplyResult.rolled>`). Outside a scope every run decides inline.
 """
 
 from __future__ import annotations

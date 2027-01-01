@@ -1,4 +1,4 @@
-"""Unit oracles for :class:`~tai42_skeleton.config.service.ConfigService` — the manifest
+"""Unit oracles for :class:`~tai42_skeleton.config.service.service.ConfigService` — the manifest
 document doors: ``apply_change`` (read-modify-write) and ``apply_replace`` (whole-document),
 and the secret seal that keeps a resolved ``!ENV`` secret from ever baking to disk.
 

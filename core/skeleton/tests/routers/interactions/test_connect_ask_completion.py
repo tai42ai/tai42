@@ -16,7 +16,7 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors import connect_ask_steps
-from tai42_skeleton.connectors.providers import connectable, registry
+from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.service.connection_service import connect_ask as completion
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import withdrawal as withdrawal_module
@@ -310,7 +310,7 @@ async def test_a_yes_over_a_connector_the_person_may_not_use_is_refused_before_t
 
     wired.monkeypatch.setattr(registry, "everyones_connectors", dict)
     wired.monkeypatch.setattr(registry, "connectors_usable", usable)
-    wired.monkeypatch.setattr(connectable, "connectors_through_things", through_nothing)
+    wired.monkeypatch.setattr(registry, "_connectors_through_things", through_nothing)
     reads = _counting_reads(wired)
     await _seeded(wired, _connect_ask(wired.store))
     with pytest.raises(ConnectorOutOfReachError):

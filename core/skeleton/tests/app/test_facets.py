@@ -518,10 +518,10 @@ async def test_the_connectors_facet_hands_its_arguments_to_each_resolver(monkeyp
 
 
 async def test_the_connectors_facet_hands_an_error_to_the_connection_service(monkeypatch):
-    from tai42_skeleton.connectors.service import connection_service
+    from tai42_skeleton.connectors.service.connection_service import write_error as write_error_module
 
     write_error = AsyncMock()
-    monkeypatch.setattr(connection_service, "write_error", write_error)
+    monkeypatch.setattr(write_error_module, "write_error", write_error)
     await ConnectorsFacet().write_error("c1", "the token was refused")
     write_error.assert_awaited_once_with("c1", "the token was refused")
 

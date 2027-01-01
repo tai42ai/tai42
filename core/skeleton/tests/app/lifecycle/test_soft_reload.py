@@ -15,9 +15,7 @@ import pytest
 from tai42_kit.settings import bind_respawn_class_env
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-import tai42_skeleton.app.bus as bus_module
-from tai42_skeleton.app import applied_env
-from tai42_skeleton.app import epoch as epoch_mod
+from tai42_skeleton.app import applied_env, epoch_build
 from tai42_skeleton.app.bus import SlotLostError, WorkerBus, WorkerKind
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, discarded_build_statement, mark_discarded_build
@@ -27,7 +25,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ..._fakes.bus import FakeBus, OutageBus, fork_child_bus
-from ..._fakes.client_ctx import client_ctx_on_server
+from ..._fakes.client_ctx import client_ctx_on_server, serve_bus
 from ._doubles import _EnvConfig, _Mixin
 
 
@@ -39,7 +37,7 @@ async def test_a_reload_while_the_bus_cannot_answer_applies_by_the_names_last_re
     async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Any:
         owned.append(ownership.owns("RELOAD_TEST_SIBLING_ONLY"))
 
-    monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _build)
+    monkeypatch.setattr(epoch_build, "build_and_swap_epoch", _build)
     bus = OutageBus(origin="serve-1", remotes=["backend-1"])
     bus.rows[1].deployment_keys = ["RELOAD_TEST_SIBLING_ONLY"]
     await fleet_deployment_ownership(bus)
@@ -65,13 +63,13 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
     # subscription on that same loop keeps its slot: same name and generation, one resync.
     server = fakeredis.FakeServer()
 
-    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
+    serve_bus(monkeypatch, client_ctx_on_server(server))
     ttl = 0.6
 
     async def _blocking_build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Any:
         time.sleep(ttl * 2.5)
 
-    monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _blocking_build)
+    monkeypatch.setattr(epoch_build, "build_and_swap_epoch", _blocking_build)
     mixin = _Mixin()
     mixin._config_manager = _EnvConfig()  # pyright: ignore[reportAttributeAccessIssue]
     mixin.bind_serving_loop()
@@ -142,7 +140,7 @@ async def test_the_reload_states_the_recycle_class_keys_moved_off_their_bound_va
     async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Any:
         applied_env.apply_env_and_reset_settings(env, ownership)
 
-    monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _build)
+    monkeypatch.setattr(epoch_build, "build_and_swap_epoch", _build)
     monkeypatch.setattr(applied_env, "_loaded_env_keys", set())
     mixin = _Mixin()
     mixin._bus = cast("Any", FakeBus(origin="serve-1"))
@@ -163,7 +161,7 @@ def _refusing_mixin(monkeypatch: pytest.MonkeyPatch, refusal: Exception) -> _Mix
     async def _build(env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Any:
         raise refusal
 
-    monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _build)
+    monkeypatch.setattr(epoch_build, "build_and_swap_epoch", _build)
     mixin = _Mixin()
     mixin._bus = cast("Any", FakeBus(origin="serve-1"))
     mixin._config_manager = _RecycleEnvConfig()  # pyright: ignore[reportAttributeAccessIssue]
@@ -234,8 +232,8 @@ async def test_a_reload_from_a_handed_config_builds_it_unread_and_swaps_only_on_
 
         return _build
 
-    monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _recording("swap"))
-    monkeypatch.setattr(epoch_mod, "build_and_discard_epoch", _recording("discard"))
+    monkeypatch.setattr(epoch_build, "build_and_swap_epoch", _recording("swap"))
+    monkeypatch.setattr(epoch_build, "build_and_discard_epoch", _recording("discard"))
     mixin = _Mixin()
     mixin._bus = cast("Any", bus)
     mixin._config_manager = _UnreadConfig()  # pyright: ignore[reportAttributeAccessIssue]

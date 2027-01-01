@@ -219,7 +219,7 @@ def gate_party() -> GateParty:
     """The current admitted work and tool-run supervisor, for a recorded lock wait to record on their generation."""
     from tai42_skeleton.app.admission import current_admission
     from tai42_skeleton.app.epoch import current_epoch_or_none
-    from tai42_skeleton.operations.tool_runs.supervisor import running_supervisor
+    from tai42_skeleton.operations.tool_runs.in_flight import running_supervisor
 
     supervisor = running_supervisor()
     task: asyncio.Task[Any] | None = None

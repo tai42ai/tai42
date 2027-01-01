@@ -6,10 +6,11 @@ from collections.abc import Sequence
 from typing import Any
 
 from tai42_contract.interactions import AnswerFormat, MediaItem
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.interactions import helper
 from tai42_skeleton.interactions.ask.delivery import form_pages
+from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 
 
@@ -24,8 +25,8 @@ def question_media(
 
 async def stored_question_media(interaction_id: str) -> list[MediaItem]:
     """The media the stored question ``interaction_id`` names; none where the store holds it no more."""
-    store = InteractionStore(helper.interactions_settings().key_prefix)
-    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as r:
+    store = InteractionStore(interactions_settings().key_prefix)
+    async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, interaction_id)
     if state is None:
         return []

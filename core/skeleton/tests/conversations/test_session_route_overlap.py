@@ -31,8 +31,9 @@ from tai42_kit.time_testing import park_until, poll_until
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn import session_turn as session_turn_module
 from tai42_skeleton.interactions import hand_over as hand_over_module
@@ -113,7 +114,7 @@ def _route(monkeypatch, target_kind: str, policy: OverlapPolicy) -> Conversation
 
 
 async def _accept(text: str, pid: str, *, sender: str = _ADDR) -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio", _OUR, sender, sender, text, pid, medium_message_id=None, reply_to_medium_message_id=None
     )
 
@@ -124,7 +125,7 @@ async def _delivered(session: _Session, count: int) -> None:
 
 async def _posted_event() -> None:
     """Post :data:`_EVENT` to the address's thread on the ``line`` route."""
-    await turn_module.submit_event(
+    await event_door_module.submit_event(
         "line",
         ConversationEventSubmission(event=_EVENT, wait_seconds=0, address=_ADDR),
         "svc-int",

@@ -11,7 +11,7 @@ import asyncio
 import pytest
 
 from tai42_skeleton.access_control import principal_lifecycle, role_surface, roles
-from tai42_skeleton.access_control.user import DEPLOYMENT_CREATED_BY, DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_CREATED_BY, DEPLOYMENT_PRINCIPAL
 
 from ..ownership._acts_world import ActsWorld, acts_world, column
 

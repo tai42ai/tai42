@@ -930,7 +930,6 @@ def server(mcp_server: mcp_fakes.FakeMcpServer) -> Iterator[mcp_fakes.FakeMcpSer
 
 
 async def _through_adapter(config: TaiMCPConfig):
-    import tai42_skeleton.app.instance  # noqa: F401  (binds the app the adapter's monitoring reads)
     from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_call_wrapper
 
     return await mcp_tool_call_wrapper(

@@ -26,7 +26,6 @@ from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.extensions.builtin.ask_external import ask_external
 from tai42_skeleton.interactions import InteractionStore
-from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.ask import validate as validate_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.marketplace.compat import CorePluginBootError
@@ -34,7 +33,7 @@ from tai42_skeleton.marketplace.compat import CorePluginBootError
 from .._deployment_settings import set_public_base_url
 from .._fakes.mcp_surface import clean_server
 from .._fakes.template_renderer import FakeTemplateRenderer
-from .._interactions_store import await_add_event, configure_interactions_store
+from .._interactions_store import await_add_event, configure_interactions_store, wire_ask_client, wire_ask_settings
 
 _BUILTIN_MODULE = "tai42_skeleton.extensions.builtin.ask_external"
 
@@ -325,8 +324,8 @@ def test_config_on_config_agnostic_extension_rejected_at_apply_site():
 async def test_end_to_end_answer_delivered(monkeypatch, fake_redis, fake_client_ctx):
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     store = InteractionStore(settings.key_prefix)
 
     async def make_url(*, city: str, callback_url: str) -> str:
@@ -346,8 +345,8 @@ async def test_sync_wrapped_tool_works(monkeypatch, fake_redis, fake_client_ctx)
     # too — the wrapper awaits only when the result is awaitable.
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     store = InteractionStore(settings.key_prefix)
 
     def make_url(*, callback_url):  # sync tool
@@ -394,8 +393,8 @@ async def test_author_bound_verifier_lands_in_format_payload(monkeypatch, fake_r
     # an LLM-facing param.
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     store = InteractionStore(settings.key_prefix)
 
     # ask validates the verifier name against the registry at bind time; stub
@@ -477,8 +476,8 @@ async def test_verifier_rejected_at_ask_time_when_malformed_or_unknown(monkeypat
 
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
 
     class _Empty:
         def get(self, name: str) -> object:

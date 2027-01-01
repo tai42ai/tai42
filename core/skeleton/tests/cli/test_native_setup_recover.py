@@ -195,7 +195,7 @@ def test_recover_whose_config_provider_is_absent_exits_non_zero_naming_it(monkey
     def _absent_provider() -> TaiMCP:
         raise ImportError("config mode 'vault' needs the 'tai42_config_vault' provider (install tai42-config-vault)")
 
-    monkeypatch.setattr(instance, "build_app", _absent_provider)
+    monkeypatch.setattr("tai42_skeleton.app.build.build_app", _absent_provider)
 
     result = CliRunner().invoke(
         app_module.app,

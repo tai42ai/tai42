@@ -18,6 +18,8 @@ from tai42_kit.time_testing import park_until, poll_until, wait_reached
 from tai42_skeleton.hooks import cache
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
+from tai42_skeleton.hooks.runs.spawn import attempt_count, drain_hook_runs
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
 
 from .conftest import blocked, get_run, held_run, hook
@@ -91,7 +93,7 @@ async def test_the_attempts_begun_before_an_apply_are_reached_by_the_stop(
 
     after = current_manager()
     assert after is not before
-    assert {a_id, b_id} <= set(runtime._ATTEMPTS)
+    assert {a_id, b_id} <= set(spawn_module._ATTEMPTS)
 
     caplog.set_level(logging.WARNING)
     asyncio.get_running_loop().call_later(0.05, gate_a.set)
@@ -105,9 +107,9 @@ async def test_the_attempts_begun_before_an_apply_are_reached_by_the_stop(
     assert b_run.next_attempt_at <= runtime.now()
     assert [r for r in caplog.records if r.levelno == logging.WARNING and b_id in r.getMessage()]
 
-    assert runtime._ATTEMPTS == {}
+    assert spawn_module._ATTEMPTS == {}
     [c_id] = (await after.on_event("tb", {"n": 3})).run_ids
-    assert runtime.attempt_count() == 0
+    assert attempt_count() == 0
     c_run = await get_run(after, c_id)
     assert c_run is not None
     assert (c_run.status, c_run.claimed_by) == ("pending", None)
@@ -187,7 +189,7 @@ async def test_a_lowered_limit_bounds_the_old_and_the_new_attempts_together(
     gauge.gates[1].set()
     await wait_reached(gauge.started[2], "the third attempt's start")
     gauge.gates[2].set()
-    await runtime.drain_hook_runs()
+    await drain_hook_runs()
 
     assert gauge.peak == 2
     assert gauge.peaks_after_old == [1]
@@ -221,7 +223,7 @@ async def test_a_raised_limit_admits_a_new_attempt_at_once_and_the_waiting_one_a
     await wait_reached(gauge.started[1], "the second attempt's start")
     gauge.gates[1].set()
     gauge.gates[2].set()
-    await runtime.drain_hook_runs()
+    await drain_hook_runs()
     assert runtime._SLOTS_IN_USE == 0
 
 
@@ -242,7 +244,7 @@ async def test_a_cancelled_waiter_leaves_the_line_and_takes_no_slot(
     waiting = await _accept(manager, "t", 1)
     await poll_until(lambda: len(runtime._WAITERS) == 1)
 
-    task = runtime._ATTEMPTS[waiting]
+    task = spawn_module._ATTEMPTS[waiting]
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
 
@@ -250,7 +252,7 @@ async def test_a_cancelled_waiter_leaves_the_line_and_takes_no_slot(
     assert runtime._SLOTS_IN_USE == 1
     assert not gauge.started[1].is_set()
     gauge.gates[0].set()
-    await runtime.drain_hook_runs()
+    await drain_hook_runs()
     assert runtime._SLOTS_IN_USE == 0
 
 
@@ -291,7 +293,7 @@ async def test_the_sweep_counts_the_attempts_of_every_manager_generation(
     assert (await held_run(current_manager(), due)).status == "pending"
     for gate in gauge.gates[:2]:
         gate.set()
-    await runtime.drain_hook_runs()
+    await drain_hook_runs()
 
 
 # -- the in-memory reset is loud --------------------------------------------------------
@@ -311,7 +313,7 @@ async def test_an_in_memory_reset_under_a_running_attempt_is_loud(world, current
     assert "1 running" in reset_warning.getMessage()
 
     gate.set()
-    await runtime.drain_hook_runs()
+    await drain_hook_runs()
     assert [
         r
         for r in caplog.records

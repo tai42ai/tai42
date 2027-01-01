@@ -17,7 +17,9 @@ from tai42_contract.media_formats import ConversionLine
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan
+from tai42_skeleton.app.build import build_app
+from tai42_skeleton.authz.execution import RunsAsScan
+from tai42_skeleton.authz.refusals import IdentityAuthorityError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.conversations import backup
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -675,7 +677,7 @@ async def test_a_restored_route_naming_an_id_the_store_lacks_is_refused_per_row(
 @pytest.fixture
 def gated(monkeypatch) -> Iterator[MemoryStoredFileOwnership]:
     """The app's real template manager and use check, access control on, records in memory."""
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         yield stage_gated_stored_files(monkeypatch)
 
 

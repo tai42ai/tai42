@@ -5,7 +5,7 @@ A thin skin over the config facets (``tai42_app.config``), the admin reload seam
 
 * ``read_env`` — the stored env map plus the operator's secret-key marks.
 * ``write_env`` — merge a ``{key: value}`` env map (all values strings) through the
-  :class:`~tai42_skeleton.config.service.ConfigService` pipeline: validate the effective
+  :class:`~tai42_skeleton.config.service.service.ConfigService` pipeline: validate the effective
   config, write the env, hot-reload the process, and broadcast the reload to the fleet.
 * ``read_mode`` — the active config backend mode (``file`` or an external provider's mode).
 * ``read_settings_schema`` — every registered settings group with per-field current
@@ -36,7 +36,7 @@ from tai42_skeleton.app.lifecycle.config_reload import stored_env
 from tai42_skeleton.config import config_mode
 from tai42_skeleton.config.boundary import ENV_KEY_RE
 from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,

@@ -16,6 +16,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.holders import account_end_holders
+from tai42_skeleton.operations.live_config import live_judged_config
 from tai42_skeleton.ownership.end_rows import RemovedNames
 from tai42_skeleton.publications.bodies import empty_body
 from tai42_skeleton.publications.store import publication_store
@@ -124,6 +125,6 @@ async def test_a_profile_an_account_s_end_removes_is_held_by_the_publications_th
     removed = RemovedNames(
         kind=SANDBOX_PROFILE_KIND.key, noun="sandbox profile", names=["lab", "unnamed"], served_names={}
     )
-    assert await account_end_holders([removed], own=()) == {
+    assert await account_end_holders([removed], own=(), live_judged_config=live_judged_config) == {
         (SANDBOX_PROFILE_KIND.key, "lab"): [_holder("site", "publication 'site' runs under sandbox profile 'lab'")]
     }

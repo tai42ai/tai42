@@ -234,7 +234,7 @@ _REGISTERED_AUTHED = {
 
 
 def _registered_conversation_routes():
-    from tai42_skeleton.app.route_registry import load_api_routes
+    from tai42_skeleton.app.route_registry.scan import load_api_routes
 
     return [m for m in load_api_routes() if m.path.startswith("/api/conversation")]
 

@@ -7,7 +7,7 @@ import pytest
 from jsonschema import Draft202012Validator, ValidationError
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
-from tai42_skeleton.app.route_registry import RouteMetadata
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 from tai42_skeleton.cli.openapi import _COMPLETION_OWED_DESCRIPTION
 
 from .conftest import _openapi_path, _operation

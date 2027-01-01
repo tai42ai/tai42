@@ -15,7 +15,7 @@ as plain text.
 :func:`mint_pairing_code` is the tool-side feature body: it resolves the
 ``(channel, our_identity)`` route exactly as the accept path does (canonicalizing
 ``our_identity`` first, then the shared
-:func:`~tai42_skeleton.conversations.turn._resolve_channel_route` seam), refuses loudly when
+:func:`~tai42_skeleton.conversations.turn.routing._resolve_channel_route`), refuses loudly when
 the resolved target has multichannel turned off, and otherwise mints a fresh single-use code
 for the ``sender`` address — rotating out any code already open for that same conversation. The
 RAW code is returned once, here, and is never a key or a value of the code's store; the text that
@@ -106,10 +106,7 @@ async def mint_pairing_code(channel: str, our_identity: str, sender: str) -> tup
         ConversationRouteResolutionError: No channel route matches ``(channel, our_identity)``.
         MultichannelDisabledError: The resolved target has multichannel turned off.
     """
-    # Imported inside the call to break a module-level cycle: the turn engine imports
-    # ``classify`` from this module, so this module must not import turn at load time. Read
-    # through the ``turn`` package (which re-exports it), so it stays overridable at that alias.
-    from tai42_skeleton.conversations.turn import _resolve_channel_route
+    from tai42_skeleton.conversations.turn.routing import _resolve_channel_route
 
     for name, value in (("channel", channel), ("our_identity", our_identity), ("sender", sender)):
         if not value or not value.strip():

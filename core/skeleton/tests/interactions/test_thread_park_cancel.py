@@ -33,11 +33,10 @@ from tai42_contract.tools import tool_call_frame
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import InteractionStore, ask
-from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.states.context import state_context
 
-from .._interactions_store import configure_interactions_store
+from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings
 
 _THREAD = "bridge:chat:+15550001111"
 _OTHER_THREAD = "bridge:chat:+15559990000"
@@ -178,8 +177,8 @@ async def test_reconcile_thread_park_members_removes_only_the_snapshot(fake_redi
 
 def _wire(monkeypatch, fake_client_ctx) -> InteractionsSettings:
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     return settings
 
 

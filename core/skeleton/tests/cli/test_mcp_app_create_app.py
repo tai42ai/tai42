@@ -33,7 +33,7 @@ from .conftest import (
     _stale_uds_socket,
 )
 
-_LOGGING_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
+_LOGGING_KEY = "tai42_skeleton.app.build.apply_logging_settings"
 
 
 pytestmark = pytest.mark.usefixtures("log_record_factory_restored")

@@ -12,14 +12,17 @@ from tai42_kit.time_testing import park_until, wait_reached
 
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.connectors.service.connection_service import ConcurrentConnectionUpdateError, patch_sub_services
+from tai42_skeleton.connectors.service.connection_service import patch
+from tai42_skeleton.connectors.service.connection_service.patch import patch_sub_services
+from tai42_skeleton.connectors.service.connection_service.persist import ConcurrentConnectionUpdateError
+from tai42_skeleton.connectors.store.persistence import load_record_with_blob
 
 from ..conftest import CID, make_form_record, make_form_stdio_descriptor, make_oauth_record
 from .conftest import ORIGIN, form_multi_descriptor, install_in_place
 
 
 async def test_patch_unchanged_raises(harness):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID, enabled_sub_services=["mail"])
     with pytest.raises(ValueError, match="unchanged"):
         await patch_sub_services(
@@ -31,7 +34,7 @@ async def test_patch_unchanged_raises(harness):
 
 
 async def test_patch_inline_add_when_scopes_granted(harness):
-    _, records, _, _, events, _ = harness
+    records, _, _, events, _ = harness
     # cal scope already granted → inline add, no consent.
     records[CID] = make_oauth_record(
         connection_id=CID,
@@ -53,7 +56,7 @@ async def test_patch_inline_add_ignores_off_list_origin(harness):
     """An inline-only PATCH (cal's scope already granted → no consent fork, no
     redirect flow) is NOT gated on the redirect allow-list — an off-list Origin
     still commits the inline change."""
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record(
         connection_id=CID,
         enabled_sub_services=["mail"],
@@ -71,7 +74,7 @@ async def test_patch_inline_add_ignores_off_list_origin(harness):
 
 
 async def test_patch_removal_toggles_off(harness):
-    _, records, _, _, events, _ = harness
+    records, _, _, events, _ = harness
     records[CID] = make_oauth_record(
         connection_id=CID,
         enabled_sub_services=["mail", "cal"],
@@ -94,7 +97,7 @@ async def test_patch_interleaved_writers_loser_raises_instead_of_clobbering(harn
     lock never serialises, mirroring the fail-open Redis-outage posture): the
     writer whose persist runs second loses the compare-and-set, raises
     ConcurrentConnectionUpdateError, and leaves the winner's record untouched."""
-    cs_mod, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record(
         connection_id=CID,
         enabled_sub_services=["mail"],
@@ -104,7 +107,7 @@ async def test_patch_interleaved_writers_loser_raises_instead_of_clobbering(harn
     loser_loaded = asyncio.Event()
     loser_may_persist = asyncio.Event()
     loads = {"count": 0}
-    unpaused_load = cs_mod.load_record_with_blob
+    unpaused_load = load_record_with_blob
 
     async def gated_load(cid, **kwargs):
         result = await unpaused_load(cid, **kwargs)
@@ -116,7 +119,7 @@ async def test_patch_interleaved_writers_loser_raises_instead_of_clobbering(harn
             await park_until(loser_may_persist)
         return result
 
-    monkeypatch.setattr(cs_mod, "load_record_with_blob", gated_load)
+    monkeypatch.setattr(patch, "load_record_with_blob", gated_load)
 
     loser = asyncio.ensure_future(
         patch_sub_services(
@@ -150,7 +153,7 @@ async def test_patch_off_list_origin_persists_nothing(harness):
     OAuth flow) with an off-list Origin fails closed BEFORE the inline persist
     or flow start — the store and the flow state stay untouched, so no partial sub-service change leaks. The typed
     RedirectUriNotAllowedError (an OAuthError) surfaces for the router to map to 400."""
-    _, records, store, _flows, events, _ = harness
+    records, store, _flows, events, _ = harness
     records[CID] = make_oauth_record(
         connection_id=CID,
         enabled_sub_services=["mail"],
@@ -168,7 +171,7 @@ async def test_patch_off_list_origin_persists_nothing(harness):
 
 
 async def test_patch_of_a_connector_no_longer_installed_is_out_of_reach(harness):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID, enabled_sub_services=["mail"])
 
     registry.reset_registry()
@@ -182,7 +185,7 @@ async def test_patch_of_a_connector_no_longer_installed_is_out_of_reach(harness)
 
 
 async def test_patch_consent_fork_when_scopes_missing(harness):
-    _, records, _, _flows, events, _ = harness
+    records, _, _flows, events, _ = harness
     # cal scope NOT granted → consent flow.
     records[CID] = make_oauth_record(
         connection_id=CID,
@@ -206,7 +209,7 @@ async def test_patch_form_toggles_on_inline_ignoring_scopes(harness):
     """A form connection has no OAuth consent flow, so toggling a sub-service ON
     is always inline — even when that sub-service declares scopes the record never
     granted (the consent-fork path is reserved for kind == "oauth")."""
-    _, records, _, _flows, _, _ = harness
+    records, _, _flows, _, _ = harness
     install_in_place(form_multi_descriptor())
     records[CID] = make_form_record(
         connection_id=CID,
@@ -229,7 +232,7 @@ async def test_patch_refuses_unlaunchable_sub_service_before_saving(harness):
     """Toggling ON a sub-service whose launch command the resolver refuses (a
     ``pkg_version`` that would read as a launcher flag) is rejected at validation,
     before the record is saved."""
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     base = make_form_stdio_descriptor()
     install_in_place(
         base.model_copy(

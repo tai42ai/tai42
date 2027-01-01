@@ -6,7 +6,7 @@ import logging
 
 from tai42_contract.interactions import VisitAct
 
-from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
 
 from .conftest import all_runs, as_process, get_run, hook
 
@@ -15,7 +15,7 @@ async def test_the_former_holder_changes_nothing(backend, world, hook_runs, cloc
     manager = hook_runs.use(backend.manager())
     await manager.register(hook("a"))
     as_process(monkeypatch, "old-host:1:aaaa")
-    monkeypatch.setattr(runtime, "spawn_attempt", lambda job: None)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", lambda job: None)
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
 
     clock.advance(manager.settings.run_lease_seconds + 1)

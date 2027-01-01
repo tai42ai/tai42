@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.holder_kinds import HolderKind
 

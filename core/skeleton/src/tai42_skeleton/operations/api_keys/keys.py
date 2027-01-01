@@ -10,10 +10,10 @@ from tai42_contract.accounts.errors import LastAdminError
 from tai42_contract.secrets import SecretText
 from tai42_kit.model_refusals import refusals_text
 
-import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import api_key_lifecycle, management
 from tai42_skeleton.access_control.claim_links import ClaimLinkError
 from tai42_skeleton.access_control.claim_links import create_claim_link as _create_claim_link
+from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -23,7 +23,7 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     operation,
 )
-from tai42_skeleton.operations._authority import owner_of, require_owned_by_caller
+from tai42_skeleton.operations._authority import owner_of, require_owned_by_caller, resolve_caller
 from tai42_skeleton.operations.response_models.api_keys import (
     ApiKeyCreateResult,
     ClaimLinkResult,
@@ -43,6 +43,7 @@ from .models import (
     KeyScopesModify,
     NonEmptyText,
 )
+from .ownership import _record_policy_version
 
 
 @operation(summary="List api-key token payloads", tags=["access-control"], response_model=TokenPayloadList)
@@ -53,9 +54,9 @@ async def list_tokens_payload() -> list[dict[str, Any]]:
     """
     # OFF: access control disabled → no provisioned keys; the honest empty list,
     # never a store read under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         return []
-    caller = await _pkg.resolve_caller()
+    caller = await resolve_caller()
     payload = await management.get_all_existing_tokens_payload()
     if not caller.is_admin:
         payload = [p for p in payload if owner_of(p.get("policy_data")) == caller.principal]
@@ -95,9 +96,9 @@ async def create_api_key(
     """
     # OFF: access control disabled → refuse the mint with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
-    caller = await _pkg.resolve_caller()
+    caller = await resolve_caller()
     # Every key belongs to a principal; the ownerless option is gone. Ownership is exactly
     # one level deep — a key cannot mint keys for other principals unless its principal is
     # admin.
@@ -136,7 +137,7 @@ async def create_api_key(
     # (the authority), invalidated the policy cache, and returned the exact body it
     # committed; record that body as durable PG history. A store failure above raised
     # before this, so the history is not touched.
-    await _pkg._record_policy_version(user_id, committed_body)
+    await _record_policy_version(user_id, committed_body)
     return {"api_key": raw_key, "key_fingerprint": key_fingerprint}
 
 
@@ -172,10 +173,10 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     """
     # OFF: access control disabled → refuse the edit with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
     updates = _read_key_edit(updates)
-    caller = await _pkg.resolve_caller()
+    caller = await resolve_caller()
     # Ownership + owner-claim immutability pre-checks (reads the stored body once when a
     # check needs it).
     await ownership._authorize_key_edit(caller, user_id, updates)
@@ -192,7 +193,7 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     # Store-first: the edit has landed in the enforced store (which invalidated the policy
     # cache) and returned the exact committed body; record it as a new PG version (see
     # ``_record_policy_version``).
-    await _pkg._record_policy_version(user_id, updated)
+    await _record_policy_version(user_id, updated)
     if "description" in updates and not await api_key_lifecycle.write_key_description(user_id, updates["description"]):
         raise ConflictError(
             f"user id {user_id!r} lost its identity record while the edit ran: the description is not saved, "
@@ -247,11 +248,11 @@ async def modify_api_key_scopes(
     _reject_add_duplicates(add)
     # OFF: access control disabled → refuse the write with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
     if not add and not remove:
         raise BadRequestError("nothing to change: provide scopes to add or remove")
-    caller = await _pkg.resolve_caller()
+    caller = await resolve_caller()
     ownership.refuse_owned_key_grant_change(caller)
     stored_body = await management.get_policy_body(user_id)
     if stored_body is None:
@@ -275,7 +276,7 @@ async def modify_api_key_scopes(
     # (invalidating the policy cache) and returns the committed body, then the durable
     # version record (incl. the ``updated`` None → 404 re-check).
     updated = await _edit_key_policy(user_id, scopes=new)
-    await _pkg._record_policy_version(user_id, updated)
+    await _record_policy_version(user_id, updated)
     return {"user_id": user_id, "updated": True, "scopes": new}
 
 
@@ -298,9 +299,9 @@ async def revoke_api_key(user_id: str) -> dict[str, Any]:
     """
     # OFF: access control disabled → refuse the revoke with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
-    caller = await _pkg.resolve_caller()
+    caller = await resolve_caller()
     if not caller.is_admin:
         # A non-admin may revoke only a key it owns.
         await require_owned_by_caller(caller, user_id)
@@ -337,9 +338,9 @@ async def create_claim_link(api_key: SecretText, ttl_seconds: int | None) -> dic
     """
     # OFF: access control disabled → refuse the claim-link mint with a named,
     # machine-readable reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
-    caller = await _pkg.resolve_caller()
+    caller = await resolve_caller()
     try:
         return await _create_claim_link(
             api_key=api_key,

@@ -27,7 +27,7 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations.api_keys import validate_condition
+from tai42_skeleton.operations.api_keys.conditions import validate_condition
 
 from .._fakes.jq_owner_views import serve_broken_library, serve_owner_views
 from .._fakes.template_renderer import FakeTemplateRenderer

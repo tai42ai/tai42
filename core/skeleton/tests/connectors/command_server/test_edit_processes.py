@@ -27,9 +27,9 @@ from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.app.lifecycle import component_import, mcp_probe, mcp_reload
+from tai42_skeleton.app.lifecycle import mcp_probe, mcp_reload
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.connectors import command_requests, fleet, managed_listing, token_injection
+from tai42_skeleton.connectors import command_requests, fleet, managed_listing, mounted_servers, token_injection
 from tai42_skeleton.connectors.command_server import call_meta
 from tai42_skeleton.connectors.command_server.process_call import end_server_processes
 from tai42_skeleton.connectors.custom import command_record, create, edit, ownership, save
@@ -137,14 +137,14 @@ async def worker(
     monkeypatch.setattr(edit, "_still_used", AsyncMock(return_value=[]))
     monkeypatch.setattr(edit, "_rename_overlay", AsyncMock())
     monkeypatch.setattr(edit, "_drop_overlay", AsyncMock())
-    for module in (ownership, component_import, command_record):
+    for module in (ownership, mounted_servers, command_record):
         monkeypatch.setattr(module, "read_custom_connector", worker.read)
-    for module in (edit, component_import):
+    for module in (edit, mounted_servers):
         monkeypatch.setattr(module, "read_connector_listings", worker.listings)
         monkeypatch.setattr(module, "read_mounted_settings", AsyncMock(return_value=[]))
     for module in (managed_listing, mcp_probe, command_requests):
         monkeypatch.setattr(module, "read_kept_listing", worker.listing)
-    for module in (component_import, managed_listing, mcp_probe, mcp_reload):
+    for module in (mounted_servers, managed_listing, mcp_probe, mcp_reload):
         monkeypatch.setattr(module, "listing_store_configured", lambda: True)
     monkeypatch.setattr(command_requests, "_read_record", command_record.read_command_server_record)
 

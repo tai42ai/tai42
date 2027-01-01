@@ -71,6 +71,7 @@ from tai42_skeleton.hooks.runs import runtime as hook_runs_runtime
 from tai42_skeleton.hooks.runs.listing import listed_sections
 from tai42_skeleton.hooks.runs.metrics import hook_run_metrics
 from tai42_skeleton.hooks.runs.models import HookRun, HookRunsCursor
+from tai42_skeleton.hooks.runs.spawn import spawn_attempt
 from tai42_skeleton.hooks.trigger_auth import webhook_trigger_auth
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
@@ -654,7 +655,7 @@ async def retry_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the door's 
     hook_run_metrics().retried.inc()
     logger.info("hook run %s (%s on %s) retried by an operator", run.id, run.hook, run.topic)
     if spawn:
-        hook_runs_runtime.spawn_attempt(run)
+        spawn_attempt(run)
     return hook_run_view(run)
 
 

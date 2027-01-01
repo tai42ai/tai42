@@ -15,7 +15,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data import current_user_of_record
 from tests._fakes.reply_texts import reply_texts_in
 
-from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations import session_replies as session_replies_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import PairingTarget
@@ -23,8 +23,8 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL, send_session_reply
 from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.conversations.turn.failed_turn import TURN_FAILED_EVENT_TOPIC
-from tai42_skeleton.hooks import cache as hooks_cache
-from tai42_skeleton.interactions.session_ask import session_asker
+from tai42_skeleton.hooks import manager_reach
+from tai42_skeleton.interactions.asker_context import session_asker
 from tai42_skeleton.sessions.actor import asks as asks_module
 from tai42_skeleton.sessions.address_reply import SessionReply
 from tai42_skeleton.tools.builtin.conversation_language import state_conversation_language
@@ -145,7 +145,7 @@ async def test_a_line_sends_the_route_s_catalogue_text(monkeypatch, line, texts,
 async def test_a_line_reaches_the_api_route_s_callback_as_an_error(monkeypatch, line):
     posted: list[dict] = []
     monkeypatch.setattr(
-        delivery_module,
+        delivery_api_module,
         "_post_callback",
         _accepting_callback(posted, record=lambda url, body, signature: json.loads(body)),
     )
@@ -460,7 +460,7 @@ async def test_a_reply_program_s_failure_on_a_turn_no_participant_sent_sends_not
     monkeypatch, caplog, opened_by
 ):
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     channel = FakeChannel()
     _wire(monkeypatch, _programmed(".text | error"), channel)
 

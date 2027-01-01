@@ -12,9 +12,9 @@ import time
 from dataclasses import dataclass, field
 
 from redis.asyncio import Redis as AsyncRedis
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import (
     TERMINAL_STATUSES,
     ConversationRecord,
@@ -117,7 +117,7 @@ class RecordIndexMixin(RecordStoreBase):
         wanted = frozenset({DeliveryStatus.PENDING_DELIVERY, DeliveryStatus.PROVISIONAL})
         now = time.time()
         stranded_before = now - self.settings.delivery_claim_lease_seconds
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             candidates = [
                 *await self._indexed_ids(r, frozenset({DeliveryStatus.PENDING_DELIVERY}), now),
                 *await self._provisional_ids(r, due_only=due_only, now=now),
@@ -174,7 +174,7 @@ class RecordIndexMixin(RecordStoreBase):
         unreadable = 0
         wanted = {status.value for status in statuses}
         now = time.time()
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             for message_id in await self._indexed_ids(r, statuses, now):
                 hashed = await awaited(r.hgetall(self.settings.keyspace.record_key(message_id)))
                 if not hashed:
@@ -204,7 +204,7 @@ class RecordIndexMixin(RecordStoreBase):
         """
         now = time.time()
         accepted_key = self.settings.keyspace.status_index_key(DeliveryStatus.ACCEPTED.value)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             for member in await awaited(r.zrange(accepted_key, 0, -1)):
                 message_id = _member(member)
                 hashed = await awaited(r.hgetall(self.settings.keyspace.record_key(message_id)))

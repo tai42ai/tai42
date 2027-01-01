@@ -23,8 +23,9 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 # classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
 import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.config.service import ApplyResult, OrphanEnvWriteError, ProfileApplyOutcome
+from tai42_skeleton.config.errors import OrphanEnvWriteError
 from tai42_skeleton.config.service.exclusion import write_exclusion
+from tai42_skeleton.config.service.results import ApplyResult, ProfileApplyOutcome
 from tai42_skeleton.operations._broadcast import FleetBroadcastError, apply_response, profile_apply_response
 
 from .._fakes.bus import FakeBus

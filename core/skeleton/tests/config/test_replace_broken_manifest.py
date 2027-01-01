@@ -19,11 +19,11 @@ from tai42_skeleton.backup.sections import _import_manifest
 from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.secret_seal import ResolvedSecretError
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError, ConflictError
-from tai42_skeleton.operations import manifest as manifest_ops
+from tai42_skeleton.operations.manifest import runtime as runtime_ops
 
 from .._fakes.bus import FakeBus
 from .._fakes.mcp_surface import clean_server
@@ -230,10 +230,10 @@ async def test_the_manifest_replace_answers_with_the_posted_document_s_fault_alo
     _serve_from_app(monkeypatch, manager)
 
     with pytest.raises(BadRequestError) as caught:
-        await manifest_ops.update_manifest("connectorz: []\n")
+        await runtime_ops.update_manifest("connectorz: []\n")
     assert str(caught.value) == "invalid manifest: unknown field connectorz"
 
-    await manifest_ops.update_manifest("mcp:\n- title: srv\n  config:\n    url: http://x\n")
+    await runtime_ops.update_manifest("mcp:\n- title: srv\n  config:\n    url: http://x\n")
     assert manager.read_manifest() == _document()
 
 

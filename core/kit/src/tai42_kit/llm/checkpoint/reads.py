@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Any
 
-from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 
 decode_failures: ContextVar[list[CheckpointSerializationError] | None] = ContextVar(
     "tai42_checkpoint_decode_failures", default=None

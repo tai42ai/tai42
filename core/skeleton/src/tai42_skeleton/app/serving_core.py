@@ -15,7 +15,8 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.mcp_endpoints import record_sse_pairing
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.app.route_registry import MOUNT_METHODS, route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.route_action import MOUNT_METHODS
 from tai42_skeleton.app.sessions import ReloadRejectionMiddleware, SessionRegistry, SessionTrackingMiddleware
 from tai42_skeleton.app.transport_stream import SessionCallAdmissionMiddleware
 from tai42_skeleton.backend.registry import BackendHolder

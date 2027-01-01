@@ -32,12 +32,11 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, 
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import target_validators
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
-from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.conversations.turn.model_call import THREAD_OWNED_REFUSAL
 from tai42_skeleton.conversations.turn.operator_send import operator_send
@@ -55,6 +54,7 @@ from .conftest import (
     EchoTool,
     FakeChannel,
     FakeManager,
+    _mode_store,
     _settle,
     _store,
     _wire,
@@ -169,7 +169,7 @@ def _serve(
 
 
 async def _accept(text: str, pid: str, *, attachments: list[MediaItem] | None = None) -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio",
         _OUR,
         _ADDR,
@@ -309,7 +309,7 @@ async def test_an_operator_s_file_sent_in_a_manual_period_reaches_the_next_model
     route = _route()
     _wire(monkeypatch, FakeManager(route), _MediaChannel())
     serve_tool(monkeypatch, tools)
-    modes = ConversationModeStore(ConversationsSettings())
+    modes = _mode_store()
 
     async with media_meta_on_fakeredis(monkeypatch):
         store = InboundMediaMetaStore(ConversationsSettings())

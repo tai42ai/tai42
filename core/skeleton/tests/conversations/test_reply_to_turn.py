@@ -12,9 +12,9 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import in_virtual_time
 
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn import api_door as api_door_module
 from tai42_skeleton.conversations.turn import intake as intake_module
 
 from .conftest import (
@@ -42,7 +42,7 @@ def _seed_routes(conversations_env):
 
 
 async def _accept(text: str, pid: str, *, medium: str | None, quotes: str | None, **extra) -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio",
         _OUR,
         _ADDR,
@@ -195,11 +195,11 @@ async def test_an_api_message_quoting_an_earlier_answer_carries_its_text(convers
     route = _tool_api_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "the earlier answer")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    first = await turn_module.submit_api_message("tool-api", "u-7", "hi", "caller", 2, client_connected=_connected)
+    first = await api_door_module.submit_api_message("tool-api", "u-7", "hi", "caller", 2, client_connected=_connected)
     await _settle()
-    second = await turn_module.submit_api_message(
+    second = await api_door_module.submit_api_message(
         "tool-api", "u-7", "about that", "caller", 2, reply_to_message_id=first.message_id, client_connected=_connected
     )
     await _settle()
@@ -215,11 +215,11 @@ async def test_an_api_message_quoting_another_threads_record_is_not_found(conver
     route = _tool_api_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route))
     _wire_tool(monkeypatch, lambda kw: "the earlier answer")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    first = await turn_module.submit_api_message("tool-api", "u-7", "hi", "caller", 2, client_connected=_connected)
+    first = await api_door_module.submit_api_message("tool-api", "u-7", "hi", "caller", 2, client_connected=_connected)
     await _settle()
-    other = await turn_module.submit_api_message(
+    other = await api_door_module.submit_api_message(
         "tool-api", "u-8", "about that", "caller", 2, reply_to_message_id=first.message_id, client_connected=_connected
     )
     await _settle()

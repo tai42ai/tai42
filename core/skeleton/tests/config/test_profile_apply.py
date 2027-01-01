@@ -1,5 +1,5 @@
 """Unit oracles for the settings-profile APPLY pipeline
-(:meth:`~tai42_skeleton.config.service.ConfigService.apply_replace_env`) and its
+(:meth:`~tai42_skeleton.config.service.service.ConfigService.apply_replace_env`) and its
 dedicated response builder
 (:func:`~tai42_skeleton.operations._broadcast.profile_apply_response`).
 
@@ -33,7 +33,8 @@ from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.admission import Admission
 from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind, WorkerRow, WorkerState
-from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch
+from tai42_skeleton.app.epoch import Epoch
+from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.app.recycle import (
     FAILED,
     RECYCLED,
@@ -50,7 +51,8 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, published_env_readers
 from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.recycle_policy import RecycleDecision, RecycleReason, ReportedKeys
-from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
+from tai42_skeleton.config.service.results import ProfileApplyOutcome
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations._broadcast import SELF_DEFERRED, FleetBroadcastError, profile_apply_response

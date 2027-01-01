@@ -22,10 +22,11 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.state_context import state_context
 
-from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.interactions.ask.prepared import AskDraft
-from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL, session_asker
+from tai42_skeleton.interactions.asker_context import session_asker
+from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import OperationRegistry
 from tai42_skeleton.operations.decorator import operation_metadata_of

@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable
 from tai42_contract.app import tai42_app
 from tai42_contract.sub_mcp import RouteConfig
 
+from tai42_skeleton.app.instance import running_app
 from tai42_skeleton.app.sub_mcp_app import validate_registration
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
 
@@ -55,12 +56,10 @@ async def register_sub_mcp_app(slug: str, tools: list[str], transport: str = "ht
     reads no registry and builds nothing. Any failure — a store error, a bad slug, a
     listener's error — propagates loudly.
     """
-    from tai42_skeleton.app.instance import build_app
-
     validate_registration(slug, transport)
     await get_sub_mcp_store().save_route(slug, RouteConfig(tools=tools, transport=transport))
     try:
-        await build_app().sub_app.mcp_sub_app_router.bind_route(slug, tools, transport=transport)
+        await running_app().sub_app.mcp_sub_app_router.bind_route(slug, tools, transport=transport)
     finally:
         await _notify_mount_changed()
 

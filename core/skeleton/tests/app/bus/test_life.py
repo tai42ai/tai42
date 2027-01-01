@@ -35,7 +35,7 @@ from tai42_skeleton.app.bus.ops import ReloadConfig
 from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from ..._fakes.client_ctx import client_ctx_on_server, client_ctx_raising
+from ..._fakes.client_ctx import client_ctx_on_server, client_ctx_raising, serve_bus
 from .conftest import (
     _make_nonmember_bus,
     _noop_op,
@@ -230,7 +230,7 @@ async def test_a_claim_the_bus_does_not_answer_is_left_to_the_subscription(
     monkeypatch: pytest.MonkeyPatch, server: fakeredis.FakeServer, caplog: pytest.LogCaptureFixture
 ) -> None:
     bus = _unclaimed_bus()
-    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_raising(RedisConnectionError, "connection refused"))
+    serve_bus(monkeypatch, client_ctx_raising(RedisConnectionError, "connection refused"))
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.bus"):
         await bus.begin_life()
 
@@ -241,7 +241,7 @@ async def test_a_claim_the_bus_does_not_answer_is_left_to_the_subscription(
     with pytest.raises(RuntimeError, match="not minted"):
         _ = bus.identity
 
-    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
+    serve_bus(monkeypatch, client_ctx_on_server(server))
     task, joined = await _spawn_subscriber(bus, _noop_op)
     try:
         assert (joined.name, joined.generation) == ("serve-1", 1)

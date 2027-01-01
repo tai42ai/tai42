@@ -28,7 +28,9 @@ from tai42_kit.settings import reset_all_settings
 from tests._route_generations import ProbeRoute, commit_generation, record_route, stage_generation
 
 import tai42_skeleton.access_control.startup as startup
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.errors import AccessControlStartError
+from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.startup import (
     check_accounts_providers_configured,
     check_accounts_providers_need_access_control,
@@ -41,7 +43,6 @@ from tai42_skeleton.access_control.startup import (
     seed_roles,
     validate_declared_display_names,
 )
-from tai42_skeleton.access_control.user import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
@@ -334,11 +335,11 @@ async def test_seed_deployment_principal_creates_its_row_under_the_editor_role(
 async def test_seed_deployment_principal_leaves_an_edited_policy_as_it_is(
     access_control_store: FakeAccessControlPg,
 ) -> None:
-    from tai42_skeleton.access_control import role_surface, roles
+    from tai42_skeleton.access_control import role_surface
 
     await role_surface.seed_default_roles()
     await seed_deployment_principal()
-    await roles.apply_role(DEPLOYMENT_PRINCIPAL, "viewer")
+    await apply_role(DEPLOYMENT_PRINCIPAL, "viewer")
     edited = access_control_store.policy_body(DEPLOYMENT_PRINCIPAL)
 
     await seed_deployment_principal()
@@ -408,9 +409,9 @@ def _bind_public_check(monkeypatch: pytest.MonkeyPatch, routes: list, prefixes=(
     """Point the pre-auth check at fixed route metadata and operator prefixes. The check
     reads only ``.path``/``.methods``/``.authed``/``.public``/``.pre_auth`` off each entry,
     so lightweight stand-ins suffice."""
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
-    monkeypatch.setattr(rr.route_registry, "pending_routes", lambda: routes)
+    monkeypatch.setattr(route_registry, "pending_routes", lambda: routes)
     _bind_public_prefixes(monkeypatch, prefixes)
 
 
@@ -467,7 +468,7 @@ async def test_check_always_public_routes_passes_and_logs_the_pre_auth_surface(
 async def test_a_corrected_reload_passes_the_pre_auth_check_after_a_refused_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     _bind_public_prefixes(monkeypatch, ("/portal",))
     commit_generation(route_registry, ProbeRoute("/api/kept"))
@@ -505,9 +506,9 @@ def _bind_spa_check(
     """Point ``check_spa_shell_public`` at fixed route metadata as the generation being built + a fixed
     derived reserved set + fixed settings. The audit reads only ``.path``/``.methods``/``.authed`` per route."""
     import tai42_skeleton.access_control.verifier as verifier_module
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
-    monkeypatch.setattr(rr.route_registry, "pending_routes", lambda: routes)
+    monkeypatch.setattr(route_registry, "pending_routes", lambda: routes)
     monkeypatch.setattr(verifier_module, "registered_reserved_get_paths", lambda _routes: frozenset(derived))
     monkeypatch.setattr(
         startup,
@@ -628,12 +629,11 @@ async def test_spa_check_reads_the_recorded_streamable_path(monkeypatch: pytest.
     # The control-plane prefixes come from the mount records: with the transport mounted at
     # ``/rpc`` an acknowledged ``/rpc/x`` is refused and ``/mcp/x`` is an ordinary entry.
     import tai42_skeleton.access_control.verifier as verifier_module
-    from tai42_skeleton.app import route_registry as rr
     from tai42_skeleton.app import serving_core
-    from tai42_skeleton.app.route_registry import RouteRegistry
+    from tai42_skeleton.app.route_registry import registry as registry_module
 
-    registry = RouteRegistry()
-    for module in (serving_core, verifier_module, rr):
+    registry = registry_module.RouteRegistry()
+    for module in (serving_core, verifier_module, registry_module):
         monkeypatch.setattr(module, "route_registry", registry)
     serving_core.record_streamable_http_surface("/rpc", stateless=False)
     _bind_spa_check(monkeypatch, [], derived=set(), acknowledged=("/rpc/x",))
@@ -704,10 +704,11 @@ async def test_spa_check_passes_a_post_only_authed_route(monkeypatch: pytest.Mon
 @pytest.fixture
 def whole_package_building(monkeypatch: pytest.MonkeyPatch) -> None:
     """Import the whole router package offline; the audits judge every route it recorded as the generation built."""
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry.registry import route_registry
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
-    rr.load_all_routes()
-    monkeypatch.setattr(rr.route_registry, "pending_routes", rr.route_registry.routes)
+    load_all_routes()
+    monkeypatch.setattr(route_registry, "pending_routes", route_registry.routes)
 
 
 async def test_spa_check_passes_on_offline_whole_package_surface(whole_package_building: None) -> None:
@@ -741,12 +742,12 @@ async def test_spa_check_refuses_the_authorization_server_document_unacknowledge
 
 async def test_spa_check_passes_with_the_published_surface_no_route_of_it(whole_package_building: None) -> None:
     # The published surface answers its hosts outside the route table, so the audit has nothing of it to judge.
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry.registry import route_registry
     from tai42_skeleton.publications import surface
 
     reset_all_settings()
     await check_spa_shell_public()
-    assert not [route.path for route in rr.route_registry.pending_routes() if surface._RESERVED_PREFIX in route.path]
+    assert not [route.path for route in route_registry.pending_routes() if surface._RESERVED_PREFIX in route.path]
 
 
 # -- fenced-route resolvability boot guarantee -------------------------------
@@ -764,9 +765,9 @@ async def test_check_fenced_routes_resolvable_raises_when_a_fence_does_not_resol
     # If a REGISTERED fenced/secret route fails to resolve, the fence would silently fail
     # open — the boot must refuse. Force the resolver to miss on one real fenced route.
     from tai42_skeleton.access_control import role_gate
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
-    target = next(m for m in rr.route_registry.pending_routes() if m.action in ("fenced", "secret"))
+    target = next(m for m in route_registry.pending_routes() if m.action in ("fenced", "secret"))
     original = role_gate.RouteIndex.resolve_handler
 
     def _fake_resolve(index, path, method):
@@ -784,7 +785,7 @@ def _record_unresolvable_routes() -> None:
 
     Each is shadowed by a same-owner sibling of the same shape registered before it.
     """
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     record_route(route_registry, ProbeRoute("/probe-fence/{a}"))
     record_route(route_registry, ProbeRoute("/probe-fence/{b}", action="fenced"))
@@ -804,7 +805,7 @@ _AUDITS = [
 async def test_the_audits_judge_the_routes_a_reload_adds_before_their_generation_commits(
     audit: Callable[[], Awaitable[None]], refusal: str
 ) -> None:
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     commit_generation(route_registry)
     stage_generation(route_registry)
@@ -821,7 +822,7 @@ async def test_the_audits_judge_the_routes_a_reload_adds_before_their_generation
 )
 @pytest.mark.usefixtures("route_registry_restored")
 async def test_the_audits_do_not_judge_a_route_the_reload_drops(audit: Callable[[], Awaitable[None]]) -> None:
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     stage_generation(route_registry)
     _record_unresolvable_routes()
@@ -850,9 +851,9 @@ async def test_check_raw_path_routes_resolvable_raises_when_a_mark_is_missing(
     # deny (raise) on one real raw-path route; the boot must refuse.
     from tai42_skeleton.access_control import role_gate
     from tai42_skeleton.access_control.path_canon import MalformedPathError
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
-    target = next(m for m in rr.route_registry.pending_routes() if m.raw_path_matched)
+    target = next(m for m in route_registry.pending_routes() if m.raw_path_matched)
     original = role_gate.RouteIndex.resolve_handler
 
     def _fake_resolve(index, path, method):

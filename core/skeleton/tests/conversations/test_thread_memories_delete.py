@@ -8,11 +8,10 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.conversations.records import ConversationRecordStore
-from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import NotSupportedError
 
-from .conftest import MODEL_CALL_BASE, RecordingSaver
+from .conftest import MODEL_CALL_BASE, RecordingSaver, _store
 from .thread_delete_harness import THREAD, seed_delivered_record
 
 _KEPT = "model-call:svc:bridge:chat:+15550001111"
@@ -32,7 +31,7 @@ async def _route(target_kind: str, target_name: str) -> None:
 async def _seed_memories(*memories: tuple[str, str]) -> ConversationRecordStore:
     """One delivered record on the thread, whose turns were kept in ``memories``."""
     await seed_delivered_record(message_id="m0", route_name="chat", thread_id=THREAD)
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     for provider, checkpoint_thread_id in memories:
         await store.add_thread_memory(THREAD, provider, checkpoint_thread_id)
     return store

@@ -20,7 +20,7 @@ from tai42_contract.tools import RetryLevel
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.hooks.managers.base_hooks_manager import TopicFiresNoHookError
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.runs.models import AcceptResult, DispatchKey, ReplayClaim
@@ -1107,8 +1107,8 @@ async def test_an_owned_role_less_key_is_governed_by_its_OWNERS_role_on_this_doo
     from tai42_contract.access_control.models import AccessPolicy
 
     from tai42_skeleton.access_control import role_grants as role_grants_module
+    from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
     from tai42_skeleton.access_control.role_gate import DenialCause, reset_route_index
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 
     async def _grants(role_name: str, version: int) -> dict[str, str]:
         return {"hooks": "read"}

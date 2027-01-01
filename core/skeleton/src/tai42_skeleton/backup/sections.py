@@ -37,7 +37,7 @@ from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_web
 from tai42_skeleton.states.backup import register_states_backup_section
 
 if TYPE_CHECKING:
-    from tai42_skeleton.config.service import ApplyResult
+    from tai42_skeleton.config.service.results import ApplyResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 logger = logging.getLogger(__name__)
@@ -52,8 +52,7 @@ def _export_manifest() -> dict[str, Any]:
 
 
 async def _import_manifest(payload: dict[str, Any]) -> BackupSectionReport:
-    # Import cycle: config.service -> results -> _broadcast -> app.instance -> app.server -> serving_core -> here.
-    from tai42_skeleton.config.service import ConfigService
+    from tai42_skeleton.config.service.service import ConfigService
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
     # Replaces the persisted manifest as a whole through the pipeline (validate on the
@@ -78,7 +77,7 @@ def _export_env() -> dict[str, str]:
 
 
 async def _import_env(payload: dict[str, str]) -> BackupSectionReport:
-    from tai42_skeleton.config.service import ConfigService
+    from tai42_skeleton.config.service.service import ConfigService
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
     config_manager = tai42_app.config.config_manager

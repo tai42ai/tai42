@@ -23,6 +23,7 @@ from tai42_contract.interactions import (
     MediaItem,
     Wording,
 )
+from tai42_kit.clients import client_ctx
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.channels.send_span import send_span
@@ -31,8 +32,7 @@ from tai42_skeleton.conversations.send_media import SendClaim
 from tai42_skeleton.conversations.send_models import AskSend
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
 from tai42_skeleton.hooks.platform_events import emit_platform_event
-from tai42_skeleton.interactions import helper
-from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.settings import InteractionsSettings, interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore, PruneResult, ttl
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
@@ -40,6 +40,13 @@ from .text_form import ask_text_form
 from .timing import DeadlineWindow
 
 logger = logging.getLogger(__name__)
+
+# The platform-event topic emitted when a channel delivery of a question is
+# TERMINALLY abandoned (retries exhausted / non-retryable / no budget left). Core
+# states the fact; a deployment wires a hook (topic -> a tool such as notify_user, a
+# ticket) in config to decide what an operator sees. It RIDES ALONGSIDE the unchanged
+# raise that propagates the failure — it never replaces the error path.
+DELIVERY_FAILED_EVENT_TOPIC = "interactions_delivery_failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +81,7 @@ async def prune(store: InteractionStore, interaction_id: str, group_id: str) -> 
     """
     from tai42_kit.clients.impl.redis import RedisClient
 
-    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+    async with client_ctx(RedisClient, interactions_settings().redis) as conn:
         return await store.prune_pending(conn, interaction_id, group_id)
 
 
@@ -82,7 +89,7 @@ async def prune_and_complete(store: InteractionStore, interaction_id: str, group
     """:func:`prune` the question, then complete the settle a prune that withdrew it owes its channel."""
     from tai42_kit.clients.impl.redis import RedisClient
 
-    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+    async with client_ctx(RedisClient, interactions_settings().redis) as conn:
         result = await store.prune_pending(conn, interaction_id, group_id)
         if result == "pruned":
             await complete_owed_settle(conn, store, interaction_id)
@@ -97,7 +104,7 @@ async def report_delivery_over(store: InteractionStore, interaction_id: str, win
     """
     from tai42_kit.clients.impl.redis import RedisClient
 
-    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+    async with client_ctx(RedisClient, interactions_settings().redis) as conn:
         await store.mark_delivery_over(conn, interaction_id, ttl.instant_ms(window.timeout_at))
         await complete_owed_settle(conn, store, interaction_id)
 
@@ -109,7 +116,7 @@ async def report_left_undelivered(store: InteractionStore, interaction_id: str, 
     """
     from tai42_kit.clients.impl.redis import RedisClient
 
-    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+    async with client_ctx(RedisClient, interactions_settings().redis) as conn:
         await store.mark_delivery_over(conn, interaction_id, ttl.instant_ms(window.timeout_at))
         await store.clear_settle_due(conn, interaction_id)
 
@@ -118,7 +125,7 @@ async def _still_pending(store: InteractionStore, interaction_id: str) -> bool:
     """Whether the question is still pending, read on its own connection."""
     from tai42_kit.clients.impl.redis import RedisClient
 
-    async with helper.client_ctx(RedisClient, helper.interactions_settings().redis) as conn:
+    async with client_ctx(RedisClient, interactions_settings().redis) as conn:
         return await store.question_pending(conn, interaction_id)
 
 
@@ -140,7 +147,7 @@ async def emit_delivery_failed(*, channel: str, interaction_id: str, recipient: 
         "error": error,
     }
     await emit_platform_event(
-        helper.DELIVERY_FAILED_EVENT_TOPIC,
+        DELIVERY_FAILED_EVENT_TOPIC,
         payload,
         failure_desc=f"for the abandoned delivery on channel {channel!r} interaction {interaction_id}",
     )
@@ -492,7 +499,7 @@ async def _attempt_loop(
 
     def decide(exc: BaseException) -> bool:
         nonlocal retry_in, decided
-        retry_in = retry_delay(exc, attempt, window.deadline - loop.time(), helper.interactions_settings())
+        retry_in = retry_delay(exc, attempt, window.deadline - loop.time(), interactions_settings())
         decided = exc
         return retry_in is not None
 
@@ -537,7 +544,7 @@ async def _attempt_loop(
         except BaseException as exc:
             if decided is not exc:
                 # Raised outside the send span (the backoff sleep): decided here.
-                retry_in = retry_delay(exc, attempt, window.deadline - loop.time(), helper.interactions_settings())
+                retry_in = retry_delay(exc, attempt, window.deadline - loop.time(), interactions_settings())
             if retry_in is not None:
                 # Intermediate failure: the question stays open for the next attempt —
                 # never pruned here, never silent.
@@ -545,7 +552,7 @@ async def _attempt_loop(
                     "channel %r delivery attempt %d/%d failed for interaction %s; retrying in %ss",
                     channel,
                     attempt,
-                    helper.interactions_settings().delivery_max_attempts,
+                    interactions_settings().delivery_max_attempts,
                     interaction_id,
                     retry_in,
                     exc_info=exc,

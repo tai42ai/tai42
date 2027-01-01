@@ -24,9 +24,10 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_KIND
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.store import RouteRow
-from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DeploymentPrincipalAdminError
+from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.backup.registry import BackupMode, _empty_report
 
 # The policy a principal with no policy row exports, and the body a restored principal

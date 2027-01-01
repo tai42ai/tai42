@@ -19,7 +19,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from tai42_contract.access_control import acting_principal
 from tai42_contract.states import StateContext
 
-from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata, route_registry
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable
 from tai42_skeleton.states.context import state_context
 
 

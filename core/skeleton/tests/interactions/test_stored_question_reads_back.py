@@ -20,11 +20,10 @@ from tests.tools._answer_cases import nested_lists
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import InteractionStore, ask
-from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
-from .._interactions_store import configure_interactions_store
+from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings
 
 _SUBJECT = SubjectCandidates(target_kind="tool", target_name="a", by_kind={"thread": "t1"})
 
@@ -33,8 +32,8 @@ _SUBJECT = SubjectCandidates(target_kind="tool", target_name="a", by_kind={"thre
 def store(monkeypatch: pytest.MonkeyPatch, fake_client_ctx: Any) -> InteractionStore:
     configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     return InteractionStore(settings.key_prefix)
 
 

@@ -16,7 +16,8 @@ from typing import Final
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import ReferenceHolder
 
-from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
+from tai42_skeleton.ownership.holders import holders_refusal
+from tai42_skeleton.ownership.referees import configuration_referees
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.tools import holder_kinds
 
@@ -33,7 +34,7 @@ async def _configuration_holders(resource_id: str) -> list[ReferenceHolder]:
     One reads it by naming it, or by naming a text that includes it at any depth by a literal name.
     """
     named: list[tuple[str, ReferenceHolder]] = []
-    for referee in CONFIGURATION_REFEREES:
+    for referee in configuration_referees():
         for named_id, holders in (await referee()).items():
             named.extend((named_id, holder) for holder in holders if holder.kind in _CONFIGURATION_KINDS)
     reading = frozenset({resource_id})
@@ -45,9 +46,6 @@ async def _configuration_holders(resource_id: str) -> list[ReferenceHolder]:
 
 
 async def _refuse_held(resource_id: str, head: str) -> None:
-    # The renderer's module reads the stored files' references, which import this module.
-    from tai42_skeleton.operations.holders import holders_refusal
-
     holders = await _configuration_holders(resource_id)
     if holders:
         raise await holders_refusal(head, holders, _TAIL)

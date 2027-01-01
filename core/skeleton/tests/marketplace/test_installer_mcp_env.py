@@ -24,7 +24,7 @@ from typing import Any, cast
 import pytest
 from tai42_contract.plugins import PluginSpec
 
-from tai42_skeleton.config.service import OrphanEnvWriteError
+from tai42_skeleton.config.errors import OrphanEnvWriteError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.errors import InstallEnvError, InstallStateError, InstallUnwindError
 from tai42_skeleton.marketplace.manifest_patch import apply_provides

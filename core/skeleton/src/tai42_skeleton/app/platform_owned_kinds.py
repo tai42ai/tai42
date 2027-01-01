@@ -24,7 +24,7 @@ def register_platform_owned_kinds() -> None:
     from tai42_skeleton.sandbox_profiles.ownership import sandbox_profile_registration
     from tai42_skeleton.sessions.ownership import session_registration
     from tai42_skeleton.states.ownership import state_registration, state_template_registration
-    from tai42_skeleton.storage.ownership import stored_file_registration
+    from tai42_skeleton.storage.kind_registration import stored_file_registration
     from tai42_skeleton.variables.ownership import variable_registration
 
     for registration in (

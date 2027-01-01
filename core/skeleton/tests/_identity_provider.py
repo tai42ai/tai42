@@ -26,13 +26,13 @@ def keep_identity_provider_registered(
     """Register ``factory`` under ``name`` now, as the registry registers it, and again after
     every identity-registry reset a boot runs. The reset itself still runs, so a manifest
     re-import's duplicate guard holds."""
-    import tai42_skeleton.app.lifecycle as lifecycle
+    from tai42_skeleton.app.lifecycle import boot
 
-    reset = lifecycle.reset_identity_registry
+    reset = boot.reset_identity_registry
 
     def _reset_then_register() -> None:
         reset()
         registry.register_identity_provider(name, factory)
 
-    monkeypatch.setattr(lifecycle, "reset_identity_registry", _reset_then_register)
+    monkeypatch.setattr(boot, "reset_identity_registry", _reset_then_register)
     registry.register_identity_provider(name, factory)

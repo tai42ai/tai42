@@ -16,7 +16,7 @@ from tai42_contract.manifest.errors import McpListingUnavailableCause, McpListin
 from tai42_kit.sandbox.settings import sandbox_settings
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.app import lifecycle as _lifecycle
+from tai42_skeleton.app.epoch import is_epoch_rebuild_in_progress
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.connectors.entry_settings import entry_settings
@@ -99,7 +99,6 @@ def _unbound_reason(core: "ServingCore", title: str, name: str) -> str:
     cause: a bind of the title is in progress, the row was re-read into the live manifest after the
     title's bind and binds it at the title's next reload, or its name is taken.
     """
-    # Imported here: the binding package imports this lifecycle package.
     from tai42_skeleton.tools.binding.registration import UNUSABLE_SCHEMA
 
     skipped = core._mcp_skipped_tools.get(title, {}).get(name)
@@ -279,7 +278,6 @@ class McpProbeMixin(LifecycleState):
         (:meth:`_settle_act_listing_failures`), unless the listing is outdated. Any other is logged.
         """
         if not isinstance(outcome, BaseException):
-            # Imported here: the connection service imports this lifecycle package.
             from tai42_skeleton.connectors.service.connection_service.listing import bind_on_every_worker
 
             await bind_on_every_worker([config.title])
@@ -408,7 +406,6 @@ class McpProbeMixin(LifecycleState):
         A tool whose served name is too long or whose input schema the binder cannot adapt is left out. Raises
         :class:`McpListingUnavailableError` when this worker holds no listing for the title.
         """
-        # Imported here: the binding package imports this lifecycle package.
         from tai42_skeleton.tools.binding.registration import adapt_mcp_tool
 
         pairs = self._listed_mcp_tools(config)
@@ -486,7 +483,7 @@ class McpProbeMixin(LifecycleState):
         # of the serving loop, up to the start budget, binding through the late-outcome apply when
         # it completes; with no serving loop bound, the start is waited out instead
         # (:func:`start_listing`). The one-time cold boot waits each server's whole start budget.
-        wait = mcp_reload_probe_timeout() if _lifecycle.is_epoch_rebuild_in_progress() else None
+        wait = mcp_reload_probe_timeout() if is_epoch_rebuild_in_progress() else None
 
         async def run_one(config: TaiMCPConfig):
             try:

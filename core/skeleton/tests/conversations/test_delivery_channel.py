@@ -31,7 +31,6 @@ from tests._fakes.reply_texts import reply_texts_in
 from tests._fakes.target_configs import NoTargetConfigs
 
 from tai42_skeleton.channels import notify as notify_module
-from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
 from tai42_skeleton.conversations import ledger as ledger_module
@@ -49,7 +48,8 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 
 from .._deployment_settings import set_public_base_url
-from .conftest import RETENTION, FakeManager, _FakeApp, create_record, sent, sent_ids
+from .._fakes.conversation_delivery import serve_delivery_app, serve_manager_to_turns_and_deliveries
+from .conftest import RETENTION, FakeManager, _FakeApp, _store, create_record, sent, sent_ids
 from .delivery_harness import (
     CHUNK_CHARS,
     ScriptedSendChannel,
@@ -82,7 +82,7 @@ pytestmark = pytest.mark.usefixtures(
 
 @pytest.fixture
 def store(delivery_redis: FakeRecordRedis) -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
+    return _store()
 
 
 class MediaFakeChannel(AddressingChannel):
@@ -106,7 +106,7 @@ class MediaFakeChannel(AddressingChannel):
 
 
 def _wire_channel(monkeypatch, channel) -> None:
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    serve_delivery_app(monkeypatch, _FakeApp(channel))
 
 
 def _channel_route(reply_texts: ReplyTexts | None = None, locale: str | None = None) -> ConversationRoute:
@@ -142,7 +142,7 @@ def route_manager(monkeypatch, delivery_settings_env) -> _FakeRouteManager:
     """Wire the could-not-deliver notice's route lookup to a hermetic in-memory route (no
     ``reply_texts.error``, so the notice is the built-in uniform text by default)."""
     manager = _FakeRouteManager(_channel_route())
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
+    serve_manager_to_turns_and_deliveries(monkeypatch, manager)
     return manager
 
 
@@ -298,7 +298,7 @@ async def test_a_refusal_notice_uses_the_route_reply_texts_error_when_set(
     spanish = "Lo sentimos, no pudimos entregar la respuesta."
     route_manager.route = _channel_route(reply_texts=reply_texts_in("es", error=spanish), locale="es")
     monkeypatch.setenv("CONVERSATIONS_MAX_OUTBOUND_CHUNKS", "3")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     channel = ScriptedSendChannel()
     _wire_channel(monkeypatch, channel)
     await create_record(store, answered_channel_record("m-huge-es", "x" * (10 * CHUNK_CHARS)))
@@ -316,7 +316,7 @@ async def test_a_refusal_notice_that_fails_is_logged_and_leaves_the_record_faile
     logged at ERROR, the record stays terminally ``failed``, and the notice is NEVER retried
     (the channel's ``notify`` is called exactly once — for the notice)."""
     monkeypatch.setenv("CONVERSATIONS_MAX_OUTBOUND_CHUNKS", "3")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     # The very first (and only) send — the notice — is refused by the channel.
     channel = ScriptedSendChannel(fail_on=1)
     _wire_channel(monkeypatch, channel)
@@ -499,9 +499,9 @@ async def test_a_refusal_notice_falls_back_and_logs_when_the_route_lookup_faults
             return self.route
 
     manager = _BrokenManager(_channel_route())
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
+    serve_manager_to_turns_and_deliveries(monkeypatch, manager)
     monkeypatch.setenv("CONVERSATIONS_MAX_OUTBOUND_CHUNKS", "3")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     channel = ScriptedSendChannel("w1")
     _wire_channel(monkeypatch, channel)
     await create_record(store, answered_channel_record("m-routefault", "x" * (10 * CHUNK_CHARS)))
@@ -860,7 +860,7 @@ async def test_a_chunk_the_provider_never_answers_is_left_unledgered(monkeypatch
     stops there and does not ledger the chunk, so a re-drive re-sends it (a duplicate is
     the cheap side) instead of skipping text that may never have gone out."""
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_SEND_TIMEOUT_SECONDS", "0.05")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     await create_record(store, answered_channel_record("m-hang", "aaaaaaaaaabbbbbbbbbbcccccccccc"))
 
     channel = ScriptedSendChannel("w1", hang_on=2)
@@ -1080,7 +1080,7 @@ async def test_deliver_refuses_a_record_that_is_not_pending_after_the_claim(monk
 
 async def test_a_refused_reply_forgotten_before_its_failure_is_written_answers_gone_with_no_notice(monkeypatch, store):
     monkeypatch.setenv("CONVERSATIONS_MAX_OUTBOUND_CHUNKS", "3")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     channel = ScriptedSendChannel()
     _wire_channel(monkeypatch, channel)
     await create_record(store, answered_channel_record("m-forgotten", "x" * (10 * CHUNK_CHARS)))
@@ -1240,7 +1240,7 @@ async def test_an_answer_over_the_fan_out_cap_is_refused_as_an_error_outcome(mon
     Past the cap the whole answer is refused with ONE client-safe reply and a failed record,
     never a partial or truncated fan-out."""
     monkeypatch.setenv("CONVERSATIONS_MAX_OUTBOUND_CHUNKS", "3")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     channel = ScriptedSendChannel()
     _wire_channel(monkeypatch, channel)
     # 100 unbreakable characters at width 10 split into 10 chunks, over the cap of 3.
@@ -1264,7 +1264,7 @@ async def test_a_partial_send_is_not_refused_when_the_cap_is_lowered_mid_flight(
     be un-sent. Reverting the 'only refuse when nothing sent' gate refuses this record and
     turns this test red."""
     monkeypatch.setenv("CONVERSATIONS_MAX_OUTBOUND_CHUNKS", "3")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     # 4 chunks at width 10, over the newly-lowered cap of 3.
     answer = "aaaaaaaaaabbbbbbbbbbccccccccccdddddddddd"
     await create_record(store, answered_channel_record("m-resume", answer))
@@ -1393,7 +1393,7 @@ async def test_a_form_part_over_the_channel_hook_limit_is_refused_before_any_sen
     """The channel's own ``validate_form_schema`` limit holds on a conversation part: a question
     over it fails the reply before any chunk, with the hook's message in the log."""
     monkeypatch.setenv("CONVERSATIONS_MAX_MESSAGE_CHARS", '{"twilio": 100}')
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     parts = [AnswerPart(message="hello"), AnswerPart(message="fill this in", schema=_DRAWABLE_FORM)]
     await create_record(store, answered_parts_record("m-hooklimit", parts))
     channel = FormFakeChannel(form_hook=_question_limit(10))
@@ -1825,7 +1825,7 @@ async def test_a_masked_part_is_sent_as_built_and_resumes_where_it_stopped(monke
 
 async def test_a_single_masked_part_is_sent_as_the_plain_answer_it_was_built_as(monkeypatch, delivery_redis, store):
     monkeypatch.setenv("CONVERSATIONS_MAX_MESSAGE_CHARS", '{"twilio": 100}')
-    wide = ConversationRecordStore(ConversationsSettings())
+    wide = _store()
     await create_record(
         wide, answered_parts_record("m-one", [masked_part(AnswerPart(message="send LINK-ABCD1234 there"))])
     )

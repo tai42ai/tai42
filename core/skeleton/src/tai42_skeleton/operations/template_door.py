@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from tai42_skeleton.operations.errors import NotSupportedError, OperationFailedError
-from tai42_skeleton.operations.holders import holders_refusal
+from tai42_skeleton.ownership.holders import holders_refusal
 from tai42_skeleton.template.errors import (
     FilesNotConfiguredError,
     HolderUnreadableError,

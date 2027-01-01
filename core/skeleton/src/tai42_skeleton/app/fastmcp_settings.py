@@ -11,7 +11,7 @@ as well — and assigns every value onto the ``fastmcp.settings`` object in plac
 ``set_setting``: every fastmcp module reads that one object. :func:`apply_fastmcp_logging` sets
 fastmcp's logger as fastmcp does at import, on the values read again. :func:`follow_applied_env`
 runs both, after each env apply. That object is process-wide, so only a CLI entrypoint, which owns
-its process, registers it (:func:`~tai42_skeleton.app.instance.register_cli_process_state`); an
+its process, registers it (:func:`~tai42_skeleton.app.build.register_cli_process_state`); an
 embedded app leaves the host's fastmcp settings as the host set them.
 
 fastmcp's settings read the applied env, so they are declared an env reader at import

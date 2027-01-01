@@ -149,7 +149,7 @@ def registry():
     binding is restored after."""
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app.instance import build_app
+    from tai42_skeleton.app.build import build_app
 
     app = build_app()
     reg = app._webhook_verifier_registry

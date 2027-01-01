@@ -20,9 +20,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.conversations import DeliveryReceipt
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
@@ -80,14 +80,14 @@ class RecordOutboundOrderMixin(RecordStoreBase):
         """
         key = self.settings.keyspace.receipt_flag_key(channel, provider_message_id)
         ttl_ms = self.settings.answer_retention_ttl_seconds * 1000
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             await eval_script(r, _SIGNAL_RECEIPT_LUA, 1, key, status.value, json.dumps(errors, default=str), ttl_ms)
 
     async def receipt_flags(self, ids: list[tuple[str, str]]) -> list[ReceiptFlag | None]:
         """The receipt flag of each ``(channel, provider_message_id)``, in order; ``None`` where none landed."""
         if not ids:
             return []
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             pipe = r.pipeline(transaction=False)
             for channel, pid in ids:
                 pipe.hmget(self.settings.keyspace.receipt_flag_key(channel, pid), ["status", "errors"])
@@ -103,7 +103,7 @@ class RecordOutboundOrderMixin(RecordStoreBase):
     async def previous_outbound(self, channel: str, our_identity: str, client_address: str) -> PreviousOutbound | None:
         """The last message sent to the participant conversation, or ``None`` when no send there is still held for."""
         key = self.settings.keyspace.outbound_order_key(channel, our_identity, client_address)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             raw = await awaited(r.get(key))
         if raw is None:
             return None
@@ -117,7 +117,7 @@ class RecordOutboundOrderMixin(RecordStoreBase):
         key = self.settings.keyspace.outbound_order_key(channel, our_identity, client_address)
         value = json.dumps({"id": provider_message_id, "sent_at": sent_at})
         ttl_ms = math.ceil(self.settings.delivery_receipt_wait_seconds) * 1000
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             await awaited(r.set(key, value, px=ttl_ms))
 
     async def clear_previous_outbound(
@@ -125,7 +125,7 @@ class RecordOutboundOrderMixin(RecordStoreBase):
     ) -> None:
         """Drop the participant conversation's marker while it still names ``provider_message_id``."""
         key = self.settings.keyspace.outbound_order_key(channel, our_identity, client_address)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             await eval_script(r, _CLEAR_PREVIOUS_OUTBOUND_LUA, 1, key, provider_message_id)
 
 

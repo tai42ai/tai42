@@ -56,7 +56,7 @@ from tai42_skeleton.marketplace.errors import (
 )
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.operations import NotSupportedError, OperationFailedError
-from tai42_skeleton.operations.holders import holders_refusal
+from tai42_skeleton.ownership.holders import holders_refusal
 
 from .._fakes.projected_tools import projected_operation_tools
 from .._fakes.template_holders import (
@@ -514,7 +514,7 @@ def _install_result(*, stopped: bool) -> Any:
 
     from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleRow, RecycleStop
-    from tai42_skeleton.config.service import ApplyResult
+    from tai42_skeleton.config.service.results import ApplyResult
 
     if stopped:
         roll = RecycleReport(

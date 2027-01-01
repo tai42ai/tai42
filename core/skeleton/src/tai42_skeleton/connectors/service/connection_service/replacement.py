@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 from tai42_contract.connectors.store import ConnectionSlotTakenError, slot_of
 
 from tai42_skeleton.access_control.management import principal_display_name
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.runtime.locks import connection_lock
+from tai42_skeleton.connectors.store import token_store
 
 from .letting_go import purge_lapsed_slot_holder
 from .persist import _persist
@@ -28,8 +29,8 @@ async def replace_shared_connection(holder_id: str, *, sharer: str, noun: str) -
     A record that no longer holds the slot under the lock is left as it is, another write having moved
     it: ``False`` is answered.
     """
-    async with _svc.connection_lock(holder_id):
-        holder = await _svc.token_store().get(holder_id, include_expired=True, durable=True)
+    async with connection_lock(holder_id):
+        holder = await token_store().get(holder_id, include_expired=True, durable=True)
         if holder is None or not (holder.facts.shared and holder.facts.single):
             return False
         sharer_name = await principal_display_name(sharer)

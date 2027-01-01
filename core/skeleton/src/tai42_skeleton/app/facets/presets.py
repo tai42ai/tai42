@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from tai42_contract.tool_meta import ToolMetaStore
     from tai42_contract.versioning import ActiveVersion, VersionedStore
 
-    from tai42_skeleton.app.route_registry import RouteAction
+    from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 
 class VersioningFacet(_Facet):
@@ -327,7 +327,7 @@ class PresetsFacet(_Facet):
 
     async def reached(self, name: str, act: OwnershipAct) -> PresetOwnership:
         """Preset ``name``'s ownership record once the one check lets the acting principal do ``act`` on it."""
-        from tai42_skeleton.operations.presets.ownership import reached_preset
+        from tai42_skeleton.presets.ownership import reached_preset
 
         return await reached_preset(name, act)
 

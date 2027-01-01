@@ -70,6 +70,7 @@ from tai42_kit.utils.async_cache import AsyncCache
 
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.coverage import is_public_only, scopes_cover
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.path_canon import canonicalize_path, routed_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition, policy_enforcer, render_condition
 from tai42_skeleton.access_control.projection_pattern_sampling import _sample_path_for_pattern, pattern_open_prefix
@@ -85,9 +86,9 @@ from tai42_skeleton.access_control.standing import (
     resolve_standing,
 )
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.app.route_registry import RouteMetadata, route_registry
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.serving_order import path_pattern
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
 from tai42_skeleton.authz.condition_view import bound_conditions_view

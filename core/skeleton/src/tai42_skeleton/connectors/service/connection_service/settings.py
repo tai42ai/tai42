@@ -9,7 +9,8 @@ from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.connectors.connection_steps import connection_steps
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry, usable_connector
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.runtime.locks import connection_lock
+from tai42_skeleton.connectors.store.persistence import load_record_with_blob
 
 from .persist import _persist
 
@@ -19,8 +20,8 @@ async def write_settings(*, connection_id: str, settings: dict[str, Any]) -> dic
 
     A member left out, or ``None``, is not stored: the installation's value stands for it.
     """
-    async with _svc.connection_lock(connection_id):
-        record, started_blob = await _svc.load_record_with_blob(connection_id, durable=True)
+    async with connection_lock(connection_id):
+        record, started_blob = await load_record_with_blob(connection_id, durable=True)
         own = _own_settings(await usable_connector(record.connector_id, record.owner), settings)
         await _persist(record.rewritten({"settings": own}), expected_blob=started_blob)
     return own

@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import _channel_route, store_on_fake_redis
+from .conftest import _channel_route, record_store_on_fake_redis
 from .fake_record_redis import FakeRecordRedis
 
 pytestmark = pytest.mark.usefixtures("redis_conversations_backend")
@@ -20,7 +19,7 @@ pytestmark = pytest.mark.usefixtures("redis_conversations_backend")
 
 async def test_pair_code_greeting_is_bounded_by_the_code_lifetime(monkeypatch):
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     key = settings.keyspace.owed_greeting_key("t1")
 
@@ -32,7 +31,7 @@ async def test_pair_code_greeting_is_bounded_by_the_code_lifetime(monkeypatch):
 
 async def test_no_code_greeting_outlives_the_pair_code_lifetime(monkeypatch):
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     key = settings.keyspace.owed_greeting_key("t2")
 
@@ -47,7 +46,7 @@ async def test_no_code_greeting_outlives_the_pair_code_lifetime(monkeypatch):
 @pytest.mark.parametrize(("carries_pair_code", "seconds"), [(True, 60), (False, 7200)])
 async def test_a_greeting_waits_as_long_as_its_route_says(monkeypatch, carries_pair_code, seconds):
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     route = _channel_route(pair_code_ttl_seconds=60, owed_greeting_ttl_seconds=7200)
 
     await store.record_owed_greeting("t3", "Welcome!", carries_pair_code=carries_pair_code, route=route)

@@ -25,11 +25,15 @@ import json
 import logging
 import os
 import threading
-from typing import Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.monitoring import MonitoringExportHealth, MonitoringWriter
 
 from tai42_skeleton.monitoring import metrics
+
+if TYPE_CHECKING:
+    from tai42_skeleton.hooks.managers.base_hooks_manager import BaseHooksManager
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +187,21 @@ os.register_at_fork(after_in_child=_after_fork_in_child)
 
 # --- alerting ------------------------------------------------------------------------
 
+_hooks_manager_reader: Callable[[], BaseHooksManager] | None = None
+
+
+def install_hooks_manager(reader: Callable[[], BaseHooksManager]) -> None:
+    """Install ``reader``, the function that reads the current hooks manager the alert is emitted on."""
+    global _hooks_manager_reader
+    _hooks_manager_reader = reader
+
+
+def hooks_manager() -> BaseHooksManager:
+    """The current hooks manager, read at this moment so a settings reset is followed; raises with no reader."""
+    if _hooks_manager_reader is None:
+        raise RuntimeError("the hooks_manager slot of tai42_skeleton.monitoring.health_watch is not installed")
+    return _hooks_manager_reader()
+
 
 def _multiproc_dir() -> str | None:
     from tai42_skeleton.routers.prometheus import multiproc_active  # imports prometheus_client: alert time only
@@ -322,9 +341,7 @@ class MonitoringHealthWatch:
 
 
 async def _emit(payload: dict[str, int]) -> None:
-    from tai42_skeleton.hooks.cache import get_hooks_manager
-
-    await get_hooks_manager().on_event(
+    await hooks_manager().on_event(
         topic=MONITORING_EXPORT_FAILED_EVENT_TOPIC, payload=dict(payload), monitoring_disabled=True
     )
 

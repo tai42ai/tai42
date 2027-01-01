@@ -5,10 +5,9 @@ Also holds the read guards (route existence, a route's own record, uniform not-f
 
 from __future__ import annotations
 
-import sys
-
 from tai42_contract.conversations import ConversationRoute
 
+from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.operations import NotFoundError
@@ -18,18 +17,9 @@ from tai42_skeleton.operations.errors import NotSupportedError
 _NO_BACKEND = "conversation routes require the redis conversations backend"
 
 
-# The ``operations.conversations`` package instance THIS submodule belongs to, captured from
-# ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
-# generation's submodules bind to their OWN package object here — a stale-but-orphaned handler
-# then still reads (and a test still patches) the same generation it was built with. This is the
-# package-alias test-double seam for ``get_conversations_manager``/``resolve_caller``/
-# ``assert_runs_as_bindable``.
-_pkg = sys.modules["tai42_skeleton.operations.conversations"]
-
-
 def _require_backend() -> BaseConversationsManager:
     """The durable conversations manager every routing operation and store read goes through."""
-    manager = _pkg.get_conversations_manager()
+    manager = get_conversations_manager()
     if not manager.durable:
         raise NotSupportedError(_NO_BACKEND)
     return manager

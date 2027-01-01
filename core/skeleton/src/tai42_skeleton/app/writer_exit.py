@@ -21,7 +21,7 @@ once:
   or raised, before the call answers: the exit is the worker's graceful stop, which lets the
   in-flight call return and its reply ship;
 * the join roll (:mod:`~tai42_skeleton.app.lifecycle.bus_subscription`), once its roll ended;
-* the roll a bounded change handed to its member (:mod:`~tai42_skeleton.config.roll_handoff`),
+* the roll a bounded change handed to its member (:mod:`~tai42_skeleton.config.roll_carry`),
   once that roll ended.
 
 A change run under a bound (a dispatched job's budget, an armed turn budget) owes no exit to its

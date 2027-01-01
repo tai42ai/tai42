@@ -14,13 +14,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from tai42_kit.clients.settings import PostgresConnectionSettings
 from tai42_kit.llm.checkpoint import postgres_store
 from tai42_kit.llm.checkpoint.ledger import as_utc
-from tai42_kit.llm.checkpoint.providers import (
-    CheckpointProvider,
-    CheckpointProviderFacts,
-    CheckpointWrite,
-    register_checkpoint_provider,
-)
+from tai42_kit.llm.checkpoint.providers import CheckpointProvider, CheckpointProviderFacts, register_checkpoint_provider
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
+from tai42_kit.llm.checkpoint.write import CheckpointWrite
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -214,7 +210,7 @@ class PostgresCheckpointProvider(CheckpointProvider):
         """
         from langgraph.checkpoint.serde.types import _DeltaSnapshot
 
-        from tai42_kit.llm.checkpoint.checkpoint import PreEncodedValue
+        from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedValue
 
         values = checkpoint["channel_values"]
         current = checkpoint["channel_versions"]

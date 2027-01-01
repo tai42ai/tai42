@@ -44,7 +44,7 @@ from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as interaction_ops
 
 from .._fakes.interactions_redis import FakeRedis
-from .._interactions_store import configure_interactions_store
+from .._interactions_store import configure_interactions_store, wire_ask_client
 from .._settings_hold import held_while_parked
 
 # The settings types a run's interactions coroutines read through their cached accessors.
@@ -104,10 +104,10 @@ def real_accessor(monkeypatch: pytest.MonkeyPatch, fake_client_ctx) -> None:
     configure_interactions_store(monkeypatch)
     interactions_settings.cache_clear()
     channels_settings.cache_clear()
+    wire_ask_client(monkeypatch, fake_client_ctx)
     for module in (
         visit_module,
         parked_runs_module,
-        helper_module,
         kill_module,
         reaction_module,
         authorization_module,

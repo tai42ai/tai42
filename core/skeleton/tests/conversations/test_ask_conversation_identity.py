@@ -25,17 +25,16 @@ from tai42_contract.states.models import StateContext
 from tai42_contract.tools import RunDelivery, run_delivery
 
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.thread_ids import route_thread_id
-from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
 from tai42_skeleton.interactions import InteractionStore, ask
-from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.states.context import state_context
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.addressing_channels import DeliverOnlyChannel
-from .._interactions_store import await_add_event
+from .._interactions_store import await_add_event, wire_ask_client, wire_ask_settings
 from .conftest import LuaEnv, _channel_route
 
 _CHANNEL = "twilio"
@@ -67,8 +66,8 @@ def interactions(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     return SimpleNamespace(settings=settings, store=InteractionStore(settings.key_prefix), fake=fake_redis)
 
 

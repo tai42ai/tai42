@@ -12,18 +12,18 @@ from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import states as ops
 from tai42_skeleton.routers import states as router
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
+from .._fakes.states_gate import set_states_service_gate
 from ..states.fake_service_store import FakeStatesStore
 
 pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment", "ownership_gate_off", "empty_jq_library")
 
-tai42_app.bind(instance.build_app())
+tai42_app.bind(build_app())
 
 _RECORD = ("notes", "agent", "a", "thread", "t1")
 _SUBJECT = {"target_kind": "agent", "target_name": "a", "kind": "thread", "key": "t1"}
@@ -34,7 +34,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> FakeStatesStore:
     fake = FakeStatesStore()
     service = StatesService(store=fake)  # type: ignore[arg-type]
     facet = StatesFacet(SimpleNamespace(_states_service=service))  # type: ignore[arg-type]
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     monkeypatch.setattr(ops, "states_facet", lambda: facet)
     return fake
 

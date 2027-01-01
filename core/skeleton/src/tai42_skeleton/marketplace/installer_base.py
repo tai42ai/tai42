@@ -24,7 +24,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.plugins import PluginSpec
 
 from tai42_skeleton.config.deployment_env import captured_deployment_env
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace import env_apply, locks, manifest_apply, resolve, route_preflight, unwind
 from tai42_skeleton.marketplace import routes as routes_mod
 from tai42_skeleton.marketplace.client import RegistryClient

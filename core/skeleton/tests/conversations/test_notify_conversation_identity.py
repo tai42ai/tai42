@@ -32,13 +32,13 @@ from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels.notify import notify_user
-from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.thread_ids import route_thread_id
-from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
 from tai42_skeleton.states.context import state_context
 
 from .._fakes.addressing_channels import AddressingChannel
+from .._fakes.conversation_delivery import spawn_deliveries_by
 from .._fakes.principal_rows import principal_rows
 from .conftest import LuaEnv, _channel_route, send_records
 
@@ -79,7 +79,7 @@ class _CompositeAddressChannel(AddressingChannel):
 @pytest.fixture(autouse=True)
 def grace_confirms(monkeypatch):
     """Drop the grace confirmation a completed send schedules instead of running it."""
-    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
+    spawn_deliveries_by(monkeypatch, lambda coro: coro.close())
 
 
 @pytest.fixture(autouse=True)

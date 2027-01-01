@@ -21,12 +21,13 @@ import tai42_skeleton.conversations as conversations
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import BadRequestError, ConflictError
-from tai42_skeleton.operations import conversations as conversation_ops
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.errors import ForbiddenError
+from tai42_skeleton.operations.presets import authoring
 from tai42_skeleton.tools import binding_save
 
 from ..._fakes.binding_save_seam import admit_every_state
+from ..._fakes.conversation_operations import serve_operations_manager
 from .conftest import _create, _manifest
 
 _BINDING = StateBinding.model_validate({"states": [{"state": "status", "subject_expr": {"content": ".x"}}]})
@@ -73,7 +74,7 @@ def _a_route_refusing_bad_units(monkeypatch: pytest.MonkeyPatch) -> None:
 
     manager = SimpleNamespace(list_routes=list_routes, durable=True)
     monkeypatch.setattr(conversations, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(conversation_ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
 
 
 async def _refuse_bad_units(route: ConversationRouteCreate, candidate: PresetBody | None) -> list[str]:
@@ -102,7 +103,7 @@ def fence_the_base_from_the_caller(monkeypatch: pytest.MonkeyPatch) -> Callable[
 
     def fence() -> None:
         monkeypatch.setattr(instance.app.presets, "registration_tier", lambda _base: "fenced")
-        monkeypatch.setattr(preset_ops, "resolve_caller", caller)
+        monkeypatch.setattr(authoring, "resolve_caller", caller)
 
     return fence
 

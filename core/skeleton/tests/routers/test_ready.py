@@ -31,6 +31,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.readiness import ReadinessRegistry
 from tai42_skeleton.middleware import rate_limit
 from tai42_skeleton.routers import health
@@ -42,7 +43,7 @@ from .._http_responses import response_json
 
 def _wired() -> list[ReadinessTarget]:
     """The targets the platform's registered subsystems wire under the current settings."""
-    return instance.build_app().readiness.wired_targets()
+    return build_app().readiness.wired_targets()
 
 
 def _stub_wired(monkeypatch: pytest.MonkeyPatch, wired: Sequence[tuple[str, type, ClientSettings]]) -> None:
@@ -50,15 +51,15 @@ def _stub_wired(monkeypatch: pytest.MonkeyPatch, wired: Sequence[tuple[str, type
     targets = [ReadinessTarget(*row) for row in wired]
     registry = ReadinessRegistry()
     registry.register("stub", lambda: targets)
-    monkeypatch.setattr(instance.build_app(), "_readiness", registry)
+    monkeypatch.setattr(build_app(), "_readiness", registry)
 
 
 def _stub_app(monkeypatch: pytest.MonkeyPatch, *, readiness: ReadinessRegistry, dead: tuple[str, str] | None) -> None:
     """Serve ``/ready`` from a stand-in app with ``readiness`` and a dead-perpetual-task marker of ``dead``."""
     monkeypatch.setattr(
-        health.instance,
-        "build_app",
-        lambda: cast(object, SimpleNamespace(readiness=readiness, dead_perpetual_task=lambda: dead)),
+        instance,
+        "_app",
+        SimpleNamespace(readiness=readiness, dead_perpetual_task=lambda: dead),
     )
 
 
@@ -576,7 +577,7 @@ async def test_conversations_and_bus_rows_are_absent_when_not_wired(monkeypatch)
 
 
 async def test_a_dead_conversations_redis_fails_readiness(monkeypatch) -> None:
-    platform_readiness = instance.build_app().readiness
+    platform_readiness = build_app().readiness
     calls: list = []
     monkeypatch.setattr(
         health,

@@ -27,8 +27,8 @@ from tai42_contract.tools import ReferenceHolder
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.selection_holders import unpick_holders
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.command_server.server_save import ListedServer
 from tai42_skeleton.connectors.custom.descriptor import SUB_SERVICE_ID
 from tai42_skeleton.connectors.custom.entry import custom_connector_entry
@@ -68,9 +68,10 @@ from tai42_skeleton.connectors.store.mounted_settings_store import (
 from tai42_skeleton.connectors.store.redis_pg import EndedConnection
 from tai42_skeleton.manifest import selection_admits
 from tai42_skeleton.operations.connector_store_gate import require_connector_store
-from tai42_skeleton.operations.holders import JudgedConfig, holders_refusal, used_by_refusal
+from tai42_skeleton.operations.live_config import live_judged_config
 from tai42_skeleton.operations.presets.delete import clear_overlay_rows
 from tai42_skeleton.ownership import check_act, owners_write
+from tai42_skeleton.ownership.holders import holders_refusal, used_by_refusal
 from tai42_skeleton.tools.binding.branch import branch_names, renamed_branches
 from tai42_skeleton.tools.naming import normalized_name
 from tai42_skeleton.versioning.transaction import PgTransaction
@@ -215,7 +216,7 @@ async def _still_used(
         return []
     with refused_as_bad_request():
         server = mounted_server(custom_connector_entry(standing), SUB_SERVICE_ID, stored, None)
-    by_tool = await unpick_holders(names, await JudgedConfig.live(_OP_NAME, server.config.extensions))
+    by_tool = await unpick_holders(names, await live_judged_config(_OP_NAME, server.config.extensions))
     return [(name, by_tool[name]) for name in names if by_tool[name]]
 
 

@@ -41,6 +41,25 @@ from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, staged_v
 
 type InProcessBody = Callable[[Mapping[str, Any]], Awaitable[Any]]
 
+#: Converts the files a preset's arguments name, its owner given; answers what the preset's map reads of them.
+type PresetFileConverter = Callable[[PresetTool, Mapping[str, Any], str], Awaitable[dict[str, Any]]]
+
+_preset_file_converter: PresetFileConverter | None = None
+
+
+def install_preset_file_converter(converter: PresetFileConverter) -> None:
+    """Install the converter of the files a preset's caller hands it."""
+    global _preset_file_converter
+    _preset_file_converter = converter
+
+
+def preset_file_converter() -> PresetFileConverter:
+    """The installed converter of a preset's files; raises while none is installed."""
+    if _preset_file_converter is None:
+        raise RuntimeError("preset_file_converter is not installed: the build of the process app installs it")
+    return _preset_file_converter
+
+
 # Whether the innermost dispatch runs a plain function's body off the loop. An extension branch over a preset runs the
 # preset inside its own body, where the dispatch is ambient.
 _offloads_plain_functions: ContextVar[bool] = ContextVar("tai42_offloads_plain_functions", default=False)
@@ -81,12 +100,11 @@ def _preset_body(tool: PresetTool, base_body: InProcessBody) -> InProcessBody:
         owner: str | None = None
         converted: dict[str, Any] = {}
         if tool.conversions:
-            # Imported here: a conversion dispatches a tool through this package.
-            from tai42_skeleton.operations.presets.ownership import stored_ownership
-            from tai42_skeleton.tools.binding.preset_conversions import convert_preset_files
+            # Imported here: the presets reach back into this package.
+            from tai42_skeleton.presets.ownership import stored_ownership
 
             owner = (await stored_ownership(tool.name)).owner
-            converted = await convert_preset_files(tool, arguments, owner)
+            converted = await preset_file_converter()(tool, arguments, owner)
         base_arguments = await tool.base_arguments(arguments, converted, owner)
         await authorize_bound_dispatch(tool.parent_tool.name, base_arguments)
         try:
@@ -232,7 +250,9 @@ __all__ = [
     "checked_return",
     "in_process_answer",
     "in_process_body",
+    "install_preset_file_converter",
     "offloading_plain_functions",
     "output_mapped",
+    "preset_file_converter",
     "preset_return",
 ]

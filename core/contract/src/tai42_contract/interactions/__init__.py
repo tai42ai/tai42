@@ -8,10 +8,12 @@ shows it; ``asker`` holds the ``Ask`` callable Protocol
 the engine-agnostic helper satisfies and the ``check_ask_timing`` guard;
 ``continuation`` holds the generic driver-continuation context an async ask reads, the
 :class:`DeliveryAddress` a run's deferred answer is delivered to, and the chained-park
-vocabulary a caller that parks on a nested CALL routes through; ``binding_in_force`` holds the
-deferred state binding around a run and ``run_door`` the door a run was started at, read as one
-value by whoever stores the run; ``follow_up`` what follows a run's own end; ``park_markers`` holds the
-park markers' reserved keys, their JSON Schemas and the malformed-marker error;
+vocabulary a caller that parks on a nested CALL routes through, and ``chained_resume`` binds that
+routing around the nested dispatch; ``binding_in_force`` holds the deferred state binding around a
+run, ``run_door`` the door a run was started at, as whoever stores the run keeps it, and
+``run_door_view`` reads the door of the run in force as that one value; ``follow_up`` what follows a
+run's own end; ``park_markers`` holds the park markers' reserved keys, their JSON Schemas and the
+malformed-marker error;
 ``door_contract`` holds the parkable-door jq mixin and the pure parsers that turn its
 cancel/resume jq results into ``visit`` arguments; ``visit`` holds the ``Visit`` Protocol
 every door drives a parkable run through, the ``VisitOutcome``/``ParkedEntry`` value types, and the
@@ -42,6 +44,7 @@ from tai42_contract.interactions.caller_ask_landing import (
     door_caller_ask_landing,
     restore_caller_ask_landing,
 )
+from tai42_contract.interactions.chained_resume import reset_chained_resume, set_chained_resume
 from tai42_contract.interactions.continuation import (
     CHAINED_PARK_KEY_PREFIX,
     CHAINED_PARK_TOKEN_KEY,
@@ -67,12 +70,10 @@ from tai42_contract.interactions.continuation import (
     get_resume_continuation_tool,
     open_nested_run_face,
     outer_run_face,
-    reset_chained_resume,
     reset_drive_redelivery,
     reset_park_completion,
     reset_resume_continuation_tool,
     reset_resumed_lineage,
-    set_chained_resume,
     set_drive_redelivery,
     set_park_completion,
     set_resume_continuation_tool,
@@ -200,7 +201,8 @@ from tai42_contract.interactions.reply_text import (
     ReplyText,
     validate_reply_text,
 )
-from tai42_contract.interactions.run_door import RunDoor, current_run_door
+from tai42_contract.interactions.run_door import RunDoor
+from tai42_contract.interactions.run_door_view import current_run_door
 from tai42_contract.interactions.visit import (
     NO_RUN_RESULT,
     NoRunResult,

@@ -24,6 +24,8 @@ from tai42_contract.template import TemplatedText
 from tai42_contract.versioning import VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
 
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
+from tai42_skeleton.access_control.role_apply import hold_role_condition_files, role_write_transaction
 from tai42_skeleton.access_control.role_audit import role_audit
 from tai42_skeleton.access_control.role_surface import (
     EDITOR_JQ,
@@ -32,14 +34,7 @@ from tai42_skeleton.access_control.role_surface import (
     served_grants,
     served_role_body,
 )
-from tai42_skeleton.access_control.roles import (
-    RESERVED_ADMIN_ROLE,
-    ROLE_POINTER_KEY,
-    StoredRole,
-    hold_role_condition_files,
-    role_store,
-    role_write_transaction,
-)
+from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE, StoredRole, role_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.adapter import validate_body

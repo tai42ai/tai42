@@ -9,9 +9,9 @@ from __future__ import annotations
 import pytest
 from tai42_contract.interactions import SuspendedInteraction, VisitOutcome
 
+from tai42_skeleton.conversations.session_taken import SessionTaken
 from tai42_skeleton.conversations.turn.outcome import _ResolvedOutcome, _SilentOutcome, _text_part
 from tai42_skeleton.conversations.turn.pairing import _deliver_with_owed_greeting
-from tai42_skeleton.conversations.turn.session_turn import SessionTaken
 from tai42_skeleton.conversations.turn.tool_turn import _outcome_of_visit
 
 from .conftest import _channel_route, _store, _tool_channel_route

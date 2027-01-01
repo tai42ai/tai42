@@ -25,10 +25,10 @@ from tai42_contract.states.models import AttachBody, StateDeclaration
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.states import backup as backup_mod
 from tai42_skeleton.states import configuration_restore
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.backup import import_states
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -38,6 +38,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.jq_library_rows import install_library_rows
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .conftest import FakeStatesPg
 from .fake_service_store import FakeStatesStore, _template_doc
@@ -55,9 +56,9 @@ def _gated_service(
     monkeypatch: pytest.MonkeyPatch, store: Any
 ) -> Iterator[tuple[StatesService, MemoryStoredFileOwnership]]:
     """The maker ``x``'s state on its private base, template fragment and check, through the real check; its records."""
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     monkeypatch.setattr(backup_mod, "states_store_configured", lambda: True)
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         records = stage_gated_stored_files(monkeypatch)
         stage_stored_file(records, "x/schema", json.dumps(_BASE), owner="x")
         stage_stored_file(records, "x/fragment", json.dumps(_FRAGMENT), owner="x")

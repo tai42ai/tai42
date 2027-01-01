@@ -5,24 +5,17 @@ This is the offline enumeration universe the CLI spec/parity tools and boot audi
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from typing import Protocol, cast
 
 from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.route_action import (
     _GRANTABLE_ROUTE_ACTIONS,
     _VALID_ROUTE_ACTIONS,
     Handler,
     derive_route_action,
 )
-
-# The package object whose attributes carry the overridable seam symbols — the
-# ``_import_all_router_modules`` importer and the ``route_registry`` singleton. Read
-# THROUGH this object at call time so a ``monkeypatch.setattr`` on the package alias
-# bites the reader, and each package instance's submodules bind to their OWN package
-# object (correct for the live handlers and the stale handlers a reload leaves behind).
-_pkg = sys.modules["tai42_skeleton.app.route_registry"]
 
 
 class _SpecFastMCP:
@@ -157,7 +150,7 @@ def _ensure_routers_imported() -> None:
 
     declare_core_doors()
     with tai42_app.bound(_SpecApp()):
-        _pkg._import_all_router_modules()
+        _import_all_router_modules()
 
 
 def load_api_routes() -> list[RouteMetadata]:
@@ -171,7 +164,7 @@ def load_api_routes() -> list[RouteMetadata]:
     API surface identically.
     """
     _ensure_routers_imported()
-    return [meta for meta in _pkg.route_registry.routes() if meta.path.startswith("/api/")]
+    return [meta for meta in route_registry.routes() if meta.path.startswith("/api/")]
 
 
 def load_all_routes() -> list[RouteMetadata]:
@@ -185,7 +178,7 @@ def load_all_routes() -> list[RouteMetadata]:
     whole router package.
     """
     _ensure_routers_imported()
-    return _pkg.route_registry.routes()
+    return route_registry.routes()
 
 
 def route_action_violations() -> list[str]:

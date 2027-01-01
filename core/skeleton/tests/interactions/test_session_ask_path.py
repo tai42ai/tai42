@@ -10,8 +10,8 @@ import pytest
 from tai42_contract.interactions import AskAnswer
 
 from tai42_skeleton.interactions import helper
-from tai42_skeleton.interactions.ask.prepared import AskShape
-from tai42_skeleton.interactions.session_ask import session_asker
+from tai42_skeleton.interactions.ask.shape import AskShape
+from tai42_skeleton.interactions.asker_context import session_asker
 
 
 class _Asker:

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
+from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 
 
 class LifecycleWithoutServer(TaiMCPLifecycleMixin):

@@ -17,7 +17,8 @@ async def register_conversation_completion_tools() -> None:
     resumed run's resumer fires it. Registered in every epoch build, so the completion continuation
     the turn engine binds always resolves.
     """
-    from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME, deliver_tool_completion
+    from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
+    from tai42_skeleton.conversations.turn.completion_delivery import deliver_tool_completion
 
     tai42_app.tools.tool(
         deliver_tool_completion,

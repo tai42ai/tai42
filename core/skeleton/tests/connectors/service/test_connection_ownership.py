@@ -29,7 +29,7 @@ def _store_row(store, records, record: ConnectionRecord, *, lapsed: bool = False
 @pytest.fixture
 def durable_rows(harness):
     """The records and the store the registration reads its rows of."""
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     return records, store
 
 

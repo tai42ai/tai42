@@ -45,6 +45,7 @@ from tai42_skeleton.access_control.standing import (
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
 from tai42_skeleton.authz.condition_view import bound_conditions_view
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.authz.refusals import identity_authority_refusal
 from tai42_skeleton.authz.token_free import TokenFreeConditionError, assert_token_free_evaluable
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
@@ -52,7 +53,7 @@ if TYPE_CHECKING:
     from tai42_contract.access_control.models import AccessPolicy
 
     from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.app.route_registry import RouteMetadata
+    from tai42_skeleton.app.route_registry.metadata import RouteMetadata
     from tai42_skeleton.operations.registry import OperationMetadata
 
 logger = logging.getLogger(__name__)
@@ -405,9 +406,6 @@ async def _resolve_principal_policies(
         contexts = await live_contexts(enforcer, standing)
     except StandingDenied as denied:
         if denied.reason is StandingDenyReason.FINGERPRINT_MISMATCH:
-            # Imported at call time: the execution module imports this one.
-            from tai42_skeleton.authz.execution import identity_authority_refusal
-
             assert bound_fingerprint is not None  # noqa: S101 (a fingerprint is asserted only when one is bound)
             raise identity_authority_refusal(user_id, denied, bound_fingerprint=bound_fingerprint) from denied
         raise PermissionDeniedError(STANDING_REFUSALS[denied.reason]) from denied

@@ -14,7 +14,7 @@ import tai42_skeleton.operations.connections as conn_ops
 import tai42_skeleton.routers.connections as router
 from tai42_skeleton.connectors.connection_steps import register_connection_steps
 from tai42_skeleton.connectors.runtime.resolver import resolved_of
-from tai42_skeleton.connectors.service.connection_service import start_reconnect
+from tai42_skeleton.connectors.service.connection_service.start import start_reconnect
 
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.ownership_check import set_ownership_gate
@@ -47,7 +47,7 @@ def _check(own: _Own) -> None:
 @pytest.fixture
 def held(harness, http_edge):
     """The connection ``CID`` of a connector whose connections have settings of their own."""
-    _, records, *_ = harness
+    records, *_ = harness
     register_connection_steps("widgets", ConnectionSteps(connection_settings=_Own, check_connection_settings=_check))
     records[CID] = make_form_record()
     return records
@@ -58,7 +58,7 @@ async def _put(settings: Any) -> Any:
 
 
 async def test_the_settings_are_stored_as_given_and_served_with_the_connection(held, harness) -> None:
-    before = harness[2].blobs[CID]
+    before = harness[1].blobs[CID]
     answered = await _put({"max_items": 5, "group": {"names": ["a"]}})
     stored = {"max_items": 5, "group": {"names": ["a"]}}
     assert response_data(answered) == {"connection_id": CID, "settings": stored}
@@ -66,7 +66,7 @@ async def test_the_settings_are_stored_as_given_and_served_with_the_connection(h
     assert record.settings == stored
     assert resolved_of(record).settings == stored
     # Sealed anew, so a write that read the record before this one loses.
-    assert harness[2].blobs[CID] != before
+    assert harness[1].blobs[CID] != before
     assert record.config_values == make_form_record().config_values
 
 
@@ -108,7 +108,7 @@ async def test_a_body_that_is_not_the_settings_is_refused(held) -> None:
 
 
 async def test_a_connector_that_registered_no_shape_takes_an_empty_object_alone(harness, http_edge) -> None:
-    _, records, *_ = harness
+    records, *_ = harness
     records[CID] = make_form_record()
     answered = await _put({"max_items": 5})
     refusal = "a connection for Widgets has no settings of its own"
@@ -128,7 +128,7 @@ async def test_another_person_s_connection_is_out_of_reach(held, monkeypatch) ->
 
 
 async def test_a_reconnect_keeps_the_settings(harness) -> None:
-    _, records, *_ = harness
+    records, *_ = harness
     install_in_place(without_its_sign_in())
     records[CID] = make_form_record(connector_id="acme", config_values={"token": "t1"}).rewritten(
         {"way": "token", "enabled_sub_services": ["mail"], "settings": {"max_items": 5}}

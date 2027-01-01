@@ -19,22 +19,20 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import cache as cache_module
-from tai42_skeleton.conversations import mode as mode_module
+from tai42_skeleton.conversations import mode_store as mode_store_module
 from tai42_skeleton.conversations import persons as persons_module
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import target_config as target_config_module
-from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.records import ConversationRecordStore
-from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import operator_send as operator_send_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations._authority import Caller
+from tai42_skeleton.operations.conversations import backend
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .._fakes.access_control_gate import set_access_control
-from .conftest import FakeManager, create_record, serve_stores
+from .._fakes.conversation_operations import resolve_operations_caller, serve_operations_manager
+from .conftest import FakeManager, _mode_store, _store, create_record, serve_record_store_client, serve_stores
 from .fake_record_redis import FakeRecordRedis
 
 _ROUTE_THREAD = "bridge:chat:+15550002222"
@@ -59,19 +57,19 @@ def _channel_route(route_name: str = "chat", initial_mode: str = "agent", our_id
 def wired(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
+    serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
+    monkeypatch.setattr(mode_store_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(redis_lease_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(fake))
     manager = FakeManager(_channel_route())
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
 
     async def _caller():
         return _operator("op-1")
 
-    monkeypatch.setattr(ops, "resolve_caller", _caller)
+    resolve_operations_caller(monkeypatch, _caller)
     # The deployment's own principal reads every route these tests serve: access control off for the ownership rule.
     set_access_control(monkeypatch, enable=False)
     return SimpleNamespace(redis=fake, manager=manager)
@@ -83,16 +81,12 @@ def _operator(caller_id: str | None, owner_claim: str | None = None) -> Caller:
     )
 
 
-def _mode_store() -> ConversationModeStore:
-    return ConversationModeStore(ConversationsSettings())
-
-
 async def _seed_record(
     *, message_id: str, route_name: str, thread_id: str, address: str, channel: str = "twilio"
 ) -> None:
     now = time.time()
     await create_record(
-        ConversationRecordStore(ConversationsSettings()),
+        _store(),
         ConversationRecord(
             message_id=message_id,
             route_name=route_name,
@@ -151,7 +145,7 @@ def _capture_operator_send(monkeypatch) -> list[dict]:
         )
         return "msg-1"
 
-    monkeypatch.setattr(turn_module, "operator_send", _fake)
+    monkeypatch.setattr(operator_send_module, "operator_send", _fake)
     return calls
 
 
@@ -386,7 +380,7 @@ async def test_send_by_a_minted_key_is_attributed_to_its_principal(wired, monkey
     async def _key():
         return _operator("op-key", owner_claim="op-1")
 
-    monkeypatch.setattr(ops, "resolve_caller", _key)
+    resolve_operations_caller(monkeypatch, _key)
     await ops.send_conversation_thread_message("chat", _ROUTE_THREAD, "on it")
 
     assert [call["operator_principal"] for call in calls] == ["op-1"]
@@ -404,7 +398,7 @@ async def test_send_unauthenticated_caller_is_a_501(wired, monkeypatch):
     async def _anon():
         return _operator(None)
 
-    monkeypatch.setattr(ops, "resolve_caller", _anon)
+    resolve_operations_caller(monkeypatch, _anon)
     with pytest.raises(NotSupportedError, match="authenticated caller principal"):
         await ops.send_conversation_thread_message("chat", _ROUTE_THREAD, "on it")
 
@@ -497,7 +491,7 @@ async def test_send_corrupt_person_row_is_a_500_not_a_400(wired, monkeypatch):
         async def get_by_id_or_survivor(self, person_id: str) -> Person:
             return Person.model_validate_json("{")
 
-    serve_stores(ops.get_conversations_manager(), persons=_CorruptPersonStore())
+    serve_stores(backend.get_conversations_manager(), persons=_CorruptPersonStore())
 
     with pytest.raises(ValidationError):
         await ops.send_conversation_thread_message("chat", _PERSON_THREAD, "on it")

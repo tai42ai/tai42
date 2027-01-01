@@ -23,7 +23,7 @@ from tai42_contract.versioning.errors import DocumentVersionNotFoundError
 from tai42_contract.versioning.models import DocumentVersion
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
-from tai42_skeleton.interactions.session_ask import current_session_asker
+from tai42_skeleton.interactions.asker_context import current_session_asker
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -36,7 +36,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations.adapter import validate_body
-from tai42_skeleton.operations.limits import effective_limits
+from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.publications.create import new_publication
 from tai42_skeleton.operations.publications.name_taken import name_taken

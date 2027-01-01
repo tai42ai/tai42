@@ -1,4 +1,4 @@
-"""A bounded change's fleet recycle roll, handed to the bus member it acts for and carried out there.
+"""A bounded change's fleet recycle roll, handed to the bus member it acts for.
 
 A change run under a bound (:func:`~tai42_kit.utils.run_bound.run_bound`: a dispatched job's
 budget, an armed turn budget) cannot wait out the roll's drains: one target's announced drain
@@ -10,11 +10,10 @@ the roll until the run released it: the release is owed to the run's bound, whic
 its exit, once the run ended, its answer sent or the run cut
 (:class:`~tai42_skeleton.app.bus.ops.ReleaseRoll` over the bus from a forked job child, onto the
 serving loop in a member process), unless the member provably took nothing. The member
-then carries the roll out as its own tracked task (:func:`carry_handed_off_roll`), outside every
-bound: it waits each target's drain plus the step, and, when the roll converged and the writer
-needs its own restart, departs itself last. What the change holds across its roll passes to the
-member as the op's named roll holds (:mod:`~tai42_skeleton.config.roll_holds`), which the member
-keeps until the roll ended.
+then carries the roll out as its own tracked task
+(:func:`~tai42_skeleton.config.roll_carry.carry_handed_off_roll`), outside every bound. What the
+change holds across its roll passes to the member as the op's named roll holds
+(:mod:`~tai42_skeleton.config.roll_holds`), which the member keeps until the roll ended.
 """
 
 from __future__ import annotations
@@ -29,15 +28,13 @@ from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.bus.models import OpOutcome
 from tai42_skeleton.app.bus.ops import CarryRoll, CarryRollReply, ReleaseRoll, carry_roll_reply, release_roll_reply
-from tai42_skeleton.config.recycle_policy import UNREACHABLE_REPORT, recycle_decision
-from tai42_skeleton.config.recycle_roll import Orchestrate, roll_decided
+from tai42_skeleton.config.recycle_policy import UNREACHABLE_REPORT
 
 if TYPE_CHECKING:
     from tai42_kit.utils.run_bound import RunBound
 
     from tai42_skeleton.app.bus import FleetResult, WorkerBus, WorkerIdentity, WorkerKind
     from tai42_skeleton.app.server import TaiMCP
-    from tai42_skeleton.app.writer_exit import WriterExitScope
 
 logger = logging.getLogger(__name__)
 
@@ -361,41 +358,3 @@ def _raise_unknown(member: str, op: CarryRoll, why: str, *, cause: Exception | N
     if cause is None:
         raise error
     raise error from cause
-
-
-async def carry_handed_off_roll(
-    bus: WorkerBus, op: CarryRoll, exits: WriterExitScope, *, orchestrate: Orchestrate
-) -> None:
-    """Carry out the roll ``op`` hands this member, holding its exit in ``exits``, and depart last when owed.
-
-    The decision is made again from the op's inputs and the roll runs as the change's own would
-    (:func:`~tai42_skeleton.config.recycle_roll.roll_decided`), owing the writer's exit into
-    ``exits``, which holds this member's exit from the op's answer on, so a recycle op from
-    another worker's roll leaves the member to this roll. Settling ``exits`` once the roll ended
-    departs the member when the converged roll owes its restart, else releases the hold. A roll
-    that stopped is logged at ERROR by the roll and departs nothing; one cancelled (the worker's
-    shutdown) is logged at ERROR naming the change and re-raised.
-    """
-    decision = recycle_decision(
-        op.report, op.pinned, op.writer, addressed=set(op.addressed) if op.addressed is not None else None
-    )
-    logger.info("carrying the fleet recycle for %s handed to this worker", op.change)
-    try:
-        await roll_decided(
-            bus,
-            op.report,
-            decision,
-            op.pinned,
-            change=op.change,
-            orchestrate=orchestrate,
-            writer_exits=op.writer_exits,
-            exits=exits,
-        )
-    except asyncio.CancelledError:
-        logger.exception(
-            "the fleet recycle for %s handed to this worker was cancelled mid-roll (the worker is stopping) — "
-            "the targets it had not reached keep their state",
-            op.change,
-        )
-        raise
-    await exits.settle()

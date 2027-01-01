@@ -10,7 +10,7 @@ import pytest
 from tai42_contract.connectors.types import FormCredential
 
 import tai42_skeleton.routers.connectors as router
-from tai42_skeleton.app.route_registry import load_api_routes
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.connectors.custom.save import GivenOAuth
 
 from .._http_responses import response_json

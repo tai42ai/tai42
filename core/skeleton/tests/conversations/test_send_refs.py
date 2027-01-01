@@ -13,12 +13,12 @@ import time
 
 import pytest
 
-from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import thread_door
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 
+from .._fakes.conversation_delivery import serve_delivery_app
 from .conftest import RETENTION, LuaEnv, _channel_route, _FakeApp, create_record, owned_keys, sent_ids
 from .delivery_harness import ScriptedSendChannel, WorkerDiedError, leftover_deliveries_cancelled, no_grace_timers
 
@@ -35,7 +35,7 @@ def _chunked(monkeypatch):
 
 
 def _wire(monkeypatch, channel) -> None:
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    serve_delivery_app(monkeypatch, _FakeApp(channel))
 
 
 def _reply(message_id: str, answer: str, *, address: str = _ADDRESS, **update) -> ConversationRecord:

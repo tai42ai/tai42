@@ -19,7 +19,7 @@ from typing import Final
 
 from tai42_contract.storage import StoragePathConflictError
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations.storage_provider import require_storage_provider
 from tai42_skeleton.storage.ownership import (
     HeldStoredFileRecords,

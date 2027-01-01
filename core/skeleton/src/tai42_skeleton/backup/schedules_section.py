@@ -34,7 +34,8 @@ from tai42_kit.utils.schedule_subject import (
     platform_schedule_write,
 )
 
-from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
+from tai42_skeleton.authz.execution import RunsAsScan, RunsAsWriteError
+from tai42_skeleton.authz.refusals import IdentityAuthorityError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.schedules import check_restored_schedule_definition
 from tai42_skeleton.tools.binding_save import binding_save, is_binding_refusal

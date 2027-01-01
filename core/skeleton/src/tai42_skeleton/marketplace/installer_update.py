@@ -18,7 +18,7 @@ from tai42_contract.plugins import PluginSpec
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.config.recycle_roll import RollOutcome
-from tai42_skeleton.config.service import ApplyResult, joined_span_release_errors
+from tai42_skeleton.config.service.results import ApplyResult, joined_span_release_errors
 from tai42_skeleton.marketplace import env_apply, notes, resolve, route_preflight
 from tai42_skeleton.marketplace import routes as routes_mod
 from tai42_skeleton.marketplace.cancel_hold import run_to_end

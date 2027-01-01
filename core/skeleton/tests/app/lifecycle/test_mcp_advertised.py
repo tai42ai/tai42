@@ -22,7 +22,7 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import NotFoundError, UpstreamError
-from tai42_skeleton.operations.manifest import list_mcp_advertised_tools
+from tai42_skeleton.operations.manifest.runtime import list_mcp_advertised_tools
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 
 from ..._fakes.mcp_surface import presets_and_tools_removed_after

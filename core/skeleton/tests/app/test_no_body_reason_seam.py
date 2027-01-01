@@ -19,8 +19,8 @@ from starlette.responses import JSONResponse, Response
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.http import HttpSurface
-from tai42_skeleton.app.route_registry import RouteRegistry
-from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
 from tai42_skeleton.operations import OperationRegistry, operation, register_operation_route
 from tai42_skeleton.operations.decorator import operation_metadata_of
 

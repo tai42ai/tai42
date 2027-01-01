@@ -38,6 +38,7 @@ from tai42_kit.backup.report import section_report
 from tests.config.fake_pipeline import run_store_steps
 
 from tai42_skeleton.app import instance, template_delete_referees
+from tai42_skeleton.app.build import _invalidate_policy_cache, build_app
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.backup.registry import BackupRegistry, _empty_report, defer_to_import_end
 from tai42_skeleton.backup.sections import register_core_sections
@@ -294,7 +295,7 @@ def _install(monkeypatch, *, registry=None, **facets) -> SimpleNamespace:
         )
     if "sub_app" in facets:
         # The store-first service binds through the process app's own router.
-        monkeypatch.setattr(instance.build_app(), "_mcp_sub_app_router", facets["sub_app"].mcp_sub_app_router)
+        monkeypatch.setattr(build_app(), "_mcp_sub_app_router", facets["sub_app"].mcp_sub_app_router)
     monkeypatch.setattr(instance.app, "_bus", FakeBus(origin="serve-test"))
     return impl
 
@@ -640,7 +641,7 @@ async def test_sub_mcp_restore_bumps_the_policy_version_once_per_restored_slug(m
     redis = FakeRedis(strings={})
     install_access_control_redis(monkeypatch, redis)
     monkeypatch.setattr(sub_mcp_service, "_mount_change_listeners", [])
-    sub_mcp_service.on_mount_changed(instance._invalidate_policy_cache)
+    sub_mcp_service.on_mount_changed(_invalidate_policy_cache)
     monkeypatch.setattr(sub_mcp_store, "_IN_MEMORY_STORE", sub_mcp_store.InMemorySubMcpStore())
     _install(monkeypatch, sub_app=SimpleNamespace(mcp_sub_app_router=_FakeSubAppRouter()))
 

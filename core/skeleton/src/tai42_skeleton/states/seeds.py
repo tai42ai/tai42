@@ -19,7 +19,7 @@ from tai42_contract.states.models import StateTemplateDocument
 from tai42_contract.states.ownership import StateTemplateOwnership
 from tai42_kit.utils.data.jq_library import bound_view
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.states.store import PostgresStatesStore
 
 if TYPE_CHECKING:

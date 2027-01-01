@@ -29,6 +29,7 @@ from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.settings import register_settings_reset
 from tai42_kit.utils.async_cache import AsyncCache
 
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.role_gate import (
     DenialCause,
     RoleGrants,
@@ -39,7 +40,7 @@ from tai42_skeleton.access_control.user import is_admin_policy
 
 if TYPE_CHECKING:
     from tai42_skeleton.access_control.roles import StoredRole
-    from tai42_skeleton.app.route_registry import RouteMetadata
+    from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 
 
 async def _read_stored_role(role_name: str) -> StoredRole:
@@ -151,8 +152,6 @@ async def governing_grants(policy: AccessPolicy, owner_policy: AccessPolicy | No
     governing = owner_policy if owner_policy is not None else policy
     if is_admin_policy(governing, None):
         return None
-
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 
     role_name = governing.policy_data.get(ROLE_POINTER_KEY)
     if role_name is None:

@@ -4,14 +4,7 @@ Leaf settings live next to the impl they configure (``tai42_kit.llm``, ``tai42_k
 ``tai42_kit.logging``).
 """
 
-from tai42_kit.settings.base import (
-    ENV_IGNORE_EMPTY,
-    KeyMaterial,
-    ReloadClass,
-    TaiBaseSettings,
-    fold_env_name,
-    present_env_value,
-)
+from tai42_kit.settings.base import TaiBaseSettings
 from tai42_kit.settings.cache_registry import (
     StaleHolder,
     keyed_settings_cache,
@@ -38,6 +31,13 @@ from tai42_kit.settings.env_names import (
     settings_field_env_value,
     settings_fields_set_by,
 )
+from tai42_kit.settings.field_values import (
+    ENV_IGNORE_EMPTY,
+    KeyMaterial,
+    ReloadClass,
+    fold_env_name,
+    present_env_value,
+)
 from tai42_kit.settings.judged_env import judged_settings_env, settings_env
 from tai42_kit.settings.own import OwnRules, own_model_of, own_over
 from tai42_kit.settings.owned_prefix import (
@@ -59,6 +59,7 @@ from tai42_kit.settings.reader_descriptions import (
     env_readers,
     on_env_reader_described,
 )
+from tai42_kit.settings.registration import register_settings_again
 from tai42_kit.settings.registrations import (
     SettingsRegistrations,
     restore_settings_registrations,
@@ -68,7 +69,6 @@ from tai42_kit.settings.registry import (
     SettingsClassInfo,
     SettingsFieldInfo,
     on_settings_registered,
-    register_settings_again,
     registered_settings,
 )
 from tai42_kit.settings.require import (

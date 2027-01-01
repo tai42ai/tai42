@@ -23,9 +23,10 @@ from tai42_contract.ownership import (
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import management
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, StoredRole
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.access_control.roles import StoredRole
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.media_formats import places
 from tai42_skeleton.media_formats.places import (
     ConversionPlaceKind,

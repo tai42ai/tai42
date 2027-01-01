@@ -19,7 +19,7 @@ from tai42_contract.sandbox import SandboxError, SandboxPolicy, SandboxSpecRejec
 from tai42_contract.tools import FailureState, failure_state, failure_state_scope
 from tai42_kit.sandbox.kit_session import KitSandboxSession
 
-from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.tools.builtin import sandbox_exec as se
 
 from ...sandbox.in_memory_provider import InMemorySandbox

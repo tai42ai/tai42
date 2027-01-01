@@ -10,10 +10,17 @@ import pytest
 from tai42_contract.conversations import AnswerPart, DeliveryReceipt
 
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import RETENTION, create_record, sent, sent_ids, serve_routes, store_on_fake_redis
+from .conftest import (
+    RETENTION,
+    _store,
+    create_record,
+    record_store_on_fake_redis,
+    sent,
+    sent_ids,
+    serve_routes,
+)
 from .delivery_harness import pass_delivery_lease
 from .fake_record_redis import FakeRecordRedis
 
@@ -213,7 +220,7 @@ async def test_an_overlap_terminal_transitions_only_from_intake(monkeypatch, sta
     serve_routes(monkeypatch)
     fake = FakeRecordRedis()
     fake.seed_route("line")
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     await create_record(store, _intake("m1"), intake_token="worker-1")
 
     terminal = _channel_merged("m1", status=status, successor_id="lead")
@@ -230,13 +237,13 @@ async def test_an_overlap_terminal_transitions_only_from_intake(monkeypatch, sta
 @pytest.mark.parametrize("transition", ["merge_record", "supersede_record"])
 async def test_an_overlap_terminal_reports_a_missing_record(monkeypatch, transition):
     serve_routes(monkeypatch)
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     status = DeliveryStatus.MERGED if transition == "merge_record" else DeliveryStatus.SUPERSEDED
     assert await getattr(store, transition)(_channel_merged("gone", status=status)) == -1
 
 
 async def test_merge_record_refuses_a_record_in_the_wrong_state(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     with pytest.raises(ValueError, match="merged write expects a merged record"):
         await store.merge_record(_channel_merged("m1", status=DeliveryStatus.SUPERSEDED))
     with pytest.raises(ValueError, match="superseded write expects a superseded record"):
@@ -256,7 +263,7 @@ def _thread_intake(message_id: str, created_at: float, **over) -> ConversationRe
 async def test_accepted_after_returns_later_accepted_messages_in_order(monkeypatch):
     fake = FakeRecordRedis()
     fake.seed_route("line")
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     await create_record(store, _thread_intake("lead", 100.0), intake_token="w")
     await create_record(store, _thread_intake("f1", 101.0), intake_token="w")
     await create_record(store, _thread_intake("f2", 102.0), intake_token="w")
@@ -270,7 +277,7 @@ async def test_accepted_after_returns_later_accepted_messages_in_order(monkeypat
 async def test_accepted_after_skips_a_follower_that_left_accepted(monkeypatch):
     fake = FakeRecordRedis()
     fake.seed_route("line")
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     await create_record(store, _thread_intake("lead", 100.0), intake_token="w")
     await create_record(store, _thread_intake("f1", 101.0), intake_token="w")
     await create_record(store, _thread_intake("f2", 102.0), intake_token="w")
@@ -283,7 +290,7 @@ async def test_accepted_after_skips_a_follower_that_left_accepted(monkeypatch):
 async def test_accepted_after_excludes_events_and_honours_the_kind_and_origin(monkeypatch):
     fake = FakeRecordRedis()
     fake.seed_route("line")
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     await create_record(store, _thread_intake("lead", 100.0), intake_token="w")
     await create_record(store, _thread_intake("msg", 101.0), intake_token="w")
     await create_record(
@@ -304,7 +311,7 @@ async def test_accepted_after_is_bounded_by_the_thread_fifo_depth(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_THREAD_QUEUE_DEPTH", "3")
     fake = FakeRecordRedis()
     fake.seed_route("line")
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     for index in range(6):
         await create_record(store, _thread_intake(f"f{index}", 100.0 + index), intake_token="w")
 
@@ -314,7 +321,7 @@ async def test_accepted_after_is_bounded_by_the_thread_fifo_depth(monkeypatch):
 
 
 async def test_accepted_after_of_an_unknown_thread_is_empty(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     assert await store.accepted_after("line", "bridge:line:missing", 0.0) == []
 
 
@@ -323,11 +330,11 @@ def test_in_memory_backend_refuses(monkeypatch):
     from tai42_skeleton.operations.errors import NotSupportedError
 
     with pytest.raises(NotSupportedError):
-        ConversationRecordStore(ConversationsSettings())
+        _store()
 
 
 async def test_claim_inbound_is_idempotent(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     first = await store.claim_inbound("twilio", "PID1", "msg-a")
     assert first == "msg-a"  # fresh claim keeps the caller's id
     # A provider redelivery of the same (channel, provider_message_id) returns the FIRST id.
@@ -339,7 +346,7 @@ async def test_claim_inbound_is_idempotent(monkeypatch):
 
 
 async def test_get_inbound_owner_reads_without_claiming(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     # The fast-path read takes nothing: an unclaimed pair stays unclaimed, so a later
     # claim by a real accept still wins it.
     assert await store.get_inbound_owner("twilio", "PID1") is None
@@ -349,7 +356,7 @@ async def test_get_inbound_owner_reads_without_claiming(monkeypatch):
 
 
 async def test_complete_turn_is_guarded_on_the_intake_state(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _intake("m1"), intake_token="worker-1")
     completed = _record("m1", answer="the answer")
 
@@ -370,20 +377,20 @@ async def test_complete_turn_is_guarded_on_the_intake_state(monkeypatch):
 
 
 async def test_complete_turn_refuses_a_record_that_is_not_pending_delivery(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     with pytest.raises(ValueError, match="pending_delivery"):
         await store.complete_turn(_intake("m1"))
 
 
 async def test_claim_delivery_refuses_an_intake_record(monkeypatch):
     # An intake record carries no answer, so the delivery machine must never take it.
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _intake("m1"), intake_token="worker-1")
     assert await store.claim_delivery("m1", time.time(), "tok", 120) == -2
 
 
 async def test_delete_record_removes_an_abandoned_intake_record(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     record = _intake("m1")
     await create_record(store, record, intake_token="worker-1")
     assert await store.delete_record(record) is True
@@ -393,7 +400,7 @@ async def test_delete_record_removes_an_abandoned_intake_record(monkeypatch):
 
 async def test_a_shed_record_is_created_terminal_with_the_retention_ttl(monkeypatch):
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     shed = _record(
         "m1",
@@ -417,13 +424,13 @@ async def test_a_shed_record_is_created_terminal_with_the_retention_ttl(monkeypa
 
 async def test_an_intake_record_never_expires(monkeypatch):
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     await create_record(store, _intake("m1"), intake_token="worker-1")
     assert ConversationsSettings().keyspace.record_key("m1") not in fake.ttl_ms
 
 
 async def test_create_and_get_round_trip(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     record = _record(answer="hi", attempts=0)
     await create_record(store, record)
     got = await store.get_record("m1")
@@ -441,7 +448,7 @@ async def test_answer_parts_round_trip(monkeypatch):
     from tai42_contract.conversations import AnswerPart
     from tai42_contract.interactions.models import MediaItem, MediaKind
 
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     parts = [
         AnswerPart(message="hi"),
         AnswerPart(message="the picture", media=[MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/i.png")]),
@@ -465,7 +472,7 @@ async def test_answer_parts_round_trip(monkeypatch):
 async def test_a_masked_part_round_trips_with_the_text_it_delivers(monkeypatch):
     from tai42_contract.conversations import AnswerPart
 
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     part = AnswerPart(message="LINK-********", delivery_text="LINK-ABCD1234")
     await create_record(store, _record(answer="LINK-********", answer_parts=[part], multichannel=True, pairing=True))
 
@@ -477,7 +484,7 @@ async def test_a_masked_part_round_trips_with_the_text_it_delivers(monkeypatch):
 
 async def test_a_session_turn_that_ended_before_its_record_completed_leaves_no_reply_pending(monkeypatch):
     serve_routes(monkeypatch)
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _intake(), intake_token="w")
     assert await store.end_session_turn("m1") is True
 
@@ -500,7 +507,7 @@ async def test_all_media_answer_round_trip_and_empty_answer_consumers(monkeypatc
 
     from tai42_skeleton.conversations.record_keys import _record_matches
 
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     parts = [
         AnswerPart(media=[MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/a.png")]),
         AnswerPart(media=[MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/b.png")]),
@@ -531,7 +538,7 @@ async def test_all_media_answer_round_trip_and_empty_answer_consumers(monkeypatc
 
 
 async def test_claim_delivery_is_exactly_once(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record())
     now = time.time()
     # First worker wins the lease.
@@ -545,7 +552,7 @@ async def test_claim_delivery_is_exactly_once(monkeypatch):
 
 
 async def test_claim_delivery_skips_terminal_record(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record())
     await store.mark_delivered("m1", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     assert await store.claim_delivery("m1", time.time(), "tok", 120) == 0
@@ -553,7 +560,7 @@ async def test_claim_delivery_skips_terminal_record(monkeypatch):
 
 async def test_channel_provisional_then_receipt_delivered(monkeypatch):
     serve_routes(monkeypatch)
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record())
     assert (
         await store.mark_provisional("m1", sent("out-1"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION) == 1
@@ -573,7 +580,7 @@ async def test_channel_provisional_then_receipt_delivered(monkeypatch):
 
 async def test_receipt_failed_marks_failed(monkeypatch):
     serve_routes(monkeypatch)
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record())
     await store.mark_provisional("m1", sent("out-1"), 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     assert await store.ingest_receipt("m1", "out-1", DeliveryReceipt.FAILED, time.time()) == 1
@@ -584,7 +591,7 @@ async def test_receipt_failed_marks_failed(monkeypatch):
 
 async def test_receipt_conflicts_with_opposite_terminal(monkeypatch):
     serve_routes(monkeypatch)
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record())
     await store.mark_delivered("m1", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION)
     # A late FAILED receipt on an already-delivered record is a conflict, not an override.
@@ -592,7 +599,7 @@ async def test_receipt_conflicts_with_opposite_terminal(monkeypatch):
 
 
 async def test_mark_delivered_idempotent_and_failed_guard(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record())
     assert await store.mark_delivered("m1", [], 1, time.time(), "tok", retention_ttl_seconds=RETENTION) == 1
     assert (
@@ -604,14 +611,14 @@ async def test_mark_delivered_idempotent_and_failed_guard(monkeypatch):
 
 
 async def test_bump_attempt(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record())
     assert await store.bump_attempt("m1") == 1
     assert await store.bump_attempt("m1") == 2
 
 
 async def test_outbound_reverse_index(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record())
     assert (
         await store.index_outbound(
@@ -625,7 +632,7 @@ async def test_outbound_reverse_index(monkeypatch):
 
 
 async def test_pending_work_reports_non_terminal_only(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record("pend"))
     await create_record(store, _record("prov"))
     await store.mark_provisional("prov", sent("o"), 1, 1000.0, "tok", retention_ttl_seconds=RETENTION)
@@ -644,7 +651,7 @@ async def test_pending_work_skips_corrupt_rows_and_still_reports_the_rest(monkey
     # One unreadable row must not abort the pass, or every record behind it is stranded
     # forever.
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     await create_record(store, _record("good"))
     fake.seed_hash(
@@ -683,7 +690,7 @@ async def test_pending_work_skips_corrupt_rows_and_still_reports_the_rest(monkey
 
 
 async def test_list_by_status_failed(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record("a"))
     await store.mark_failed("a", 3, time.time(), "tok", sends=[], retention_ttl_seconds=RETENTION)
     await create_record(store, _record("b"))
@@ -697,7 +704,7 @@ async def test_retention_ttl_applied_only_on_a_terminal_transition(monkeypatch):
     # A record persisted before send carries NO expiry (it must survive until delivered
     # or failed); the retention TTL is applied exactly on the terminal write.
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     key = settings.keyspace.record_key("m1")
     await create_record(store, _record("m1"))
@@ -712,7 +719,7 @@ async def test_retention_ttl_applied_only_on_a_terminal_transition(monkeypatch):
 
 async def test_retention_ttl_applied_on_a_failed_transition(monkeypatch):
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     key = settings.keyspace.record_key("m1")
     await create_record(store, _record("m1"))
@@ -726,7 +733,7 @@ async def test_message_id_is_a_uuid4(monkeypatch):
 
     minted = str(uuid4())
     assert UUID(minted).version == 4
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record(minted))
     got = await store.get_record(minted)
     assert got is not None
@@ -740,7 +747,7 @@ async def test_a_transition_moves_the_record_between_status_indexes(monkeypatch)
     # Exactly one index names a record, so a listing costs the work outstanding and never
     # walks the retained keyspace.
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     pending = settings.keyspace.status_index_key(DeliveryStatus.PENDING_DELIVERY.value)
     failed = settings.keyspace.status_index_key(DeliveryStatus.FAILED.value)
@@ -757,7 +764,7 @@ async def test_a_transition_moves_the_record_between_status_indexes(monkeypatch)
 
 
 async def test_a_terminal_index_member_expires_with_its_row(monkeypatch):
-    store = store_on_fake_redis(monkeypatch, FakeRecordRedis(), ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, FakeRecordRedis())
     await create_record(store, _record("old"))
     # Terminal a full retention window ago: the index must not name it any more.
     await store.mark_failed("old", 1, time.time() - 10, "tok", sends=[], retention_ttl_seconds=1)
@@ -767,7 +774,7 @@ async def test_a_terminal_index_member_expires_with_its_row(monkeypatch):
 
 async def test_a_member_whose_row_is_gone_is_unindexed(monkeypatch):
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     await create_record(store, _record("gone"))
     # The row removed from under the index rather than through ``delete_record``.
@@ -780,7 +787,7 @@ async def test_a_member_whose_row_is_gone_is_unindexed(monkeypatch):
 
 async def test_delete_record_unindexes_the_row_it_removes(monkeypatch):
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     record = _record("m1")
     await create_record(store, record)
 
@@ -801,7 +808,7 @@ async def test_pending_work_moves_a_corrupt_row_to_terminal_failed(monkeypatch):
     # sweep moves it to the terminal failed state, so it leaves the pending scan for good and
     # surfaces on the failed-delivery listing as an unreadable row.
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     await create_record(store, _record("good"))
     fake.seed_hash(
@@ -834,7 +841,7 @@ async def test_prune_expired_terminal_indexes_drops_only_expired_members(monkeyp
     # The delivered/shed indexes are read by no listing, so a periodic prune must drop the
     # members whose row has expired or they outgrow the retained keyspace they name.
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     now = time.time()
     for status in (DeliveryStatus.DELIVERED, DeliveryStatus.SHED, DeliveryStatus.FAILED):
@@ -853,7 +860,7 @@ async def test_a_record_must_carry_the_inbound_text_it_answers(monkeypatch):
     # Every door records the message it accepted, so ``None`` could only ever mean a row
     # written by an older build — silent tolerance of a shape nothing writes.
     fake = FakeRecordRedis()
-    store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    record_store_on_fake_redis(monkeypatch, fake)
     fields = _record().model_dump()
     fields.pop("inbound_text")
     with pytest.raises(ValueError, match="inbound_text"):
@@ -866,7 +873,7 @@ async def test_list_by_status_counts_unreadable(monkeypatch):
     # A status index holding one parseable and one corrupt member: the read returns the good
     # record and a truthful count of the one it could not read — never a silently shorter list.
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     await create_record(store, _record("good"))
     fake.seed_hash(
@@ -890,7 +897,7 @@ async def test_list_by_status_counts_unreadable(monkeypatch):
 async def test_list_by_status_counts_orphan_member(monkeypatch, caplog):
     # An indexed id whose row is gone is unindexed LOUDLY and counted toward unreadable.
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     await create_record(store, _record("gone"))
     fake._hashes.pop(settings.keyspace.record_key("gone"))
@@ -907,7 +914,7 @@ async def test_create_marks_route_missing_when_route_gone(monkeypatch):
     # The route row vanished before the accept landed: the record stands and is status-listable,
     # but no transcript names it and it carries the honest ``route_missing`` marker.
     fake = FakeRecordRedis()
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     await create_record(store, _record("m1"))
 
@@ -924,7 +931,7 @@ async def test_create_route_present_not_missing(monkeypatch):
     # The route still routes: the record is thread-indexed and carries no route-missing marker.
     fake = FakeRecordRedis()
     fake.seed_route("line")
-    store = store_on_fake_redis(monkeypatch, fake, ConversationRecordStore)
+    store = record_store_on_fake_redis(monkeypatch, fake)
     settings = ConversationsSettings()
     await create_record(store, _record("m1"))
 

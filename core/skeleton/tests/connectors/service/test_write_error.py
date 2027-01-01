@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import importlib
-
 import pytest
 from tai42_contract.connectors.service import ConnectionConflictError
 
 from tai42_skeleton.access_control.write_audience import Addressee
-from tai42_skeleton.connectors.service.connection_service import ConnectionNotFoundError, write_error
+from tai42_skeleton.connectors.service.connection_service import write_error as write_error_module
+from tai42_skeleton.connectors.service.connection_service.write_error import write_error
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
 
 from ..conftest import CID, OWNER, make_oauth_record
 
@@ -18,8 +18,6 @@ TEXT = "the token was refused"
 @pytest.fixture
 def told(monkeypatch) -> list[tuple[str, str]]:
     """Each notification as its message and the principal it is addressed to."""
-    # The package exports the function under its module's name.
-    module = importlib.import_module("tai42_skeleton.connectors.service.connection_service.write_error")
     sent: list[tuple[str, str]] = []
 
     async def addressee_of(principal: str) -> Addressee:
@@ -29,14 +27,14 @@ def told(monkeypatch) -> list[tuple[str, str]]:
         sent.append((message, address.principal))
         return {}
 
-    monkeypatch.setattr(module, "addressee_of", addressee_of)
-    monkeypatch.setattr(module, "record_notification", record_notification)
+    monkeypatch.setattr(write_error_module, "addressee_of", addressee_of)
+    monkeypatch.setattr(write_error_module, "record_notification", record_notification)
     return sent
 
 
 @pytest.mark.parametrize("visibility", ["private", "shared"])
 async def test_the_connection_is_written_in_error_with_its_secrets_kept_and_its_owner_told(harness, told, visibility):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     held = make_oauth_record(visibility=visibility)
     records[CID] = held
     await write_error(CID, TEXT)
@@ -45,7 +43,7 @@ async def test_the_connection_is_written_in_error_with_its_secrets_kept_and_its_
 
 
 async def test_each_write_tells_the_owner_once(harness, told):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     records[CID] = make_oauth_record()
     await write_error(CID, TEXT)
     await write_error(CID, "refused again")
@@ -57,7 +55,7 @@ async def test_each_write_tells_the_owner_once(harness, told):
 
 
 async def test_a_revoked_connection_takes_no_error_and_nobody_is_told(harness, told):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     held = make_oauth_record(state="revoked")
     records[CID] = held
     with pytest.raises(ConnectionConflictError, match=f"^connection {CID} is revoked$"):

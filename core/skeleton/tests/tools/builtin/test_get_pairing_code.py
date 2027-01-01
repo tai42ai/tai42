@@ -19,10 +19,11 @@ from tai42_contract.conversations import (
     TargetConversationConfig,
 )
 
-from tai42_skeleton.conversations import cache, pairing, turn
+from tai42_skeleton.conversations import cache, pairing
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 from tai42_skeleton.conversations.pair_codes import MintingConversation
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import routing
 from tai42_skeleton.tools.builtin import get_pairing_code as builtin_get_pairing_code
 
 _EXPIRES_AT = datetime(2026, 8, 8, 12, 15, 0, tzinfo=UTC)
@@ -84,9 +85,7 @@ def wired(monkeypatch: pytest.MonkeyPatch):
 
         config_store = _StubConfigStore(config)
         code_store = _StubCodeStore()
-        # ``mint_pairing_code`` looks the route-resolver up on ``turn`` (a lazy import that
-        # breaks the turn<->pairing module cycle), so the fake is installed there.
-        monkeypatch.setattr(turn, "_resolve_channel_route", fake_resolve)
+        monkeypatch.setattr(routing, "_resolve_channel_route", fake_resolve)
         manager = RedisConversationsManager(ConversationsSettings())
         manager.target_configs = config_store  # type: ignore[assignment]  # the accessor serves the stub
         manager.pair_codes = code_store  # type: ignore[assignment]  # the accessor serves the stub

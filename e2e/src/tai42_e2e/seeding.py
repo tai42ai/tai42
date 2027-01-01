@@ -48,7 +48,7 @@ def seed_owner_and_key(
     1. the owner principal (``kind='human'``, ``created_by=NULL``) — the top-level
        principal every key belongs to;
     2. the owner's own admin policy (``scopes=['*']``, no condition, no role pointer),
-       the shape ``roles.apply_role(owner, 'admin')`` writes for the allow_all admin role;
+       the shape ``role_apply.apply_role(owner, 'admin')`` writes for the allow_all admin role;
     3. the key's policy row carrying the two server-owned claims a mint stamps into
        ``policy_data`` — a fresh key fingerprint and the owner claim;
     4. the key's identity record with the owner claim (delegated to the identity
@@ -108,13 +108,14 @@ def seed_principal_policy(resources: StackResources, *, user_id: str, scopes: Se
 def seed_editor_key(infra: Infra, resources: StackResources, *, owner_id: str, key_id: str) -> str:
     """Seed an owner principal holding the stack's ``editor`` role and its key.
 
-    The owner's policy is what ``roles.apply_role(owner, "editor")`` writes: the stored
+    The owner's policy is what ``role_apply.apply_role(owner, "editor")`` writes: the stored
     ``editor`` role's scopes and condition, and the ``editor`` role pointer in ``policy_data``;
     the key inherits both through its owner. The role is read from the stack's role store, which
     the stack seeds at boot, so this runs once the stack has booted; a stack holding no active
     ``editor`` role raises. Returns the raw ``sk-...`` token.
     """
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, StoredRole
+    from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
+    from tai42_skeleton.access_control.roles import StoredRole
 
     raw = seed_owner_and_key(infra, resources, owner_id=owner_id, key_id=key_id, scopes=["*"])
     with connect_stack_postgres(resources) as conn:

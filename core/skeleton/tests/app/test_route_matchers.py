@@ -13,8 +13,8 @@ from starlette.routing import Match
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.raw_path_route import RawPathRoute
-from tai42_skeleton.app.route_registry import RouteMetadata, build_route_matchers
-from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable, build_route_matchers
 
 
 def _meta(path: str, methods: list[str], *, max_body_bytes: int | None = None) -> RouteMetadata:

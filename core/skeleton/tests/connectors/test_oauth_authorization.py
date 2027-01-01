@@ -16,7 +16,7 @@ from tai42_contract.errors import ErrorKind, error_kind
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.access_control import management
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.custom import store as custom_store
 from tai42_skeleton.connectors.custom.entry import custom_connector_entry
 from tai42_skeleton.connectors.oauth import authorization

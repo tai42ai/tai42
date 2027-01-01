@@ -12,8 +12,10 @@ from tai42_contract.connectors.service import FlowOperation
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.connectors.oauth import client as oauth_client
-from tai42_skeleton.connectors.service.connection_service import complete_connect, patch_sub_services
-from tai42_skeleton.connectors.store.persistence import sealed_connection
+from tai42_skeleton.connectors.service.connection_service import making, patch
+from tai42_skeleton.connectors.service.connection_service.complete import complete_connect
+from tai42_skeleton.connectors.service.connection_service.patch import patch_sub_services
+from tai42_skeleton.connectors.store.persistence import load_record_with_blob, sealed_connection
 
 from ..conftest import CID, make_oauth_record
 from .conftest import ORIGIN, _flow, _token_response
@@ -23,7 +25,7 @@ pytestmark = pytest.mark.usefixtures("fresh_refresh_owner")
 
 def _share_the_store_with_the_resolver(harness, monkeypatch) -> None:
     """Point the resolver at the harness's records and compare-and-set store, the connection's life half over."""
-    cs_mod, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     store.blobs[CID] = sealed_connection(records[CID]).blob
 
     async def _load(connection_id, *, durable=False):
@@ -41,9 +43,9 @@ def _share_the_store_with_the_resolver(harness, monkeypatch) -> None:
     monkeypatch.setattr(refresh_mod, "load_as_stored", _load)
     monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
     monkeypatch.setattr(refresh_mod, "token_store", lambda: store)
-    monkeypatch.setattr(cs_mod, "clear_refresh_cooldown", _none)
+    monkeypatch.setattr(making, "clear_refresh_cooldown", _none)
 
-    original_load = cs_mod.load_record_with_blob
+    original_load = load_record_with_blob
 
     async def _load_then_a_peer_keeps_alive(cid, **kwargs):
         loaded = await original_load(cid, **kwargs)
@@ -53,11 +55,12 @@ def _share_the_store_with_the_resolver(harness, monkeypatch) -> None:
         assert store.blobs[cid] == before  # the keep-alive put the same ciphertext back
         return loaded
 
-    monkeypatch.setattr(cs_mod, "load_record_with_blob", _load_then_a_peer_keeps_alive)
+    for module in (making, patch):
+        monkeypatch.setattr(module, "load_record_with_blob", _load_then_a_peer_keeps_alive)
 
 
 async def test_a_reconnect_that_loaded_before_a_keep_alive_still_commits(harness, monkeypatch):
-    _, records, store, flows, _, _ = harness
+    records, store, flows, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID, enabled_sub_services=["mail"])
     _share_the_store_with_the_resolver(harness, monkeypatch)
     puts_before = len(store.puts)
@@ -74,7 +77,7 @@ async def test_a_reconnect_that_loaded_before_a_keep_alive_still_commits(harness
 
 
 async def test_a_sub_service_update_that_loaded_before_a_keep_alive_still_commits(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record(
         connection_id=CID, enabled_sub_services=["mail", "cal"], granted_scopes=["mail.read", "mail.send", "cal.read"]
     )

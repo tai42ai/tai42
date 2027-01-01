@@ -12,7 +12,6 @@ from tai42_contract.app.responses import OpaqueJson
 from tai42_contract.manifest import ExtensionElement, ExtensionsConfigMixin
 from tai42_kit.utils.data.env_markers import scan_env_marker_refs
 
-import tai42_skeleton.operations.manifest as _pkg
 from tai42_skeleton.access_control.management import principal_display_names
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, OpOutcome
@@ -122,7 +121,7 @@ async def get_manifest() -> dict:
     This door serves ONLY the preserved read: no resolved-view surface exists here, so no
     ``!ENV`` marker is ever materialized onto the wire; a client renders the markers as they are.
     """
-    return _pkg._preserved_manifest_view()
+    return _preserved_manifest_view()
 
 
 @operation(
@@ -138,7 +137,7 @@ async def get_manifest_preserved() -> dict:
     ``get_manifest`` — both serve the preserved read; this explicit ``/preserved`` door names that
     no-resolve contract in its path.
     """
-    return _pkg._preserved_manifest_view()
+    return _preserved_manifest_view()
 
 
 @operation(
@@ -161,7 +160,7 @@ async def get_mcp_env_refs() -> list[dict[str, Any]]:
     never a false red. Works identically for hand-written marker-bearing entries (a
     platform feature, not an mcp-server-kind feature).
     """
-    section = {"mcp": _pkg._preserved_manifest_view()["mcp"]}
+    section = {"mcp": _preserved_manifest_view()["mcp"]}
     return [
         {
             "var": ref.var,

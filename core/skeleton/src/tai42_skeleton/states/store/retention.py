@@ -5,12 +5,11 @@ Plus the reads of the op-ledger and default record retention windows from the st
 
 from __future__ import annotations
 
-import sys
-
 from psycopg.rows import dict_row
 from tai42_contract.states.errors import StatesError
 from tai42_contract.states.models import MAX_RETENTION_DAYS
 
+from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.predicates import UNAPPLIED
 
 from .connection import _pool, _settings
@@ -71,7 +70,7 @@ def store_settings_retention() -> int:
     A ``0``/negative value would turn the retention sweep's op-ledger prune into a full
     ledger wipe, so a misconfigured value refuses the sweep instead.
     """
-    value = sys.modules["tai42_skeleton.states.store"].states_settings().op_retention_days
+    value = states_settings().op_retention_days
     if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > MAX_RETENTION_DAYS:
         raise StatesError(f"STATES_OP_RETENTION_DAYS must be a positive integer ≤ {MAX_RETENTION_DAYS}, got {value!r}")
     return value
@@ -82,4 +81,4 @@ def store_settings_default_retention() -> int | None:
 
     ``None`` keeps records forever unless a state sets its own ``retention_days``.
     """
-    return sys.modules["tai42_skeleton.states.store"].states_settings().default_retention_days
+    return states_settings().default_retention_days

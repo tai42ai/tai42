@@ -16,22 +16,22 @@ from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, ValidationRejectedError, operation
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.holders import (
-    JudgedConfig,
     delete_holders,
     holders_preview,
     removed_by_delete,
     rename_holders,
 )
+from tai42_skeleton.operations.live_config import live_judged_config
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.presets.conflicted import renamed_unbound
 from tai42_skeleton.operations.presets.models import PresetRefereesQuery
-from tai42_skeleton.operations.presets.ownership import reached_preset
 from tai42_skeleton.operations.presets.reach import presets_read_in_reach, reached_bodies
 from tai42_skeleton.operations.presets.views import _store_record_view
 from tai42_skeleton.operations.reference_graph import _reference_maps
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
 from tai42_skeleton.operations.response_models.presets import PresetDetailView, PresetRecordList
 from tai42_skeleton.operations.response_models.shared import DocumentVersionList
+from tai42_skeleton.presets.ownership import reached_preset
 from tai42_skeleton.presets.secret_refs import mask_all_baked_secrets, redact_baked_secrets
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
@@ -211,8 +211,8 @@ async def preset_referees(name: str, action: Literal["rename", "delete"]) -> dic
         if renamed_unbound(name):
             holders = []
         else:
-            config = await JudgedConfig.live("preset_referees")
+            config = await live_judged_config("preset_referees")
             holders = await rename_holders(name, instance.app.tools.branches_of(name), config)
     else:
-        holders = await delete_holders(await removed_by_delete(name), await JudgedConfig.live("preset_referees"))
+        holders = await delete_holders(await removed_by_delete(name), await live_judged_config("preset_referees"))
     return await holders_preview(action, holders)

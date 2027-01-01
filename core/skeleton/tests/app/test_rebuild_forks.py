@@ -17,7 +17,8 @@ from tai42_kit.fork_gate import fork_gate
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import epoch_retire
-from tai42_skeleton.app.epoch import Epoch, _outside_any_request
+from tai42_skeleton.app.epoch import Epoch
+from tai42_skeleton.app.epoch_build import _outside_any_request
 
 from .._fork_timing import fork_and_time, forks_guarded
 

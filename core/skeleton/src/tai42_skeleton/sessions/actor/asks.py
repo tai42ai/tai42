@@ -33,17 +33,18 @@ from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.person_thread import key_address
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError, no_answer_text
-from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape
+from tai42_skeleton.interactions.ask.prepared import AskDraft
+from tai42_skeleton.interactions.ask.shape import AskShape
+from tai42_skeleton.interactions.asker_context import AnsweredConversation
+from tai42_skeleton.interactions.cancel_response import ask_withdrawn_text
 from tai42_skeleton.interactions.media_claims import MediaRefusedError
 from tai42_skeleton.interactions.session_ask import (
     AnsweredAddress,
-    AnsweredConversation,
     SessionAskPlace,
     deliver_session_ask,
     draft_session_ask,
 )
 from tai42_skeleton.interactions.store import AskWithdrawnError
-from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, turn_ended_text, work_not_open_text
 from tai42_skeleton.sessions.actor.address_replies import input_address, origin_address
 from tai42_skeleton.sessions.actor.ask_ends import new_waiter, signed_message, withdraw_failed_ask
@@ -121,7 +122,8 @@ async def _turn_route(held: HeldSession, turn: int) -> tuple[ConversationRoute, 
 
 async def _participant_address(held: HeldSession, turn: int, route: ConversationRoute, key: str) -> str:
     """The participant's address of ``key`` on ``route``: a linked person's is the one they last wrote from there."""
-    address = await key_address(get_conversations_manager().records, route.route_name, key)
+    manager = get_conversations_manager()
+    address = await key_address(manager.records, manager.persons, route.route_name, key)
     if address is None:
         raise LookupError(
             f"session {held.session_id}: the route {route.route_name} its turn {turn} came through holds no address "

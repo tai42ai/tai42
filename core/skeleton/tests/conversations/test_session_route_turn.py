@@ -24,7 +24,6 @@ from tai42_contract.media_formats import ConversionLine
 from tai42_contract.states import StateBinding, StateInjection, StateUpdate
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import route_turn as route_turn_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, MemoryAppended
@@ -342,7 +341,7 @@ async def test_a_session_that_started_no_turn_of_the_thread_reads_it_back_within
         operator_send("o2", THREAD_BASE_EPOCH + 2),
         delivered_message("m2", THREAD_BASE_EPOCH + 3),
     )
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 3)
+    monkeypatch.setattr(unseen_module, "_FILTER_RECORD_SCAN", 3)
 
     with caplog.at_level(logging.WARNING):
         lines = await _handed("m2")
@@ -1034,7 +1033,7 @@ async def test_a_turn_ending_before_its_kind_writes_nothing_and_a_take_back_writ
 
 
 async def test_the_read_walks_to_the_started_turn_and_without_one_to_its_budget(route, monkeypatch):
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 50)
+    monkeypatch.setattr(unseen_module, "_FILTER_RECORD_SCAN", 50)
     await seed(
         *(operator_send(f"o{n}", THREAD_BASE_EPOCH + n) for n in range(60)),
         started_message("m0", THREAD_BASE_EPOCH + 60),

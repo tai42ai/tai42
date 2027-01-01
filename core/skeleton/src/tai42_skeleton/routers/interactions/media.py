@@ -12,7 +12,7 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.interactions import MEDIA_ID_RE, MediaKind, MediaNotFoundError, MediaStoreUnavailableError
 
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.served_media import load_served_media
 from tai42_skeleton.operations.storage import _content_disposition

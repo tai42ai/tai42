@@ -38,13 +38,14 @@ def test_a_duplicate_owner_is_refused() -> None:
 def test_the_platform_declares_the_tool_runs_shutdown_drain(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.settings import reset_all_settings
 
-    from tai42_skeleton.app import epoch_retire, instance
+    from tai42_skeleton.app import epoch_retire
+    from tai42_skeleton.app.build import build_app
     from tai42_skeleton.config import recycle_policy
 
     monkeypatch.setenv("TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS", "17")
     reset_all_settings()
     try:
-        assert instance.build_app().drain_budgets.budget() == 17.0
+        assert build_app().drain_budgets.budget() == 17.0
         # Both readers — the epoch retire and the recycle step — read the app's declared budget.
         assert epoch_retire._drain_budget(None) == 17.0
         assert recycle_policy.recycle_step_timeout() == 17.0
@@ -58,13 +59,13 @@ def test_the_platform_budget_is_read_from_the_env_it_is_asked_under(monkeypatch:
 
     from tai42_kit.settings import reset_all_settings
 
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
     from tai42_skeleton.config.service.resolution import _environ
 
     monkeypatch.setenv("TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS", "12")
     reset_all_settings()
     try:
-        budgets = instance.build_app().drain_budgets
+        budgets = build_app().drain_budgets
         # The live value is read (and any settings cache warmed) first.
         assert budgets.budget() == 12.0
         # A config change is validated against the env it proposes: the budget read under

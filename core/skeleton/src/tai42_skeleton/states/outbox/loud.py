@@ -13,6 +13,7 @@ from tai42_skeleton.hooks.platform_events import emit_platform_event
 
 from .metrics import outbox_metrics
 from .models import OutboxRow
+from .tasks import spawn_tracked
 
 logger = logging.getLogger(__name__)
 
@@ -50,8 +51,6 @@ async def report_failed(row: OutboxRow, *, error_kind: str | None) -> None:
         "error": error,
     }
     from tai42_skeleton.app.instance import on_serving_loop
-
-    from .apply import spawn_tracked
 
     emit_failed = emit_platform_event(
         STATE_OUTBOX_SAVE_FAILED_EVENT_TOPIC, payload, failure_desc=f"for pending save {row.id}"

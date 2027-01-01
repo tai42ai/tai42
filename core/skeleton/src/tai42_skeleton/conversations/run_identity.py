@@ -10,6 +10,7 @@ from tai42_contract.tools import get_run_delivery
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME, resolve_completion_target
 from tai42_skeleton.conversations.turn_lead import turn_lead_record
 
 
@@ -52,13 +53,8 @@ async def answered_conversation() -> tuple[ConversationRoute, str] | None:
     goes; a turn whose lead record or route is gone raises. An act of a resumed run out of any turn
     answers where its late reply goes (:func:`resolve_completion_target`).
     """
-    # Deferred: the turn package imports the channel layer, which the interactions and notify
-    # modules calling this sit under.
-    from tai42_skeleton.conversations.turn.completion_delivery import (
-        DELIVER_TOOL_COMPLETION_NAME,
-        resolve_completion_target,
-    )
-    from tai42_skeleton.interactions.session_ask import current_session_asker
+    # Deferred: importing the interactions package loads this module.
+    from tai42_skeleton.interactions.asker_context import current_session_asker
 
     asker = current_session_asker()
     if asker is not None:

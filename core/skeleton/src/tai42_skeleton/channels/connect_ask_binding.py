@@ -124,7 +124,7 @@ async def _minted_key(route_name: str) -> dict[str, str]:
         return {}
     # A reload imports the operations anew, so the serving ones are read at the call.
     from tai42_skeleton.operations._authority import resolve_caller
-    from tai42_skeleton.operations.api_keys import create_api_key
+    from tai42_skeleton.operations.api_keys.keys import create_api_key
 
     description = f"route {route_name}"
     key_id = f"{description} {secrets.token_hex(4)}"

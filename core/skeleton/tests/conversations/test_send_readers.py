@@ -20,10 +20,10 @@ from tai42_contract.conversations import (
 )
 
 from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations.completion_target import resolve_completion_target
 from tai42_skeleton.conversations.delivery import record_delivery_status
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
-from tai42_skeleton.conversations.turn.completion_delivery import resolve_completion_target
 from tai42_skeleton.conversations.turn.errors import (
     CompletionDeliveryError,
     ThreadAddressUnknownError,
@@ -36,6 +36,7 @@ from tai42_skeleton.conversations.turn_handing import TurnHanding
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.conversations.operator_send import _resolve_operator_target
 
+from .._fakes.conversation_delivery import serve_delivery_app
 from .conftest import RETENTION, FakeChannel, _FakeApp, create_record
 from .linked_erase import CHAT, LINE, LINE_B, channel_address, person, states_pg, world
 
@@ -433,7 +434,7 @@ async def test_a_receipt_for_a_notify_send_moves_its_record_and_reaches_its_trac
         return True
 
     monkeypatch.setattr(delivery_module, "record_send_receipt", _trace_receipt)
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(FakeChannel()))
+    serve_delivery_app(monkeypatch, _FakeApp(FakeChannel()))
 
     await record_delivery_status("twilio", provider_id, receipt, errors=errors)
 

@@ -49,9 +49,8 @@ from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import park_until
 
-import tai42_skeleton.states.store as store_module
+import tai42_skeleton.states.store.connection as connection_module
 from tai42_skeleton.jq_library import evictions as evictions_module
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.outbox import calls as calls_mod
 from tai42_skeleton.states.outbox.predicates import DUE, HELD, UNAPPLIED, outstanding_for, status_in, unapplied_for
 from tai42_skeleton.states.service import StatesService
@@ -61,6 +60,7 @@ from tai42_skeleton.states.store import PostgresStatesStore
 from .._deployment_settings import turn_default_database_on
 from .._fakes.client_ctx import serve_fake_postgres
 from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .fake_service_store import _CHECK_RESOURCES, FakeStatesStore, _FakeApp
 from .owned_rows import ownership_json
@@ -2124,21 +2124,21 @@ def serve_fake_states_pg(monkeypatch: pytest.MonkeyPatch) -> FakeStatesPg:
     """Serve the states store from a fresh in-memory Postgres through its pooled ``client_ctx``; the Postgres counts
     the jq library's evictions."""
     fake = FakeStatesPg()
-    serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
+    serve_fake_postgres(monkeypatch, connection_module, _FakePool(fake))
     monkeypatch.setattr(evictions_module, "evict_library", fake.evict_library)
     return fake
 
 
 def serve_empty_states_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """Serve the states store from an empty in-memory Postgres through its ``client_ctx``, and nothing else."""
-    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(_FakePool(FakeStatesPg())))
+    monkeypatch.setattr(connection_module, "client_ctx", client_ctx_yielding(_FakePool(FakeStatesPg())))
 
 
 def serve_states_store_to_any_client(monkeypatch: pytest.MonkeyPatch, fake: FakeStatesPg) -> None:
     """Serve the states store from ``fake`` through its ``client_ctx`` for whatever client class it opens. The store
     resolves its bound database through the registry, so the default database is turned on."""
     turn_default_database_on(monkeypatch)
-    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(_FakePool(fake)))
+    monkeypatch.setattr(connection_module, "client_ctx", client_ctx_yielding(_FakePool(fake)))
 
 
 @pytest.fixture
@@ -2157,7 +2157,7 @@ def svc(monkeypatch: pytest.MonkeyPatch, acting_deployment: None) -> Iterator[St
     """A states service over the in-memory fake store, the store configured and a fake app bound for
     the service's lifetime: the attach-check evaluation and the by-id save compile render through
     the bound resource manager."""
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     with tai42_app.bound(_FakeApp()):
         yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
 
@@ -2184,7 +2184,7 @@ def pg_svc(
     states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch, acting_deployment: None
 ) -> Iterator[StatesService]:
     """A states service over the real store on the fake Postgres, a fake app bound for its lifetime."""
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     with tai42_app.bound(_FakeApp()):
         yield StatesService(store=PostgresStatesStore())
 
@@ -2204,7 +2204,7 @@ REAL_POSTGRES_FIXTURES = pytest.mark.usefixtures("states_fake_app_bound", "door_
 @pytest.fixture
 def unbound_svc(monkeypatch: pytest.MonkeyPatch, acting_deployment: None) -> StatesService:
     """A states service over the in-memory fake store, the store configured and no app bound."""
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     return StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
 
 

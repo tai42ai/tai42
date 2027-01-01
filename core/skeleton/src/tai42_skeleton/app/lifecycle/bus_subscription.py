@@ -36,13 +36,13 @@ from tai42_skeleton.app.bus.ops import (
 from tai42_skeleton.app.bus_settings import bus_settings
 from tai42_skeleton.app.discarded_build import discarded_build_statement
 from tai42_skeleton.app.graceful_exit import leave_when_settled
-from tai42_skeleton.app.lifecycle.component_import import read_mounted_servers
 from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn, stored_env
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.readiness_sentinel import write_ready_sentinel
 from tai42_skeleton.app.recycle import orchestrate_recycle
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.writer_exit import WorkerLeavingError, writer_exit_scope
+from tai42_skeleton.connectors.mounted_servers import read_mounted_servers
 from tai42_skeleton.manifest.refusals import read_configured_manifest
 
 logger = logging.getLogger(__name__)

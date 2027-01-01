@@ -12,6 +12,7 @@ from tai42_contract.ownership import RecordFrame
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.connectors.custom import reach
+from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime import resolver
 from tai42_skeleton.tools import held_names
 from tai42_skeleton.tools.binding.errors import UnreachedToolError
@@ -75,7 +76,7 @@ async def test_a_use_by_a_holding_records_owner_is_not_the_callers(
 
     monkeypatch.setattr(held_names, "_read", held_by_alice)
     monkeypatch.setattr(held_names, "check_act", admit_every_use)
-    monkeypatch.setattr("tai42_skeleton.connectors.providers.connectable.connectors_through_things", not_connectable)
+    monkeypatch.setattr(registry, "_connectors_through_things", not_connectable)
     async with deployment.serving():
         with (
             bound_caller_identity("bob"),

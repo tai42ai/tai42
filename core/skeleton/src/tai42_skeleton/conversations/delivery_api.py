@@ -8,11 +8,14 @@ record terminal-readable for the poll door without a POST.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import logging
 import time
 
 import httpx
 
+from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -21,6 +24,23 @@ logger = logging.getLogger(__name__)
 
 # Signed api-door callback header: ``HMAC-SHA256(callback_secret, raw_body)`` in hex.
 _SIGNATURE_HEADER = "X-Tai-Signature"
+
+# Signed api-door callback signature prefix: ``sha256=<hex digest>``.
+_SIGNATURE_PREFIX = "sha256="
+
+
+def _sign(secret: str, body: bytes) -> str:
+    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return f"{_SIGNATURE_PREFIX}{digest}"
+
+
+def _backoff_seconds(settings: ConversationsSettings, attempt: int) -> float:
+    """Exponential backoff for retry ``attempt`` (1-based).
+
+    ``base * 2**(attempt-1)`` capped at the configured maximum.
+    """
+    raw = settings.delivery_backoff_base_seconds * (2 ** (attempt - 1))
+    return min(raw, settings.delivery_backoff_max_seconds)
 
 
 async def _deliver_api(
@@ -31,11 +51,9 @@ async def _deliver_api(
     Returns ``False`` only where the record was found gone before its callback was POSTed or its
     poll-only answer turned readable.
     """
-    from tai42_skeleton.conversations import delivery as _pkg
-
     if record.callback_url is None:
         return await _turn_readable(store, record, token, settings)
-    route = await _pkg.get_conversations_manager().get_route(record.route_name)
+    route = await get_conversations_manager().get_route(record.route_name)
     if route is None or route.callback_secret is None:
         failed = await store.mark_failed(
             record.message_id,
@@ -57,7 +75,7 @@ async def _deliver_api(
     # ``exclude_none`` omits the ``answer`` field entirely for a silent outcome and for an error
     # owed no line, so the callback body is ``{message_id, thread_id, status}`` with no answer key.
     body = record.answer_payload().model_dump_json(exclude_none=True).encode()
-    signature = _pkg._sign(route.callback_secret, body)
+    signature = _sign(route.callback_secret, body)
     posted = False
     while True:
         attempt = await store.bump_attempt(record.message_id)
@@ -65,9 +83,7 @@ async def _deliver_api(
             _warn_forgotten(record)
             return posted
         posted = True
-        status = await _pkg._post_callback(
-            record.callback_url, body, signature, settings.delivery_callback_timeout_seconds
-        )
+        status = await _post_callback(record.callback_url, body, signature, settings.delivery_callback_timeout_seconds)
         if status is not None and 200 <= status < 300:
             await _record_callback_delivered(store, record, attempt, token, settings)
             return True
@@ -90,7 +106,7 @@ async def _deliver_api(
                 failed.code,
             )
             return True
-        backoff = _pkg._backoff_seconds(settings, attempt)
+        backoff = _backoff_seconds(settings, attempt)
         # Extend the lease over the upcoming backoff, or a re-drive reclaims a record this
         # worker is still retrying.
         held = await store.claim_delivery(

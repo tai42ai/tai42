@@ -22,7 +22,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.access_control.user import restricted_identity
-from tai42_skeleton.interactions.session_ask import current_session_asker
+from tai42_skeleton.interactions.asker_context import current_session_asker
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError

@@ -16,7 +16,8 @@ import pytest
 from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import epoch_defaults, instance
-from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch, current_epoch
+from tai42_skeleton.app.epoch import Epoch, current_epoch
+from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.manifest import Manifest
 

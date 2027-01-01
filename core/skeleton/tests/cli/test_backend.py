@@ -37,12 +37,13 @@ from tests._lifecycle_handlers import keep_lifecycle_handlers
 
 import tai42_skeleton.cli.backend as backend
 import tai42_skeleton.cli.backend_runtime as backend_runtime
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 
 from .conftest import record_handler
 
-_LOGGING_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
+_LOGGING_KEY = "tai42_skeleton.app.build.apply_logging_settings"
 
 
 pytestmark = pytest.mark.usefixtures("log_record_factory_restored")
@@ -145,8 +146,8 @@ def _bus_configured(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def fake_app(monkeypatch: pytest.MonkeyPatch) -> _FakeApp:
     app = _FakeApp()
-    # The launcher obtains the app via the deferred factory ``instance.build_app``.
-    monkeypatch.setattr(backend_runtime.instance, "build_app", lambda: app)
+    # The launcher obtains the app via ``build_app``, which answers the held app.
+    monkeypatch.setattr(instance, "_app", app)
     return app
 
 
@@ -262,7 +263,7 @@ def _cli_process_state_of_its_own(monkeypatch: pytest.MonkeyPatch):
     """The process state a real ``run_backend`` changes, as it stood before the test, comes back after it.
 
     ``run_backend`` registers the CLI process handlers on the process app
-    (:func:`~tai42_skeleton.app.instance.register_cli_process_state`), and its boot manifest read
+    (:func:`~tai42_skeleton.app.build.register_cli_process_state`), and its boot manifest read
     runs them: the root logger is configured again, fastmcp's settings are read again and
     fastmcp's logger is configured from them. Its lifespan exit leaves the serving core it started
     on the app as the read target of a later read, holding every registration ``start()`` made.
@@ -274,9 +275,9 @@ def _cli_process_state_of_its_own(monkeypatch: pytest.MonkeyPatch):
     import fastmcp
     from fastmcp.settings import Settings
 
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
 
-    real_app = instance.build_app()
+    real_app = build_app()
     keep_lifecycle_handlers(real_app, monkeypatch)
     monkeypatch.setattr(real_app, "_scaffold_core", real_app._scaffold_core)
     loggers = [logging.getLogger(), logging.getLogger("fastmcp")]
@@ -302,9 +303,9 @@ async def test_run_backend_beat_reaches_import_registered_backend(monkeypatch: p
     holder and ``launch`` receives the args. Importing the module before the
     bind instead hits the unbound ``tai42_app`` handle (AttributeError) and the
     invocation never reaches ``launch``."""
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
 
-    real_app = instance.build_app()
+    real_app = build_app()
     # The launch declares the backend's drain as the process's exit drain; the test's own ends with it.
     monkeypatch.setattr(real_app, "_exit_drain", ExitDrain())
     saved_backend = real_app._backend_holder._backend
@@ -646,7 +647,7 @@ async def test_run_backend_stop_signal_cancels_main_and_runs_teardown(
             await asyncio.Event().wait()  # block until the cancellation lands
 
     app = _SigApp()
-    monkeypatch.setattr(backend_runtime.instance, "build_app", lambda: app)
+    monkeypatch.setattr(instance, "_app", app)
 
     task = asyncio.create_task(backend_runtime.run_backend(["worker"]))
     await wait_reached(entered, "the main's entry")
@@ -804,7 +805,7 @@ async def test_run_backend_stop_signal_drains_the_backend_and_still_runs_teardow
             await _DrainingBackend().launch(args)
 
     app = _DrainApp()
-    monkeypatch.setattr(backend_runtime.instance, "build_app", lambda: app)
+    monkeypatch.setattr(instance, "_app", app)
 
     with tai42_app.bound(app):
         task = asyncio.create_task(backend_runtime.run_backend(["worker"]))

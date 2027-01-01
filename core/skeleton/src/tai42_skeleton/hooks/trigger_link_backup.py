@@ -19,7 +19,8 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
+from tai42_skeleton.authz.execution import RunsAsScan, RunsAsWriteError
+from tai42_skeleton.authz.refusals import IdentityAuthorityError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.hooks.cache import get_hooks_manager
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager

@@ -29,7 +29,7 @@ from tai42_contract.presets import PresetOutputStage, PresetParkStages, preset_o
 from tai42_contract.tools import TOOL_META_PAUSES
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
-from tests._interactions_store import await_add_event
+from tests._interactions_store import await_add_event, wire_ask_client, wire_ask_settings
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
@@ -66,7 +66,9 @@ def _wire(monkeypatch, fake) -> SimpleNamespace:
 
     _ctx = client_ctx_yielding(fake)
 
-    for module in (ops, helper_module, continuation_module, continuation_due, delivery_ladder_module, kill_module):
+    wire_ask_client(monkeypatch, _ctx)
+    wire_ask_settings(monkeypatch, settings)
+    for module in (ops, continuation_module, continuation_due, delivery_ladder_module, kill_module):
         monkeypatch.setattr(module, "client_ctx", _ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     set_execution_gate(monkeypatch, enable=False)

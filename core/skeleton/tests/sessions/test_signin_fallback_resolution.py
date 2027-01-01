@@ -22,7 +22,7 @@ from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.connectors.store import StoredConnection
 from tai42_kit.sessions.credentials import CredentialUnresolvedError
 
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.connectors.runtime import resolver
@@ -51,7 +51,7 @@ def no_connection(monkeypatch: pytest.MonkeyPatch) -> None:
 def installed() -> Iterator[None]:
     """The kind's sign-in connector installed, its one ``form`` way declaring the field ``token``."""
     connector = ConnectorDescriptor.model_validate(SIGNIN_CONNECTOR)
-    with tai42_app.bound(instance.build_app()), connector_registry.registrations_fresh():
+    with tai42_app.bound(build_app()), connector_registry.registrations_fresh():
         connector_registry.register_connector(
             InstalledConnector(item="signing", plugin="signing", display_name="Signing", connector=connector)
         )
@@ -116,7 +116,7 @@ async def test_a_kind_whose_sign_in_connector_is_out_of_reach_is_refused_by_the_
     held = _held()
 
     with (
-        tai42_app.bound(instance.build_app()),
+        tai42_app.bound(build_app()),
         connector_registry.registrations_fresh(),
         pytest.raises(CredentialUnresolvedError) as refused,
     ):

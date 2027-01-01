@@ -31,8 +31,8 @@ import tai42_skeleton.routers.api_keys as api_keys_router
 import tai42_skeleton.routers.login as login_router
 from tai42_skeleton.access_control import management as management_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.access_control.user import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 
 from .._fakes.access_control_gate import set_access_control
 from .._http_requests import http_request
@@ -454,7 +454,7 @@ def test_claim_exchange_ignores_garbage_credential_on_public_path(monkeypatch):
 
 
 def test_claim_route_registered_public():
-    from tai42_skeleton.app.route_registry import load_api_routes
+    from tai42_skeleton.app.route_registry.scan import load_api_routes
 
     by_pair = {(method, meta.path): meta for meta in load_api_routes() for method in meta.methods}
     meta = by_pair[("POST", "/api/login/claim")]
@@ -463,7 +463,8 @@ def test_claim_route_registered_public():
 
 async def test_claim_route_enumerated_in_boot_public_log(caplog, monkeypatch):
     from tai42_skeleton.access_control.startup import check_always_public_routes
-    from tai42_skeleton.app.route_registry import load_api_routes, route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
+    from tai42_skeleton.app.route_registry.scan import load_api_routes
 
     login_routes = [meta for meta in load_api_routes() if meta.path.startswith("/api/login/")]
     monkeypatch.setattr(route_registry, "pending_routes", lambda: login_routes)

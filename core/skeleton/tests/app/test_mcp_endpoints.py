@@ -12,7 +12,7 @@ import pytest
 from tai42_skeleton.app import mcp_endpoints
 from tai42_skeleton.app.http import record_sub_mcp_mount
 from tai42_skeleton.app.mcp_endpoints import mcp_endpoint_for
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.serving_core import record_sse_surface, record_streamable_http_surface
 from tai42_skeleton.app.sub_mcp_app import ROOT_PREFIX
 

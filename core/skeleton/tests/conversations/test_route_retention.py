@@ -24,7 +24,9 @@ from tai42_skeleton.conversations.records import PRUNE_START
 from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentMessage
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.interactions import callback_claim
+from tai42_skeleton.interactions.callback_claim import _masks_reply
 
+from .._fakes.conversation_delivery import serve_delivery_app
 from .conftest import RETENTION, LuaEnv, _api_route, _channel_route, _FakeApp, create_record, past_deadline, sent
 from .delivery_harness import (
     CHUNK_CHARS,
@@ -171,7 +173,7 @@ async def _answered_ask(lua_env: LuaEnv, route: ConversationRoute) -> DeliverySt
     await lua_env.store.end_send_record(record, status=DeliveryStatus.FAILED, error="refused")
     await lua_env.redis.persist(lua_env.store.settings.keyspace.record_key("m-1"))
     reply = AskReply(answer="yes", medium_message_id="in-2", reply_to=None, answered_at=datetime.now(UTC))
-    assert await lua_env.store.record_ask_reply("i-1", reply) == ("recorded", "m-1")
+    assert await lua_env.store.record_ask_reply("i-1", reply, _masks_reply) == ("recorded", "m-1")
     return DeliveryStatus.DELIVERED
 
 
@@ -264,7 +266,7 @@ async def test_a_reply_s_ledger_and_message_ids_are_kept_by_its_route_s_retentio
     await lua_env.manager.put_route(route)
     await create_record(lua_env.store, _record(answer="a" * CHUNK_CHARS * 2), route=route)
     channel = _WatchedChannel(lua_env)
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    serve_delivery_app(monkeypatch, _FakeApp(channel))
 
     assert await delivery_module.deliver("m-1")
 
@@ -282,7 +284,7 @@ async def test_a_reply_the_channel_refuses_is_kept_by_its_route_s_retention(lua_
     route = _channel_route(answer_retention_ttl_seconds=own)
     await lua_env.manager.put_route(route)
     await create_record(lua_env.store, _record(), route=route)
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(ScriptedSendChannel(retryable_fail_on=1)))
+    serve_delivery_app(monkeypatch, _FakeApp(ScriptedSendChannel(retryable_fail_on=1)))
 
     assert await delivery_module.deliver("m-1")
 
@@ -313,7 +315,7 @@ async def test_an_answer_is_split_into_at_most_its_route_s_own_number_of_message
     await lua_env.manager.put_route(route)
     await create_record(lua_env.store, _record(answer="a" * CHUNK_CHARS * 3), route=route)
     channel = ScriptedSendChannel("w")
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    serve_delivery_app(monkeypatch, _FakeApp(channel))
 
     assert await delivery_module.deliver("m-1")
 
@@ -445,7 +447,7 @@ async def _aged(lua_env: LuaEnv, route: ConversationRoute, age: int) -> str:
 async def test_the_prune_reads_each_route_s_threads_by_that_route_s_retention(lua_env, monkeypatch, passes) -> None:
     if passes == "resumed":
         # One unit of work a pass: each pass stops after one thread and the next resumes at the next route.
-        monkeypatch.setattr("tai42_skeleton.conversations.records._PRUNE_WORK_PER_PASS", 1)
+        monkeypatch.setattr("tai42_skeleton.conversations.record_prune._PRUNE_WORK_PER_PASS", 1)
     monkeypatch.setattr(delivery_sweep_module, "_prune_cursor", PRUNE_START)
     routes = {
         "brief": _channel_route("brief", answer_retention_ttl_seconds=_OWN),

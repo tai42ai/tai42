@@ -58,8 +58,8 @@ async def enforce_dispatch_gate(app: TaiMCP, key: str) -> ConnectorUse | None:
     ``fenced``/``secret`` tool a non-administrator runs. Returns the use of the connector it read for
     a mounted server's tool, ``None`` where it read none.
     """
-    # Deferred: the ownership module imports the app, which imports this seam.
-    from tai42_skeleton.operations.presets.ownership import assert_dispatch_usable
+    # Deferred: the preset's use check imports the tool binding, which imports this seam.
+    from tai42_skeleton.presets.usable import assert_dispatch_usable
 
     _refuse_a_caller_door_with_no_caller(key)
     if await app._tool_binding.resolve_door_target(key) is None:
@@ -225,7 +225,7 @@ async def _viewed(app: TaiMCP, names: Iterable[str], held: HeldNames) -> set[str
 
 async def _of_usable_presets(asked: Mapping[str, tuple[str, str | None]]) -> set[str]:
     """The names of ``asked``, each with its preset and whom it is asked of, whose preset they may use."""
-    from tai42_skeleton.operations.presets.ownership import usable_preset_names, usable_presets_by
+    from tai42_skeleton.presets.usable import usable_preset_names, usable_presets_by
 
     askers = {asker for _preset, asker in asked.values()}
     if not askers:

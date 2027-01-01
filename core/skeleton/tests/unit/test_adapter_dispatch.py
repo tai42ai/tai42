@@ -15,7 +15,6 @@ import pytest
 from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
-import tai42_skeleton.app.instance  # noqa: F401 — binds app
 from tai42_skeleton.connectors.structured_errors import (
     CONNECTOR_ERROR_PREFIX,
     extract_connector_error_payload,

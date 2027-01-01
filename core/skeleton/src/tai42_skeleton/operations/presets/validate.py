@@ -21,7 +21,6 @@ from tai42_skeleton.operations.presets.authoring import _dry_run_body_error
 from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
 from tai42_skeleton.operations.presets.create import checked_create_body
 from tai42_skeleton.operations.presets.models import PresetValidate, PresetVersionSave
-from tai42_skeleton.operations.presets.ownership import reached_preset
 from tai42_skeleton.operations.presets.versions import (
     LEFT_OUT,
     active_version,
@@ -31,6 +30,7 @@ from tai42_skeleton.operations.presets.versions import (
 from tai42_skeleton.operations.presets.views import _verdict
 from tai42_skeleton.operations.response_models.presets import PresetValidateVerdict
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
+from tai42_skeleton.presets.ownership import reached_preset
 
 #: The write's refusals of a draft, each a verdict here. Any other failure is not one and propagates.
 _REFUSALS = (BadRequestError, ConflictError, ForbiddenError)

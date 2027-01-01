@@ -13,10 +13,10 @@ from tests._route_generations import ProbeRoute, commit_generation
 import tai42_skeleton.access_control.feature_reach as feature_reach
 import tai42_skeleton.access_control.role_grants as role_grants_module
 from tai42_skeleton.access_control.feature_reach import principal_readable_feature_tags, readable_feature_tags
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.role_surface import grantable_feature_tags
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations.errors import PermissionDeniedError

@@ -19,12 +19,14 @@ from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn.operator_send import operator_send
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
@@ -44,6 +46,7 @@ from .conftest import (
     _wire_tool,
     create_record,
     echo,
+    serve_record_store_client,
     serve_routes,
 )
 from .conftest import (
@@ -72,7 +75,7 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_CountingR
     client = _CountingRedis(decode_responses=True)
     await client.set(ConversationsSettings().keyspace.route_key("line"), "{}")
 
-    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(client))
+    serve_record_store_client(monkeypatch, client_ctx_yielding(client))
     serve_routes(monkeypatch, _channel_route())
     try:
         yield client
@@ -267,7 +270,7 @@ async def test_the_channel_door_creates_claims_and_refreshes_in_one_script(conve
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     _echo(monkeypatch)
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -286,7 +289,7 @@ async def test_a_channel_redelivery_that_loses_the_claim_writes_no_record(conver
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     _echo(monkeypatch)
-    first = await turn_module.accept(
+    first = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -306,7 +309,7 @@ async def test_a_channel_redelivery_that_loses_the_claim_writes_no_record(conver
 
     monkeypatch.setattr(ConversationRecordStore, "get_inbound_owner", no_owner_yet)
 
-    owner = await turn_module.accept(
+    owner = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -332,7 +335,7 @@ async def test_both_shed_sites_create_and_claim_in_one_script(conversations_env,
     _echo(monkeypatch)
 
     for index in range(3):  # a turn, then the slow-down reply, then a silent shed
-        await turn_module.accept(
+        await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -351,9 +354,9 @@ async def test_the_api_door_creates_and_refreshes_in_one_script(conversations_en
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     conversations_env.seed_route("chat")
     _echo(monkeypatch)
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    await turn_module.submit_api_message(
+    await api_door_module.submit_api_message(
         "chat", "user-7", "hello", "alice", wait_seconds=0, client_connected=_connected
     )
     await _settle()
@@ -381,7 +384,7 @@ async def test_the_tool_completion_creates_and_refreshes_in_one_script(conversat
     conversations_env.seed_route("tool-line")
 
     with delivery_fire("c-tool"):
-        await turn_module.deliver_tool_completion(
+        await completion_delivery_module.deliver_tool_completion(
             thread_id="bridge:tool-line:+15550002222",
             route_name="tool-line",
             client_address="+15550002222",
@@ -399,17 +402,19 @@ async def test_the_tool_completion_creates_and_refreshes_in_one_script(conversat
 async def test_the_event_door_creates_claims_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     conversations_env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "ok")
-    await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)
+    await api_door_module.submit_api_message(
+        "tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected
+    )
     await _settle()
 
     submission = ConversationEventSubmission(
         address="alice/u-7", event=ConversationEvent(event_id="evt-1", kind="k", payload={})
     )
-    first = await turn_module.submit_event("tool-api", submission, "alice", client_connected=_connected)
+    first = await event_door_module.submit_event("tool-api", submission, "alice", client_connected=_connected)
     await _settle()
-    again = await turn_module.submit_event("tool-api", submission, "alice", client_connected=_connected)
+    again = await event_door_module.submit_event("tool-api", submission, "alice", client_connected=_connected)
     await _settle()
 
     assert again.message_id == first.message_id

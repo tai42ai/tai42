@@ -10,7 +10,6 @@ then the re-key of the absorbed person's parks onto the survivor.
 from __future__ import annotations
 
 import asyncio
-import importlib
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -43,6 +42,7 @@ from tai42_skeleton.conversations.turn import api_door as api_door_module
 from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
 from tai42_skeleton.conversations.turn import event_door as event_door_module
 from tai42_skeleton.conversations.turn import intake as intake_module
+from tai42_skeleton.conversations.turn import operator_send as operator_send_module
 from tai42_skeleton.interactions.helper import rekey_park_subjects
 from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.states.outbox import enqueue as enqueue_module
@@ -61,9 +61,6 @@ from .conftest import (
     install_send_channel,
 )
 from .route_thread_writes import writers
-
-# The package re-exports the ``operator_send`` function under the module's own name.
-_operator_send_module = importlib.import_module("tai42_skeleton.conversations.turn.operator_send")
 
 STATE = "assistant_memory"
 TARGET = PairingTarget(target_kind="agent", target_name="echo")
@@ -578,8 +575,8 @@ async def held_operator_send(
     """An operator's message into ``bridge:{route}:{address}``, its delivery held; answers its id.
 
     The erase forgets the thread's checkpoint either way."""
-    monkeypatch.setattr(_operator_send_module, "spawn_delivery", lambda message_id: None)
-    return await _operator_send_module.operator_send(
+    monkeypatch.setattr(operator_send_module, "spawn_delivery", lambda message_id: None)
+    return await operator_send_module.operator_send(
         route=route,
         thread_id=route_thread_id(route.route_name, address),
         client_address=address,

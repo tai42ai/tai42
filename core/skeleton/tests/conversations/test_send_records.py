@@ -48,6 +48,7 @@ from tai42_skeleton.conversations.send_models import AskSend
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.states.context import state_context
 
+from .._fakes.conversation_delivery import spawn_deliveries_by
 from .._refused_characters import refused_characters
 from .conftest import (
     FakeChannel,
@@ -78,7 +79,7 @@ def grace_confirms(monkeypatch):
         spawned.append(coro)
         coro.close()
 
-    monkeypatch.setattr(delivery_module, "_spawn", _spawn)
+    spawn_deliveries_by(monkeypatch, _spawn)
     return spawned
 
 

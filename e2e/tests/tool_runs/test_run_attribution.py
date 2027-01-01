@@ -22,7 +22,7 @@ from collections.abc import Callable
 
 import pytest
 from tai42_contract.monitoring import RUN_ATTRIBUTION_TRACE_NAME
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack

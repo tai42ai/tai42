@@ -6,8 +6,8 @@ from tai42_contract.connectors.models import CONNECTION_KIND, ConnectionFacts
 from tai42_contract.ownership import OwnedKindRegistration, OwnedRecord, RecordOutOfReachError
 from tai42_kit.ownership import whole_store_registration
 
-from tai42_skeleton.connectors.service import connection_service as _svc
-from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
+from tai42_skeleton.connectors.runtime.locks import connection_lock
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_record_with_blob
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
 from .persist import _persist
@@ -34,9 +34,9 @@ async def _rewrite(connection_id: str, as_read: ConnectionFacts, new: Connection
     the facts, which they are bound to.
     """
     fields = OwnedRecord.model_fields
-    async with _svc.connection_lock(connection_id):
+    async with connection_lock(connection_id):
         try:
-            record, blob = await _svc.load_record_with_blob(connection_id, include_expired=True, durable=True)
+            record, blob = await load_record_with_blob(connection_id, include_expired=True, durable=True)
         except ConnectionNotFoundError:
             raise RecordOutOfReachError(CONNECTION_KIND, connection_id) from None
         if any(getattr(record, field) != getattr(as_read, field) for field in fields):

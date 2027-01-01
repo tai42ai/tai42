@@ -22,7 +22,7 @@ from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.db.lock_keys import FIRST_PRINCIPAL_LOCK_KEY
 from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError
-from tai42_skeleton.storage.ownership import stored_file_registration
+from tai42_skeleton.storage.kind_registration import stored_file_registration
 
 from .._fakes.bus import FakeBus
 from .._fakes.gated_stored_files import stage_content_store, stage_stored_file

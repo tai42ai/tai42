@@ -7,8 +7,9 @@ from typing import Any
 from tai42_contract.connectors.models import ConnectionFacts, ConnectionRecord, VendorRevocation
 from tai42_contract.connectors.store import StoredConnection
 
-from tai42_skeleton.connectors.service import connection_service as _svc
-from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
+from tai42_skeleton.connectors.runtime.locks import connection_lock
+from tai42_skeleton.connectors.store import token_store
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection
 
 from .letting_go import let_go, vendor_revocation_of
 from .persist import _persist
@@ -45,8 +46,8 @@ async def revoke_connection(connection_id: str) -> VendorRevocation | None:
     the slot it held. A vendor that did not revoke stops nothing: its answer is the record's.
     A record already ``revoked`` is revoked no further and answers the ``vendor_revocation`` it holds.
     """
-    async with _svc.connection_lock(connection_id):
-        connection = await _svc.load_connection(connection_id, include_expired=True, durable=True)
+    async with connection_lock(connection_id):
+        connection = await load_connection(connection_id, include_expired=True, durable=True)
         if connection.facts.state == "revoked":
             return connection.facts.vendor_revocation
         vendor_revocation = await let_go_for_the_record(connection)
@@ -59,12 +60,12 @@ async def remove_revoked_connection(connection_id: str) -> bool:
 
     A connection not ``revoked`` is refused with ``ValueError``: its credential is let go of first.
     """
-    async with _svc.connection_lock(connection_id):
+    async with connection_lock(connection_id):
         try:
-            connection = await _svc.load_connection(connection_id, include_expired=True, durable=True)
+            connection = await load_connection(connection_id, include_expired=True, durable=True)
         except ConnectionNotFoundError:
             return False
         if connection.facts.state != "revoked":
             raise ValueError(f"connection {connection_id} is not revoked; its grant is revoked before its removal")
-        await _svc.token_store().delete(connection_id)
+        await token_store().delete(connection_id)
     return True

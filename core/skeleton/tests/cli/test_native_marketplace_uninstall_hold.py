@@ -24,7 +24,7 @@ from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG
 from tai42_skeleton.app import instance
 from tai42_skeleton.cli.native import marketplace_uninstall
 from tai42_skeleton.config.file_manager import FileConfigManager
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings

@@ -9,13 +9,10 @@ from __future__ import annotations
 import secrets
 from typing import Any
 
-import tai42_skeleton.operations.tool_runs as _pkg
+from tai42_skeleton.routers.tool_runs_settings import tool_runs_settings
 
-from .models import _LOST, _RUNNING
+from .models import _LOST, _RUNNING, _now
 from .store import ToolRunStore
-
-# The package this submodule belongs to; ``_now`` and ``tool_runs_settings`` are read
-# THROUGH it at call time so a package-alias ``setattr`` on this generation takes effect.
 
 
 async def _reconcile_lost_with_liveness(
@@ -32,7 +29,7 @@ async def _reconcile_lost_with_liveness(
     """
     if record.get("status") != _RUNNING or liveness_present:
         return record
-    finished_at = _pkg._now().isoformat()
+    finished_at = _now().isoformat()
     if not await store.mark_terminal_if_running(r, run_id, {"status": _LOST, "finished_at": finished_at}, ttl):
         # The supervisor reached a terminal state first — reflect the real record.
         return await store.get_run(r, run_id) or record
@@ -48,16 +45,16 @@ async def create_recorded_run(
     record's TTLs and index bound are read from the tool-runs settings at the write.
     """
     run_id = secrets.token_urlsafe(16)
-    started = _pkg._now()
+    started = _now()
     await store.create_run(
         r,
         run_id,
         tool_name,
         started.isoformat(),
         started.timestamp(),
-        result_ttl_seconds=_pkg.tool_runs_settings().result_ttl_seconds,
-        liveness_ttl_seconds=_pkg.tool_runs_settings().liveness_ttl_seconds,
-        recent_runs_limit=_pkg.tool_runs_settings().recent_runs_limit,
+        result_ttl_seconds=tool_runs_settings().result_ttl_seconds,
+        liveness_ttl_seconds=tool_runs_settings().liveness_ttl_seconds,
+        recent_runs_limit=tool_runs_settings().recent_runs_limit,
         principal=principal,
         key=key,
     )

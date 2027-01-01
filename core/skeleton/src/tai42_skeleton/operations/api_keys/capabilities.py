@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.role_surface import served_role_body
 from tai42_skeleton.access_control.roles import role_store
+from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.operations import ForbiddenError, operation
-from tai42_skeleton.operations._authority import require_admin
+from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.response_models.api_keys import MintCapabilities, RoleDefinitionList
 
 
@@ -40,9 +40,9 @@ async def list_roles() -> list[dict[str, Any]]:
     """
     # OFF: access control disabled → no roles are seeded; the honest empty list, never a
     # store read under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         return []
-    caller = await _pkg.resolve_caller()
+    caller = await resolve_caller()
     require_admin(caller)
     from tai42_kit.db import component_store_configured
 

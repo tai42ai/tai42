@@ -17,13 +17,13 @@ from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnersh
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import state_shares, state_templates, states
 from tai42_skeleton.routers import states as router
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states import views
 from tai42_skeleton.states.service import StatesService
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.live_principals import every_owner_live
 from .._fakes.ownership_check import every_role_reads_every_feature
+from .._fakes.states_gate import set_states_service_gate
 from .._http_requests import json_request
 from .._http_responses import response_data, response_error, response_json
 from .fake_service_store import _STATE, FakeStatesStore, _template_doc
@@ -257,6 +257,6 @@ async def test_who_is_no_owner_shares_nothing_and_an_absent_name_answers_the_sam
 @_EACH_KIND
 async def test_with_no_states_database_a_share_answers_501(kind, monkeypatch: pytest.MonkeyPatch) -> None:
     share, _unshare, name, _noun = kind
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: False)
+    set_states_service_gate(monkeypatch, configured=False)
     refused = await _share(share, name, "b")
     assert (refused.status_code, response_json(refused)["code"]) == (501, "states-not-configured")

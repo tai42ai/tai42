@@ -9,8 +9,8 @@ import httpx
 import pytest
 from starlette.responses import Response
 
-from tai42_skeleton.app.route_registry import load_all_routes
 from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.middleware import body_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.operations.limits.defaults import person_settings_defaults

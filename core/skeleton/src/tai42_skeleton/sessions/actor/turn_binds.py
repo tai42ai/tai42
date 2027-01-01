@@ -16,7 +16,8 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SessionRecord
 from tai42_kit.ownership import held_name_gone
 
-from tai42_skeleton.authz.execution import IdentityBindError, rebuild_door_identity
+from tai42_skeleton.authz.execution import rebuild_door_identity
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor.held import TurnBind
 from tai42_skeleton.sessions.engine_door import ENGINE_DOOR

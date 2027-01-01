@@ -12,7 +12,7 @@ from tai42_kit.settings import NotConfiguredError, require, require_secret
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.error_envelope import install_error_handlers
-from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
+from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations import (
     OperationRegistry,

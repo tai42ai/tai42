@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
@@ -71,10 +71,11 @@ from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.access_control.deployment import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.caller_questions import caller_questions, questions_behind_answer
 from tai42_skeleton.interactions.continuation import drive_and_deliver
-from tai42_skeleton.interactions.continuation_dispatch import CALLER_RESUMED_BY, continuation_due_timing
+from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
@@ -94,6 +95,9 @@ if TYPE_CHECKING:
     from tai42_contract.states import SubjectCandidates
     from tai42_contract.states.binding import StateBinding
 
+
+# Recorded as the answerer of a caller resume: the resolving run, not a human.
+CALLER_RESUMED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}caller"
 
 # What ``visit`` classifies a start/resume return into (the ``VisitOutcome.kind`` values).
 _Kind = Literal["result", "asks", "parked", "none"]
@@ -774,6 +778,7 @@ def _reply_ttl(request: InteractionRequest) -> int:
 
 
 __all__ = [
+    "CALLER_RESUMED_BY",
     "normalise_started",
     "run_answer",
     "visit",

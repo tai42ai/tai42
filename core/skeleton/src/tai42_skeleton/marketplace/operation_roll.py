@@ -5,7 +5,7 @@ A worker its roll restarts verifies its plugin environments at boot under the SH
 (:func:`~tai42_skeleton.marketplace.environments.boot_verification.verify_environments_at_boot`),
 so the roll cannot run while the key is held exclusively, nor before the store row it is to read
 is written. :func:`guarded_operation` therefore defers the recycle decision of every reload the
-operation's config changes make (:func:`~tai42_skeleton.config.service.deferring_rolls`), and once
+operation's config changes make (:func:`~tai42_skeleton.config.service.deferred_roll.deferring_rolls`), and once
 the operation's body is done downgrades the fleet hold to shared
 (:meth:`~tai42_skeleton.marketplace.locks.FleetHold.downgrade`) and decides and rolls once.
 A roll run here ends before both locks are released, so a second operation is still refused
@@ -34,7 +34,9 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from tai42_skeleton.config.recycle_roll import RollFailedError, RollOutcome
-from tai42_skeleton.config.service import ApplyResult, ConfigService, DeferredRolls, deferring_rolls
+from tai42_skeleton.config.service.deferred_roll import DeferredRolls, deferring_rolls
+from tai42_skeleton.config.service.results import ApplyResult
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace import locks
 from tai42_skeleton.marketplace.errors import MarketplaceError, UnrunRollError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError

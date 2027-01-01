@@ -12,13 +12,14 @@ from typing import Any, cast
 
 import pytest
 import yaml
-from tai42_kit.settings import registry as settings_registry
+from tai42_kit.settings.testing import registrations_kept
 from tai42_kit.transport import stdio_launch as stdio_launch_module
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle.router_modules import RouterModulesMixin
-from tai42_skeleton.app.route_registry import route_registry
-from tai42_skeleton.config.service import ApplyResult, ConfigService
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.config.service.results import ApplyResult
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.environments import activate as activate_module
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
@@ -80,7 +81,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Iterator[Harness]:
         return {ref: dict(row.route_mounts) for ref, row in h.store.rows.items()}
 
     monkeypatch.setattr(RouterModulesMixin, "_installed_route_mounts", _mounts)
-    with settings_registry.registrations_kept():
+    with registrations_kept():
         yield h
     for name in [name for name in sys.modules if name.partition(".")[0] == _PACKAGE]:
         del sys.modules[name]

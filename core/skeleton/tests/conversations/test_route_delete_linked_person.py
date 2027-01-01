@@ -11,9 +11,9 @@ import pytest
 from tai42_contract.conversations import ConversationRoute
 from tai42_contract.interactions import DeliveryAddress
 
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
-from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.operations import conversations as ops
 
 from .linked_erase import (

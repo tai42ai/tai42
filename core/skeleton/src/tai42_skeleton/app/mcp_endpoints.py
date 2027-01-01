@@ -13,7 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
-from tai42_skeleton.app.route_registry import GenerationView, RouteMetadata, route_registry
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.sub_mcp_app import SSE_MESSAGES_SEGMENT, SSE_STREAM_SEGMENT, is_valid_slug
 
 # The record names the transport surfaces are recorded under (``serving_core.py``, ``http.py``).

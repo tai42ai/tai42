@@ -17,7 +17,7 @@ import textwrap
 from collections.abc import Callable
 from typing import Any
 
-from tai42_skeleton.app.route_registry import load_api_routes
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.operations.registry import operation_registry
 
 # The config service's write entrypoints and its fleet soft restart: every call reaching one is a

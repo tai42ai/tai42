@@ -15,7 +15,7 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.routers.ownership as router
-from tai42_skeleton.app.route_registry import load_api_routes
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.operations import my_things, operation_metadata_of
 from tai42_skeleton.operations import team_things as ops
 from tai42_skeleton.operations._authority import Caller

@@ -23,7 +23,7 @@ from starlette.types import Receive, Scope, Send
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.raw_path_route import RawPathRoute
-from tai42_skeleton.app.route_registry import RouteMetadata
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 from tai42_skeleton.middleware import body_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware, _BodyTooLargeError, call_with_body_bound
 from tai42_skeleton.settings.body_limit import BodyLimitSettings

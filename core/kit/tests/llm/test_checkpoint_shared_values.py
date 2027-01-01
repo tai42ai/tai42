@@ -25,13 +25,10 @@ from langgraph.channels.delta import DeltaChannel
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.graph import END, START, StateGraph
 
-from tai42_kit.llm.checkpoint.checkpoint import (
-    CheckpointSerializationError,
-    create_checkpoint_resource,
-    get_saver_from_resource,
-)
+from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
 from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, CheckpointValueRef
 from tai42_kit.llm.checkpoint.envelope import envelope_reference
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 from tai42_kit.llm.checkpoint.stores.redis import REDIS_VALUE_INDEX_PREFIX, REDIS_VALUE_KEY_PREFIX
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import poll_until

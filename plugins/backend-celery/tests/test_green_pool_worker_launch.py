@@ -49,6 +49,9 @@ from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.backend import CeleryBackend
 from tai42_backend_celery.core.tasks import AsyncTask
 
+# The in-memory broker's default poll of one second would count in the time the jobs take.
+celery_app.conf.broker_transport_options = {"polling_interval": 0.05}
+
 outcome = {}
 
 

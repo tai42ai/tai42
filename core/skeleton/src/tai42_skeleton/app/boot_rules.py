@@ -47,7 +47,7 @@ host, ``tai backend``) counts as one worker, since it cannot see its siblings.
 
 A bus-enabled deployment's fleet apply window (``TAI_BUS_APPLY_TIMEOUT``) must cover the
 retire's drain floor — three drains of the declared drain budget
-(:func:`~tai42_skeleton.app.epoch_retire.retire_drain_floor_seconds`) — so a worker draining
+(:func:`~tai42_skeleton.app.retire_drain.retire_drain_floor_seconds`) — so a worker draining
 real work answers inside the window. The window and the budget are checked against the
 resolved config at boot, at every reload, and at mutation time.
 
@@ -70,7 +70,8 @@ from tai42_contract.errors import CallerFacingError
 from tai42_kit.settings import fold_env_name
 
 from tai42_skeleton.app.bus_settings import bus_settings, fleet_env_names
-from tai42_skeleton.app.epoch_retire import RETIRE_DRAIN_STEPS, retire_drain_floor_seconds
+from tai42_skeleton.app.instance import running_app
+from tai42_skeleton.app.retire_drain import RETIRE_DRAIN_STEPS, retire_drain_floor_seconds
 from tai42_skeleton.config.config_mode import ConfigMode, config_mode
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.sub_mcp.settings import sub_mcp_settings
@@ -409,9 +410,7 @@ def check_bus_stays_deployment_given(
 
 def declared_drain_budgets() -> DrainBudgetRegistry:
     """The process app's drain-budget registry; its budget is read from the env current at each call."""
-    from tai42_skeleton.app import instance
-
-    return instance.build_app().drain_budgets
+    return running_app().drain_budgets
 
 
 def require_apply_window_covers_drain() -> None:

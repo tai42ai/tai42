@@ -13,21 +13,17 @@ from tai42_contract.conversations import (
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import ledger as ledger_module
-from tai42_skeleton.conversations import mode as mode_module
+from tai42_skeleton.conversations import mode_store as mode_store_module
 from tai42_skeleton.conversations import pair_codes as pair_codes_module
 from tai42_skeleton.conversations import persons as persons_module
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import redeem_throttle as throttle_module
 from tai42_skeleton.conversations import target_config as target_config_module
-from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
@@ -36,6 +32,7 @@ from tai42_skeleton.conversations.turn import session_turn as session_turn_modul
 from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
+from .._fakes.conversation_delivery import serve_delivery_app, serve_manager_to_turns_and_deliveries
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
     DeclaresNoRunKind,
@@ -46,9 +43,11 @@ from .conftest import (
     _connected,
     _fake_bind,
     _FakeApp,
+    _mode_store,
     _settle,
     _store,
     create_record,
+    serve_record_store_client,
 )
 from .fake_record_redis import FakeRecordRedis
 
@@ -71,9 +70,8 @@ def env(monkeypatch):
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
     for module in (
-        records_module,
         ledger_module,
-        mode_module,
+        mode_store_module,
         persons_module,
         pair_codes_module,
         target_config_module,
@@ -81,25 +79,25 @@ def env(monkeypatch):
         redis_lease_module,
     ):
         monkeypatch.setattr(module, "client_ctx", client_ctx_yielding(fake))
+    serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
     return fake
 
 
 def _wire(monkeypatch, manager: FakeManager, channel: FakeChannel | None = None) -> _Tools:
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: manager)
+    serve_manager_to_turns_and_deliveries(monkeypatch, manager)
     tools = _Tools()
     monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
     if channel is not None:
         # The reply's send and the turn's reply-window read resolve the SAME registered channel.
-        monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+        serve_delivery_app(monkeypatch, _FakeApp(channel))
         monkeypatch.setattr(reply_window_module, "tai42_app", _FakeApp(channel))
     return tools
 
 
 async def _accept(text: str = "help") -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -225,7 +223,7 @@ async def test_manual_mode_via_a_thread_override_over_an_agent_mode_default_rout
     channel = FakeChannel()
     tools = _wire(monkeypatch, FakeManager(_channel_route(initial_mode="agent", target_kind="tool")), channel)
     # The route defaults to agent mode, but a per-thread override flips this one thread to manual.
-    await ConversationModeStore(ConversationsSettings()).set_mode("bridge:line:+15550002222", "manual")
+    await _mode_store().set_mode("bridge:line:+15550002222", "manual")
 
     await _accept()
     await _settle()
@@ -252,7 +250,7 @@ async def test_manual_api_delivers_the_silent_marker(env, monkeypatch):
     route = _api_route(initial_mode="manual").model_copy(update={"target_kind": "tool"})
     tools = _wire(monkeypatch, FakeManager(route))
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "chat", "u1", "help", "caller-1", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()

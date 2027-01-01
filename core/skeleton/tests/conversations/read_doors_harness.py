@@ -12,17 +12,16 @@ import pytest
 from tai42_contract.conversations import ApiConversationRoute, ChannelConversationRoute, ConversationRoute
 from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.ownership import check as check_module
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
-from .conftest import ResolvedCaller, resolve_caller_as
+from .._fakes.conversation_operations import serve_operations_manager
+from .conftest import ResolvedCaller, _store, resolve_caller_as, serve_record_store_client
 from .fake_record_redis import FakeRecordRedis
 
 #: The route the fake routing table holds unless a test serves others, so a read on any other name is a 404.
@@ -83,7 +82,7 @@ API_READ_ROUTE = ApiConversationRoute(
 
 def serve_read_route_as_api(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the read route an ``api`` row, for a read over an api-door thread."""
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: RoutingRowsManager(API_READ_ROUTE))
+    serve_operations_manager(monkeypatch, lambda: RoutingRowsManager(API_READ_ROUTE))
 
 
 def serve_read_route_with(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> None:
@@ -94,7 +93,7 @@ def serve_read_route_with(monkeypatch: pytest.MonkeyPatch, **fields: Any) -> Non
 
 def serve_read_routes(monkeypatch: pytest.MonkeyPatch, *routes: ConversationRoute) -> None:
     """Make ``routes`` the routing table's rows, and nothing else."""
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: RoutingRowsManager(*routes))
+    serve_operations_manager(monkeypatch, lambda: RoutingRowsManager(*routes))
 
 
 def answer_record(
@@ -163,12 +162,12 @@ def routed_record_redis(monkeypatch: pytest.MonkeyPatch) -> FakeRecordRedis:
     # The create writes the thread indexes only while the route still routes, and the
     # fake routing table these doors read holds exactly this one name.
     fake.seed_route(READ_ROUTE.route_name)
-    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: RoutingRowsManager())
+    serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
+    serve_operations_manager(monkeypatch, lambda: RoutingRowsManager())
     return fake
 
 
 @pytest.fixture
 def routed_record_store(routed_record_redis: FakeRecordRedis) -> ConversationRecordStore:
     """The record store on ``routed_record_redis``."""
-    return ConversationRecordStore(ConversationsSettings())
+    return _store()

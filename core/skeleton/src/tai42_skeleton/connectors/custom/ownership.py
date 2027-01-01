@@ -49,8 +49,7 @@ async def _read_all() -> list[tuple[str, CustomConnectorRecord]]:
 
 async def _remove_with_owner(owner: str, connector_ids: Sequence[str]) -> list[str]:
     """Delete each of ``connector_ids`` that is ``owner``'s; answer the ids no connector stands under after it."""
-    # The delete reads this module.
-    from tai42_skeleton.connectors.custom.delete import remove_connector
+    from tai42_skeleton.connectors.custom.removal import remove_connector
 
     leaving = records_to_remove(owner, connector_ids, await _read_all())
     for record in leaving.values():

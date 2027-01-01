@@ -19,10 +19,11 @@ from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 
 from tai42_skeleton.ownership import acts_as_every_owner, records_permitting
 from tai42_skeleton.states.gone_state import gone_state
-from tai42_skeleton.states.outbox.apply import apply_row, run_calls, spawn_tracked
+from tai42_skeleton.states.outbox.apply import apply_row, run_calls
 from tai42_skeleton.states.outbox.loud import notify_failed_save
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 from tai42_skeleton.states.outbox.models import OutboxRow, PendingSavesFilter
+from tai42_skeleton.states.outbox.tasks import spawn_tracked
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.gate import ask_attached_templates
 

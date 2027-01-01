@@ -6,7 +6,6 @@ rich-send parts, and deliver a by-hand message as the route identity.
 
 from __future__ import annotations
 
-import sys
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.channels import ChannelTemplate, Option, OptionSection
@@ -18,6 +17,7 @@ from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.person_thread import newest_person_thread_record
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
+from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import ThreadMessageAck
@@ -29,15 +29,6 @@ from .routes import _validate_route_name
 
 if TYPE_CHECKING:
     from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager as _Manager
-
-
-# The ``operations.conversations`` package instance THIS submodule belongs to, captured from
-# ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
-# generation's submodules bind to their OWN package object here — a stale-but-orphaned handler
-# then still reads (and a test still patches) the same generation it was built with. This is the
-# package-alias test-double seam for ``get_conversations_manager``/``resolve_caller``/
-# ``assert_runs_as_bindable``.
-_pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
 def _route_keyed_target(thread_id: str, client_address: str, address: str | None) -> str:
@@ -237,7 +228,7 @@ async def send_conversation_thread_message(
         location_item, section_items, header_item = part.location, part.sections, part.header
     manager = _require_backend()
     named_route = await _require_route(manager, route_name)
-    caller = await _pkg.resolve_caller()
+    caller = await resolve_caller()
     operator_principal = caller.principal
     if not (operator_principal and operator_principal.strip()):
         raise NotSupportedError(
@@ -252,7 +243,7 @@ async def send_conversation_thread_message(
     target_route, conversation_thread_id, client_address = await _resolve_operator_target(
         manager, named_route, thread_id, address
     )
-    from tai42_skeleton.conversations.turn import operator_send
+    from tai42_skeleton.conversations.turn.operator_send import operator_send
 
     message_id = await operator_send(
         route=target_route,

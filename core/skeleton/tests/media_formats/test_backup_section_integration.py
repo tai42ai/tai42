@@ -14,7 +14,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.media_formats import MediaConversionDeclare
 
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.media_formats.store import declare_conversion, every_conversion
 from tai42_skeleton.operations.backup import import_backup
 
@@ -32,7 +32,7 @@ _LISTS = (None, "alice", "bob")
 
 @pytest.fixture
 def app() -> Iterator[None]:
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         yield
 
 

@@ -223,7 +223,7 @@ class _RunSignal:
 
     async def _resolve_run_target(self) -> bool:
         """Resolve a resumed run's user from who it answers; ``False`` when the loop must end."""
-        from tai42_skeleton.conversations.turn.completion_delivery import resolve_completion_target
+        from tai42_skeleton.conversations.completion_target import resolve_completion_target
 
         try:
             delivery = await resolve_completion_target(self.route_name, self.client_address)
@@ -394,7 +394,7 @@ class _RunSignal:
 
     async def _check_record(self) -> None:
         """End the loop once its record left flight, unless a session still owes the reply to its message."""
-        from tai42_skeleton.conversations.turn.session_turn import delivered_input
+        from tai42_skeleton.conversations.session_taken import delivered_input
 
         try:
             record = await cache.get_conversations_manager().records.get_record(self.run_id)
@@ -644,8 +644,8 @@ def current_run_id() -> str | None:
     other run with a delivery identity owes the reply its completion record carries, keyed by
     :func:`run_completion_id`. An act of a session owes none itself: the reply is its session's turn's.
     """
-    from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
-    from tai42_skeleton.interactions.session_ask import current_session_asker
+    from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
+    from tai42_skeleton.interactions.asker_context import current_session_asker
 
     if current_session_asker() is not None:
         return None

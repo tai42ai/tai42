@@ -18,8 +18,8 @@ from tai42_contract.interactions import CallerAskNoLanding
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import target_validators
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import model_call as turn_model_call
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.operations.model_call.pause.index import pause_index
@@ -80,7 +80,7 @@ def _serve_route(
 async def _turn(text: str, provider_message_id: str) -> ConversationRecord:
     """One message of the address, and its turn run to its end."""
     with held_door(_CHANNEL_DOOR):
-        message_id = await turn_module.accept(
+        message_id = await intake_module.accept(
             "twilio",
             _OUR,
             _ADDRESS,

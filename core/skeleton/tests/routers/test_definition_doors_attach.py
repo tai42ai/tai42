@@ -25,6 +25,7 @@ from tai42_kit.utils.data.jq_library import bound_view
 
 from tai42_skeleton.access_control.role_gate import grant_map_admits, reset_route_index, resolve_route_meta
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.attach_validators import register_platform_attach_validators
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
@@ -34,12 +35,11 @@ from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksM
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
-from tai42_skeleton.operations import conversations as conversation_ops
 from tai42_skeleton.operations import hooks as hooks_ops
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.tools.programs_attach_guard import register_platform_attach_validators
 
+from .._fakes.conversation_operations import serve_operations_manager
+from .._fakes.states_gate import set_states_service_gate
 from ..conversations.fake_config_redis import FakeConfigRedis
 from ..states.fake_service_store import FakeStatesStore
 from ..tools._binding_save_fixtures import STATE, TEMPLATE, binding, template
@@ -127,8 +127,10 @@ def definition_stores(
 ) -> None:
     """The four doors' own stores, access control off, and one manager of each kind for every reader."""
     monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(FakeConfigRedis()))
-    for module in (conversation_ops, conversations_cache):
-        monkeypatch.setattr(module, "get_conversations_manager", lambda: RedisConversationsManager(_conversations()))
+    monkeypatch.setattr(
+        conversations_cache, "get_conversations_manager", lambda: RedisConversationsManager(_conversations())
+    )
+    serve_operations_manager(monkeypatch, lambda: RedisConversationsManager(_conversations()))
     hooks_manager = InMemoryHooksManager(HooksSettings())
     for module in (hooks_ops, hooks_cache):
         monkeypatch.setattr(module, "get_hooks_manager", lambda: hooks_manager)
@@ -154,7 +156,7 @@ async def _caller(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[httpx.
     )
     async with instance.app.app_context(manifest):
         monkeypatch.setattr(importlib.import_module(_SCHEDULE_TOOLS), "store", {})
-        monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+        set_states_service_gate(monkeypatch, configured=True)
         service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
         monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
         register_platform_attach_validators()

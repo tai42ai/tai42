@@ -14,7 +14,7 @@ from typing import Any
 
 from tai42_contract.plugins import PluginSpec
 
-from tai42_skeleton.config.service import ApplyResult
+from tai42_skeleton.config.service.results import ApplyResult
 from tai42_skeleton.marketplace import (
     connector_rules,
     env_apply,

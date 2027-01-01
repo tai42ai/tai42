@@ -16,6 +16,8 @@ import pytest
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
+from tai42_skeleton.hooks.runs.spawn import drain_hook_runs, live_attempt_ids
 
 if TYPE_CHECKING:
     from tai42_skeleton.hooks.managers.base_hooks_manager import BaseHooksManager
@@ -24,7 +26,7 @@ if TYPE_CHECKING:
 
 def fresh_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
     """Give the test its own attempt registry, stopping flag and slot count (monkeypatch restores them)."""
-    monkeypatch.setattr(runtime, "_ATTEMPTS", {})
+    monkeypatch.setattr(spawn_module, "_ATTEMPTS", {})
     monkeypatch.setattr(runtime, "_STOPPING", False)
     monkeypatch.setattr(runtime, "_SLOTS_IN_USE", 0)
     monkeypatch.setattr(runtime, "_WAITERS", collections.deque())
@@ -68,11 +70,11 @@ class HookRunsHarness:
 
     async def drain(self) -> None:
         """Wait until no attempt runs in this process."""
-        await runtime.drain_hook_runs()
+        await drain_hook_runs()
 
     async def close(self) -> None:
-        await runtime.drain_hook_runs()
-        live = runtime.live_attempt_ids()
+        await drain_hook_runs()
+        live = live_attempt_ids()
         if live:
             raise AssertionError(f"hook-run attempts were left running: {sorted(live)}")
 

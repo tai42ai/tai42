@@ -24,9 +24,11 @@ from tai42_kit.logging import redaction as kit_redaction
 from tai42_kit.unix_socket_testing import unix_socket_dir_at
 
 import tai42_skeleton.cli.mcp_app as mcp_app
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
-from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.cli.openapi import (
     _component_schemas,
     _ComponentSchemas,
@@ -209,8 +211,8 @@ def patch_app_seam(monkeypatch: pytest.MonkeyPatch):
     cold-boot manifest read the door delegates there."""
 
     def _install(app: _FakeApp) -> _FakeApp:
-        # The launcher obtains the app via the deferred factory ``instance.build_app``.
-        monkeypatch.setattr(mcp_app.instance, "build_app", lambda: app)
+        # The launcher obtains the app via ``build_app``, which answers the held app.
+        monkeypatch.setattr(instance, "_app", app)
         return app
 
     return _install

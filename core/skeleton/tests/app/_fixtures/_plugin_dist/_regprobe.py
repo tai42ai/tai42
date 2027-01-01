@@ -18,9 +18,9 @@ from starlette.responses import Response
 from tai42_kit.doors import register_door
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app import route_registry as _route_registry
 from tai42_skeleton.app.mount_map import current_mount_binding, note_registered
-from tai42_skeleton.app.route_registry import RouteOwner
+from tai42_skeleton.app.route_registry import registry as _registry
+from tai42_skeleton.app.route_registry.metadata import RouteOwner
 
 # Per handler-defining module, how many times its body executed. A reload that
 # re-fires a module bumps its count, so a test asserts which modules the reload
@@ -44,7 +44,7 @@ def register_route(
     exec_count[handler.__module__] += 1
     note_registered(relative_path, frozenset({method}))
     register_door(TEST_ROUTES_DOOR)
-    _route_registry.route_registry.record(
+    _registry.route_registry.record(
         path=binding.resolved_path(relative_path),
         methods=[method],
         name=handler.__name__,

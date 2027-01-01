@@ -23,13 +23,15 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils import render as door_contract_module
 from tests._fakes.reply_texts import reply_texts_in
 
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.app.media_claiming_kinds import file_names_result
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
-from tai42_skeleton.conversations.media_meta import CONVERSION_MEDIA_KIND, file_names_result
+from tai42_skeleton.conversations.media_meta import CONVERSION_MEDIA_KIND
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.conversations.turn import accessors as accessors_module
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
@@ -78,7 +80,7 @@ async def test_tool_target_delivers_its_string_reply(conversations_env, monkeypa
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     tools = _wire_tool(monkeypatch, lambda kw: f"tool saw {kw['message']} from {kw['sender']}")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         " +15550002222 ",
@@ -136,7 +138,7 @@ async def test_tool_target_none_or_blank_reply_is_silent(conversations_env, monk
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda kw: reply)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -164,7 +166,7 @@ async def test_tool_target_start_expr_maps_the_kwargs(conversations_env, monkeyp
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -185,7 +187,7 @@ async def test_a_tool_target_runs_at_its_route_s_retry_choice(conversations_env,
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -296,7 +298,7 @@ async def test_tool_target_parked_bound_as_jq_has_no_null_keys(conversations_env
 
     monkeypatch.setattr(tool_turn_module, "list_parked", _one)
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -319,7 +321,7 @@ async def test_tool_target_kwargs_carry_the_turn_thread_id(conversations_env, mo
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -346,7 +348,7 @@ async def test_tool_target_reply_expr_over_an_envelope_dict(conversations_env, m
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"result": {"reply": "from the envelope"}})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -370,7 +372,7 @@ async def test_tool_target_reply_expr_yielding_null_is_silent(conversations_env,
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"result": {}})  # .reply // null -> null
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -395,7 +397,7 @@ async def test_tool_target_success_status_maps_through_reply_expr(conversations_
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"status": "success", "result": {"reply": "all done"}})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -441,7 +443,7 @@ async def test_a_returned_value_maps_through_reply_expr_regardless_of_any_status
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: result)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -469,7 +471,7 @@ async def test_tool_target_suspended_interaction_ends_the_turn_silently(conversa
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda kw: SuspendedInteraction(interaction_id="i-async"))
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -496,7 +498,7 @@ async def test_tool_target_wrong_typed_result_is_an_error(conversations_env, mon
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda kw: {"unexpected": "dict"})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -533,7 +535,7 @@ async def test_a_result_that_is_no_reply_on_a_route_with_no_reply_expr_says_what
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda kw: result)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -562,7 +564,7 @@ async def test_tool_target_that_raises_is_an_error(conversations_env, monkeypatc
 
     _wire_tool(monkeypatch, _boom)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -598,7 +600,7 @@ async def test_a_channel_tool_error_uses_the_route_reply_texts_error_when_set(co
 
     _wire_tool(monkeypatch, _boom)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -631,7 +633,7 @@ async def test_a_channel_tool_error_falls_back_to_the_default_when_unset(convers
 
     _wire_tool(monkeypatch, _boom)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -656,7 +658,7 @@ async def test_tool_target_start_expr_multi_emit_is_an_error(conversations_env, 
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "unreachable")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -680,7 +682,7 @@ async def test_a_door_program_s_failure_is_logged_with_no_word_of_the_message(co
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     _wire_tool(monkeypatch, lambda kw: "unreachable")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -709,7 +711,7 @@ async def test_tool_target_start_expr_non_object_is_an_error(conversations_env, 
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "unreachable")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -734,7 +736,7 @@ async def test_tool_target_reply_expr_multi_emit_is_an_error(conversations_env, 
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"a": "one", "b": "two"})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -758,7 +760,7 @@ async def test_tool_target_reply_expr_non_string_is_an_error(conversations_env, 
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"count": 42})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -786,7 +788,7 @@ async def test_tool_target_denied_bind_is_an_error_answered_unavailable(conversa
 
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -812,7 +814,7 @@ async def test_tool_target_dispatch_is_offloaded_off_the_event_loop(conversation
     _wire(monkeypatch, FakeManager(_tool_channel_route()), FakeChannel())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -835,7 +837,7 @@ async def test_tool_target_start_expr_reads_our_identity_and_channel(conversatio
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -855,9 +857,9 @@ async def test_tool_target_start_expr_our_identity_and_channel_are_null_on_the_a
     route = _tool_api_route(start_expr="{oid: .our_identity, ch: .channel}")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    await turn_module.submit_api_message(
+    await api_door_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected
     )
     await _settle()
@@ -872,7 +874,7 @@ async def test_tool_target_start_expr_reads_the_route_name(conversations_env, mo
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -892,9 +894,11 @@ async def test_tool_target_start_expr_reads_the_route_name_on_the_api_door(conve
     route = _tool_api_route(route_name="chat-a", start_expr="{r: .route}")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    await turn_module.submit_api_message("chat-a", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected)
+    await api_door_module.submit_api_message(
+        "chat-a", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected
+    )
     await _settle()
 
     assert tools.calls[0]["arguments"] == {"r": "chat-a"}
@@ -906,9 +910,11 @@ async def test_tool_target_default_kwargs_on_the_api_door_null_line_honest_route
     route = _tool_api_route(route_name="chat-a")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    await turn_module.submit_api_message("chat-a", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected)
+    await api_door_module.submit_api_message(
+        "chat-a", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected
+    )
     await _settle()
 
     kwargs = tools.calls[0]["arguments"]
@@ -926,12 +932,12 @@ async def test_tool_target_over_the_api_door_silent_delivers_a_signed_silent_cal
     posted: list = []
 
     monkeypatch.setattr(
-        delivery_module,
+        delivery_api_module,
         "_post_callback",
         _accepting_callback(posted, record=lambda url, body, signature: (url, signature, json.loads(body))),
     )
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", wait_seconds=0, client_connected=_connected
     )
     assert result.answer is None  # 202: the outcome is delivered out of band
@@ -956,9 +962,9 @@ async def test_tool_target_over_the_api_door_silent_sync_wait_returns_the_marker
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     _wire_tool(monkeypatch, lambda kw: None)
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
@@ -1033,7 +1039,7 @@ async def test_a_tool_target_turn_drains_its_subjects_once_at_its_visit(conversa
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda kw: "done")
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -1132,7 +1138,7 @@ class _Converting:
 
     async def message(self, *attachments: MediaItem) -> ConversationRecord:
         """One message through the channel's door, its turn run to its end: its record."""
-        message = await turn_module.accept(
+        message = await intake_module.accept(
             "twilio",
             IDENTITY,
             ADDRESS,
@@ -1331,7 +1337,7 @@ async def test_the_route_owner_s_own_private_tool_converts_under_the_route_s_ide
         if name == "private" and acting_principal() != "svc":
             raise UnreachedToolError(name)
 
-    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.assert_dispatch_usable", usable)
+    monkeypatch.setattr("tai42_skeleton.presets.usable.assert_dispatch_usable", usable)
     converting.serve("private", owner="svc")
     file = await converting.upload("a")
     await converting.route(_TO_TEXT)

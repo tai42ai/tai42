@@ -21,7 +21,8 @@ from tai42_kit.doors import declared_doors, registrations_kept
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.app.route_registry import RouteDoorError, route_registry
+from tai42_skeleton.app.route_registry.metadata import RouteDoorError
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 

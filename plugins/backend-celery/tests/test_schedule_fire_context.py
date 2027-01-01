@@ -25,7 +25,7 @@ from tai42_kit.utils.schedule_subject import (
 from tai42_backend_celery.core.settings import celery_settings
 from tai42_backend_celery.core.tasks import run_tool, tool_execution
 
-from .conftest import SCHEDULE_OWNERSHIP
+from ._beat_clock import SCHEDULE_OWNERSHIP
 
 _SUBJECT = {"target_kind": "tool", "target_name": "assistant", "kind": "person", "key": "p-1"}
 _CONTEXT = {

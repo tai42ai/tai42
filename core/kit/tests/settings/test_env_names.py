@@ -17,7 +17,7 @@ from tai42_kit.settings import (
     settings_field_env_value,
     settings_fields_set_by,
 )
-from tai42_kit.settings.registry import registered_only
+from tai42_kit.settings.testing import registered_only
 
 
 @pytest.fixture(autouse=True)

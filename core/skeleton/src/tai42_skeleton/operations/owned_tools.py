@@ -9,7 +9,7 @@ from tai42_contract.ownership import OwnedRecord
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.custom.ownership import stored_connector
 from tai42_skeleton.connectors.custom.store import custom_connectors_ownership
-from tai42_skeleton.operations.presets.ownership import stored_ownership
+from tai42_skeleton.presets.ownership import stored_ownership
 from tai42_skeleton.tools.dispatch_gate import owned_behind
 
 

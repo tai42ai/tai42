@@ -22,10 +22,12 @@ from tests._deployment_env import recapture_deployment_env
 from tests._fakes.rebuild import empty_manifest, no_rebuild
 from tests._lifecycle_handlers import keep_lifecycle_handlers
 
+from tai42_skeleton.app import epoch_build
 from tai42_skeleton.app.applied_env import apply_stored_env
+from tai42_skeleton.app.build import register_cli_process_state
 from tai42_skeleton.app.bus import WorkerKind
-from tai42_skeleton.app.epoch import build_and_discard_epoch
-from tai42_skeleton.app.instance import app, register_cli_process_state
+from tai42_skeleton.app.epoch_build import build_and_discard_epoch
+from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.deployment_env import (
     DeploymentOwnership,
     capture_deployment_env,
@@ -274,10 +276,10 @@ def _settings_module_unregistered(monkeypatch: pytest.MonkeyPatch, module: str) 
     """Keep the settings fixture group ``module`` out of the registry and out of ``sys.modules`` past the test."""
     import sys
 
-    from tai42_kit.settings import registry as settings_registry
+    from tai42_kit.settings.testing import registrations_kept
 
     monkeypatch.delitem(sys.modules, module, raising=False)
-    with settings_registry.registrations_kept():
+    with registrations_kept():
         yield
     sys.modules.pop(module, None)
 
@@ -359,7 +361,7 @@ def test_a_group_registered_by_a_discarded_build_keeps_the_deployment_value(monk
         manifest = await app.lifecycle.read_boot_manifest()
         async with app.app_context(manifest):
             assert os.environ["LATE_ALIASED_ENDPOINT"] == "from-store"
-            await epoch_mod.build_and_discard_epoch(
+            await epoch_build.build_and_discard_epoch(
                 dict(stored),
                 rebuild=import_late_settings,
                 build_serving_app=build,
@@ -465,12 +467,12 @@ def test_a_stored_log_level_sets_the_root_logger_of_a_cli_process_at_boot(monkey
     the deployment does not set is the level the process logs at once the bridge applied it."""
     from tai42_kit.logging import logging_settings, setup_logging
 
-    import tai42_skeleton.app.instance as instance
+    from tai42_skeleton.app.build import register_cli_process_state
 
     monkeypatch.delenv("TAI_LOG_LEVEL", raising=False)
     reset_all_settings()
     setup_logging(logging_settings())
-    instance.register_cli_process_state()
+    register_cli_process_state()
     assert own_root_logger.level == logging.INFO
     _patch_store(monkeypatch, env={"TAI_LOG_LEVEL": "DEBUG"}, manifest_yaml="default_routers: none\n")
 
@@ -539,7 +541,6 @@ def test_a_discarded_reload_leaves_the_log_redactor_on_the_live_connector_meta_t
     """A reload build that is discarded restores the live env: the connector-secret log rule
     masks the live key again, the key the connectors keep writing tokens under."""
     from tai42_skeleton.app import applied_env
-    from tai42_skeleton.app import epoch as epoch_mod
 
     _booted_container_env(applied_env)
     seen_during_build: list[bool] = []
@@ -553,7 +554,7 @@ def test_a_discarded_reload_leaves_the_log_redactor_on_the_live_connector_meta_t
         return _Serving()
 
     asyncio.run(
-        epoch_mod.build_and_discard_epoch(
+        epoch_build.build_and_discard_epoch(
             {"CONNECTORS_META_TOKEN_KEY": "reloaded_hub.token"},
             rebuild=no_rebuild,
             build_serving_app=build,
@@ -728,7 +729,6 @@ def test_a_discarded_reload_leaves_fastmcp_on_the_live_settings(monkeypatch):
     import fastmcp
 
     from tai42_skeleton.app import applied_env
-    from tai42_skeleton.app import epoch as epoch_mod
 
     monkeypatch.delenv("FASTMCP_MASK_ERROR_DETAILS", raising=False)
     _booted_container_env(applied_env)
@@ -744,7 +744,7 @@ def test_a_discarded_reload_leaves_fastmcp_on_the_live_settings(monkeypatch):
         return _Serving()
 
     asyncio.run(
-        epoch_mod.build_and_discard_epoch(
+        epoch_build.build_and_discard_epoch(
             {"FASTMCP_MASK_ERROR_DETAILS": "true"},
             rebuild=no_rebuild,
             build_serving_app=build,
@@ -798,18 +798,19 @@ def test_a_stored_access_control_disable_skips_the_identity_provider_probe(monke
     """The access-control handlers follow the gate's setting as the epoch builds, so a
     stored ``ACCESS_CONTROL_ENABLE=false`` applied at boot does not run the gate's probe."""
     import tai42_skeleton.app.instance as instance
+    from tai42_skeleton.app import build
 
     probes: list[str] = []
 
     async def probe_identity_provider() -> None:
         probes.append("probed")
 
-    monkeypatch.setattr(instance, "probe_identity_provider", probe_identity_provider)
+    monkeypatch.setattr(build, "probe_identity_provider", probe_identity_provider)
     monkeypatch.setattr(instance, "_app", None)
     monkeypatch.delenv("ACCESS_CONTROL_ENABLE", raising=False)
     recapture_deployment_env()
     reset_all_settings()
-    built = instance.build_app()
+    built = build.build_app()
     monkeypatch.setattr(built, "_bus", None)
     monkeypatch.setattr(built.config.config_manager, "read_env", lambda: {"ACCESS_CONTROL_ENABLE": "false"})
     monkeypatch.setattr(built.config.config_manager, "read_manifest", lambda: {"default_routers": "none"})
@@ -826,17 +827,18 @@ def test_access_control_enabled_after_the_build_runs_the_identity_provider_probe
     """An app built while the gate is off still probes the identity provider in an epoch
     built once the gate is on."""
     import tai42_skeleton.app.instance as instance
+    from tai42_skeleton.app import build
 
     probes: list[str] = []
 
     async def probe_identity_provider() -> None:
         probes.append("probed")
 
-    monkeypatch.setattr(instance, "probe_identity_provider", probe_identity_provider)
+    monkeypatch.setattr(build, "probe_identity_provider", probe_identity_provider)
     monkeypatch.setattr(instance, "_app", None)
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
     reset_all_settings()
-    built = instance.build_app()
+    built = build.build_app()
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "true")
     reset_all_settings()
 

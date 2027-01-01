@@ -24,7 +24,8 @@ from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK, masked_p
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import FakeManager, _accepting_callback, create_record, serve_routes
+from .._fakes.conversation_delivery import serve_delivery_manager
+from .conftest import FakeManager, _accepting_callback, _store, create_record, serve_routes
 from .delivery_harness import (
     delivery_claim,
     delivery_redis,
@@ -41,7 +42,7 @@ pytestmark = pytest.mark.usefixtures(delivery_redis.__name__, delivery_settings_
 @pytest.fixture
 def store(delivery_redis: FakeRecordRedis, monkeypatch: pytest.MonkeyPatch) -> ConversationRecordStore:
     serve_routes(monkeypatch)
-    return ConversationRecordStore(ConversationsSettings())
+    return _store()
 
 
 _CALLBACK_URL = "https://cb.example/hook"
@@ -85,7 +86,7 @@ def _wire_callback(monkeypatch, handler) -> tuple[list[httpx.Request], list[dict
     """Drive the REAL ``_post_callback`` against a local transport, so the request the
     executor actually builds is what is asserted. Returns the requests it made and the
     kwargs it constructed its client with."""
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: FakeManager(_api_route()))
+    serve_delivery_manager(monkeypatch, lambda: FakeManager(_api_route()))
     requests: list[httpx.Request] = []
     client_kwargs: list[dict] = []
     real_client = httpx.AsyncClient
@@ -150,7 +151,7 @@ async def test_the_callback_timeout_comes_from_settings(monkeypatch, delivery_re
     constant: an operator lowering it below the lease is honoured on the wire. Reverting
     ``_deliver_api`` to a fixed timeout leaves the client built with 15 and reddens this."""
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_CALLBACK_TIMEOUT_SECONDS", "7")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     await create_record(store, _api_record("m-timeout", "the answer"))
 
     async def _ok(request: httpx.Request) -> httpx.Response:
@@ -172,7 +173,7 @@ async def test_a_slow_callback_is_bounded_by_the_total_deadline_not_left_in_flig
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_CALLBACK_TIMEOUT_SECONDS", "0.05")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS", "0.01")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS", "0.01")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     await create_record(store, _api_record("m-slow", "the answer"))
 
     async def _slow_then_ok(request: httpx.Request) -> httpx.Response:
@@ -194,7 +195,7 @@ async def test_a_transport_failure_is_retried_rather_than_raised(monkeypatch, de
     the record must still reach a terminal state on the next attempt."""
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS", "0.01")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS", "0.01")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     await create_record(store, _api_record("m-blip", "the answer"))
 
     async def _reset_then_accept(request: httpx.Request) -> httpx.Response:
@@ -216,7 +217,7 @@ async def test_the_api_retry_extends_the_lease_over_its_own_backoff(monkeypatch,
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS", "0.5")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS", "0.5")
     settings = ConversationsSettings()
-    store = ConversationRecordStore(settings)
+    store = _store()
     await create_record(store, _api_record("m-backoff", "the answer"))
     observed: list[float] = []
 
@@ -240,7 +241,7 @@ async def test_the_api_retry_stops_when_it_loses_the_lease_during_backoff(monkey
     wake up and POST a SECOND callback the caller's endpoint has already been sent."""
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS", "0.01")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS", "0.01")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     await create_record(store, _api_record("m-taken", "the answer"))
 
     async def _refuse_and_hand_over(request: httpx.Request) -> httpx.Response:
@@ -297,8 +298,8 @@ async def test_a_no_callback_api_record_delivers_readable_without_a_post(monkeyp
     await create_record(store, _no_callback_api_record("m-poll", "the answer"))
     posted: list = []
 
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: FakeManager(_no_callback_api_route()))
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
+    serve_delivery_manager(monkeypatch, lambda: FakeManager(_no_callback_api_route()))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
     assert await store.claim_delivery("m-poll", time.time(), "worker-1", 120) == 1
     await delivery_api_module._deliver_api(store, await stored_record(store, "m-poll"), "worker-1", store.settings)
 
@@ -328,7 +329,7 @@ async def test_an_api_record_forgotten_before_its_callback_answers_gone_and_post
 @pytest.mark.parametrize("step", ["bump_attempt", "mark_failed"])
 async def test_an_api_record_forgotten_before_its_failure_for_a_gone_route_answers_gone(monkeypatch, store, step):
     await create_record(store, _api_record("m-forgotten", "the answer"))
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", FakeManager)
+    serve_delivery_manager(monkeypatch, FakeManager)
     forget_record_before(monkeypatch, "m-forgotten", step)
 
     assert await delivery_module.deliver("m-forgotten") is False
@@ -338,7 +339,7 @@ async def test_an_api_record_forgotten_before_its_failure_for_a_gone_route_answe
 
 async def test_a_poll_only_api_record_forgotten_before_it_turns_readable_answers_gone(monkeypatch, store, caplog):
     await create_record(store, _no_callback_api_record("m-forgotten", "the answer"))
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: FakeManager(_no_callback_api_route()))
+    serve_delivery_manager(monkeypatch, lambda: FakeManager(_no_callback_api_route()))
     caplog.clear()
     forget_record_before(monkeypatch, "m-forgotten", "mark_delivered")
 
@@ -378,7 +379,7 @@ async def test_an_api_record_forgotten_after_its_callback_was_posted_is_not_post
 ):
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS", "0.01")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS", "0.01")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     await create_record(store, _api_record("m-forgotten", "the answer"))
     record = await stored_record(store, "m-forgotten")
     real_sleep = asyncio.sleep

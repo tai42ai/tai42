@@ -193,7 +193,7 @@ class _DeclarationMixin(_StatesServiceBase):
             await drain_state(self, name, deadline, held="raise", scan="delete_declaration")
             consumers = (await self.holders_of(frozenset({name})))[name]
             if consumers:
-                from tai42_skeleton.operations.holders import holders_refusal
+                from tai42_skeleton.ownership.holders import holders_refusal
 
                 refusal = await holders_refusal(
                     f"state {name!r} cannot be deleted", consumers, "remove those references first"

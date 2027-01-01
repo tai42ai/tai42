@@ -52,7 +52,7 @@ from tai42_skeleton.access_control.owed_completions import (
 )
 from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAdminServices
 from tai42_skeleton.access_control.role_surface import seed_default_roles
-from tai42_skeleton.app.route_registry import _SpecApp
+from tai42_skeleton.app.route_registry.scan import _SpecApp
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,

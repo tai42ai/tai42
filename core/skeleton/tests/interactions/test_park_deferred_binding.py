@@ -63,7 +63,7 @@ from .._fakes.mcp_call import edge_call
 from .._fakes.mcp_surface import clean_server
 from .._fakes.settled_attaches import settled
 from .._fakes.states_facet_writes import RecordingStatesFacet
-from .._interactions_store import configure_interactions_store
+from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings
 from ._continuation_support import await_continuation_tasks
 
 pytestmark = [
@@ -99,7 +99,9 @@ def _wire(monkeypatch, fake: FakeRedis) -> SimpleNamespace:
 
     _ctx = client_ctx_yielding(fake)
 
-    for module in (ops, helper_module, continuation_module, continuation_due, kill_module):
+    wire_ask_client(monkeypatch, _ctx)
+    wire_ask_settings(monkeypatch, settings)
+    for module in (ops, continuation_module, continuation_due, kill_module):
         monkeypatch.setattr(module, "client_ctx", _ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
     # The bound execution identity would otherwise drive run_tool through the real access-control

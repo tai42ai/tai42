@@ -18,7 +18,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.hooks.cache import get_hooks_manager
-from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs.spawn import drain_hook_runs
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.routers.hooks import universal_webhook
 
@@ -77,7 +77,7 @@ def test_webhook_fires_registered_hook_tool(monkeypatch: pytest.MonkeyPatch):
             )
             assert response_json(resp) == {"status": "accepted", "topic": "events"}
 
-            await runtime.drain_hook_runs()
+            await drain_hook_runs()
             run_tool.assert_awaited_once()
             assert run_tool.await_args is not None
             args, kwargs = run_tool.await_args
@@ -106,7 +106,7 @@ def test_webhook_unknown_topic_accepts_and_runs_nothing(monkeypatch: pytest.Monk
             )
             assert response_json(resp) == {"status": "accepted", "topic": "nothing-registered"}
 
-            await runtime.drain_hook_runs()
+            await drain_hook_runs()
             run_tool.assert_not_awaited()
 
     asyncio.run(run())

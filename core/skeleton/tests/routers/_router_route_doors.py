@@ -15,7 +15,8 @@ from typing import Any
 
 from tai42_kit.doors import declared_doors
 
-from tai42_skeleton.app.route_registry import RouteRegistry, load_all_routes
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 
 _ROUTERS = "tai42_skeleton.routers."
 

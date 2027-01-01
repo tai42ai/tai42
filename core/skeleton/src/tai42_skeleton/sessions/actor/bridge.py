@@ -42,7 +42,7 @@ from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.authz.execution import execution_identity_scope
-from tai42_skeleton.interactions.session_ask import SessionAsker, session_asker
+from tai42_skeleton.interactions.asker_context import SessionAsker, session_asker
 from tai42_skeleton.runs.chokepoint import summed_usage
 from tai42_skeleton.runs.connections_used import CallConnection, noting_call_connection, noting_connections
 from tai42_skeleton.runs.nested_calls import collecting_nested_calls, nested_call_entry, recorded_digest

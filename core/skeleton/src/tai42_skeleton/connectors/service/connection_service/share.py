@@ -5,8 +5,10 @@ from __future__ import annotations
 from tai42_contract.connectors.models import ConnectionFacts, ConnectionRecord
 from tai42_contract.connectors.store import ConnectionSlotTakenError, slot_of
 
-from tai42_skeleton.connectors.providers.registry import usable_connector
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.providers.registry import get_connector, usable_connector
+from tai42_skeleton.connectors.runtime.locks import connection_lock
+from tai42_skeleton.connectors.store import token_store
+from tai42_skeleton.connectors.store.persistence import load_record_with_blob
 
 from .making import slot_held
 from .persist import _persist, beside_the_private_one_text, persist_claiming_its_slot
@@ -22,8 +24,8 @@ async def write_sharing(shared: ConnectionFacts) -> str | None:
     ``shared``'s is answered unchanged: nothing is written. A share needs a connector its owner may
     use (:class:`~tai42_contract.connectors.errors.ConnectorOutOfReachError`); an unshare needs none.
     """
-    async with _svc.connection_lock(shared.connection_id):
-        record, started_blob = await _svc.load_record_with_blob(shared.connection_id, durable=True)
+    async with connection_lock(shared.connection_id):
+        record, started_blob = await load_record_with_blob(shared.connection_id, durable=True)
         if (record.visibility, record.shared_with) == (shared.visibility, shared.shared_with):
             return None
         sharing = {"visibility": shared.visibility, "shared_with": shared.shared_with}
@@ -46,7 +48,7 @@ async def _share(record: ConnectionRecord, sharing: dict[str, object], started_b
     replaced: str | None = None
     while True:
         if single:
-            holder = await _svc.token_store().slot_holder(slot_of(updated))
+            holder = await token_store().slot_holder(slot_of(updated))
             if holder is not None and await replace_shared_connection(
                 holder.connection_id, sharer=updated.owner, noun=entry.descriptor.noun.one
             ):
@@ -61,7 +63,7 @@ async def _share(record: ConnectionRecord, sharing: dict[str, object], started_b
 async def _unshare(record: ConnectionRecord, sharing: dict[str, object], started_blob: bytes) -> None:
     """Write ``record`` its owner's private one, refused beside another they have of a ``one`` connector."""
     try:
-        entry = _svc.get_connector(record.connector_id)
+        entry = get_connector(record.connector_id)
     except KeyError:
         noun, service = record.ownership_kind.noun.one, record.connector_display_name
     else:

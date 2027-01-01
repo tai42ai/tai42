@@ -231,7 +231,8 @@ async def _check_sharing_with_everyone() -> None:
 
     The limits are imported at call time: their doors reach this module back through the stored files.
     """
-    from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, PersonNotFoundError, effective_limits
+    from tai42_skeleton.operations.limits.effective import effective_limits
+    from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS, PersonNotFoundError
 
     if acting_key() is not None:
         raise KeySharesWithEveryoneError

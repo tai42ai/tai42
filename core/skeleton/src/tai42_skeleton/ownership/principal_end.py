@@ -35,8 +35,9 @@ from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.command_server.person_sessions import command_session_ids
-from tai42_skeleton.connectors.service.connection_service import load_connection
+from tai42_skeleton.connectors.store.persistence import load_connection
 from tai42_skeleton.operations.holders import account_end_holders, served_names
+from tai42_skeleton.operations.live_config import live_judged_config
 from tai42_skeleton.ownership.end_rows import (
     EndKind,
     EndParty,
@@ -139,7 +140,7 @@ def _connections(names: list[str]) -> list[KindNames]:
 async def _owned_by(principal: str) -> _Owned:
     """What ``principal`` owns, read through every registered kind's listing by owner, once per kind.
 
-    A listed connection's sharing and state are read through the connection service's read of it.
+    A listed connection's sharing and state are read from its stored record.
     """
     owned = _Owned()
     now = datetime.now(UTC)
@@ -196,7 +197,9 @@ async def _holders_of(removed: Sequence[RemovedNames], owned: _Owned) -> list[Th
     """What of others' depends on each of ``removed``, as the caller may read it, in ``removed``'s order."""
     if not removed:
         return []
-    found: dict[tuple[str, str], list[ReferenceHolder]] = await account_end_holders(removed, owned.records)
+    found: dict[tuple[str, str], list[ReferenceHolder]] = await account_end_holders(
+        removed, owned.records, live_judged_config
+    )
     return [
         ThingHolders(
             kind=group.kind,

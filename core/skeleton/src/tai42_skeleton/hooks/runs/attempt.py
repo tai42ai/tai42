@@ -1,6 +1,6 @@
 """One attempt of a hook-run job: run the hook (or replay its start) under a lease, then record the verdict.
 
-An attempt is a root task spawned by :func:`~tai42_skeleton.hooks.runs.runtime.spawn_attempt`. It
+An attempt is a root task spawned by :func:`~tai42_skeleton.hooks.runs.spawn.spawn_attempt`. It
 inherits nothing from its spawner and binds every fact it acts under from the job. Every store step
 reads the current hooks manager at that moment and is fenced on the claimer id the job carries, so
 an attempt begun before a config apply finishes on the fresh manager.
@@ -33,6 +33,7 @@ from tai42_contract.monitoring import SpanKind
 from tai42_kit.utils.error_text import failure_text, named_error_text
 
 from tai42_skeleton.authz.execution import bind_execution_identity
+from tai42_skeleton.hooks.firing import hook_fire_scope, recorded_start
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.operations.errors import NotFoundError
@@ -299,8 +300,7 @@ class _Attempt:
         await self._finish()
 
     async def _replay_start(self, hook: Any) -> None:
-        from tai42_skeleton.hooks.managers.base_hooks_manager import hook_fire_scope, recorded_start
-        from tai42_skeleton.operations.tool_runs import run_recorded
+        from tai42_skeleton.operations.tool_runs.supervisor import run_recorded
 
         start = _stored_start(self.job)
         context_scope: AbstractContextManager[Any] = (

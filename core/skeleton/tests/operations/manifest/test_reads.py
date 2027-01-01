@@ -16,8 +16,8 @@ from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, WorkerResult
-from tai42_skeleton.operations import manifest as manifest_ops
 from tai42_skeleton.operations import operation_metadata_of
+from tai42_skeleton.operations.manifest import reads as reads_ops
 from tai42_skeleton.operations.response_models.manifest import McpStatusSnapshot, PreservedManifestView
 
 from ..._fakes.bus import FakeBus
@@ -28,7 +28,7 @@ async def test_list_failed_mcps_untargeted_reads_local_and_broadcasts(monkeypatc
     admin = _Admin(results={"list_failed_mcps": [{"title": "redis", "status": "unavailable"}]})
     bus = _install(monkeypatch, admin=admin)
 
-    result = await manifest_ops.list_failed_mcps()
+    result = await reads_ops.list_failed_mcps()
 
     # A query rides the same fan-out shape: this worker's list is its self-entry payload.
     assert bus.publish_calls == [
@@ -46,7 +46,7 @@ async def test_list_failed_mcps_targeted_to_remote_skips_local(monkeypatch: pyte
     bus = _install(monkeypatch, admin=admin, bus=FakeBus(remotes=["serve-w1"]))
     bus.remote_payloads["serve-w1"] = []
 
-    result = await manifest_ops.list_failed_mcps(["serve-w1"])
+    result = await reads_ops.list_failed_mcps(["serve-w1"])
 
     assert admin.calls == []  # self not targeted → no local read
     assert bus.publish_calls == [({"op": "list_failed_mcps"}, ["serve-w1"], None)]
@@ -62,7 +62,7 @@ async def test_failed_mounted_servers_are_listed_to_a_caller_whose_reach_holds_t
     bus.remote_payloads["serve-w1"] = rows
     _mount(monkeypatch, _mounted("acme"), _mounted("zeta"), in_reach={"acme"})
 
-    result = await manifest_ops.list_failed_mcps()
+    result = await reads_ops.list_failed_mcps()
 
     listed = {row["name"]: row["payload"] for row in result["results"]}
     assert listed == {bus.identity.name: rows[:2], "serve-w1": rows[:2]}
@@ -82,7 +82,7 @@ async def test_a_failed_custom_connectors_server_is_listed_with_its_name_and_its
         monkeypatch, {"relay_1": "u-alice", "relay_2": "u-bob"}, {"u-alice": "Alice", "u-bob": "Bob"}
     )
 
-    result = await manifest_ops.list_failed_mcps()
+    result = await reads_ops.list_failed_mcps()
 
     listed = {row["name"]: row["payload"] for row in result["results"]}
     named = [*rows[:2], {**rows[2], "display_name": "Relay", "owner_display_name": "Alice"}]
@@ -107,7 +107,7 @@ async def test_the_status_lists_a_mounted_server_to_a_caller_whose_reach_holds_i
     _install(monkeypatch, admin=_Admin(results={"live_mcp_status": status("svc", "acme", "zeta")}))
     _mount(monkeypatch, _mounted("acme"), _mounted("zeta"), in_reach={"acme"})
 
-    answer = await manifest_ops.get_mcp_status()
+    answer = await reads_ops.get_mcp_status()
 
     assert answer == {**status("svc", "acme"), "custom_connectors": {}}
     assert McpStatusSnapshot.model_validate(answer).model_dump() == answer
@@ -124,7 +124,7 @@ async def test_the_status_names_each_custom_connector_it_lists_and_its_owner(mon
         monkeypatch, {"relay_1": "u-alice", "relay_2": "u-gone", "relay_3": "u-alice"}, {"u-alice": "Alice"}
     )
 
-    answer = await manifest_ops.get_mcp_status()
+    answer = await reads_ops.get_mcp_status()
 
     # An owner with no principal row goes by its id.
     assert answer["custom_connectors"] == {
@@ -143,17 +143,17 @@ async def test_a_worker_that_failed_to_list_keeps_its_own_row(monkeypatch: pytes
 
     monkeypatch.setattr(bus, "publish", publish)
 
-    result = await manifest_ops.list_failed_mcps()
+    result = await reads_ops.list_failed_mcps()
 
     assert result["results"] == [failed.model_dump(mode="json")]
 
 
 def test_read_ops_are_not_destructive() -> None:
     for op in (
-        manifest_ops.get_manifest,
-        manifest_ops.get_mcp_config_schema,
-        manifest_ops.get_mcp_status,
-        manifest_ops.list_failed_mcps,
+        reads_ops.get_manifest,
+        reads_ops.get_mcp_config_schema,
+        reads_ops.get_mcp_status,
+        reads_ops.list_failed_mcps,
     ):
         meta = operation_metadata_of(op)
         assert meta.destructive is False, meta.name
@@ -201,7 +201,7 @@ def test_preserved_view_serves_extension_settings(monkeypatch: pytest.MonkeyPatc
         },
     )
 
-    view = manifest_ops._preserved_manifest_view()
+    view = reads_ops._preserved_manifest_view()
 
     assert view["extension_settings"] == {
         "extensions_modules": ["pkg.ext"],
@@ -222,7 +222,7 @@ def test_preserved_view_serves_extension_settings(monkeypatch: pytest.MonkeyPatc
 def test_preserved_view_empty_store(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_preserved(monkeypatch, None)
 
-    view = manifest_ops._preserved_manifest_view()
+    view = reads_ops._preserved_manifest_view()
 
     assert view["extension_settings"] == {
         "extensions_modules": [],
@@ -237,11 +237,11 @@ def test_preserved_view_malformed_map_raises(monkeypatch: pytest.MonkeyPatch) ->
     _install_preserved(monkeypatch, {"tools": [{"title": "a", "module": "m", "extensions": {"echo": []}}]})
 
     with pytest.raises(ValidationError, match=r"extensions\['echo'\] must not be empty"):
-        manifest_ops._preserved_manifest_view()
+        reads_ops._preserved_manifest_view()
 
 
 def test_preserved_view_entry_without_title_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_preserved(monkeypatch, {"tools": [{"module": "m", "extensions": {"echo": ["first"]}}]})
 
     with pytest.raises(KeyError, match="title"):
-        manifest_ops._preserved_manifest_view()
+        reads_ops._preserved_manifest_view()

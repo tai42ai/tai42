@@ -10,8 +10,8 @@ from typing import Any
 
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.compute import stop_compute_pool
+from tai42_kit.loop_bound import release_loop_bound_resources
 
-from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.boot_rules import (
     registers_execution_backend,
     require_apply_window_covers_drain,
@@ -25,8 +25,10 @@ from tai42_skeleton.app.boot_rules import (
 )
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.readiness_sentinel import clear_leftover_ready_sentinel, remove_ready_sentinel
+from tai42_skeleton.app.system_doors import SYSTEM_DOOR_NAME
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.monitoring.registry import flush_replaced_backends
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 from tai42_skeleton.storage.ownership import choose_stored_file_store, prove_stored_file_records_home
@@ -35,7 +37,7 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 #: The door of the jobs the platform starts for itself; its acting principal is the platform.
 SYSTEM_DOOR = DoorDeclaration(
-    name="system",
+    name=SYSTEM_DOOR_NAME,
     identity="platform",
     thread="one-shot",
     may_start=("tool-run",),
@@ -130,7 +132,6 @@ class LifespanMixin(LifecycleState):
         # Not ready until the boot-ready latch says so. Here and not in the boot manifest read: a
         # host-side command runs that read beside a live worker, which writes its file only once.
         clear_leftover_ready_sentinel()
-        # The model call's package imports the app, whose lifecycle this module is.
         from tai42_skeleton.operations.model_call.pause.index import pause_index_configured
         from tai42_skeleton.operations.model_call.thread_lease import choose_thread_drive_lease
 
@@ -359,7 +360,7 @@ class LifespanMixin(LifecycleState):
             (
                 # Releases only: ``app_context`` does not own the loop, so it does not mark it
                 # closing; a later ``app_context`` on the same loop leases anew.
-                ("loop-bound kit resources", lambda: _lifecycle.release_loop_bound_resources()),
+                ("loop-bound kit resources", release_loop_bound_resources),
                 # End the process's compute pool and its worker processes; a job still running
                 # raises in its caller. The next compute job in this process starts a fresh pool.
                 ("compute pool stop", lambda: asyncio.to_thread(stop_compute_pool)),
@@ -367,7 +368,7 @@ class LifespanMixin(LifecycleState):
                 # teardown above are captured before the process exits rather than lost
                 # to a SIGTERM / container restart ahead of the SDK's periodic flush.
                 ("replaced monitoring flush", flush_replaced_backends),
-                ("monitoring flush", lambda: _lifecycle.get_monitoring().writer.flush()),
+                ("monitoring flush", lambda: get_monitoring().writer.flush()),
             ),
         ).run()
 

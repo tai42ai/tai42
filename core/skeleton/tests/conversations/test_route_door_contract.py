@@ -9,10 +9,10 @@ from tai42_contract.conversations import ConversationRoute
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data.jq_library import bind_library_provider, current_library
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.route_writes import RouteWriteRefusedError, write_route
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.jq_library import StoredJqLibrary
 from tai42_skeleton.jq_library.places import uploaded_file_id
 from tai42_skeleton.jq_library.sources import LibrarySources
@@ -50,7 +50,7 @@ async def test_tool_route_start_expr_null_starts_nothing(monkeypatch):
 
 async def _turn_on(text: str) -> ConversationRecord:
     """The settled record of the turn on a message saying ``text``."""
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",

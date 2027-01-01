@@ -18,7 +18,7 @@ from tai42_kit.time_testing import poll_until
 
 import tai42_skeleton.db.locks as db_locks
 from tai42_skeleton.app import instance
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db import SKELETON_COMPONENT, advisory_names_lock
 from tai42_skeleton.db.lock_keys import PRESET_LOCK_NAMESPACE
 from tai42_skeleton.operations import BadRequestError, ConflictError
 from tai42_skeleton.operations import presets as preset_ops
@@ -619,7 +619,7 @@ def test_a_rename_holds_the_names_it_leaves_until_its_rows_are_re_keyed(versioni
     async def create_elsewhere() -> None:
         """Another worker's create of ``o_exta``: stored with its display row under its name's lock, bound nowhere."""
         body = PresetBody(base_tool="weather", description="d", fixed_kwargs={}, extensions=[])
-        async with preset_ops.advisory_names_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, ["o_exta"]):
+        async with advisory_names_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, ["o_exta"]):
             await instance.app.versioning.store.create(
                 "preset", "o_exta", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
             )

@@ -29,7 +29,7 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import tools as tools_ops
 from tai42_skeleton.states.outbox import drain as drain_mod
-from tai42_skeleton.states.outbox.drain import outbox_apply_scope
+from tai42_skeleton.states.outbox.apply import outbox_apply_scope
 
 from .._drain_spy import spy_on_drains, subject_key
 from .._fakes.access_control_gate import set_execution_gate
@@ -212,22 +212,22 @@ def test_a_hook_fire_drains_at_its_visit_and_a_recorded_child_run_re_checks(
     from tai42_contract.hooks import HookParams, HookSubject
     from tai42_contract.template import TemplatedText
 
-    from tai42_skeleton.hooks.managers import base_hooks_manager
+    from tai42_skeleton.hooks import firing
     from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-    from tai42_skeleton.operations import tool_runs as tool_runs_pkg
 
     from .._fakes.hook_runs import MarkRecorder
     from .._fakes.tool_runs_redis import FakeRedis
+    from .._fakes.tool_runs_wiring import wire_tool_runs
 
     spy = spy_on_drains(monkeypatch)
-    _stub_identity_binds(monkeypatch, base_hooks_manager)
+    _stub_identity_binds(monkeypatch, firing)
     if run_store == "on":
         fake = FakeRedis()
 
         _ctx = client_ctx_yielding(fake)
 
         monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
-        monkeypatch.setattr(tool_runs_pkg, "client_ctx", _ctx)
+        wire_tool_runs(monkeypatch, client_ctx=_ctx)
     hook = HookParams(
         owner="svc-key",
         name="h",

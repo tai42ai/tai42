@@ -9,7 +9,8 @@ from typing import Any
 
 from tests._fakes.rebuild import empty_manifest, no_rebuild
 
-from tai42_skeleton.app.epoch import build_and_swap_epoch
+from tai42_skeleton.app.epoch import current_epoch
+from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
@@ -34,9 +35,9 @@ async def bus_delivered_reload(drain_deadline: float) -> None:
 
 def supervised(body: Callable[[], Coroutine[Any, Any, None]]) -> asyncio.Task[None]:
     """Run ``body`` as a background run enrolled with the live generation, as the submit door enrolls one."""
-    from tai42_skeleton.operations.tool_runs import supervisor as supervisor_mod
+    from tai42_skeleton.operations.tool_runs.in_flight import _discard_supervisor, _enroll_supervisor
 
     run = spawn_root_task(body())
-    supervisor_mod._enroll_supervisor(run)
-    run.add_done_callback(supervisor_mod._discard_supervisor)
+    _enroll_supervisor(run, current_epoch().number)
+    run.add_done_callback(_discard_supervisor)
     return run

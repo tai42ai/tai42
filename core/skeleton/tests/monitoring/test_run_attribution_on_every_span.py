@@ -19,7 +19,7 @@ from tai42_kit.monitoring.otel import attributes as attr
 
 import tai42_skeleton.operations._authority as authority_module
 import tai42_skeleton.tools.tier as tier_module
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import ForbiddenError

@@ -2,7 +2,7 @@
 
 Where ``test_manager`` drives ``PresetManager.rehydrate()`` directly, these cases
 exercise the wired ``@on_startup`` handler
-(:func:`instance.rehydrate_versioned_presets_if_store_in_use`) end-to-end: a
+(:func:`build.rehydrate_versioned_presets_if_store_in_use`) end-to-end: a
 persisted versioned preset is re-registered as the app BOOTS, and a stale preset
 is QUARANTINED without aborting the boot (which runs under ``raise_on_error=True``).
 

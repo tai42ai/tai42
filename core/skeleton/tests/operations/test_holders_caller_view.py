@@ -10,7 +10,8 @@ from __future__ import annotations
 import pytest
 from tai42_contract.tools import ReferenceHolder
 
-from tai42_skeleton.operations.holders import holders_preview, holders_refusal
+from tai42_skeleton.operations.holders import holders_preview
+from tai42_skeleton.ownership.holders import holders_refusal
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.access_control_gate import set_access_control

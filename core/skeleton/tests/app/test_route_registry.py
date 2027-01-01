@@ -17,7 +17,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata, RouteRegistry, load_api_routes
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 
 
 async def _plain(request: Request) -> Response:

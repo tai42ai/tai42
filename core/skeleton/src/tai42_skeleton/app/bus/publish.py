@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-import sys
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.error_text import named_error_text
 
@@ -37,11 +37,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.bus_settings import BusSettings
 
 logger = logging.getLogger(__name__)
-
-# The seam-package object this submodule reads ``client_ctx`` through at call time, so a
-# ``monkeypatch.setattr`` on the ``tai42_skeleton.app.bus`` alias bites the pooled
-# connection opened here. Captured as this package instance's own object.
-_pkg = sys.modules["tai42_skeleton.app.bus"]
 
 # Self-heal a stale index member in ONE server-atomic step: SREM the name ONLY while its
 # presence key is absent. Slot names are reused by every re-mint, so between the census's
@@ -158,7 +153,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
         # reply collection, up to the apply timeout, and a pooled lease is epoch-stamped, so a
         # reload's retire would wait its drain budget on it and then force-close it, failing the
         # collection and holding the retire. The bus URL never changes across a profile apply.
-        async with _pkg.client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
+        async with client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
             r: Any = conn
             expected, gaps, mid_resync = await self._classify_workers(
                 r, targets, expected_at_start, await_resyncing=await_resyncing
@@ -407,7 +402,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
         """
         if self._local:
             return [self._local_row()]
-        async with _pkg.client_ctx(RedisClient, self._settings.redis) as conn:
+        async with client_ctx(RedisClient, self._settings.redis) as conn:
             return await self._indexed_workers(conn)
 
     async def expected_at_start(self) -> dict[str, int]:

@@ -23,7 +23,8 @@ from tests._fakes.served_routes import routes_serving_every_operation_of
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations import BadRequestError, NotFoundError, OperationRegistry, operation_metadata_of
-from tai42_skeleton.operations import manifest as manifest_ops
+from tai42_skeleton.operations.manifest import runtime as runtime_ops
+from tai42_skeleton.operations.manifest import sections as section_ops
 from tai42_skeleton.operations.projection import is_tier2, project_operations
 from tai42_skeleton.operations.response_models.manifest import McpAdvertisedTools
 
@@ -50,7 +51,7 @@ async def test_update_manifest_persists_through_and_reloads(monkeypatch: pytest.
     admin = _ReloadAdmin({"status": "ok", "env_keys": 2, "awaiting_respawn": []})
     bus = _install_pipeline(monkeypatch, store=store, admin=admin)
 
-    result = await manifest_ops.update_manifest("mcp: []\n")
+    result = await runtime_ops.update_manifest("mcp: []\n")
 
     # The whole posted document is validated, persisted, reloaded locally, and the
     # reload broadcast to the WHOLE fleet (targets None); a lone worker collapses the
@@ -83,7 +84,7 @@ async def test_a_manifest_the_server_cannot_start_with_is_a_bad_request_with_not
         match=r"^invalid manifest: the server cannot start with this config: "
         r"tools plugin 'pkg\.absent' failed to import$",
     ):
-        await manifest_ops.update_manifest("mcp: []\n")
+        await runtime_ops.update_manifest("mcp: []\n")
 
     assert store.replaced == []
     assert bus.publish_calls == []
@@ -101,7 +102,7 @@ async def test_update_manifest_persists_env_markers_intact(monkeypatch: pytest.M
         store = _ReplaceStore()
         _install_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
-        await manifest_ops.update_manifest("backend_module: !ENV ${TAI_BACKEND}\n")
+        await runtime_ops.update_manifest("backend_module: !ENV ${TAI_BACKEND}\n")
 
         # The marker string survives verbatim — never the resolved ``myapp.backend``.
         assert store.replaced == [{"backend_module": "!ENV ${TAI_BACKEND}"}]
@@ -120,7 +121,7 @@ async def test_update_manifest_backend_without_bus_maps_to_400(monkeypatch: pyte
         _install_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
         with pytest.raises(BadRequestError, match="TAI_BUS_REDIS_URL"):
-            await manifest_ops.update_manifest("backend_module: myapp.backend\n")
+            await runtime_ops.update_manifest("backend_module: myapp.backend\n")
 
         assert store.replaced == []  # rejected in validation, before any persist
     finally:
@@ -140,7 +141,7 @@ async def test_update_manifest_backend_without_hooks_store_maps_to_400(monkeypat
         _install_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
 
         with pytest.raises(BadRequestError, match="HOOKS_REDIS_URL"):
-            await manifest_ops.update_manifest("backend_module: myapp.backend\n")
+            await runtime_ops.update_manifest("backend_module: myapp.backend\n")
 
         assert store.replaced == []  # rejected in validation, before any persist
     finally:
@@ -157,7 +158,7 @@ async def test_reload_mcp_untargeted_applies_locally_and_broadcasts(monkeypatch:
     )
     bus = _install(monkeypatch, admin=admin)
 
-    result = await manifest_ops.reload_mcp("svc")
+    result = await runtime_ops.reload_mcp("svc")
 
     assert admin.calls == [("reload_mcp", "svc")]
     assert bus.publish_calls == [
@@ -177,7 +178,7 @@ async def test_reload_mcp_targeted_to_remote_skips_local(monkeypatch: pytest.Mon
     )
     bus = _install(monkeypatch, admin=admin, bus=FakeBus(remotes=["serve-w1"]))
 
-    result = await manifest_ops.reload_mcp("svc", ["serve-w1"])
+    result = await runtime_ops.reload_mcp("svc", ["serve-w1"])
 
     assert admin.calls == []  # self not targeted → no local re-probe
     assert bus.publish_calls == [({"op": "reload_mcp", "title": "svc"}, ["serve-w1"], None)]
@@ -189,7 +190,7 @@ async def test_reload_mcp_unknown_title_404(monkeypatch: pytest.MonkeyPatch) -> 
     bus = _install(monkeypatch, admin=admin)
 
     with pytest.raises(NotFoundError, match="unknown mcp title"):
-        await manifest_ops.reload_mcp("nope")
+        await runtime_ops.reload_mcp("nope")
     # 404 precedes any broadcast.
     assert bus.publish_calls == []
 
@@ -199,7 +200,7 @@ async def test_reload_mcp_unknown_target_raises_before_apply(monkeypatch: pytest
     bus = _install(monkeypatch, admin=admin)
 
     with pytest.raises(BadRequestError, match="unknown fleet targets"):
-        await manifest_ops.reload_mcp("svc", ["ghost"])
+        await runtime_ops.reload_mcp("svc", ["ghost"])
     assert admin.calls == []
     assert bus.publish_calls == []
 
@@ -209,7 +210,7 @@ async def test_reload_mcp_local_apply_raise_aborts_broadcast(monkeypatch: pytest
     bus = _install(monkeypatch, admin=admin)
 
     with pytest.raises(RuntimeError, match="reload_mcp failed"):
-        await manifest_ops.reload_mcp("svc")
+        await runtime_ops.reload_mcp("svc")
     assert bus.publish_calls == []
 
 
@@ -218,13 +219,13 @@ async def test_reload_mcp_takes_a_mounted_servers_title(monkeypatch: pytest.Monk
     bus = _install(monkeypatch, admin=admin)
     _mount(monkeypatch, _mounted("acme"), in_reach={"acme"})
 
-    await manifest_ops.reload_mcp("acme")
+    await runtime_ops.reload_mcp("acme")
 
     assert admin.calls == [("reload_mcp", "acme")]
     assert [call[0] for call in bus.publish_calls] == [{"op": "reload_mcp", "title": "acme"}]
 
 
-@pytest.mark.parametrize("door", [manifest_ops.reload_mcp, manifest_ops.list_mcp_advertised_tools])
+@pytest.mark.parametrize("door", [runtime_ops.reload_mcp, runtime_ops.list_mcp_advertised_tools])
 async def test_a_mounted_server_out_of_the_callers_reach_is_an_unknown_title(monkeypatch: pytest.MonkeyPatch, door):
     admin = _Admin()
     bus = _install(monkeypatch, admin=admin)
@@ -248,7 +249,7 @@ async def test_a_mounted_servers_advertised_tools_answer_with_its_selection_in_s
     _install(monkeypatch, admin=_Admin(results={"advertised_mcp_tools": tools}))
     _mount(monkeypatch, _mounted("acme_1", name="mail", include=["Send", "gone-one"]), in_reach={"acme_1"})
 
-    answer = await manifest_ops.list_mcp_advertised_tools("acme_1")
+    answer = await runtime_ops.list_mcp_advertised_tools("acme_1")
 
     assert answer == {
         "title": "acme_1",
@@ -276,7 +277,7 @@ async def test_the_advertised_tools_answer_with_the_servers_own_settings(
     server = _mounted("acme")
     _mount(monkeypatch, replace(server, settings=server.settings.model_copy(update=own)), in_reach={"acme"})
 
-    answer = await manifest_ops.list_mcp_advertised_tools("acme")
+    answer = await runtime_ops.list_mcp_advertised_tools("acme")
 
     assert {field: answer[field] for field in own} == own
 
@@ -288,7 +289,7 @@ async def test_a_custom_connectors_advertised_tools_answer_with_its_name_and_its
     _mount(monkeypatch, _mounted_custom("relay_1", display_name="Relay"), in_reach={"relay_1"})
     _own_custom_connectors(monkeypatch, {"relay_1": "u-alice"}, {"u-alice": "Alice"})
 
-    answer = await manifest_ops.list_mcp_advertised_tools("relay_1")
+    answer = await runtime_ops.list_mcp_advertised_tools("relay_1")
 
     assert (answer["display_name"], answer["owner_display_name"]) == ("Relay", "Alice")
     assert McpAdvertisedTools.model_validate(answer).model_dump() == answer
@@ -301,7 +302,7 @@ async def test_reload_failed_mcps_untargeted_applies_and_broadcasts(monkeypatch:
     admin = _Admin(results={"reload_failed_mcps": [{"title": "svc", "status": "ok"}]})
     bus = _install(monkeypatch, admin=admin)
 
-    result = await manifest_ops.reload_failed_mcps()
+    result = await runtime_ops.reload_failed_mcps()
 
     assert admin.calls == [("reload_failed_mcps",)]
     assert bus.publish_calls == [
@@ -321,7 +322,7 @@ async def test_deregister_mcp_untargeted_applies_and_broadcasts(monkeypatch: pyt
     admin = _Admin(results={"deregister_mcp": {"title": "svc", "status": "ok", "removed": ["svc__t"]}})
     bus = _install(monkeypatch, admin=admin)
 
-    result = await manifest_ops.deregister_mcp("svc")
+    result = await runtime_ops.deregister_mcp("svc")
 
     assert admin.calls == [("deregister_mcp", "svc")]
     assert bus.publish_calls == [
@@ -341,11 +342,11 @@ async def test_deregister_mcp_untargeted_applies_and_broadcasts(monkeypatch: pyt
 
 def test_mutating_ops_are_destructive_and_reload_gated() -> None:
     for op in (
-        manifest_ops.set_mcp_config,
-        manifest_ops.reload_mcp,
-        manifest_ops.update_manifest,
-        manifest_ops.reload_failed_mcps,
-        manifest_ops.deregister_mcp,
+        section_ops.set_mcp_config,
+        runtime_ops.reload_mcp,
+        runtime_ops.update_manifest,
+        runtime_ops.reload_failed_mcps,
+        runtime_ops.deregister_mcp,
     ):
         meta = operation_metadata_of(op)
         assert meta.destructive is True, meta.name
@@ -353,12 +354,12 @@ def test_mutating_ops_are_destructive_and_reload_gated() -> None:
 
 
 def test_update_manifest_is_tier2_and_off_the_default_surface() -> None:
-    update_meta = operation_metadata_of(manifest_ops.update_manifest)
+    update_meta = operation_metadata_of(runtime_ops.update_manifest)
     assert update_meta.authority_changing is True
     assert is_tier2(update_meta) is True
 
     reg = OperationRegistry()
-    for op in (manifest_ops.update_manifest, manifest_ops.reload_mcp):
+    for op in (runtime_ops.update_manifest, runtime_ops.reload_mcp):
         reg.register(operation_metadata_of(op))
 
     class _Rec:

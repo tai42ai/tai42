@@ -129,7 +129,7 @@ class CarriedRollMixin(LifecycleState):
         cancellation is re-raised. The holds are given back once the roll ended, whatever way it
         ends.
         """
-        from tai42_skeleton.config.roll_handoff import carry_handed_off_roll
+        from tai42_skeleton.config.roll_carry import carry_handed_off_roll
         from tai42_skeleton.config.roll_holds import enter_roll_holds
 
         try:

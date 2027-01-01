@@ -17,7 +17,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
-from tai42_skeleton.operations.limits import effective_limits
+from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.sessions import close_session, fork_session, open_session, rewind_session
 from tai42_skeleton.operations.sessions.session_open import insert_counted
 from tai42_skeleton.operations.sessions.session_views import caller

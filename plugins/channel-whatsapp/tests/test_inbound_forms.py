@@ -23,11 +23,8 @@ from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_components import payload_labels
 from tai42_channel_whatsapp.flows_date_time import split_schema
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
-from tai42_channel_whatsapp.inbound.forms import (
-    _MAX_FORM_REJECTIONS,
-    _coerce_form_answer,
-    coerce_value,
-)
+from tai42_channel_whatsapp.inbound.form_recovery import _MAX_FORM_REJECTIONS
+from tai42_channel_whatsapp.inbound.forms import _coerce_form_answer, coerce_value
 
 from .conftest import (
     _FORM_QUESTION,

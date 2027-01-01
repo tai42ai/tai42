@@ -11,9 +11,9 @@ import logging
 import time
 
 from tai42_contract.conversations import ConversationRoute, door_channel
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import (
     TERMINAL_STATUSES,
     ConversationRecord,
@@ -216,7 +216,9 @@ class RecordWriteMixin(RecordStoreBase):
                 f"{record.delivery_status.value!r} with intake_token={intake_token!r}"
             )
         retention = route_settings(route, self.settings).answer_retention_ttl_seconds
-        thread_retention = await thread_retention_ttl_seconds(record.thread_id, self.settings) if refresh_mode else ""
+        thread_retention = (
+            await thread_retention_ttl_seconds(self.manager, record.thread_id, self.settings) if refresh_mode else ""
+        )
         now = time.time()
         terminal = record.delivery_status in TERMINAL_STATUSES
         ttl_ms = retention * 1000 if terminal else ""
@@ -231,7 +233,7 @@ class RecordWriteMixin(RecordStoreBase):
         keys.extend(person_keys)
         inbound_keys = self._inbound_keys(record)
         keys.extend(inbound_keys)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -286,7 +288,7 @@ class RecordWriteMixin(RecordStoreBase):
         if record.delivery_status is not DeliveryStatus.PENDING_DELIVERY:
             raise ValueError(f"complete_turn writes a pending_delivery record, got {record.delivery_status.value!r}")
         keys = self._record_keys(record.message_id, DeliveryStatus.PENDING_DELIVERY, record)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             code = int(
                 await eval_script(
                     r,
@@ -327,13 +329,15 @@ class RecordWriteMixin(RecordStoreBase):
         """
         if record.delivery_status is not DeliveryStatus.SILENT:
             raise ValueError(f"complete_silent writes a silent record, got {record.delivery_status.value!r}")
-        retention = (await named_route_settings(record.route_name, self.settings)).answer_retention_ttl_seconds
+        retention = (
+            await named_route_settings(self.manager, record.route_name, self.settings)
+        ).answer_retention_ttl_seconds
         # One fresh ``now`` feeds both the index member's expiry score and the ``updated_at``
         # field, so the member's score tracks the row's own TTL clock — the sibling terminal
         # writes' idiom.
         now = time.time()
         keys = self._record_keys(record.message_id, DeliveryStatus.SILENT, record)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -363,12 +367,14 @@ class RecordWriteMixin(RecordStoreBase):
             raise ValueError(
                 f"{target.value} write expects a {target.value} record, got {record.delivery_status.value!r}"
             )
-        retention = (await named_route_settings(record.route_name, self.settings)).answer_retention_ttl_seconds
+        retention = (
+            await named_route_settings(self.manager, record.route_name, self.settings)
+        ).answer_retention_ttl_seconds
         # One fresh ``now`` feeds both the index member's expiry score and ``updated_at``, so the
         # member's score tracks the row's own TTL clock — the sibling terminal writes' idiom.
         now = time.time()
         keys = self._record_keys(record.message_id, target, record)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -411,7 +417,7 @@ class RecordWriteMixin(RecordStoreBase):
         -2 when it has left intake. The worker running the turn refreshes its own lease; a re-drive may adopt
         only a LAPSED one, so a live turn is never reaped.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return int(
                 await eval_script(
                     r,
@@ -431,7 +437,7 @@ class RecordWriteMixin(RecordStoreBase):
         ``memory_appended`` from then on, whatever later writes of the record carry. A record that is gone raises.
         """
         key = self.settings.keyspace.record_key(message_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             written = int(await eval_script(r, _TURN_HANDED_LUA, 1, key, handing.model_dump_json()))
         if written != 1:
             raise RuntimeError(f"conversations: record {message_id!r} is gone; its turn's handing cannot be recorded")
@@ -439,7 +445,7 @@ class RecordWriteMixin(RecordStoreBase):
     async def turn_handed(self, message_id: str) -> bool:
         """Whether the handing of ``message_id``'s message to its target stands: written and not taken back."""
         key = self.settings.keyspace.record_key(message_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return bool(await awaited(r.hexists(key, _F_TURN_HANDED)))
 
     async def take_back_turn_handed(self, message_id: str) -> bool:
@@ -448,7 +454,7 @@ class RecordWriteMixin(RecordStoreBase):
         The record reads the facts its turn's completion wrote again, and the target is handed its lines again.
         """
         key = self.settings.keyspace.record_key(message_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return int(await eval_script(r, _TURN_TAKEN_BACK_LUA, 1, key)) == 1
 
     async def end_session_turn(self, message_id: str) -> bool:
@@ -457,7 +463,7 @@ class RecordWriteMixin(RecordStoreBase):
         The record's ``reply_pending`` reads ``False`` from then on, whatever later writes of the record carry.
         """
         key = self.settings.keyspace.record_key(message_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return int(await eval_script(r, _SESSION_TURN_ENDED_LUA, 1, key)) == 1
 
     async def delete_record(self, record: ConversationRecord) -> bool:
@@ -467,7 +473,7 @@ class RecordWriteMixin(RecordStoreBase):
         not its id: the thread it is indexed under is named by the record alone.
         """
         keys = self._record_keys(record.message_id, thread=record)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return bool(
                 await eval_script(
                     r,
@@ -482,7 +488,7 @@ class RecordWriteMixin(RecordStoreBase):
 
     async def get_record(self, message_id: str) -> ConversationRecord | None:
         """The record for ``message_id``, or ``None`` when no such record exists."""
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             hashed = await awaited(r.hgetall(self.settings.keyspace.record_key(message_id)))
         if not hashed:
             return None

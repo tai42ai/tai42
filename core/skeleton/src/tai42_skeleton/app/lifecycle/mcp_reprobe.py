@@ -7,9 +7,9 @@ from typing import Any
 
 from tai42_contract.manifest import TaiMCPConfig
 
-from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.reload_gate import reload_gate
+from tai42_skeleton.settings.settings import CoreSettings
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +116,7 @@ class McpReprobeMixin(LifecycleState):
         error is logged loudly and the loop survives to the next pass — a silently
         dead recovery task is the exact failure mode this task removes.
         """
-        interval = _lifecycle.CoreSettings().mcp_reprobe_initial_seconds
+        interval = CoreSettings().mcp_reprobe_initial_seconds
         # Titles known-failed as of the previous pass; a title present now but
         # absent here is a fresh failure and resets the backoff to probe promptly.
         # Seeded under the reload-gate lock on the first pass (below) so the
@@ -125,7 +125,7 @@ class McpReprobeMixin(LifecycleState):
         while True:
             await self._reprobe_sleep(interval)
             try:
-                settings = _lifecycle.CoreSettings()
+                settings = CoreSettings()
                 initial = settings.mcp_reprobe_initial_seconds
                 # SNAPSHOT the failed set + each title's probe config under the
                 # reload-gate lock: every reload body holds the same lock, so

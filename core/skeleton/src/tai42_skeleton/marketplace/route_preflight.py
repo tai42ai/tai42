@@ -32,7 +32,7 @@ def live_owned_routes() -> list[routes_mod.OwnedRoute]:
 
     The routes a candidate install/update is collision-checked against.
     """
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     return routes_mod.owned_routes_from_registry(route_registry)
 

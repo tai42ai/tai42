@@ -26,7 +26,10 @@ from tai42_kit.utils.data.number_text import number_text
 from tai42_skeleton.channels.registry import declared_reply_texts, resolve_channel
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
+from tai42_skeleton.conversations.language import known_locales
 from tai42_skeleton.conversations.reply_codes import PLATFORM_REPLY_TEXTS
+from tai42_skeleton.conversations.send_media import send_route
+from tai42_skeleton.conversations.turn.standing_locales import address_locales
 
 # The language every declared text is written in.
 _BUILT_IN_LOCALE: Final = "en"
@@ -106,11 +109,6 @@ async def conversation_reply_texts(
 
     See :meth:`~tai42_contract.app.facets.AppConversations.reply_texts`.
     """
-    # Deferred: the turn package reads this module.
-    from tai42_skeleton.conversations.language import known_locales
-    from tai42_skeleton.conversations.send_media import send_route
-    from tai42_skeleton.conversations.turn.standing_locales import address_locales
-
     hint = normalize_optional_locale(inbound_locale)
     route = None
     if our_identity is not None and cache.get_conversations_manager().durable:

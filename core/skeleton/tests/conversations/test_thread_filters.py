@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import record_query as record_query_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_pages import RouteSearchPosition
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -138,7 +138,7 @@ async def test_a_filtered_listing_pages_over_matches(line_record_store):
 
 
 async def test_a_filter_scan_that_spends_its_budget_reports_truncated(line_record_store, monkeypatch):
-    monkeypatch.setattr(records_module, "_FILTER_THREAD_SCAN", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_THREAD_SCAN", 2)
     now = time.time()
     # Three candidate threads, none matching, so the scan spends its whole budget without
     # finishing — reported LOUDLY, never a silent short page.
@@ -158,7 +158,7 @@ async def test_a_filter_scan_that_spends_its_budget_reports_truncated(line_recor
 async def test_a_filter_scan_reads_the_route_index_in_bounded_windows(
     line_record_store, line_record_redis, monkeypatch
 ):
-    monkeypatch.setattr(records_module, "_FILTER_SCAN_WINDOW", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_SCAN_WINDOW", 2)
     now = time.time()
     for index in range(5):
         await create_record(
@@ -231,7 +231,7 @@ async def test_a_transcript_q_search_with_no_match_is_an_empty_page_not_total_ze
 
 
 async def test_a_transcript_q_search_reports_truncated_on_budget(line_record_store, monkeypatch):
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_RECORD_SCAN", 2)
     now = time.time()
     for index in range(3):
         await create_record(
@@ -305,7 +305,7 @@ async def test_a_match_written_ahead_of_a_route_search_between_pages_repeats_non
 
 
 async def test_search_route_messages_reports_truncated_on_budget(line_record_store, monkeypatch):
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_RECORD_SCAN", 2)
     now = time.time()
     for index in range(3):
         await create_record(
@@ -341,7 +341,7 @@ async def test_search_route_messages_bounds_the_thread_dimension_on_empty_indexe
     # A route whose members are stranded in the route index but whose per-thread indexes are
     # momentarily EMPTY spends no record budget, so ONLY a thread-dimension bound stops the
     # outer loop — otherwise it is an unbounded scan that never reports truncation.
-    monkeypatch.setattr(records_module, "_FILTER_THREAD_SCAN", 3)
+    monkeypatch.setattr(record_query_module, "_FILTER_THREAD_SCAN", 3)
     settings = ConversationsSettings()
     route_key = settings.keyspace.route_threads_key(_ROUTE)
     for index in range(10):
@@ -357,7 +357,7 @@ async def test_search_route_messages_bounds_the_thread_dimension_on_empty_indexe
 async def test_a_route_search_goes_on_past_a_whole_budget_of_empty_threads(
     line_record_store, line_record_redis, monkeypatch
 ):
-    monkeypatch.setattr(records_module, "_FILTER_THREAD_SCAN", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_THREAD_SCAN", 2)
     await create_record(
         line_record_store, _record("m0", created_at=1.0, thread_id="bridge:line:+1000", inbound_text="widget")
     )
@@ -429,8 +429,10 @@ async def scan(request, line_record_store, monkeypatch) -> Callable[..., Awaitab
     status = frozenset({DeliveryStatus.FAILED})
 
     async def _run(matching: list[bool], *, limit: int, budget: int) -> list[Any]:
-        monkeypatch.setattr(records_module, "_FILTER_THREAD_SCAN", budget if request.param == "thread filter" else 500)
-        monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", budget)
+        monkeypatch.setattr(
+            record_query_module, "_FILTER_THREAD_SCAN", budget if request.param == "thread filter" else 500
+        )
+        monkeypatch.setattr(record_query_module, "_FILTER_RECORD_SCAN", budget)
         for index, matches in enumerate(matching):
             await create_record(
                 line_record_store,
@@ -511,7 +513,7 @@ async def test_an_unfiltered_page_examines_what_it_serves(line_record_store):
 
 
 async def test_a_thread_created_during_a_filtered_scan_is_listed_once(line_record_store, monkeypatch):
-    monkeypatch.setattr(records_module, "_FILTER_SCAN_WINDOW", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_SCAN_WINDOW", 2)
     now = time.time()
     for index in range(4):
         await create_record(
@@ -536,7 +538,7 @@ async def test_a_thread_created_during_a_filtered_scan_is_listed_once(line_recor
 
 
 async def test_a_record_written_during_a_transcript_q_search_is_matched_once(line_record_store, monkeypatch):
-    monkeypatch.setattr(records_module, "_FILTER_SCAN_WINDOW", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_SCAN_WINDOW", 2)
     now = time.time()
     for index in range(4):
         await create_record(
@@ -561,7 +563,7 @@ async def test_a_record_written_during_a_transcript_q_search_is_matched_once(lin
 
 
 async def test_a_thread_created_during_a_route_search_is_scanned_once(line_record_store, monkeypatch):
-    monkeypatch.setattr(records_module, "_FILTER_SCAN_WINDOW", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_SCAN_WINDOW", 2)
     now = time.time()
     for index in range(4):
         await create_record(

@@ -11,13 +11,10 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.app.route_registry import (
-    CORE_OWNER,
-    GenerationView,
-    RouteOwner,
-    RouteRegistry,
-    method_to_action,
-)
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.metadata import CORE_OWNER, RouteOwner
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.route_action import method_to_action
 
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 

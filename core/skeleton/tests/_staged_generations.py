@@ -32,7 +32,7 @@ import pytest
 from tai42_kit.registry import staged as staged_primitives
 
 from tai42_skeleton.app import registry_staging
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 
 _STAGING_PHASES: tuple[FunctionType, ...] = (
     registry_staging.begin_staging_all,

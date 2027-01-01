@@ -10,7 +10,8 @@ from typing import Any, cast
 import pytest
 from psycopg.types.json import Json
 from tai42_contract.template import TemplatedText
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, StoredRole
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
+from tai42_skeleton.access_control.roles import StoredRole
 
 from tai42_e2e import seeding
 from tai42_e2e.topology import Infra, StackResources

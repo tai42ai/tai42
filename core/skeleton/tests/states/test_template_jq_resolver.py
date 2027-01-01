@@ -35,11 +35,11 @@ from tai42_contract.states.models import (
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.tools.binding_save import validate_binding
 
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .conftest import FakeStatesPg
 
@@ -89,7 +89,7 @@ _GAMMA = _template(
 
 @pytest.fixture
 async def facet(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     with tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))):  # type: ignore[arg-type]
         svc = StatesService(store=PostgresStatesStore())
         await svc.put_declaration(

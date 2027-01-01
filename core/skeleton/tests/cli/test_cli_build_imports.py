@@ -16,6 +16,7 @@ import sys
 # factory, the serve and backend runtimes, and the web stack they bring in.
 _SERVER_MODULES = (
     "tai42_skeleton.app.instance",
+    "tai42_skeleton.app.build",
     "tai42_skeleton.app.server",
     "tai42_skeleton.asgi",
     "tai42_skeleton.cli.mcp_app",

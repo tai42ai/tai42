@@ -23,7 +23,7 @@ from tai42_kit.sandbox.exec_channels import base_env_path, unwrap_exec, wrap_exe
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.connectors.command_server import call_meta
 from tai42_skeleton.operations.limits import effective
 from tai42_skeleton.operations.limits.person import Person

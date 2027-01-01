@@ -15,7 +15,8 @@ from tai42_contract.sandbox_profiles import SandboxProfile
 from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
 
 from tai42_skeleton.db import locks as db_locks
-from tai42_skeleton.operations.limits import EffectiveLimits, LimitValues, Person
+from tai42_skeleton.operations.limits.effective import EffectiveLimits, LimitValues
+from tai42_skeleton.operations.limits.person import Person
 from tai42_skeleton.operations.sessions import session_fork, session_open
 from tai42_skeleton.routers import sessions as router
 from tai42_skeleton.sandbox_profiles import resolve

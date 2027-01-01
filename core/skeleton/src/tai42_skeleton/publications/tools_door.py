@@ -17,7 +17,8 @@ from tai42_contract.app import tai42_app
 from tai42_contract.secrets import mask_secrets
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
+from tai42_skeleton.authz.execution import bind_execution_identity
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.operations.adapter import read_json_object
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError, PermissionDeniedError
 from tai42_skeleton.publications.doors import PUBLISHED_TOOLS_DOOR

@@ -5,9 +5,10 @@ from __future__ import annotations
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 
-from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
+from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.authz.refusals import IdentityBindError
 
 from .._fakes.access_control_gate import set_execution_gate
 

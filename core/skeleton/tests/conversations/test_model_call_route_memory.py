@@ -20,14 +20,15 @@ from tai42_contract.doors import DoorDeclaration
 
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn.route_identity import route_turn_principal
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.model_call import thread_store
 from tai42_skeleton.operations.model_call.names import stored_thread_name
 
+from .._fakes.conversation_operations import serve_operations_manager
 from .._fakes.scripted_chat import ScriptedChatModel, answer
 from .._held_door import held_door
 from ..operations.model_call._rig import RigStores, bind_rig_stores, on_the_platform
@@ -74,7 +75,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> RigStores:
 
 
 async def _turn(address: str, text: str, pid: str) -> ConversationRecord:
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio", _OUR, address, address, text, pid, medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
@@ -145,7 +146,7 @@ async def test_a_turn_records_the_thread_its_conversation_is_kept_in_and_the_thr
                 await manager.delete_route("model-line")
             else:
                 await manager.put_route(route.model_copy(update=now))
-            monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+            serve_operations_manager(monkeypatch, lambda: manager)
 
             await ops.delete_conversation_thread("model-line", thread_id)
 

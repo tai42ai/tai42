@@ -405,7 +405,7 @@ async def test_a_discovery_failure_during_set_is_a_400(harness, fake: FakeOAuthS
 async def test_every_connector_with_an_oauth_way_takes_a_vendor_app(harness, client_store_fake) -> None:
     """One store for every OAuth connector, whatever its other ways: a form way beside it changes nothing."""
     descriptor = make_form_stdio_descriptor()
-    oauth = harness[5]["acme"].ways[0]
+    oauth = harness[4]["acme"].ways[0]
     scoped = {sid: sub.model_copy(update={"scopes": ["s"]}) for sid, sub in descriptor.sub_services.items()}
     ways = [form_way(descriptor.ways[0].credential.fields), oauth]
     install_in_place(descriptor.model_copy(update={"ways": ways, "sub_services": scoped}))

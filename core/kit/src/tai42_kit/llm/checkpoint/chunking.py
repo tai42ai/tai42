@@ -36,7 +36,7 @@ from langgraph.checkpoint.base import CheckpointTuple
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
 from langgraph.types import Interrupt, Send
 
-from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 from tai42_kit.llm.checkpoint.thread_config import config_thread_id
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
 

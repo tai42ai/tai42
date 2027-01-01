@@ -6,14 +6,10 @@ from typing import Any
 
 from tai42_contract.access_control import UNIVERSAL_SCOPE
 
-import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import management
+from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundError
 from tai42_skeleton.operations._authority import Caller, owner_of
-
-# The package this submodule belongs to; ``ac_policy_store`` is read THROUGH it at call
-# time so a package-alias ``setattr`` on this generation takes effect.
-
 
 #: The edit fields that set what a key may do.
 _GRANT_FIELDS = frozenset({"scopes", "condition", "policy_data"})
@@ -88,4 +84,4 @@ async def _record_policy_version(user_id: str, body: dict[str, Any]) -> None:
     current, since the bump ran first), and the operator is told the audit write
     failed rather than it being swallowed.
     """
-    await _pkg.ac_policy_store().write(user_id, body)
+    await ac_policy_store().write(user_id, body)

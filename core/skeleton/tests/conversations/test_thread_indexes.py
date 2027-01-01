@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from tai42_skeleton.conversations import record_prune as record_prune_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -403,7 +404,7 @@ async def test_the_prune_pass_reclaims_the_expired_members_of_an_ACTIVE_thread(l
 
 
 async def test_the_prune_pass_reads_a_thread_in_bounded_batches(line_record_store, line_record_redis, monkeypatch):
-    monkeypatch.setattr(records_module, "_PRUNE_MEMBERS_PER_BATCH", 2)
+    monkeypatch.setattr(record_prune_module, "_PRUNE_MEMBERS_PER_BATCH", 2)
     now = time.time()
     retention = ConversationsSettings().answer_retention_ttl_seconds
     for index in range(5):
@@ -434,7 +435,7 @@ async def test_the_prune_pass_charges_its_budget_for_every_thread_it_examines(
 ):
     # A HEALTHY thread costs a round trip and reclaims nothing. Charged nothing for it, a
     # pass walks every thread of a route with a hundred thousand of them, every 60 seconds.
-    monkeypatch.setattr(records_module, "_PRUNE_WORK_PER_PASS", 2)
+    monkeypatch.setattr(record_prune_module, "_PRUNE_WORK_PER_PASS", 2)
     now = time.time()
     for index in range(5):
         await create_record(
@@ -461,7 +462,7 @@ async def test_the_prune_pass_resumes_where_the_last_one_stopped(line_record_sto
     # Without a cursor every pass re-reads the same head of the same index: a run of aged
     # members whose rows are still live absorbs the whole budget forever and the reclaimable
     # thread behind them is never reached.
-    monkeypatch.setattr(records_module, "_PRUNE_WORK_PER_PASS", 2)
+    monkeypatch.setattr(record_prune_module, "_PRUNE_WORK_PER_PASS", 2)
     now = time.time()
     retention = ConversationsSettings().answer_retention_ttl_seconds
     for index in range(3):
@@ -494,7 +495,7 @@ async def test_the_prune_pass_walks_the_route_index_in_bounded_windows(
 ):
     # ``ZRANGE key 0 -1`` on a route minting a thread per web visitor is an O(N) reply on
     # every 60-second pass, in front of delivery recovery.
-    monkeypatch.setattr(records_module, "_PRUNE_THREADS_PER_BATCH", 2)
+    monkeypatch.setattr(record_prune_module, "_PRUNE_THREADS_PER_BATCH", 2)
     now = time.time()
     for index in range(5):
         await create_record(
@@ -601,7 +602,7 @@ async def test_dropping_a_route_reads_its_thread_index_in_bounded_windows(
     line_record_store, line_record_redis, monkeypatch
 ):
     # ``ZRANGE key 0 -1`` on a route holding a thread per web visitor is one O(N) reply.
-    monkeypatch.setattr(records_module, "_PRUNE_THREADS_PER_BATCH", 2)
+    monkeypatch.setattr(record_prune_module, "_PRUNE_THREADS_PER_BATCH", 2)
     now = time.time()
     for index in range(5):
         await create_record(

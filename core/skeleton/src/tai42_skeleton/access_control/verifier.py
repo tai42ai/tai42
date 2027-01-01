@@ -22,7 +22,9 @@ from tai42_skeleton.access_control.path_canon import (
 from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.app.route_registry import GenerationView, RouteMetadata, route_registry
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
 
 logger = logging.getLogger(__name__)
 

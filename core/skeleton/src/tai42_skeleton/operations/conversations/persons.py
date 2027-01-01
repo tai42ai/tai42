@@ -6,7 +6,6 @@ operator-declared locale override.
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -20,14 +19,6 @@ from tai42_skeleton.operations.response_models.conversations import PersonLocale
 
 from .backend import _require_backend
 from .record_reach import person_in_reach
-
-# The ``operations.conversations`` package instance THIS submodule belongs to, captured from
-# ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
-# generation's submodules bind to their OWN package object here — a stale-but-orphaned handler
-# then still reads (and a test still patches) the same generation it was built with. This is the
-# package-alias test-double seam for ``get_conversations_manager``/``resolve_caller``/
-# ``assert_runs_as_bindable``.
-_pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
 class PersonLocaleRequest(BaseModel):

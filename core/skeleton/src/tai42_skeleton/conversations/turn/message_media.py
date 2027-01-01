@@ -8,7 +8,7 @@ write naming another url is refused. An answer or a send carries any other url t
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Final
 
@@ -82,22 +82,21 @@ def claimed_message_media(
     return claimed_record_media(ROUTE_RECORD_MEDIA_KIND, message_id, media_ids, principal=principal)
 
 
-async def record_names_media(message_id: str, media_id: str) -> bool:
+async def record_names_media(
+    question_media: Callable[[str], Awaitable[list[MediaItem]]], message_id: str, media_id: str
+) -> bool:
     """Whether the written route record ``message_id`` names ``media_id``.
 
     It names its message's attachments, its answer's media and, for the send of an ask, the media of the question it
-    carries out: a form sent as a link to its question card leaves its pictures to the stored question alone.
+    carries out, which ``question_media`` reads by the ask's id: a form sent as a link to its question card leaves
+    its pictures to the stored question alone.
     """
-    from tai42_skeleton.interactions.ask.question_media import stored_question_media
-
     record = await cache.get_conversations_manager().records.get_record(message_id)
     if record is None:
         return False
     if media_id in named_media_ids([*record_media(record, "user"), *record_media(record, "assistant")]):
         return True
-    return record.ask is not None and media_id in named_media_ids(
-        await stored_question_media(record.ask.interaction_id)
-    )
+    return record.ask is not None and media_id in named_media_ids(await question_media(record.ask.interaction_id))
 
 
 __all__ = [

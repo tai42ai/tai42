@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks.manager_reach import hooks_manager
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,6 @@ async def emit_platform_event(topic: str, payload: dict[str, Any], *, failure_de
     never reaches the caller.
     """
     try:
-        await hooks_cache.get_hooks_manager().on_event(topic=topic, payload=payload)
+        await hooks_manager().on_event(topic=topic, payload=payload)
     except Exception:
         logger.warning("failed to emit %r %s", topic, failure_desc, exc_info=True)

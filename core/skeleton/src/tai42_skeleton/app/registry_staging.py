@@ -25,7 +25,7 @@ from tai42_kit.accounts import registry as accounts_registry
 from tai42_kit.backend import stored_schedules as schedule_store_registry
 from tai42_kit.doors import registry as door_registry
 
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.connectors import connect_ask_steps, connection_steps
 from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.monitoring import registry as monitoring_registry

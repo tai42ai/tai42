@@ -39,7 +39,7 @@ from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
+from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.sessions import SessionRegistry
 from tai42_skeleton.manifest import Manifest
@@ -131,7 +131,7 @@ async def test_recovering_title_binds_tools_and_leaves_failed_set(monkeypatch):
     m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     m._failed_mcps = {"svc": _row()}
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
 
     sleeps = {"n": 0}
 
@@ -158,7 +158,7 @@ async def test_backoff_doubles_caps_and_resets_on_recovery(monkeypatch):
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [_cfg("a").model_dump()]})
     m._failed_mcps = {"a": _row()}
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
 
     pass_index = {"n": 0}
 
@@ -197,7 +197,7 @@ async def test_new_failed_title_resets_backoff(monkeypatch):
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [_cfg("a").model_dump(), _cfg("b").model_dump()]})
     m._failed_mcps = {"a": _row()}
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
 
     async def fake_probe_apply(_snapshot):
         return [{"title": t, "status": "unavailable"} for t in m._failed_mcps], set(m._failed_mcps)
@@ -235,7 +235,7 @@ async def test_a_pass_that_probes_nothing_leaves_the_backoff_alone(monkeypatch):
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [_cfg("a").model_dump()]})
     m._record_failed_mcp(_cfg("a"), McpStartPending("a", 3.0, 15.0, start=StartId()))
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
     probed: list[list[str]] = []
 
     async def fake_probe_apply(snapshot):
@@ -276,7 +276,7 @@ async def test_reprobe_snapshots_failed_set_under_the_gate_lock(monkeypatch, cap
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [_cfg(t).model_dump() for t in ("a", "b")]})
     m._failed_mcps = {"a": _row()}
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
 
     reload_ran = asyncio.Event()
 
@@ -325,7 +325,7 @@ async def test_empty_failed_set_probes_nothing(monkeypatch):
     m = _Mixin()
     m._manifest = Manifest.model_validate({})
     m._failed_mcps = {}
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
 
     probe_apply = AsyncMock()
     m._probe_and_apply_failed = probe_apply  # type: ignore[method-assign]
@@ -356,7 +356,7 @@ async def test_a_pass_over_an_empty_failed_set_never_reads_as_a_reload(monkeypat
     m = _Mixin()
     m._manifest = Manifest.model_validate({})
     m._failed_mcps = {}
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
     seen: list[bool] = []
     m._refresh_manifest_mcp = lambda: seen.append(reload_gate.reloading)  # type: ignore[method-assign]
 
@@ -414,7 +414,7 @@ async def test_in_flight_probe_does_not_block_gated_writes(monkeypatch):
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     m._failed_mcps = {"svc": _row()}
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
 
     probing = asyncio.Event()
     release = asyncio.Event()
@@ -471,7 +471,7 @@ async def test_pass_error_is_logged_and_loop_survives(monkeypatch, caplog):
     m = _Mixin()
     m._manifest = Manifest.model_validate({})
     m._failed_mcps = {"a": _row()}
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
 
     calls = {"n": 0}
 
@@ -738,7 +738,7 @@ async def _loop_pass(m: _Mixin) -> None:
 
 async def test_the_reprobe_loop_leaves_a_title_whose_start_is_in_progress_to_that_start(monkeypatch):
     """A ``starting`` title waits on its own start, whose outcome is applied to it; no second start is launched."""
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.CoreSettings", _settings(1.0, 8.0))
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     m._record_failed_mcp(_cfg("svc"), McpStartPending("svc", 3.0, 15.0, start=StartId()))

@@ -19,10 +19,10 @@ from tai42_kit.compute import ComputeWorkerLostError
 from tai42_kit.states import template_jq as template_jq_mod
 from tai42_kit.utils.data import JqBudgetExceededError
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
 from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .fake_service_store import _STATE, FakeStatesStore, _subject
@@ -89,7 +89,7 @@ _TEMPLATE = StateTemplateDocument.model_validate(
 
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     # A program body renders through the bound resource manager just before it is compiled or
     # evaluated (inline or by-id), so bind a fake for the service's lifetime and reset the
     # stored-program map each test.

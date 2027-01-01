@@ -37,9 +37,9 @@ from tai42_kit.utils.schedule_subject import (
 )
 
 from tai42_skeleton.access_control import policy_version, principal_lifecycle
-from tai42_skeleton.app import instance
+from tai42_skeleton.app import attach_validators, instance
 from tai42_skeleton.app.ownership_facet import OwnershipFacet
-from tai42_skeleton.connectors.custom import delete, edit, ownership, store
+from tai42_skeleton.connectors.custom import edit, kept_names, ownership, store
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta, MediaClaim
 from tai42_skeleton.interactions import media_claims
@@ -52,7 +52,6 @@ from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.ownership import principal_end
 from tai42_skeleton.states import consumers
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.tools import programs_attach_guard
 
 from .._fakes.mcp_surface import clean_server
 from .._fakes.ownership_check import set_ownership_gate
@@ -130,13 +129,14 @@ def _own_the_connector(monkeypatch: pytest.MonkeyPatch) -> None:
     kept = KeptListing(title=_RELAY, connector_id=_RELAY, tools=tools, listed_at=datetime(2026, 1, 1, tzinfo=UTC))
     for module in (store, ownership):
         monkeypatch.setattr(module, "read_custom_connector", AsyncMock(return_value=record))
-    for module in (delete, edit):
+    for module in (kept_names, edit):
         monkeypatch.setattr(module, "read_connector_listings", AsyncMock(return_value=[kept]))
     monkeypatch.setattr(edit, "read_mounted_settings", AsyncMock(return_value=[]))
     monkeypatch.setattr(edit, "require_connector_store", lambda: None)
     monkeypatch.setattr("tai42_skeleton.ownership.owner_write.record_held", lambda _kind, _name: nullcontext())
     config = JudgedConfig(presets=StoredPresets({}), settings_references=(), tool_extensions={})
-    monkeypatch.setattr(JudgedConfig, "live", AsyncMock(return_value=config))
+    for module in (edit, principal_end):
+        monkeypatch.setattr(module, "live_judged_config", AsyncMock(return_value=config))
 
     connectors = TeamKindStore({_RELAY: _Connector(owner=_MAKER)})
     kind = whole_store_registration(
@@ -298,7 +298,7 @@ async def _state_users() -> list[str]:
 
 
 async def _stored_bindings() -> list[str]:
-    return [holder.label() for holder, _binding in await programs_attach_guard._stored_door_bindings()]
+    return [holder.label() for holder, _binding in await attach_validators._stored_door_bindings()]
 
 
 def _summaries(holders: Iterable[ReferenceHolder]) -> list[str]:

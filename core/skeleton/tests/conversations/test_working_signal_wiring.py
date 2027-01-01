@@ -20,7 +20,6 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_
 
 from tai42_skeleton.app import instance as instance_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -130,7 +129,7 @@ async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(c
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, echo)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -161,7 +160,7 @@ class _ToolAwaitingTheIndicator(EchoTool):
 
 
 async def _accept_hi() -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",

@@ -19,7 +19,7 @@ from tai42_contract.connectors.models import ConnectionRecord
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.store.persistence import sealed_connection
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore

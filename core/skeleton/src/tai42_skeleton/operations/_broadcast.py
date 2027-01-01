@@ -51,7 +51,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.recycle import RecycleReport
     from tai42_skeleton.config.recycle_policy import RecycleDecision
     from tai42_skeleton.config.recycle_roll import RollOutcome
-    from tai42_skeleton.config.service import ApplyResult, FleetReloadOutcome, ProfileApplyOutcome
+    from tai42_skeleton.config.service.results import ApplyResult, FleetReloadOutcome, ProfileApplyOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ def apply_response(result: ApplyResult) -> dict[str, Any]:
     """The standard mutation-op response: this worker's build result, the fan-out summary, the roll, the verdict.
 
     The one shape every ConfigService writer returns from an
-    :class:`~tai42_skeleton.config.service.ApplyResult`: what this worker's build of the change answered
+    :class:`~tai42_skeleton.config.service.results.ApplyResult`: what this worker's build of the change answered
     (``status``, ``env_keys``), ``fanout``, ``recycle`` — the fleet recycle roll the change ran
     (:func:`recycle_roll`, ``None`` when the roll had no worker to visit: every worker's reload
     confirmed no recycle-class key, or the only ones naming one were refused at their epoch build or are

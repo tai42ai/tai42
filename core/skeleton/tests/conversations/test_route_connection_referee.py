@@ -16,10 +16,10 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.channels.notifications_sink import notification_id
 from tai42_skeleton.conversations import cache, route_connection_referee
-from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import route_registration
 
 from .._fakes.addressing_channels import DeliverOnlyChannel
+from .._fakes.conversation_operations import serve_operations_manager
 from .conftest import RoutingRowsManager
 
 #: The account whose end removed the connections: no principal row bears it any more.
@@ -48,7 +48,7 @@ def _route(name: str, *, owner: str, connection_id: str | None, channel: str = "
 @pytest.fixture
 async def routes(process_app_bound: TaiMCP, monkeypatch: pytest.MonkeyPatch):
     manager = RoutingRowsManager()
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
     monkeypatch.setattr("tai42_skeleton.conversations.get_conversations_manager", lambda: manager)
     monkeypatch.setattr(cache, "get_conversations_manager", lambda: manager)
     for route in (

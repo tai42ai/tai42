@@ -3,7 +3,7 @@ projection.
 
 A bare ``!ENV ${VAR}`` (no ``:default``) resolves to the literal ``"N/A"`` when its var
 is absent. That is REFUSED where a caller INTRODUCES it — a config write/replace
-(:class:`~tai42_skeleton.config.service.ConfigService`, covered in ``test_service`` /
+(:class:`~tai42_skeleton.config.service.service.ConfigService`, covered in ``test_service`` /
 ``test_boundary``) and the offline CLI ``validate`` path — raising loudly naming each
 ``(var, json-pointer)``. But the worker BOOT / runtime read
 (``read_manifest``) TOLERATES a not-yet-resolved marker: the fleet
@@ -77,7 +77,7 @@ def test_cli_validate_passes_a_resolvable_manifest(tmp_path, monkeypatch: pytest
 
 
 def test_get_mcp_env_refs_projects_names_and_booleans_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.operations import manifest as ops
+    from tai42_skeleton.operations.manifest import reads as reads_ops
 
     view = {
         "mcp": [
@@ -101,11 +101,11 @@ def test_get_mcp_env_refs_projects_names_and_booleans_only(monkeypatch: pytest.M
             "api_tools": {},
         },
     }
-    monkeypatch.setattr(ops, "_preserved_manifest_view", lambda: view)
+    monkeypatch.setattr(reads_ops, "_preserved_manifest_view", lambda: view)
     monkeypatch.setenv("GUARD_PG_PW", "s3cret")
     monkeypatch.delenv("GUARD_PG_HOST", raising=False)
 
-    refs = asyncio.run(ops.get_mcp_env_refs())
+    refs = asyncio.run(reads_ops.get_mcp_env_refs())
     by_var = {ref["var"]: ref for ref in refs}
 
     assert by_var["GUARD_PG_PW"]["has_default"] is False

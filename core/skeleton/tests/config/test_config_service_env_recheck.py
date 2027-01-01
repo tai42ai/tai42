@@ -17,7 +17,7 @@ from tai42_contract.presets import PresetBody
 
 from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.app import instance
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 

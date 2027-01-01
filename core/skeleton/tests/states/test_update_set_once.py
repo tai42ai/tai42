@@ -78,7 +78,7 @@ async def notes(pg_svc: StatesService, monkeypatch: pytest.MonkeyPatch) -> State
     )
     await pg_svc.put_template(_TEMPLATE, replace=False)
     await pg_svc.attach("notes", "closer", AttachBody(path=[]))
-    monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: binding_app(pg_svc))
+    monkeypatch.setattr("tai42_skeleton.app.instance._app", binding_app(pg_svc))
     return pg_svc
 
 
@@ -168,8 +168,9 @@ async def test_an_end_is_delivered_again_though_the_texts_its_binding_was_settle
     notes: StatesService, states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     texts = {"when": ".open", "whose": _SUBJECT.model_dump_json()}
-    app: Any = SimpleNamespace(states=notes, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer(texts)))
-    monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: app)
+    storage = SimpleNamespace(resource_manager=FakeTemplateRenderer(texts))
+    app: Any = SimpleNamespace(states=notes, storage=storage, on_serving_loop=lambda: False)
+    monkeypatch.setattr("tai42_skeleton.app.instance._app", app)
     (attach,) = closing("notes").states
     by_id = {"scope_expr": TemplatedText(id="when"), "subject_expr": TemplatedText(id="whose")}
     settling = run_attaches(StateBinding(states=[attach.model_copy(update=by_id)]), owner="alice")

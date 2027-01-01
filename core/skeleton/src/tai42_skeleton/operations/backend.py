@@ -28,7 +28,7 @@ from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LastOp, WorkerKind, WorkerState, presence_fresh
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations import BadRequestError, operation
 from tai42_skeleton.operations._broadcast import fleet_reload_response
 from tai42_skeleton.operations.response_models.backend import BackendInfo

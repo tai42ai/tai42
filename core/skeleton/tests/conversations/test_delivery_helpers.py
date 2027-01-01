@@ -16,10 +16,10 @@ from tai42_contract.conversations import AnswerPart
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
 from tests._fakes.addressing_channels import AddressingChannel
 
-from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations import delivery_tasks as delivery_tasks_module
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.channel_refusal import unsupported_rich_capability
-from tai42_skeleton.conversations.delivery import _backoff_seconds, _sign
+from tai42_skeleton.conversations.delivery_api import _backoff_seconds, _sign
 from tai42_skeleton.conversations.delivery_channel import _part_notification
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -34,13 +34,13 @@ async def test_delivery_spawn_runs_in_a_fresh_root_context():
     async def _coro() -> None:
         seen["probe"] = probe.get()
 
-    before = set(delivery_module._DELIVERY_TASKS)
+    before = set(delivery_tasks_module._DELIVERY_TASKS)
     token = probe.set("spawner-value")
     try:
-        delivery_module._spawn(_coro())
+        delivery_tasks_module._spawn(_coro())
     finally:
         probe.reset(token)
-    spawned = delivery_module._DELIVERY_TASKS - before
+    spawned = delivery_tasks_module._DELIVERY_TASKS - before
     await asyncio.gather(*spawned)
 
     assert seen["probe"] == "default"

@@ -33,7 +33,7 @@ from tai42_skeleton.channels.inbound import (
     InboundBridge,
     handle_inbound_answer,
 )
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.hooks_manager import RecordingHooksManager
@@ -129,7 +129,7 @@ def wired(monkeypatch, register_channel):
     monkeypatch.setattr(app, "_conversation_accept", _fake_accept)
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
 
     # The host-pin fails CLOSED when the public base is unset, so configure it to the
     # host _CALLBACK_URL is on; the pin-specific tests re-point it via _pin_public_base.
@@ -459,7 +459,7 @@ async def test_a_refusal_retryable_notify_failure_is_swallowed(register_channel,
     failing = register_channel("fakechan", FailingNotifyChannel())
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     _pin_public_base(monkeypatch, "https://host.example")
 
     store = FakeStore(_entry())

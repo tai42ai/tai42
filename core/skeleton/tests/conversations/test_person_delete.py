@@ -19,18 +19,17 @@ from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.caps import ThreadBusyError
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import ConversationPersonStore, _address_key_of
-from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotSupportedError
 from tai42_skeleton.operations.model_call.names import stored_thread_name
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
-from .conftest import answer_checkpoints_with, create_record
+from .._fakes.conversation_operations import serve_operations_manager
+from .conftest import _store, answer_checkpoints_with, create_record, serve_record_store_client
 from .fake_record_redis import FakeRecordRedis
 from .quoting_records import QUOTED_TEXT, holds_text, quoting_records
 from .read_doors_harness import RoutingRowsManager
@@ -69,10 +68,10 @@ def fake(monkeypatch) -> FakeRecordRedis:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
     ctx = client_ctx_yielding(fake)
-    monkeypatch.setattr(records_module, "client_ctx", ctx)
+    serve_record_store_client(monkeypatch, ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: RoutingRowsManager())
+    serve_operations_manager(monkeypatch, lambda: RoutingRowsManager())
     return fake
 
 
@@ -87,7 +86,7 @@ def _seed_person(fake: FakeRecordRedis, person: Person) -> None:
 async def _seed_record(route_name: str, message_id: str) -> None:
     now = time.time()
     await create_record(
-        ConversationRecordStore(ConversationsSettings()),
+        _store(),
         ConversationRecord(
             message_id=message_id,
             route_name=route_name,
@@ -109,7 +108,7 @@ async def _seed_record(route_name: str, message_id: str) -> None:
 async def _seed_accepted(route_name: str, message_id: str) -> None:
     now = time.time()
     await create_record(
-        ConversationRecordStore(ConversationsSettings()),
+        _store(),
         ConversationRecord(
             message_id=message_id,
             route_name=route_name,
@@ -197,7 +196,7 @@ async def test_delete_person_leaves_no_store_holding_a_quoted_text(fake, checkpo
     person = _person()
     _seed_person(fake, person)
     fake.seed_route("chat-a")
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     for record in quoting_records("chat-a", _PERSON_THREAD, "+1000", "+1000"):
         await create_record(store, record)
     assert holds_text(fake, QUOTED_TEXT)
@@ -257,12 +256,12 @@ def _route(**over: str) -> ChannelConversationRoute:
 async def test_an_erase_forgets_the_persons_model_call_thread_once_and_its_retry_finds_none_left(
     fake, checkpoint_saver, monkeypatch, routes
 ):
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: RoutingRowsManager(*routes))
+    serve_operations_manager(monkeypatch, lambda: RoutingRowsManager(*routes))
     _seed_person(fake, _person())
     fake.seed_route("chat-a")
     await _seed_record("chat-a", "pa")
     model_call_thread = stored_thread_name("svc", _PERSON_THREAD)
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     await store.add_thread_memory(_PERSON_THREAD, "memory", model_call_thread)
 
     first = await ops.delete_conversation_person(_PERSON_ID)
@@ -291,7 +290,7 @@ async def test_delete_unknown_person_forgets_the_checkpoint_with_erased_false(fa
 
 
 async def test_an_erase_of_a_person_whose_row_is_gone_forgets_the_memories_still_recorded(fake, checkpoint_saver):
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     await store.add_thread_memory(_PERSON_THREAD, "memory", stored_thread_name("svc", _PERSON_THREAD))
 
     result = await ops.delete_conversation_person(_PERSON_ID)
@@ -386,6 +385,6 @@ async def test_delete_person_501_without_a_backend(monkeypatch):
     monkeypatch.delenv("CONVERSATIONS_REDIS_URL", raising=False)
     from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: InMemoryConversationsManager(ConversationsSettings()))
+    serve_operations_manager(monkeypatch, lambda: InMemoryConversationsManager(ConversationsSettings()))
     with pytest.raises(NotSupportedError):
         await ops.delete_conversation_person(_PERSON_ID)

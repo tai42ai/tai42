@@ -24,6 +24,7 @@ from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
 from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.delivery_events import (
     ANNOUNCED_STATUSES,
     DELIVERY_STATUS_CHANGED_EVENT_TOPIC,
@@ -33,10 +34,12 @@ from tai42_skeleton.conversations.models import TERMINAL_STATUSES, ConversationR
 from tai42_skeleton.conversations.record_scripts import _F_DATA
 from tai42_skeleton.conversations.send_models import AskReply, AskSend
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
-from tai42_skeleton.conversations.turn import deliver_tool_completion
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.conversations.turn.completion_delivery import deliver_tool_completion
+from tai42_skeleton.hooks import manager_reach
+from tai42_skeleton.interactions.callback_claim import _masks_reply
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
+from .._fakes.conversation_delivery import serve_delivery_app, spawn_deliveries_by
 from .conftest import (
     RETENTION,
     FakeChannel,
@@ -111,7 +114,7 @@ class _FailingHooksManager:
 @pytest.fixture
 def hooks(monkeypatch) -> _RecordingHooksManager:
     recording = _RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: recording)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: recording)
     return recording
 
 
@@ -119,7 +122,7 @@ def hooks(monkeypatch) -> _RecordingHooksManager:
 def spawned(monkeypatch):
     """Collect what the delivery machine spawns (deliveries, grace confirmations) instead of running it."""
     coros: list = []
-    monkeypatch.setattr(delivery_module, "_spawn", coros.append)
+    spawn_deliveries_by(monkeypatch, coros.append)
     yield coros
     for coro in coros:
         coro.close()
@@ -129,7 +132,7 @@ def spawned(monkeypatch):
 def channel(monkeypatch) -> FakeChannel:
     """The ``twilio`` channel both the reply door and the send door resolve."""
     installed = FakeChannel()
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(installed))
+    serve_delivery_app(monkeypatch, _FakeApp(installed))
     monkeypatch.setattr(notify_module, "resolve_channel", lambda name: installed)
     return installed
 
@@ -327,11 +330,11 @@ async def _drive(lua_env: LuaEnv, monkeypatch, site: str) -> None:
     """Deliver ``m-1`` down the failing ``site``."""
     answer = "hello"
     if site == "precondition":
-        monkeypatch.setattr(delivery_module, "tai42_app", _UnregisteredApp())
+        serve_delivery_app(monkeypatch, _UnregisteredApp())
     elif site == "refused send":
-        monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(_RefusingChannel()))
+        serve_delivery_app(monkeypatch, _FakeApp(_RefusingChannel()))
     else:
-        monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(FakeChannel()))
+        serve_delivery_app(monkeypatch, _FakeApp(FakeChannel()))
     if site == "admission refusal":
         chunk = FakeChannel.max_message_chars
         assert chunk is not None
@@ -397,7 +400,7 @@ async def test_an_api_door_reply_fires_delivered(lua_env, hooks, monkeypatch):
     async def _ok(*args, **kwargs):
         return 200
 
-    monkeypatch.setattr(delivery_module, "_post_callback", _ok)
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _ok)
     await lua_env.manager.put_route(_api_route("chat"))
     await create_record(lua_env.store, _api_reply("m-poll", callback=False), route=_api_route_no_callback("chat"))
     await create_record(lua_env.store, _api_reply("m-callback", callback=True))
@@ -494,10 +497,10 @@ async def test_an_ask_reply_that_rescues_a_failed_ask_fires_delivered(lua_env, h
     assert (await lua_env.store.end_send_record(record, status=DeliveryStatus.FAILED, error="refused")).code == 1
     reply = AskReply(answer="yes", medium_message_id="reply-mid-1", answered_at=datetime.now(UTC))
 
-    assert await lua_env.store.record_ask_reply("i-1", reply) == ("recorded", "s-ask")
+    assert await lua_env.store.record_ask_reply("i-1", reply, _masks_reply) == ("recorded", "s-ask")
     assert hooks.statuses("s-ask") == ["failed", "delivered"]
 
-    await lua_env.store.record_ask_reply("i-1", reply)
+    await lua_env.store.record_ask_reply("i-1", reply, _masks_reply)
     assert hooks.statuses("s-ask") == ["failed", "delivered"]
 
 
@@ -509,7 +512,7 @@ async def test_an_ask_reply_landing_right_after_a_failed_end_fires_each_status_o
     reply = AskReply(answer="yes", medium_message_id="reply-mid-1", answered_at=datetime.now(UTC))
 
     async def _ask_reply() -> None:
-        assert await lua_env.store.record_ask_reply("i-1", reply) == ("recorded", "s-ask")
+        assert await lua_env.store.record_ask_reply("i-1", reply, _masks_reply) == ("recorded", "s-ask")
 
     _after_script(lua_env, monkeypatch, "conversations:record:end_send", _ask_reply)
 
@@ -647,7 +650,7 @@ def _warnings(caplog, logger_name: str) -> list[logging.LogRecord]:
 
 async def test_a_hooks_manager_fault_leaves_the_record_as_written(lua_env, monkeypatch, caplog):
     failing = _FailingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: failing)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: failing)
     await _claimed(lua_env, _reply("m-1"))
 
     with caplog.at_level(logging.WARNING):

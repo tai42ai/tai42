@@ -6,7 +6,6 @@ The absolute, idempotent teardown of a thread's checkpoint, answer records and i
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -34,14 +33,6 @@ from .listed_thread import _thread_named
 from .models import ThreadDeleteQuery
 from .routes import _validate_route_name
 from .thread_sessions import closable_thread_sessions, close_thread_sessions
-
-# The ``operations.conversations`` package instance THIS submodule belongs to, captured from
-# ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
-# generation's submodules bind to their OWN package object here — a stale-but-orphaned handler
-# then still reads (and a test still patches) the same generation it was built with. This is the
-# package-alias test-double seam for ``get_conversations_manager``/``resolve_caller``/
-# ``assert_runs_as_bindable``.
-_pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
 async def _thread_delete_routes(thread_id: str, route_name: str) -> list[str]:

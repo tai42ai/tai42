@@ -6,14 +6,14 @@ from __future__ import annotations
 import pytest
 from tai42_contract.ownership import RecordOutOfReachError
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
+from .._fakes.states_gate import set_states_service_gate
 from .fake_service_store import _STATE, FakeStatesStore, _template_doc
 
 
 async def test_register_and_apply_template_seeds(svc: StatesService, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     svc.register_template_seed(_template_doc("seeded"))
     await svc.apply_template_seeds()
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
@@ -24,7 +24,7 @@ async def test_apply_template_seeds_is_a_noop_when_feature_off(
     svc: StatesService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     svc.register_template_seed(_template_doc("seeded"))
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: False)
+    set_states_service_gate(monkeypatch, configured=False)
     await svc.apply_template_seeds()
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
     assert "seeded" not in store.templates

@@ -19,14 +19,14 @@ from tai42_contract.states.models import StateTemplateDocument
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import feature_reach
+from tai42_skeleton.app import attach_validators
 from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import record_reach
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.template.stored_uses import TextHolder
-from tai42_skeleton.tools import programs_attach_guard
 from tai42_skeleton.tools.programs_attach_guard import BindingHolder
 
+from .._fakes.states_gate import set_states_service_gate
 from ..states.fake_service_store import _STATE, FakeStatesStore
 
 TEMPLATE = "rows-view"
@@ -95,7 +95,7 @@ class Stored:
             self.reads += 1
             return list(self.bindings)
 
-        monkeypatch.setattr(programs_attach_guard, "_stored_door_bindings", stored)
+        monkeypatch.setattr(attach_validators, "_stored_door_bindings", stored)
 
 
 def readable_holders(monkeypatch: pytest.MonkeyPatch, readable: Callable[[str], bool]) -> None:
@@ -118,18 +118,19 @@ def guarded_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
 
     The acting caller reads every holder; :func:`readable_holders` narrows it.
     """
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     readable_holders(monkeypatch, lambda _name: True)
     monkeypatch.setattr(feature_reach, "readable_feature_tags", every_tag)
     with tai42_app.bound(_App()):
         service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
-        service.register_attach_validator(programs_attach_guard.refuse_custom_slots_on_programs_attach)
+        service.register_attach_validator(attach_validators.refuse_custom_slots_on_programs_attach)
         yield service
 
 
 def door_app(svc: StatesService) -> Any:
     """The binding door's app: the states facet over ``svc`` and the inline storage."""
-    return SimpleNamespace(states=StatesFacet(SimpleNamespace(_states_service=svc)), storage=InlineStorage())  # type: ignore[arg-type]
+    states = StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
+    return SimpleNamespace(states=states, storage=InlineStorage(), on_serving_loop=lambda: False)
 
 
 def fake_store(svc: StatesService) -> FakeStatesStore:

@@ -13,7 +13,7 @@ import pytest
 from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.runs import attempt as attempt_module
-from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
 from .conftest import blocked, get_run, held_run, hook, metric
@@ -46,9 +46,7 @@ def interrupts(monkeypatch) -> list[tuple[str, str | None]]:
 @pytest.fixture
 def admitting_epoch(monkeypatch) -> None:
     """Tag every supervisor enrolled in the test with the serving epoch that admitted its run."""
-    from tai42_skeleton.app import epoch as epoch_module
-
-    monkeypatch.setattr(epoch_module, "current_epoch_or_none", lambda: SimpleNamespace(number=_EPOCH))
+    monkeypatch.setattr(_supervisor(), "current_epoch_or_none", lambda: SimpleNamespace(number=_EPOCH))
 
 
 async def _retire_epoch(monkeypatch) -> None:
@@ -82,7 +80,7 @@ async def _started_attempt(manager, world):
     world.tools.behave["probe"] = blocked(gate, started)
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
     await wait_reached(started, "the attempt's start")
-    return run_id, runtime._ATTEMPTS[run_id], gate
+    return run_id, spawn_module._ATTEMPTS[run_id], gate
 
 
 @pytest.mark.parametrize(("how", "reason"), _DRAINS)

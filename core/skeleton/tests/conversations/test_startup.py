@@ -48,7 +48,7 @@ def test_the_redrive_runs_after_the_sub_mcp_rehydrate() -> None:
     # The re-drive may call a preset or a sub-MCP tool, so it follows their rehydration in the
     # per-epoch handler order.
     keys = [f"{h.__module__}.{h.__qualname__}" for h in skeleton_app._epoch_handlers()]
-    rehydrate = keys.index("tai42_skeleton.app.instance.rehydrate_sub_mcp_apps")
+    rehydrate = keys.index("tai42_skeleton.app.build.rehydrate_sub_mcp_apps")
     assert keys.index(_KEYS["register_conversation_completion_tools"]) > rehydrate
     assert keys.index(_KEYS["redrive_pending_conversations"]) > rehydrate
 
@@ -83,7 +83,8 @@ async def test_startup_registers_the_completion_tool(monkeypatch):
     # reply_expr). The ``tool(...)`` call carries the exact name, hidden meta and force flag.
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME, deliver_tool_completion
+    from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
+    from tai42_skeleton.conversations.turn.completion_delivery import deliver_tool_completion
 
     calls: list = []
     original_tool = skeleton_app.tools.tool

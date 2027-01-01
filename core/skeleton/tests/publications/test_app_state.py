@@ -12,7 +12,7 @@ from tai42_contract.sandbox import SandboxError
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import wait_reached
 
-from tai42_skeleton.operations.limits import PersonLimitsOverride
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from tai42_skeleton.operations.publications.app import PublicationAppView, get_publication_app
 from tai42_skeleton.operations.publications.reads import list_publications
 from tai42_skeleton.publications import app_door

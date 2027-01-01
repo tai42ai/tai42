@@ -211,14 +211,12 @@ def test_the_removal_of_a_preset_s_owner_counts_the_others_own_alone(monkeypatch
     async def live(_op_name: str) -> JudgedConfig:
         return JudgedConfig(presets=StoredPresets({}), settings_references=(), tool_extensions={})
 
-    monkeypatch.setattr(JudgedConfig, "live", live)
-
     async def depends_on_p() -> list[str]:
         served = await served_names(PRESET_KIND.key, ["p"])
         assert served == {"p": ["p", "p_exta"]}
         removed = RemovedNames(kind=PRESET_KIND.key, noun="presets", names=["p"], served_names=served)
         with bound_caller(monkeypatch, admin=True):
-            found = await account_end_holders([removed], own=())
+            found = await account_end_holders([removed], own=(), live_judged_config=live)
         return [holder.summary for holder in found.get((PRESET_KIND.key, "p"), [])]
 
     async def body() -> None:

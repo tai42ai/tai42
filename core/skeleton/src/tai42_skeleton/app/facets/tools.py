@@ -27,7 +27,7 @@ if TYPE_CHECKING:
         ToolRunKind,
     )
 
-    from tai42_skeleton.app.route_registry import RouteAction
+    from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 
 class ToolsFacet(_Facet):

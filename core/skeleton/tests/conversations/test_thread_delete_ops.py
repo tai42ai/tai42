@@ -13,9 +13,8 @@ from tai42_contract.presets import PresetBody
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn.model_call import record_turn_memory
 from tai42_skeleton.operations import conversations as ops
@@ -28,6 +27,7 @@ from .._fakes.session_target_owner import sessions_owned_by
 from .conftest import (
     _assert_park_cancelled,
     _seed_park,
+    _store,
     create_record,
     hold_thread_turn,
     standing_person,
@@ -40,7 +40,7 @@ async def _seed_accepted(*, message_id: str, route_name: str, thread_id: str) ->
     """One ``accepted`` intake record holding a live intake lease — a turn in flight."""
     now = time.time()
     await create_record(
-        ConversationRecordStore(ConversationsSettings()),
+        _store(),
         ConversationRecord(
             message_id=message_id,
             route_name=route_name,
@@ -97,7 +97,7 @@ async def test_delete_thread_leaves_no_store_holding_a_quoted_text(wired, record
         runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    store = ConversationRecordStore(ConversationsSettings())
+    store = _store()
     for record in quoting_records("chat", THREAD, "+15550001111", "+15550001111"):
         await create_record(store, record)
     assert holds_text(record_redis, QUOTED_TEXT)

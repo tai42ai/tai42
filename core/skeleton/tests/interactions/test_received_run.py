@@ -23,7 +23,7 @@ from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_kit.interactions.park_index import Waiter
 
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import (
     continuation_frame,

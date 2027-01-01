@@ -617,7 +617,7 @@ async def test_studio_asset_served_unauthenticated_despite_protected_row(monkeyp
 async def test_webhook_post_reachable_unauthenticated(monkeypatch):
     # The public webhook ingress route is served (200) to an unauthenticated POST by its own
     # declaration — no route row. Its only lock is a topic verifier binding, not the gate.
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     load_all_routes()  # the webhook route must be in the registry the declared-public tier reads
     mw = _real_guard(monkeypatch, FakeAccessControlPg())
@@ -681,7 +681,7 @@ async def test_unauthenticated_route_walk(monkeypatch, bound_app):
     # Backstop invariant — the control plane never leaks unauthenticated, hostile
     # /api-canonicalizing forms never reach data, genuine deep links reach the shell.
     from tai42_skeleton.access_control.path_canon import under_prefix
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     settings = AccessControlSettings()
     mw = _real_guard(monkeypatch, FakeAccessControlPg(), settings)

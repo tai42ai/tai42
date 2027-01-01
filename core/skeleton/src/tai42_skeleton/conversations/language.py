@@ -15,6 +15,8 @@ from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.run_identity import answered_conversation, conversation_sender_identity
+from tai42_skeleton.conversations.send_media import send_route
+from tai42_skeleton.conversations.turn.routing import resolve_thread_id
 
 _NO_CONVERSATION: Final = "this act is in no conversation, so there is none to state a language for"
 
@@ -47,9 +49,6 @@ async def acting_thread() -> str:
     The conversation is :func:`answered_conversation`'s; its thread is the one a message from its participant keys
     to now, so a link or an unlink that lands while the run is under way is followed.
     """
-    # Deferred: the turn package reads this module.
-    from tai42_skeleton.conversations.turn.routing import resolve_thread_id
-
     answered = await answered_conversation()
     if answered is None:
         raise ValueError(_NO_CONVERSATION)
@@ -63,10 +62,6 @@ async def conversation_thread(channel: str, recipient: str) -> str:
     It is the one a message from them keys to. The channel refuses a recipient it would not send to; an
     identity no route serves raises :class:`LookupError`.
     """
-    # Deferred: the turn package reads this module.
-    from tai42_skeleton.conversations.send_media import send_route
-    from tai42_skeleton.conversations.turn.routing import resolve_thread_id
-
     sender = await conversation_sender_identity(channel, recipient)
     address = await resolve_channel(channel).resolve_address(
         recipient, None if sender is None else sender.sender_identity

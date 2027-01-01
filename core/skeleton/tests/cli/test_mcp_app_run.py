@@ -26,7 +26,7 @@ from .conftest import (
     _stale_uds_socket,
 )
 
-_LOGGING_RELOAD_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
+_LOGGING_RELOAD_KEY = "tai42_skeleton.app.build.apply_logging_settings"
 
 
 pytestmark = pytest.mark.usefixtures(

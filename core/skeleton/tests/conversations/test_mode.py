@@ -16,10 +16,8 @@ from tai42_contract.conversations import (
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import cache as cache_module
-from tai42_skeleton.conversations import mode as mode_module
-from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import mode_store as mode_store_module
 from tai42_skeleton.conversations.mode import (
-    ConversationModeStore,
     default_mode,
     effective_mode,
 )
@@ -28,7 +26,16 @@ from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations.errors import NotSupportedError
 
-from .conftest import FakeManager, _channel_route, create_record, serve_routes, serve_stores
+from .conftest import (
+    FakeManager,
+    _channel_route,
+    _mode_store,
+    _store,
+    create_record,
+    serve_record_store_client,
+    serve_routes,
+    serve_stores,
+)
 from .fake_record_redis import FakeRecordRedis
 
 
@@ -36,14 +43,10 @@ from .fake_record_redis import FakeRecordRedis
 def fake(monkeypatch) -> FakeRecordRedis:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     redis = FakeRecordRedis()
-    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(redis))
-    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(redis))
+    monkeypatch.setattr(mode_store_module, "client_ctx", client_ctx_yielding(redis))
+    serve_record_store_client(monkeypatch, client_ctx_yielding(redis))
     serve_routes(monkeypatch)
     return redis
-
-
-def _store() -> ConversationModeStore:
-    return ConversationModeStore(ConversationsSettings())
 
 
 def _two_route_person() -> Person:
@@ -97,7 +100,7 @@ def _wire_two_route_manager(
 
 
 async def test_set_get_delete_round_trip(fake) -> None:
-    store = _store()
+    store = _mode_store()
     assert await store.get_mode("bridge:line:+1") is None
     assert await store.set_mode("bridge:line:+1", "manual") == "manual"
     assert await store.get_mode("bridge:line:+1") == "manual"
@@ -108,20 +111,20 @@ async def test_set_get_delete_round_trip(fake) -> None:
 
 async def test_set_refuses_an_unknown_value(fake) -> None:
     with pytest.raises(ValueError, match="conversation mode must be one of"):
-        await _store().set_mode("bridge:line:+1", "auto")
+        await _mode_store().set_mode("bridge:line:+1", "auto")
 
 
 async def test_get_raises_on_a_corrupt_stored_value(fake) -> None:
     # A value no set could write is corruption, surfaced loudly rather than coerced.
     fake._strings[ConversationsSettings().keyspace.mode_key("bridge:line:+1")] = "auto"
     with pytest.raises(ValueError, match="conversation mode must be one of"):
-        await _store().get_mode("bridge:line:+1")
+        await _mode_store().get_mode("bridge:line:+1")
 
 
 async def test_effective_mode_prefers_the_override_then_the_route_default(fake) -> None:
     route = _channel_route(initial_mode="agent")
     assert await effective_mode(route, "bridge:line:+1") == "agent"
-    await _store().set_mode("bridge:line:+1", "manual")
+    await _mode_store().set_mode("bridge:line:+1", "manual")
     assert await effective_mode(route, "bridge:line:+1") == "manual"
     # A route defaulting to manual with no override reads manual.
     assert await effective_mode(_channel_route(initial_mode="manual"), "bridge:line:+other") == "manual"
@@ -130,7 +133,7 @@ async def test_effective_mode_prefers_the_override_then_the_route_default(fake) 
 async def test_construction_refuses_without_the_backend(monkeypatch) -> None:
     monkeypatch.delenv("CONVERSATIONS_REDIS_URL", raising=False)
     with pytest.raises(NotSupportedError):
-        ConversationModeStore(ConversationsSettings())
+        _mode_store()
 
 
 # -- reclamation with the thread ---------------------------------------------
@@ -160,10 +163,10 @@ async def _seed_record(store: ConversationRecordStore, *, message_id: str, route
 
 async def test_drop_thread_reclaims_the_mode_override(fake) -> None:
     settings = ConversationsSettings()
-    store = ConversationRecordStore(settings)
+    store = _store()
     fake.seed_route("line")
     await _seed_record(store, message_id="m0", route_name="line", thread_id="bridge:line:+15550002222")
-    await _store().set_mode("bridge:line:+15550002222", "manual")
+    await _mode_store().set_mode("bridge:line:+15550002222", "manual")
     assert settings.keyspace.mode_key("bridge:line:+15550002222") in fake._strings
 
     await store.drop_thread("line", "bridge:line:+15550002222")
@@ -173,12 +176,12 @@ async def test_drop_thread_reclaims_the_mode_override(fake) -> None:
 
 async def test_drop_route_threads_reclaims_every_thread_mode_override(fake) -> None:
     settings = ConversationsSettings()
-    store = ConversationRecordStore(settings)
+    store = _store()
     fake.seed_route("line")
     await _seed_record(store, message_id="m0", route_name="line", thread_id="bridge:line:+15550002222")
     await _seed_record(store, message_id="m1", route_name="line", thread_id="bridge:line:+15550003333")
-    await _store().set_mode("bridge:line:+15550002222", "manual")
-    await _store().set_mode("bridge:line:+15550003333", "agent")
+    await _mode_store().set_mode("bridge:line:+15550002222", "manual")
+    await _mode_store().set_mode("bridge:line:+15550003333", "agent")
 
     fake.drop_route("line")
     await store.drop_route_threads("line")
@@ -216,7 +219,7 @@ async def test_default_mode_of_an_absorbed_person_s_thread_folds_its_survivor_s_
 
 async def test_person_thread_override_still_wins_over_the_folded_default(fake, monkeypatch) -> None:
     _wire_two_route_manager(monkeypatch, _two_route_person(), chat_mode="manual", chat_b_mode="manual")
-    await _store().set_mode(_PERSON_THREAD, "agent")
+    await _mode_store().set_mode(_PERSON_THREAD, "agent")
     assert await effective_mode(_channel_route(), _PERSON_THREAD) == "agent"
 
 
@@ -225,15 +228,15 @@ async def test_person_thread_override_still_wins_over_the_folded_default(fake, m
 
 async def test_set_mode_writes_the_retention_ttl(fake) -> None:
     settings = ConversationsSettings()
-    await _store().set_mode("bridge:line:+1", "manual")
+    await _mode_store().set_mode("bridge:line:+1", "manual")
     assert fake.ttl_ms[settings.keyspace.mode_key("bridge:line:+1")] == settings.answer_retention_ttl_seconds * 1000
 
 
 async def test_override_expires_to_the_route_default(fake) -> None:
     settings = ConversationsSettings()
-    await _store().set_mode("bridge:line:+1", "manual")
+    await _mode_store().set_mode("bridge:line:+1", "manual")
     fake.advance(settings.answer_retention_ttl_seconds + 1)  # the whole window lapses
 
-    assert await _store().get_mode("bridge:line:+1") is None
+    assert await _mode_store().get_mode("bridge:line:+1") is None
     # A returning address reads the route default again once the override has aged out.
     assert await effective_mode(_channel_route(initial_mode="agent"), "bridge:line:+1") == "agent"

@@ -18,7 +18,7 @@ from tai42_kit.time_testing import poll_until
 from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
-from tai42_skeleton.interactions.session_ask import session_asker
+from tai42_skeleton.interactions.asker_context import session_asker
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions import close_session, fork_session, move_session_version, open_session
 from tai42_skeleton.sessions.store import read_record

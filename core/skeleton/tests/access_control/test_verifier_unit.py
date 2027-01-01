@@ -30,7 +30,7 @@ from tai42_skeleton.access_control.backend import IdentityProviderUnavailableErr
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.route_registry import RouteRegistry
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
 from .conftest import (
     FakeAccessControlPg,
@@ -587,7 +587,7 @@ async def test_spa_fallback_only_fires_for_get(monkeypatch):
 def test_spa_fallback_skips_registered_operational_routes():
     # The SPA-shell fallback never opens a REGISTERED route: a GET to a served non-/api
     # route is in the DERIVED reserved set, so the shell tier skips it.
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     commit_generation(route_registry, ProbeRoute("/health"), ProbeRoute("/ready"))
     settings = AccessControlSettings()
@@ -641,7 +641,7 @@ async def test_spa_fallback_master_switch_off(monkeypatch):
 async def test_spa_reserved_set_is_derived_not_static(monkeypatch):
     # A NEWLY registered non-/api GET route is automatically in the derived reserved set
     # (the fallback skips it) with NO settings change — pins the no-static-list property.
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     commit_generation(
         route_registry,
@@ -679,7 +679,7 @@ async def test_a_reload_added_route_is_reserved_once_its_generation_commits(monk
     # The HTTP-edge verifier is built once and baked into the ASGI stack, so the same
     # instance answers across a reload: its reserved set follows the committed generation,
     # or a reload-added route is served the anonymous SPA shell.
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     settings = AccessControlSettings()
     _wire(monkeypatch, FakeAccessControlPg())
@@ -701,7 +701,7 @@ async def test_a_reload_added_route_is_reserved_once_its_generation_commits(monk
 def test_the_served_reserved_set_follows_the_committed_generation(route_registry_restored: None) -> None:
     # A route served by one generation and left out of the next is reserved while served and
     # reaches the shell once the next generation commits, though the dedup map keeps it.
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     settings = AccessControlSettings()
     commit_generation(route_registry, ProbeRoute("/probe-status"))
@@ -975,7 +975,7 @@ async def test_declared_protection_tier_claims_a_mounted_transport_from_the_regi
     method the mount does not serve stays unresolved."""
     import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
     from tai42_skeleton.access_control import role_gate
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     route_registry.record_mounted(
         path="/xport-sse",

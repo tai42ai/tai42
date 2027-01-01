@@ -20,7 +20,6 @@ from tai42_contract.interactions import (
 from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.interactions import ask
-from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.ask import delivery as delivery_module
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
@@ -30,7 +29,12 @@ from tai42_skeleton.interactions.store import InteractionStore
 from .._ask_delivery import delivery_frame, delivery_window
 from .._deployment_settings import set_public_base_url
 from .._fakes.recording_monitoring import RecordingMonitoring
-from .._interactions_store import configure_interactions_store, pending_question_store
+from .._interactions_store import (
+    configure_interactions_store,
+    pending_question_store,
+    wire_ask_client,
+    wire_ask_settings,
+)
 
 
 class _FlakyChannel(AddressingChannel):
@@ -68,8 +72,8 @@ async def test_one_span_per_delivery_attempt(
         delivery_max_attempts=3,
         delivery_retry_backoff_seconds=0.01,
     )
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     channel = register_channel("flaky", _FlakyChannel())
 
     result = await ask(
@@ -115,8 +119,8 @@ async def test_the_delivered_frame_carries_the_asks_sensitive(
 ):
     set_public_base_url(monkeypatch, "https://host.example")
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     channel = register_channel("recording", _RecordingChannel())
 
     await ask(
@@ -151,7 +155,7 @@ class _AlwaysRetryableFailure(AddressingChannel):
 async def _deliver(
     monkeypatch: pytest.MonkeyPatch, channel_obj: Any, settings: InteractionsSettings, window: DeadlineWindow
 ) -> None:
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_settings(monkeypatch, settings)
     await delivery_module.deliver_with_retry(
         channel_obj,
         DeliveryFrames(first=delivery_frame(window, question="proceed?"), fallback=None),

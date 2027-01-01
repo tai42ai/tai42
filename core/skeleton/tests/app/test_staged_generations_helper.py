@@ -11,7 +11,8 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import registry_staging
 from tai42_skeleton.app.mcp_endpoints import mcp_endpoint_for
-from tai42_skeleton.app.route_registry import RouteOwner, RouteRegistry, route_registry
+from tai42_skeleton.app.route_registry.metadata import RouteOwner
+from tai42_skeleton.app.route_registry.registry import RouteRegistry, route_registry
 from tai42_skeleton.app.serving_core import record_streamable_http_surface
 
 from .. import _staged_generations

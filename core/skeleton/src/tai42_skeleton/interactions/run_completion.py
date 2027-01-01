@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from tai42_contract.interactions import DeferredBinding
 
+from tai42_skeleton.app.instance import running_app
 from tai42_skeleton.tools.state_binding import apply_binding_updates
 
 __all__ = ["apply_deferred_binding", "run_completion_id"]
@@ -40,13 +41,9 @@ async def apply_deferred_binding(deferred: DeferredBinding | None, output: Any) 
     """
     if deferred is None:
         return
-    # The concrete process app the binding runtime applies through (``app.states``/``app.storage``).
-    # Function-local: a module-level edge into the app singleton would couple the detached-fire
-    # module to the whole server build at import.
-    from tai42_skeleton.app.instance import build_app
-
+    # The binding runtime applies through the concrete app (``app.states``/``app.storage``).
     await apply_binding_updates(
-        build_app(),
+        running_app(),
         deferred.attaches,
         dict(deferred.run_input),
         output,

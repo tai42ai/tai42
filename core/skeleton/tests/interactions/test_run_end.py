@@ -238,7 +238,7 @@ async def test_state_updates_that_read_the_record_they_write_run_once_for_a_sett
     wired, monkeypatch, door: str
 ) -> None:
     states = _WrittenStates()
-    monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: fake_app(states))
+    monkeypatch.setattr("tai42_skeleton.app.instance._app", fake_app(states))
     closes = 'if $record.closed then error("closed already") else [{op: "set", path: ["closed"], value: .}] end'
     subject = '{target_kind: "agent", target_name: "assistant", kind: "thread", key: "t"}'
     closing = StateAttach(
@@ -258,7 +258,7 @@ async def test_state_updates_that_read_the_record_they_write_run_once_for_a_sett
 
 async def test_an_end_settled_again_is_the_same_end_its_updates_written_once(monkeypatch) -> None:
     states = _WrittenStates()
-    monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: fake_app(states))
+    monkeypatch.setattr("tai42_skeleton.app.instance._app", fake_app(states))
     closes = 'if $record.closed then error("closed already") else [{op: "set", path: ["closed"], value: .}] end'
     subject = '{target_kind: "agent", target_name: "assistant", kind: "thread", key: "t"}'
     closing = StateAttach(

@@ -19,7 +19,6 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.settings import TaiBaseSettings
 
-import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind, WorkerRow, WorkerState
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
@@ -36,7 +35,7 @@ from tai42_skeleton.config.deployment_env import (
 
 from .._deployment_env import recapture_deployment_env
 from .._fakes.bus import FakeBus, OutageBus
-from .._fakes.client_ctx import client_ctx_on_server
+from .._fakes.client_ctx import client_ctx_on_server, serve_bus
 from .._fakes.kit_redis import KitFakeRedis
 from .._worker_bus import another_skeleton_major, enable_bus
 from .fake_pipeline import FakeConfigStore, _service
@@ -155,7 +154,7 @@ async def test_the_boot_read_judges_by_the_workers_of_its_own_major_beside_a_wor
     # bridge's ownership read on this major's bus judges by this major's sibling alone.
     server = fakeredis.FakeServer()
 
-    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
+    serve_bus(monkeypatch, client_ctx_on_server(server))
 
     def _settings() -> BusSettings:
         return BusSettings(redis=BusRedisSettings(redis_url="redis://fake"), namespace="stack")

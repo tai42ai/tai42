@@ -47,8 +47,8 @@ class _MountedSettingsMixin(_ConfigServiceBase):
         a dangling ``!ENV`` marker or an extension combo that would not bind (``ValueError``).
         Answers the write exclusion's releases that failed after the persist, ``None`` when every one released.
         """
-        # Imported here: the lifecycle package imports this one.
-        from tai42_skeleton.app.lifecycle.component_import import read_mounted_servers
+        # Imported here: the connectors' modules reach the config service, which imports this module.
+        from tai42_skeleton.connectors.mounted_servers import read_mounted_servers
 
         async with self._write_exclusion() as span:
             env = self.effective_env({}, await self.deployment_ownership("persist_mounted_settings"))

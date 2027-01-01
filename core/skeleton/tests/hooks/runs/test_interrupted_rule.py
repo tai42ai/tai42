@@ -13,9 +13,10 @@ from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.hooks.runs import attempt as attempt_module
-from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
 from tai42_skeleton.hooks.runs.attempt import interrupted_failure
 from tai42_skeleton.hooks.runs.models import HookRun
+from tai42_skeleton.hooks.runs.spawn import spawn_attempt
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
 
 from .conftest import START, as_process, blocked, get_run, held_run, hook
@@ -88,12 +89,11 @@ async def test_the_reclaim_passes_the_claimed_attempt_count(
 ) -> None:
     manager = hook_runs.use(backend.manager())
     await manager.register(hook("a"))
-    spawn = runtime.spawn_attempt
     as_process(monkeypatch, "dead-host:1:aaaa")
-    monkeypatch.setattr(runtime, "spawn_attempt", lambda job: None)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", lambda job: None)
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
     as_process(monkeypatch, "live-host:2:bbbb")
-    monkeypatch.setattr(runtime, "spawn_attempt", spawn)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", spawn_attempt)
 
     clock.advance(manager.settings.run_lease_seconds + 1)
     await sweep_tick()

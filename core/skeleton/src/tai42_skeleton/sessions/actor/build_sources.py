@@ -17,7 +17,8 @@ from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.sessions import AgentTemplate
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.sessions.actor.compute import StepFailedError
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_binds import bound_session_identity

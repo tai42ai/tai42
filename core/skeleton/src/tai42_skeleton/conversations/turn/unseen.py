@@ -19,9 +19,9 @@ from typing import Any, Literal, cast
 from tai42_contract.interactions import MediaItem
 
 from tai42_skeleton.conversations import cache
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryRole, TargetAction, TurnTarget
 from tai42_skeleton.conversations.person_thread import person_routes
+from tai42_skeleton.conversations.record_query import _FILTER_RECORD_SCAN
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.conversations.turn.context import (
     NOTHING_CONVERTED,
@@ -457,7 +457,7 @@ async def _walk_thread(route_name: str, thread_id: str, walk: _UnseenWalk) -> _W
     """
     route_names = await _thread_route_names(route_name, thread_id)
     store = cache.get_conversations_manager().records
-    budget = _records._FILTER_RECORD_SCAN
+    budget = _FILTER_RECORD_SCAN
     examined = 0
     stop: ConversationRecord | None = None
     truncated = False

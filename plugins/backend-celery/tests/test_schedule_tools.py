@@ -18,8 +18,8 @@ import tai42_backend_celery.core.schedule_store as schedule_store
 from tai42_backend_celery.core.settings import celery_settings
 from tai42_backend_celery.core.tasks import tool_execution
 
-from ._beat_clock import HOURLY, record
-from .conftest import SCHEDULE_OWNERSHIP, SCHEDULE_OWNERSHIP_JSON, SCHEDULE_OWNERSHIP_ROW, FakeRedis
+from ._beat_clock import HOURLY, SCHEDULE_OWNERSHIP, record
+from .conftest import SCHEDULE_OWNERSHIP_JSON, SCHEDULE_OWNERSHIP_ROW, FakeRedis
 
 
 @pytest.fixture

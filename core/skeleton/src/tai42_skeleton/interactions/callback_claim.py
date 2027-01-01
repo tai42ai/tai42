@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome
 from tai42_contract.conversations import door_channel
@@ -24,12 +24,15 @@ from tai42_contract.interactions import (
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.access_control.deployment import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.drawn_replies import DrawnReplies
+from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
 from tai42_skeleton.conversations.route_settings import named_route_settings
 from tai42_skeleton.conversations.send_models import AskReply
 from tai42_skeleton.conversations.settings import conversations_settings
+from tai42_skeleton.conversations.turn.routing import _multichannel_context
 from tai42_skeleton.interactions.answer_check import (
     FormFieldRefusedError,
     check_answer,
@@ -38,7 +41,7 @@ from tai42_skeleton.interactions.answer_check import (
     refused_fields_text,
 )
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
-from tai42_skeleton.interactions.continuation_dispatch import EXTERNAL_CALLBACK_ANSWERED_BY, continuation_due_timing
+from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
 from tai42_skeleton.interactions.expiry import expired_refusal
 from tai42_skeleton.interactions.form_shape_words import row_labels
 from tai42_skeleton.interactions.question_format import stored_question
@@ -49,9 +52,12 @@ from tai42_skeleton.interactions.withdrawal import withdrawn_mark_refusal
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.interactions import _claim_storable_answer, _let_the_run_go_on
 
-__all__ = ["claim_typed_answer", "resolve_claim", "ticket_of"]
+__all__ = ["EXTERNAL_CALLBACK_ANSWERED_BY", "claim_typed_answer", "resolve_claim", "ticket_of"]
 
 logger = logging.getLogger(__name__)
+
+# Recorded as the answerer of an answer claimed by its question's ticket.
+EXTERNAL_CALLBACK_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}external-callback"
 
 
 def ticket_of(callback_url: str) -> str:
@@ -217,14 +223,15 @@ async def _record_newest_inbound(interaction_id: str, medium_message_id: str) ->
     """
     if conversations_settings().in_memory:
         return
-    records = get_conversations_manager().records
+    manager = get_conversations_manager()
+    records = manager.records
     _, record = await records.ask_send_record(interaction_id)
     if record is None:
         return
     channel = door_channel(record.door)
     if channel is None or record.our_identity is None:
         raise ValueError(f"send record {record.message_id} of ask {interaction_id} carries no channel and our_identity")
-    settings = await named_route_settings(record.route_name, records.settings)
+    settings = await named_route_settings(manager, record.route_name, records.settings)
     await records.record_newest_inbound(
         channel,
         record.our_identity,
@@ -232,6 +239,18 @@ async def _record_newest_inbound(interaction_id: str, medium_message_id: str) ->
         medium_message_id,
         retention_ttl_seconds=settings.answer_retention_ttl_seconds,
     )
+
+
+async def _masks_reply(record: ConversationRecord) -> bool:
+    """Whether a pairing code in a reply to ``record``'s ask is masked: its route's target has multichannel on.
+
+    A route deleted since names no target, and the record's own statement of it holds.
+    """
+    route = await get_conversations_manager().get_route(record.route_name)
+    if route is None:
+        return record.multichannel
+    address = record.client_address
+    return await _multichannel_context(route, address=address, accountable=address) is not None
 
 
 async def _record_ask_reply(response: InteractionResponse) -> None:
@@ -259,7 +278,9 @@ async def _record_ask_reply(response: InteractionResponse) -> None:
             reply_to=reply_to,
             answered_at=datetime.now(UTC),
         )
-        outcome, message_id = await get_conversations_manager().records.record_ask_reply(interaction_id, reply)
+        outcome, message_id = await get_conversations_manager().records.record_ask_reply(
+            interaction_id, reply, _masks_reply
+        )
     except Exception:
         logger.exception("ask reply for interaction %s not recorded: the conversations store failed", interaction_id)
         return

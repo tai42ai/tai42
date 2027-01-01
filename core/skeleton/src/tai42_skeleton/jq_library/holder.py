@@ -32,8 +32,8 @@ from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.single_flight import SingleFlight
 
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID, check_library_file_ids
 from tai42_skeleton.jq_library.reads import listed_file_text, stored_ids
 from tai42_skeleton.jq_library.sources import LibrarySources

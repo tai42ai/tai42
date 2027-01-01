@@ -22,6 +22,7 @@ from tai42_skeleton.conversations import cache, working_signal
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import OVERLAP_DELIVERY_STATUSES, ConversationRecord, DeliveryStatus
+from tai42_skeleton.conversations.session_taken import delivered_input
 from tai42_skeleton.conversations.turn import overlap, redrive, session_turn, target
 from tai42_skeleton.conversations.turn.routing import _Multichannel
 
@@ -83,7 +84,7 @@ async def _schedule_turn(
                 )
                 await lease.end()
                 completed.set_result(record)
-                taken = session_turn.delivered_input(record)
+                taken = delivered_input(record)
                 if taken is not None and batch is not None:
                     slot.give_back()
                     await session_turn.until_session_turn_ended(route, batch, taken)
@@ -257,7 +258,7 @@ def _spawn_delivery_on_success(task: asyncio.Future[ConversationRecord], message
         working_signal.stop(message_id)
         return
     exc = task.exception()
-    if exc is not None or session_turn.delivered_input(task.result()) is None:
+    if exc is not None or delivered_input(task.result()) is None:
         working_signal.stop(message_id)
     if exc is not None:
         logger.error(

@@ -13,7 +13,8 @@ import tai42_skeleton.access_control.startup as startup
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.app.route_registry import load_all_routes, route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.connectors.oauth.client_document import DOCUMENT_PATH
 
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores

@@ -8,7 +8,7 @@ factory boot leaves the host's root logger untouched.
 The ``app`` seam is replaced with a fake: the unit under test is the factory wiring,
 not the real MCP app or manifest validation. The cold-boot manifest read is delegated
 to ``app.lifecycle.read_boot_manifest``, which the fake lifecycle stands in for, so
-patching ``asgi.instance.build_app`` reaches the whole factory path.
+holding the fake as the process app reaches the whole factory path.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from starlette.testclient import TestClient
 
 import tai42_skeleton.asgi as asgi
 import tai42_skeleton.cli.mcp_app as mcp_app
+from tai42_skeleton.app import instance
 
 _HTTP_SCOPE = {
     "type": "http",
@@ -129,7 +130,7 @@ def patch_factory_seam(monkeypatch: pytest.MonkeyPatch):
     stands in for the real cold-boot manifest read the door delegates there."""
 
     def _install(app: _FakeApp) -> _FakeApp:
-        monkeypatch.setattr(asgi.instance, "build_app", lambda: app)
+        monkeypatch.setattr(instance, "_app", app)
         return app
 
     return _install
@@ -166,7 +167,7 @@ def test_wrapper_garbage_transport_raises(root_logger_restored, monkeypatch: pyt
     # TAI_TRANSPORT env raises loudly rather than serving the default http transport.
     monkeypatch.setenv("TAI_TRANSPORT", "garbage")
     monkeypatch.delenv("TAI_STATELESS_HTTP", raising=False)
-    monkeypatch.setattr(mcp_app.instance, "build_app", lambda: _FakeApp())
+    monkeypatch.setattr(instance, "_app", _FakeApp())
     with pytest.raises(ValueError, match="transport must be one of"):
         mcp_app.create_app()
 
@@ -175,7 +176,7 @@ def test_wrapper_sse_stateless_raises(root_logger_restored, monkeypatch: pytest.
     # sse + TAI_STATELESS_HTTP=1 raises loudly rather than sse silently winning.
     monkeypatch.setenv("TAI_TRANSPORT", "sse")
     monkeypatch.setenv("TAI_STATELESS_HTTP", "1")
-    monkeypatch.setattr(mcp_app.instance, "build_app", lambda: _FakeApp())
+    monkeypatch.setattr(instance, "_app", _FakeApp())
     with pytest.raises(ValueError, match="no stateless mode"):
         mcp_app.create_app()
 
@@ -492,7 +493,7 @@ def test_factory_boot_leaves_host_logger_record_unredacted(patch_factory_seam, r
     host app's own logger record passes through unredacted, and a factory boot
     never widens that to process scope (only the CLI seams do). The real
     ``build_app`` → default-scope install wire is pinned separately in the
-    instance suite — this suite fakes ``build_app``."""
+    instance suite — this suite holds a fake app, so nothing is built."""
     from tai42_kit.logging import install_record_redaction
     from tai42_kit.logging import redaction as kit_redaction
 
@@ -503,7 +504,7 @@ def test_factory_boot_leaves_host_logger_record_unredacted(patch_factory_seam, r
     logging.setLogRecordFactory(logging.LogRecord)
     kit_redaction._SCOPE = "tai"
     try:
-        # Mirror the embed install (``build_app`` is faked out in this suite).
+        # Mirror the embed install (this suite holds a fake app, so ``build_app`` builds none).
         register_connector_log_redaction()
         install_record_redaction(scope="tai")
         patch_factory_seam(_FakeApp())

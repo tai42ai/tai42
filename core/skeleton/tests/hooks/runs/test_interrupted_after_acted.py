@@ -8,10 +8,11 @@ from tai42_contract.states import StateAttach, StateBinding, StateContext
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
 
-from tai42_skeleton.hooks.managers import base_hooks_manager
+from tai42_skeleton.hooks import firing
 from tai42_skeleton.hooks.runs import attempt as attempt_module
-from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
 from tai42_skeleton.hooks.runs.models import StartSpec
+from tai42_skeleton.hooks.runs.spawn import spawn_attempt
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 from tai42_skeleton.operations.errors import ConflictError
 
@@ -25,14 +26,13 @@ _START = StartSpec(tool="probe", input={"n": 1}, extras={"x": 1}, state_context=
 
 async def acted_then_died(manager, monkeypatch, acts: list[tuple[VisitAct, StartSpec | None]]) -> str:
     """Accept as a process that records ``acts`` on its job and then dies; returns the run id."""
-    spawn = runtime.spawn_attempt
     as_process(monkeypatch, DEAD)
-    monkeypatch.setattr(runtime, "spawn_attempt", lambda job: None)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", lambda job: None)
     [run_id] = (await manager.on_event("t", {"n": 1, "who": "pA"})).run_ids
     for act, start in acts:
         assert await manager._mark_acted(run_id, DEAD, act, start)
     as_process(monkeypatch, "live-host:2:bbbb")
-    monkeypatch.setattr(runtime, "spawn_attempt", spawn)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", spawn_attempt)
     return run_id
 
 
@@ -52,7 +52,7 @@ def spies(monkeypatch) -> dict[str, list]:
         return real_bind(key, bound_fingerprint=bound_fingerprint, door=door, owner=owner)
 
     monkeypatch.setattr(attempt_module, "bind_execution_identity", _bind)
-    monkeypatch.setattr(base_hooks_manager, "bind_execution_identity", _bind)
+    monkeypatch.setattr(firing, "bind_execution_identity", _bind)
     return seen
 
 

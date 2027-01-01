@@ -9,24 +9,21 @@ from tai42_contract.app import tai42_app
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states import StateSubject
 from tai42_contract.tools import RetryLevel, ToolRetry
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-import tai42_skeleton.operations.tool_runs as _pkg
-from tai42_skeleton.access_control.user import acting_key
+from tai42_skeleton.access_control.user import acting_key, request_identity
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundError, NotSupportedError, operation
+from tai42_skeleton.operations._submitted_tool_authz import authorize_submitted_tool
 from tai42_skeleton.operations.response_models.tool_runs import RunSubmitted, ToolRunListResponse, ToolRunView
-from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
+from tai42_skeleton.routers.tool_runs_settings import tool_runs_settings, tool_runs_store_configured
 from tai42_skeleton.tools.dispatch_gate import own_view
 
 from . import reconcile, supervisor, views
+from .capacity import release_active_slot, reserve_active_slot
 from .models import _NOT_CONFIGURED_CODE, _NOT_CONFIGURED_MESSAGE, _RUNNING, ToolRunsListQuery, ToolRunSubmission
 from .store import ToolRunStore
-
-# The package this door submodule belongs to; the package-alias seam symbols
-# (``client_ctx``, ``tool_runs_settings``, ``authorize_submitted_tool``,
-# ``request_identity``, ``_now``) are read THROUGH it at call time so a test's
-# ``setattr(operations.tool_runs, …)`` on this generation takes effect.
 
 
 @operation(
@@ -68,7 +65,7 @@ async def submit_run(
 
     # Settings are read through the cached accessor at each use, never kept across an await (a
     # configuration reload retires the instance a held local would pin).
-    store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
+    store = ToolRunStore(tool_runs_settings().key_prefix)
 
     # Resolve the name against the live registry BEFORE creating a record: an
     # unknown tool is a loud 404 up front, so a typo'd name never earns a
@@ -81,14 +78,14 @@ async def submit_run(
 
     # The run detaches from this request, so this is the ONLY edge the inner tool reaches:
     # decide it here, before a slot is reserved.
-    await _pkg.authorize_submitted_tool(tool_name, arguments)
+    await authorize_submitted_tool(tool_name, arguments)
 
     # Per-worker concurrency cap: check + increment are synchronous (no await
     # between them) so two concurrent submits cannot both pass the check before
     # either reserves its slot. The slot is released by the supervisor's
     # done-callback, or by the ``except`` below if the record write fails.
-    max_concurrent_runs = _pkg.tool_runs_settings().max_concurrent_runs
-    if not supervisor.reserve_active_slot(max_concurrent_runs):
+    max_concurrent_runs = tool_runs_settings().max_concurrent_runs
+    if not reserve_active_slot(max_concurrent_runs):
         raise UnavailableError(
             f"tool-run capacity reached ({max_concurrent_runs} concurrent runs); "
             "retry later or raise TAI_TOOL_RUNS_MAX_CONCURRENT_RUNS"
@@ -98,7 +95,7 @@ async def submit_run(
     # island: stamped on the record, the key the per-key index is built on. With no key acting only
     # the shared index is written.
     principal, key = acting_principal(), acting_key()
-    owning_identity, _restricted = _pkg.request_identity()
+    owning_identity, _restricted = request_identity()
 
     # The detached run inherits the execution identity the HTTP guard bound: ``_spawn_supervisor``
     # captures it into the run's acting context.
@@ -121,13 +118,13 @@ async def submit_run(
     submit_context = api_state_context_value(entered_door(), subject, principal)
 
     try:
-        async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
+        async with client_ctx(RedisClient, tool_runs_settings().redis) as r:
             run_id = await reconcile.create_recorded_run(r, store, tool_name, principal=principal, key=key)
         supervisor._spawn_supervisor(run_id, tool_name, arguments, submit_context, retry)
     except Exception:
         # The record never became a live run (no supervisor owns the slot), so
         # return the reserved slot here and re-raise loudly.
-        supervisor.release_active_slot()
+        release_active_slot()
         raise
     finally:
         # Release the submit-scope attribution: the spawned supervisor already captured it
@@ -150,9 +147,9 @@ async def get_run(run_id: str) -> dict:
     # genuine miss below, so the door is no oracle for the store's absence.
     if not tool_runs_store_configured():
         raise NotFoundError(f"run {run_id!r} not found")
-    store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
-    _user_id, restricted = _pkg.request_identity()
-    async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
+    store = ToolRunStore(tool_runs_settings().key_prefix)
+    _user_id, restricted = request_identity()
+    async with client_ctx(RedisClient, tool_runs_settings().redis) as r:
         record = await store.get_run(r, run_id)
         if record is None:
             raise NotFoundError(f"run {run_id!r} not found")
@@ -162,7 +159,7 @@ async def get_run(run_id: str) -> dict:
         # nothing actionable while a ``404`` would lie about existence.
         if restricted is not None and record.get("key") != restricted:
             raise ForbiddenError("run belongs to another identity")
-        record = await reconcile._reconcile_lost(r, store, run_id, record, _pkg.tool_runs_settings().result_ttl_seconds)
+        record = await reconcile._reconcile_lost(r, store, run_id, record, tool_runs_settings().result_ttl_seconds)
     return views._run_view(run_id, record)
 
 
@@ -188,11 +185,11 @@ async def list_tool_runs(tool_name: str) -> list[dict]:
     # empty collection — no store touched.
     if not tool_runs_store_configured():
         return []
-    store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
-    _user_id, restricted = _pkg.request_identity()
+    store = ToolRunStore(tool_runs_settings().key_prefix)
+    _user_id, restricted = request_identity()
     entries: list[dict[str, Any]] = []
-    async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
-        run_ids = await store.recent_run_ids(r, tool_name, _pkg.tool_runs_settings().recent_runs_limit, key=restricted)
+    async with client_ctx(RedisClient, tool_runs_settings().redis) as r:
+        run_ids = await store.recent_run_ids(r, tool_name, tool_runs_settings().recent_runs_limit, key=restricted)
         # One pipeline for every record hash — no per-id N+1 of HGETALLs.
         records = await store.get_runs(r, run_ids)
         present: list[tuple[str, dict[str, str]]] = []
@@ -211,7 +208,7 @@ async def list_tool_runs(tool_name: str) -> list[dict]:
         liveness = dict(zip(running_ids, await store.liveness_present_many(r, running_ids), strict=True))
         for run_id, record in present:
             record = await reconcile._reconcile_lost_with_liveness(
-                r, store, run_id, record, liveness.get(run_id, True), _pkg.tool_runs_settings().result_ttl_seconds
+                r, store, run_id, record, liveness.get(run_id, True), tool_runs_settings().result_ttl_seconds
             )
             entries.append(views._list_view(run_id, record))
     return entries

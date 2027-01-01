@@ -17,7 +17,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
 from tai42_skeleton.interactions import ask, parked_runs, session_ask, withdrawal
 from tai42_skeleton.interactions import reaper as reaper_module
-from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY
+from tai42_skeleton.interactions.cancel_response import CANCEL_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import session_ask_held
 from tai42_skeleton.interactions.withdrawal import cancel_session_ask, withdraw_session_ask
 from tai42_skeleton.operations.interactions import cancel_interaction

@@ -29,8 +29,7 @@ from tai42_backend_celery.core.redbeat_mapping import to_celery_schedule
 from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
 from tai42_backend_celery.core.tasks import TOOL_EXECUTION_TASK
 
-from ._beat_clock import HOUR, HOURLY, Beat, record
-from .conftest import SCHEDULE_OWNERSHIP
+from ._beat_clock import HOUR, HOURLY, SCHEDULE_OWNERSHIP, Beat, record
 
 
 def _record(cadence: Any, *, paused: bool = False) -> ScheduleRecord:

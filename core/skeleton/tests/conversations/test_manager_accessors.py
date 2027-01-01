@@ -14,7 +14,7 @@ from tai42_skeleton.conversations.ledger import ChannelSendLedger
 from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
-from tai42_skeleton.conversations.mode import ConversationModeStore
+from tai42_skeleton.conversations.mode_store import ConversationModeStore
 from tai42_skeleton.conversations.pair_codes import ConversationPairCodeStore
 from tai42_skeleton.conversations.persons import ConversationPersonStore
 from tai42_skeleton.conversations.records import ConversationRecordStore

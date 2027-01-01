@@ -14,10 +14,13 @@ from tai42_contract.channels import ReplyWindow
 from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
 
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
@@ -135,7 +138,7 @@ async def test_a_tool_turn_carries_the_channel_window(conversations_env, monkeyp
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio", OUR_IDENTITY, CLIENT, CLIENT, "hi", "PID1", medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
@@ -148,7 +151,7 @@ async def test_a_tool_turn_on_a_channel_without_the_member_carries_none(conversa
     _wire(monkeypatch, FakeManager(_tool_channel_route()), FakeChannel())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio", OUR_IDENTITY, CLIENT, CLIENT, "hi", "PID1", medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
@@ -160,9 +163,9 @@ async def test_an_api_door_turn_carries_none(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     monkeypatch.setattr(reply_window_module, "tai42_app", _NoChannelsApp())
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    await turn_module.submit_api_message(
+    await api_door_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", wait_seconds=5, client_connected=_connected
     )
     await _settle()
@@ -175,7 +178,7 @@ async def test_an_event_door_turn_carries_the_channel_window(conversations_env, 
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     conversations_env.seed_route("tool-line")
     _wire_tool(monkeypatch, lambda kw: "seed")
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio", OUR_IDENTITY, CLIENT, CLIENT, "hello", "SEED", medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
@@ -185,7 +188,7 @@ async def test_an_event_door_turn_carries_the_channel_window(conversations_env, 
     submission = ConversationEventSubmission(
         address=CLIENT, thread_id=None, event=ConversationEvent(event_id="evt-1", kind="provider.update", payload={})
     )
-    await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+    await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
     await _settle()
 
     assert tools.calls[-1]["arguments"]["turn"]["reply_window"] == OPEN_JSON
@@ -203,7 +206,7 @@ async def test_a_failed_read_is_a_recorded_error_outcome(conversations_env, monk
     tools = _wire_tool(monkeypatch, lambda kw: "never")
 
     with caplog.at_level(logging.ERROR, logger=_TURN_LOGGER):
-        message_id = await turn_module.accept(
+        message_id = await intake_module.accept(
             "twilio",
             OUR_IDENTITY,
             CLIENT,
@@ -239,7 +242,7 @@ async def test_an_agent_or_session_target_turn_reads_no_window(conversations_env
 
     monkeypatch.setattr(session_turn_module, "_run_session_turn", _deliver)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio", OUR_IDENTITY, CLIENT, CLIENT, "hi", "PID1", medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
@@ -280,7 +283,7 @@ async def test_a_late_tool_reply_reads_the_window_fresh(conversations_env, monke
     channel.window = OPEN
 
     with delivery_fire("c-late"):
-        out = await turn_module.deliver_tool_completion(
+        out = await completion_delivery_module.deliver_tool_completion(
             thread_id=f"bridge:tool-line:{CLIENT}",
             route_name="tool-line",
             client_address=CLIENT,
@@ -303,7 +306,7 @@ async def test_a_late_tool_reply_reads_the_window_fresh(conversations_env, monke
 async def test_a_late_read_fault_delivers_the_client_safe_notice(conversations_env, monkeypatch, caplog):
     channel = WindowChannel(ConnectionError("vendor store down"))
     route = _tool_channel_route(reply_expr="$turn.reply_window | tojson")
-    deliver = turn_module.deliver_tool_completion
+    deliver = completion_delivery_module.deliver_tool_completion
     _wire(monkeypatch, FakeManager(route), channel)
     await _seed_intake(route)
 

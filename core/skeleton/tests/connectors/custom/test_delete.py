@@ -21,8 +21,9 @@ import tai42_skeleton.connectors.types  # noqa: F401 registers the record's type
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.connectors import fleet
-from tai42_skeleton.connectors.custom import delete, ownership
-from tai42_skeleton.connectors.custom.delete import delete_connector, kept_tool_names
+from tai42_skeleton.connectors.custom import delete, kept_names, ownership, removal
+from tai42_skeleton.connectors.custom.delete import delete_connector
+from tai42_skeleton.connectors.custom.kept_names import kept_tool_names
 from tai42_skeleton.connectors.custom.store import read_custom_connector
 from tai42_skeleton.media_formats.referees import media_conversion_referee
 from tai42_skeleton.media_formats.store import conversions_naming, declare_conversion, remove_conversion
@@ -90,7 +91,7 @@ async def test_a_delete_that_fails_leaves_everything_as_it_was_and_tells_nobody(
     async def lost(_conn: object, _connector_id: str) -> bool:
         raise ConnectionError("the database went away")
 
-    monkeypatch.setattr(delete, "delete_custom_connector", lost)
+    monkeypatch.setattr(removal, "delete_custom_connector", lost)
     with pytest.raises(ConnectionError, match="the database went away"):
         await delete_connector(record.connector_id)
 
@@ -105,10 +106,10 @@ async def test_the_overlay_of_a_tool_s_branches_goes_with_the_tool_s(
 ) -> None:
     record = await run.create(tools=("send", "send_later"))
     branch = f"{record.name}__send_later"
-    monkeypatch.setattr(delete, "served_tool_names", lambda name, _listings: [f"{name}__send"])
+    monkeypatch.setattr(kept_names, "served_tool_names", lambda name, _listings: [f"{name}__send"])
     tools = SimpleNamespace(branches_of=lambda tool: [branch] if tool == f"{record.name}__send" else [])
     app = SimpleNamespace(tools=tools, tool_meta=instance.app.tool_meta, versioning=instance.app.versioning)
-    monkeypatch.setattr(delete.instance, "_app", app)
+    monkeypatch.setattr(instance, "_app", app)
 
     assert await kept_tool_names(record) == [f"{record.name}__send", branch]
     await delete_connector(record.connector_id)

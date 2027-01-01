@@ -23,10 +23,13 @@ from tai42_contract.interactions import (
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._fakes.reply_texts import reply_texts_in
 
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
@@ -192,9 +195,11 @@ async def test_a_tool_turn_failing_without_a_reply_answers_with_the_route_text(c
 async def _open_api_thread(env, monkeypatch) -> None:
     """Open the ``tool-api`` thread ``u-7`` with one ordinary api message turn."""
     env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _posting([]))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _posting([]))
     _wire_tool(monkeypatch, lambda _kw: "seed")
-    await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)
+    await api_door_module.submit_api_message(
+        "tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected
+    )
     await _settle()
 
 
@@ -217,7 +222,7 @@ async def test_an_event_turn_failing_without_a_reply_delivers_nothing(conversati
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.turn"):
-        result = await turn_module.submit_event(
+        result = await event_door_module.submit_event(
             "tool-line", event_submission(address="+15550002222"), "svc-int", client_connected=_connected
         )
         await _settle()
@@ -243,7 +248,7 @@ async def test_an_event_turn_failing_with_a_reply_answers_with_the_reply(convers
     await open_channel_thread(conversations_env, monkeypatch, channel)
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME, reply=_REPLY)))
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-line", event_submission(address="+15550002222"), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -263,7 +268,7 @@ async def test_a_platform_error_on_an_event_turn_delivers_nothing(conversations_
     await open_channel_thread(conversations_env, monkeypatch, channel)
     _wire_tool(monkeypatch, lambda _kw: {"count": 42})
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-line", event_submission(address="+15550002222"), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -287,7 +292,7 @@ async def test_a_form_turn_failing_before_the_target_answers_with_the_route_text
     tools = _wire_tool(monkeypatch, lambda _kw: "unreachable")
     monkeypatch.setattr(tool_turn_module, "evaluate_door_contract", _door_contract_error)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -315,10 +320,10 @@ async def test_an_api_event_turn_failing_without_a_reply_waits_out_an_error_with
     _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")))
     await _open_api_thread(conversations_env, monkeypatch)
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _posting(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _posting(posted))
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-api",
         event_submission(address="alice/u-7", wait_seconds=WAIT_TIMEOUT_S),
         "alice",
@@ -336,10 +341,10 @@ async def test_an_api_event_turn_failing_without_a_reply_posts_an_error_with_no_
     _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")))
     await _open_api_thread(conversations_env, monkeypatch)
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _posting(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _posting(posted))
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-api", event_submission(address="alice/u-7"), "alice", client_connected=_connected
     )
     await _settle()
@@ -355,10 +360,10 @@ async def test_an_api_event_turn_failing_with_a_reply_posts_the_reply(conversati
     _wire(monkeypatch, FakeManager(_tool_api_route(reply_texts=reply_texts_in("es", error=ROUTE_TEXT), locale="es")))
     await _open_api_thread(conversations_env, monkeypatch)
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _posting(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _posting(posted))
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME, reply=_REPLY)))
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-api", event_submission(address="alice/u-7"), "alice", client_connected=_connected
     )
     await _settle()
@@ -372,7 +377,7 @@ async def test_an_api_event_turn_failing_with_a_reply_posts_the_reply(conversati
 
 
 _COMPLETION_TOOLS = [
-    pytest.param(turn_module.deliver_tool_completion, _tool_channel_route, "tool-line", id="tool"),
+    pytest.param(completion_delivery_module.deliver_tool_completion, _tool_channel_route, "tool-line", id="tool"),
 ]
 
 
@@ -481,7 +486,7 @@ async def test_a_completion_of_an_event_turn_whose_result_cannot_be_mapped_recor
     _wire(monkeypatch, FakeManager(route), channel)
 
     out = await fire_in_delivery(
-        turn_module.deliver_tool_completion,
+        completion_delivery_module.deliver_tool_completion,
         thread_id="bridge:tool-line:+15550002222",
         route_name="tool-line",
         client_address="+15550002222",
@@ -509,10 +514,10 @@ async def test_an_api_completion_of_an_event_turn_without_a_reply_posts_an_error
     _wire(monkeypatch, FakeManager(route))
     conversations_env.seed_route("tool-api")
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _posting(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _posting(posted))
 
     await fire_in_delivery(
-        turn_module.deliver_tool_completion,
+        completion_delivery_module.deliver_tool_completion,
         thread_id="bridge:tool-api:u-7",
         route_name="tool-api",
         client_address="u-7",

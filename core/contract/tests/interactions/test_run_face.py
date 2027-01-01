@@ -10,13 +10,12 @@ from tai42_contract.interactions import (
     get_resume_continuation_tool,
     open_nested_run_face,
     outer_run_face,
-    reset_chained_resume,
     reset_resume_continuation_tool,
     reset_resumed_lineage,
-    set_chained_resume,
     set_resume_continuation_tool,
     set_resumed_lineage,
 )
+from tai42_contract.interactions.chained_resume import reset_chained_resume, set_chained_resume
 
 
 def _routing(key: str) -> ChainedResume:

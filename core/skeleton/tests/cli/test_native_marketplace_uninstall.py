@@ -20,7 +20,7 @@ from tests.marketplace._specs import connector_item, make_spec
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.cli.native import marketplace_uninstall
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace.environments.settings import PLUGINS_DIR_UNSET
 from tai42_skeleton.marketplace.errors import PipFailedError
 from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
@@ -226,7 +226,7 @@ def test_an_offline_uninstall_whose_config_provider_is_absent_exits_non_zero_nam
     def _absent_provider() -> Any:
         raise ImportError("config mode 'vault' needs the 'tai42_config_vault' provider (install tai42-config-vault)")
 
-    monkeypatch.setattr(instance, "build_app", _absent_provider)
+    monkeypatch.setattr("tai42_skeleton.app.build.build_app", _absent_provider)
 
     result = _invoke()
 

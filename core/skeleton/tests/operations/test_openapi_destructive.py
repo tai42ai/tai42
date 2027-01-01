@@ -13,8 +13,9 @@ import json
 from pydantic import BaseModel
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
-from tai42_skeleton.app.route_registry import load_api_routes, route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.cli.openapi import build_openapi_spec, version
 from tai42_skeleton.operations import OperationRegistry, operation, register_operation_route
 from tai42_skeleton.operations.decorator import operation_metadata_of
