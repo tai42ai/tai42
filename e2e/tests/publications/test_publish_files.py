@@ -32,6 +32,7 @@ from tai42_e2e.publications import (
     visit,
 )
 from tai42_e2e.session_log import turn_tool_call
+from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import calling_session, close, opened, person, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import act_on_team_thing, out_of_reach
@@ -297,6 +298,7 @@ async def test_a_source_that_is_not_there_to_take_is_refused_and_makes_no_public
     assert (status, text.partition(":")[0]) == (400, "name the kind")
 
     await close(api, session_id)
+    await state(api, session_id, "closed")
     assert await refusal_of(api, "POST", versions, json={**source, "kind": "files"}) == (409, "the session is closed")
     assert await refusal_of(api, "GET", publication_path(name)) == (404, out_of_reach("publication", name))
 
