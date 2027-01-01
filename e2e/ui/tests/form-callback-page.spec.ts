@@ -1325,7 +1325,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       });
       await change(page, 'source', '1');
       await (await sent(form, 0)).fail();
-      await expect(page.locator('#err')).toHaveText('the update failed');
+      await expect(page.locator('#err')).toHaveText(
+        'Sorry, this form could not be updated right now. Please try again.',
+      );
       await change(page, 'source', '2');
       await (await sent(form, 1)).update({ values: { total: '20' } });
       await expect(field(page, 'total')).toHaveValue('20');
