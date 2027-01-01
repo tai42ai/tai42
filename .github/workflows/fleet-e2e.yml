@@ -210,6 +210,8 @@ jobs:
           git -C tai-marketplace checkout --detach "$SRC_REF"
       - name: Build the Studio SPA
         uses: ./.github/actions/studio-spa
+        with:
+          cache: 'false'
       - name: Install the ui/ workspace
         working-directory: e2e/ui
         run: pnpm install --frozen-lockfile

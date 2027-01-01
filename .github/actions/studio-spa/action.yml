@@ -11,6 +11,11 @@ inputs:
       Whether to build the SPA. A run against a running stack (TAI_E2E_TARGET set)
       builds no stack and passes "false": only the toolchain is set up.
     default: 'true'
+  cache:
+    description: >-
+      Whether to keep the pnpm store in the actions cache. A run that installs another
+      repository's unmerged commit passes "false": what it saves, runs on main restore.
+    default: 'true'
 
 runs:
   using: composite
@@ -24,6 +29,11 @@ runs:
       uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
       with:
         node-version: '22'
+        cache: ${{ inputs.cache == 'true' && 'pnpm' || '' }}
+        # The installs of the job: this action's own, and the e2e workspace's.
+        cache-dependency-path: |
+          tai-studio/pnpm-lock.yaml
+          e2e/pnpm-lock.yaml
 
     - name: Build the Studio SPA
       if: inputs.build == 'true'
