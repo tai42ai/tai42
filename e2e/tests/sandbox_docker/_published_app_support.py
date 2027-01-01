@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -60,13 +61,17 @@ _SLEEP_DEADLINE = 120.0
 
 
 def docker_publishing_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The sessions stack over the docker provider on the live engine, an idle sandbox slept within a second."""
+    """The sessions stack over the docker provider on the live engine, an idle sandbox slept within a second.
+
+    A template's environment may name :data:`APP_IMAGE` there, and no other image.
+    """
     base = build_sessions_stack(res, variants)
     env = {
         **base.env,
         **engine_provider_env(sandbox_profile()),
         "SANDBOX_DOCKER_REAP_INTERVAL_SECONDS": "1",
         "TAI_SANDBOX_FILE_TRANSFER_TIMEOUT_SECONDS": str(_TRANSFER_BOUND_SECONDS),
+        "TAI_SANDBOX_IMAGES": json.dumps([APP_IMAGE]),
     }
     manifest = {**base.manifest, "sandbox_module": "tai42_sandbox_docker.provider"}
     return replace(base, name="publishing-docker", manifest=manifest, env=env)
