@@ -98,7 +98,7 @@ describe('SchemaFormAnswer reactions', () => {
     await waitFor(() => expect(screen.getByRole('textbox')).toHaveValue(''));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(screen.getByText('"qty" is required')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
     expect(screen.queryByText('must not be null')).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });
@@ -183,7 +183,7 @@ describe('SchemaFormAnswer reactions', () => {
     // Red is gone from the list, so nothing is picked.
     expect(screen.getByRole('radio', { name: 'Green' })).not.toBeChecked();
     await user.click(screen.getByRole('button', { name: 'Answer' }));
-    await waitFor(() => expect(screen.getByText('"colour" is required')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
     expect(screen.queryByText('must be one of the allowed values')).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
 
@@ -301,7 +301,7 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(screen.getByText('"colour" is required')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
     expect(screen.queryByText('must be one of the allowed values')).not.toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });
@@ -446,7 +446,7 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(screen.getByText('"qty" is required')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('textbox')).toHaveValue('');
     expect(onAnswer).not.toHaveBeenCalled();
@@ -495,7 +495,7 @@ describe('SchemaFormAnswer reactions', () => {
     await waitFor(() =>
       expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent('Step 1 of 2 · One'),
     );
-    expect(screen.getByText('"first" is required')).toBeInTheDocument();
+    expect(screen.getByText('This field is required')).toBeInTheDocument();
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
@@ -646,7 +646,7 @@ describe('SchemaFormAnswer reactions', () => {
 
     await user.click(screen.getByRole('button', { name: 'Next' }));
 
-    await waitFor(() => expect(screen.getByText('"colour" is required')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('This field is required')).toBeInTheDocument());
     expect(screen.getByText('Step 1 of 2').closest('p')).toHaveTextContent('Step 1 of 2 · One');
     expect(screen.getByRole('radio', { name: 'Green' })).toBeInTheDocument();
   });
@@ -677,7 +677,9 @@ describe('SchemaFormAnswer reactions', () => {
     await user.type(screen.getByRole('textbox'), 'x');
 
     await waitFor(() =>
-      expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(/malformed form update/),
+      expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(
+        'Sorry, this form could not be updated right now.',
+      ),
     );
   });
 
@@ -694,7 +696,9 @@ describe('SchemaFormAnswer reactions', () => {
     await user.type(screen.getByRole('textbox'), 'x');
 
     await waitFor(() =>
-      expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(/data-reaction-endpoint/),
+      expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(
+        'Sorry, this form could not be updated right now.',
+      ),
     );
   });
 
@@ -1069,7 +1073,7 @@ describe('SchemaFormAnswer image slots', () => {
 
     await waitFor(() =>
       expect(screen.getByTestId('form-reaction-error')).toHaveTextContent(
-        'The form could not update: the reaction door returned a malformed form update',
+        'Sorry, this form could not be updated right now. Please try again.',
       ),
     );
     expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(

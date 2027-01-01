@@ -20,6 +20,7 @@ from tai42_channel_telegram.client import (
     get_file,
     send_chat_action,
     send_file,
+    set_message_reaction,
 )
 
 from .conftest import _TOKEN, multipart_parts
@@ -31,6 +32,7 @@ _CALLS: list[tuple[str, Callable[[], Awaitable[object]]]] = [
     ("sendDocument", lambda: send_file(_TOKEN, "sendDocument", {"chat_id": "1"}, _PART, "chat 1")),
     ("getFile", lambda: get_file(_TOKEN, "file-1")),
     ("sendChatAction", lambda: send_chat_action(_TOKEN, 555, "typing")),
+    ("setMessageReaction", lambda: set_message_reaction(_TOKEN, 555, 42, "👍")),
     ("answerCallbackQuery", lambda: answer_callback_query(_TOKEN, "cb-1")),
 ]
 _every_call = pytest.mark.parametrize(("method", "call"), _CALLS, ids=[method for method, _ in _CALLS])

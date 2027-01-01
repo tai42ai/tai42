@@ -2,12 +2,9 @@
  * The transcript data model: the typed shapes one visitor's conversation folds
  * into, and the empty model a fresh subscription starts from.
  *
- * The wire carries seven events. `chat.message`, `chat.question`, `chat.media`,
- * `chat.form` and `chat.unavailable` are transcript ENTRIES and become items in
- * arrival order (`chat.unavailable` is the placeholder for a stored entry the server
- * could not render); `chat.answered` is not an entry of its own — it settles the
- * question it names, so it only records an interaction id; `chat.backlog_done` marks
- * the replayed backlog as complete.
+ * A frame that is a transcript ENTRY becomes an item, in arrival order. A frame about
+ * an entry — a question's end, a message's reaction — is no item: it is recorded under
+ * the id it names, so it holds whether that entry came before it or comes after it.
  */
 import type { JsonSchema } from '@tai42/studio-sdk';
 
@@ -240,16 +237,14 @@ export interface FieldWording {
 }
 
 /** The caller's words for a form's chrome: the terminal button of a one-page form
- * (`submit`), the Back button of a stepped form (`back`), the line drawn when a mid-form
- * reaction fails (`updateFailed`, an optional `{reason}` token takes the door's reason), the
+ * (`submit`), the Back button of a stepped form (`back`), the
  * stepped form's progress line (`stepProgress`, with `{step}` and `{steps}`), and the
  * per-field words (`fields`). The web form draws no form `title`/`open`/`cancel`/
- * `review_empty` (it is rendered inline) and no `error_line` summary, so those catalogue
- * members are not read here. Each word is `null` when the caller set none. */
+ * `review_empty` (it is rendered inline), so those catalogue members are not read here.
+ * Each word is `null` when the caller set none. */
 export interface FormWording {
   readonly submit: string | null;
   readonly back: string | null;
-  readonly updateFailed: string | null;
   readonly stepProgress: string | null;
   readonly fields: Readonly<Record<string, FieldWording>>;
 }
@@ -260,21 +255,16 @@ export interface ChoiceWording {
   readonly groupLabel: string | null;
 }
 
-/** The caller's words for a question's answer controls and refusal sentences: the
+/** The caller's words for a question's answer controls: the
  * link-out control (`open`), the affirmative/negative controls (`confirm`/`decline`), the
- * send button (`submit`), the empty-input hint (`replyHint`), the sentence drawn when an
- * answer is refused and may be given again (`rejected`), and the one drawn when it is
- * refused and the question can no longer be answered (`rejectedFinal`); in either an
- * optional `{reason}` token takes the door's reason. Each is `null` when the caller set
- * none. */
+ * send button (`submit`) and the empty-input hint (`replyHint`). Each is `null` when the
+ * caller set none. */
 export interface AnswerWording {
   readonly open: string | null;
   readonly confirm: string | null;
   readonly decline: string | null;
   readonly submit: string | null;
   readonly replyHint: string | null;
-  readonly rejected: string | null;
-  readonly rejectedFinal: string | null;
 }
 
 /** The caller's words for a live question card's countdown: the visible plural line
@@ -291,15 +281,13 @@ export interface CountdownWording {
 
 /** The caller's words for in-flight and settled status copy: the in-flight send label
  * (`sending`), the settled-card badges (`answered`/`expired`/`closed`), the ask-less
- * form's local sent badge and no-longer-available line (`sent`/`unavailable`), and the
- * live-countdown words (`countdown`). Each is `null` when the caller set none. */
+ * form's local sent badge (`sent`), and the live-countdown words (`countdown`). Each is `null` when the caller set none. */
 export interface StatusWording {
   readonly sending: string | null;
   readonly answered: string | null;
   readonly expired: string | null;
   readonly closed: string | null;
   readonly sent: string | null;
-  readonly unavailable: string | null;
   readonly countdown: CountdownWording | null;
 }
 
@@ -328,7 +316,7 @@ interface QuestionBase {
   readonly timeoutAt: string;
   readonly ts: string;
   /** The send's platform-drawn texts the question's surfaces draw — the answer
-   * controls, field placeholders, settled-state badges, countdown and refusal line.
+   * controls, field placeholders, settled-state badges and countdown.
    * `null` when the send carried none; each surface then shows its own word. */
   readonly wording: Wording | null;
 }
@@ -365,6 +353,9 @@ export type ChatItem =
       readonly id: string;
       /** `in` is the visitor's own message, `out` the agent's. */
       readonly direction: 'in' | 'out';
+      /** The id a reaction names the visitor's own message by; `null` on the agent's,
+       * which is named by its `id`. */
+      readonly mediumMessageId: string | null;
       readonly text: string;
       readonly ts: string;
       /** The attachments the visitor sent with this message — the same shape a media
@@ -413,16 +404,33 @@ export type ChatItem =
 /** How a question ended, as a `chat.answered` or `chat.settled` frame reports it. */
 export type SettledEnd = 'answered' | 'withdrawn';
 
-/** The folded stream: the ordered items, a fast id index for the dedupe, and how
- * each settled question ended, by interaction id. */
+/** One `chat.message_reaction` frame: an emoji put on a message, or taken off it, by the
+ * visitor (`in`) or by the other side (`out`). */
+export interface MessageReaction {
+  readonly messageId: string;
+  readonly direction: 'in' | 'out';
+  readonly emoji: string;
+  readonly removed: boolean;
+}
+
+/** The emoji each side has on one message, in the order they were put. */
+export type MessageReactions = Readonly<Record<MessageReaction['direction'], readonly string[]>>;
+
+export const NO_REACTIONS: MessageReactions = { in: [], out: [] };
+
+/** The folded stream: the ordered items, a fast index of the ids folded for the dedupe,
+ * how each settled question ended, by interaction id, and the emoji on each message, by
+ * the id a reaction names it by. */
 export interface StreamModel {
   readonly items: readonly ChatItem[];
   readonly ids: ReadonlySet<string>;
   readonly settled: ReadonlyMap<string, SettledEnd>;
+  readonly reactions: ReadonlyMap<string, MessageReactions>;
 }
 
 export const EMPTY_MODEL: StreamModel = {
   items: [],
   ids: new Set(),
   settled: new Map(),
+  reactions: new Map(),
 };

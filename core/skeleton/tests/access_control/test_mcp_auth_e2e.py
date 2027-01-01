@@ -1,19 +1,16 @@
-"""End-to-end: the mcp-SDK route gate admits a valid access-control key.
+"""End-to-end: the access-control stack is the one gate of a main MCP endpoint.
 
-fastmcp wraps the main ``/mcp`` (and ``/sse``) endpoints in the mcp-SDK
-``RequireAuthMiddleware``, whose gate is ``isinstance(scope["user"],
-AuthenticatedUser)``. This stands the REAL :class:`AuthAdapter` middleware chain
-in front of that exact gate and drives it with a valid and an invalid key: a
-valid key must reach the guarded endpoint (NOT a blanket 401), an invalid or
-missing key must be rejected 401. A unit-level ``TaiUser`` assertion in isolation
-cannot see the SDK's auth gate, so this test stands the real ``AuthAdapter`` /
-``RequireAuthMiddleware`` chain in front of ``/mcp`` and drives that exact gate.
+fastmcp mounts the main ``/mcp`` and ``/sse`` endpoints behind a gate of its own, which
+refuses a request with no ``Authorization`` header; the platform's assembly takes it off.
+This stands the REAL :class:`AuthAdapter` middleware chain in front of an endpoint mounted
+and assembled that way: a valid key in the key header must reach the endpoint, an invalid
+or missing key must be rejected 401.
 """
 
 from __future__ import annotations
 
 import pytest
-from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
+from fastmcp.server.auth.middleware import RequireAuthMiddleware
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Mount
@@ -24,6 +21,7 @@ from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.app.transport_stream import take_off_library_gate
 
 from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
@@ -54,19 +52,16 @@ def _client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     pg.add_policy("owner1", scopes=["*"])
     install_access_control_stores(monkeypatch, pg, fake)
 
-    # The guarded endpoint mimics fastmcp's /mcp mount: the mcp-SDK route gate wraps
-    # it, and the real access-control middleware chain runs in front.
+    # fastmcp's own mount of an authenticated transport, then the platform's assembly step.
     guarded = RequireAuthMiddleware(_endpoint, required_scopes=[])
     app = Starlette(routes=[Mount("/mcp", app=guarded)], middleware=AuthAdapter(settings).get_middleware())
+    take_off_library_gate(app)
     return TestClient(app)
 
 
 def test_mcp_admits_valid_key(monkeypatch: pytest.MonkeyPatch, bound_app) -> None:
     client = _client(monkeypatch)
     resp = client.get("/mcp", headers={"X-Api-Key": _VALID_KEY})
-    # The mcp-SDK gate recognizes ``TaiUser`` as an ``AuthenticatedUser`` and admits
-    # the request — NOT a blanket 401.
-    assert resp.status_code != 401
     assert resp.status_code == 200
     assert resp.text == "mcp-ok"
 

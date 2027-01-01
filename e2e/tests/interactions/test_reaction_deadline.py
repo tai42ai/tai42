@@ -46,5 +46,5 @@ async def test_a_reaction_is_cut_at_the_deadline_its_form_declares(
         json={"event": {"kind": "field_changed", "field": "tier"}, "values": {"tier": "gold"}},
     )
 
-    assert refused == (502, f"reaction handler {SCRIPTED_FORM_REACTION!r} exceeded the 2.0s deadline")
+    assert refused == (502, "Sorry, this form could not be updated right now. Please try again.")
     assert len(decoded_records(stack, f"form_reaction:{interaction_id}")) == 1

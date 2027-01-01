@@ -1,8 +1,7 @@
 """Errors a mid-form reaction raises through the ``react`` facet.
 
 One family so a consumer catches :class:`FormReactionError` and reaches every reaction failure.
-Each error's ``reason`` is the sentence the reaction door shows the person, and the ``{reason}``
-a form's ``update_failed`` sentence takes.
+Each error's ``reason`` is what the person is told of it; a handler's failure has none.
 """
 
 from __future__ import annotations
@@ -11,24 +10,22 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# The most characters a reaction error's ``reason`` holds. A surface that fills a
-# ``{reason}`` token into a vendor-capped text checks its template against this worst case
-# at send. The reason can carry handler-supplied text (field names, a handler's error map),
-# so this is an abuse ceiling: a real reason is far shorter.
+# The most characters a reaction error's ``reason`` holds. The reason can carry handler-supplied
+# text (field names, a handler's error map), so this is an abuse ceiling: a real reason is far shorter.
 FORM_REACTION_REASON_MAX_CHARS = 500
 
 
 class FormReactionError(Exception):
     """A mid-form reaction that could not complete.
 
-    ``reason`` is the sentence the reaction door shows the person (a form's ``update_failed``
-    ``{reason}``), at most :data:`FORM_REACTION_REASON_MAX_CHARS` characters. A longer sentence
-    is logged whole at WARNING, kept whole as the exception message, and shortened in ``reason``
-    to the bound with a trailing ellipsis.
+    ``reason`` is the sentence that tells the person why, at most
+    :data:`FORM_REACTION_REASON_MAX_CHARS` characters. A longer sentence is logged whole at WARNING,
+    kept whole as the exception message, and shortened in ``reason`` to the bound with a trailing
+    ellipsis.
     """
 
     def __init__(self, reason: str) -> None:
-        """Carry ``reason``, the door's sentence (bounded), and use the whole sentence as the exception message."""
+        """Carry ``reason`` (bounded), and use the whole sentence as the exception message."""
         if len(reason) > FORM_REACTION_REASON_MAX_CHARS:
             logger.warning(
                 "%s reason is %d characters, over the %d-character bound; the person sees it shortened: %s",
@@ -52,4 +49,13 @@ class FormReactionRequestError(FormReactionError):
 
 
 class FormReactionHandlerError(FormReactionError):
-    """The reaction handler raised, missed its deadline, or returned an invalid form update."""
+    """The reaction handler raised, missed its deadline, or returned an invalid form update.
+
+    How it failed is the exception's message, for the log and the caller. It tells the person nothing, so
+    ``reason`` is empty: a surface says that the form could not update, or was not submitted.
+    """
+
+    def __init__(self, failure: str) -> None:
+        """Use ``failure`` as the exception message alone."""
+        super().__init__("")
+        self.args = (failure,)

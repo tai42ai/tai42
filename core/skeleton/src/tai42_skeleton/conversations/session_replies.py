@@ -1,8 +1,8 @@
 """A session's replies to an address of a conversation route, each sent through the route's answer delivery.
 
 A reply is a text of the session's — a turn's ``message.final`` — or a line of the route's catalogue the session owes
-the address — ``unavailable`` for an input it dropped, ``error`` for an input whose turn ended with no reply — sent
-as a failed turn's line is. It is
+the address — ``unavailable`` for an input it dropped, ``error`` for an input whose turn failed or ran and ended with no
+reply — sent as a failed turn's line is. It is
 minted as an ``operator`` record of the address's conversation, keyed by what it answers — a text names the session
 as its target, so the thread reads it as the session's own, and a text of a turn on a route's message names that
 message's record as its turn, so the message's held state writes settle on it — and driven through the delivery

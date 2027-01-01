@@ -11,7 +11,14 @@ from tai42_contract.conversations import ConversationRoute, Person, door_channel
 from tai42_contract.interactions import LocationElement, MediaItem
 
 from tai42_skeleton.conversations.models import ConversationRecord
-from tai42_skeleton.conversations.turn.context import _event_block, _inbound_fields, _record_inbound_fields, _turn_block
+from tai42_skeleton.conversations.turn.context import (
+    NOTHING_CONVERTED,
+    FileOutcomes,
+    _event_block,
+    _inbound_fields,
+    _record_inbound_fields,
+    _turn_block,
+)
 from tai42_skeleton.conversations.turn.overlap import is_message_turn
 
 if TYPE_CHECKING:
@@ -21,17 +28,18 @@ if TYPE_CHECKING:
     from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 
 
-def _overlap_message_entries(records: list[ConversationRecord]) -> list[dict[str, object]]:
+def _overlap_message_entries(records: list[ConversationRecord], converted: FileOutcomes) -> list[dict[str, object]]:
     """The ``{id, text, accepted_at}`` payload entries for a batch's records, media/form when carried.
 
     Each record contributes its id, verbatim inbound text and acceptance moment, plus its
-    ``params`` / ``form`` / ``form_tag`` / ``attachments`` / ``location`` / ``reply_to`` when it carried them — the
-    shape the ``messages`` and ``superseded`` payload keys share under ``deliver="all"``.
+    ``params`` / ``form`` / ``form_tag`` / ``attachments`` / ``location`` / ``reply_to`` when it carried them, each
+    attachment with its outcome of ``converted`` — the shape the ``messages`` and ``superseded`` payload keys share
+    under ``deliver="all"``.
     """
     entries: list[dict[str, object]] = []
     for r in records:
         entry: dict[str, object] = {"id": r.message_id, "text": r.inbound_text, "accepted_at": r.created_at}
-        entries.append(entry | _record_inbound_fields(r))
+        entries.append(entry | _record_inbound_fields(r, converted))
     return entries
 
 
@@ -52,6 +60,7 @@ def turn_payload(
     location: LocationElement | None,
     reply_window: ReplyWindow,
     unseen: ThreadUnseen,
+    converted: FileOutcomes = NOTHING_CONVERTED,
 ) -> dict[str, object]:
     """The document a route's turn is shaped from: a tool target's dispatch payload, a session's start program's input.
 
@@ -65,6 +74,8 @@ def turn_payload(
     (a message turn only) the payload gains ``messages`` — the batch in order — and,
     when non-empty, ``superseded``; ``message`` and ``attachments`` are then the turn's whole
     text and files, in order, and the lead's own top-level ``form``/``location`` stay the lead's.
+    ``converted`` holds what the route's conversions made of the turn's files: a file's outcome stands on it as
+    ``converted`` wherever the payload holds the file whole.
     """
     payload: dict[str, object] = {
         "message": text,
@@ -82,6 +93,7 @@ def turn_payload(
             thread_id=thread_id,
             reply_window=reply_window,
             unseen=unseen,
+            converted=converted,
         ),
     }
     if record.inbound_kind == "event":
@@ -101,13 +113,14 @@ def turn_payload(
         attachments=attachments,
         location=location,
         reply_to=record.inbound_reply_to,
+        converted=converted,
     )
     if route.overlap.deliver == "all" and is_message_turn(record):
         # The whole turn: the ordered batch, and the superseded records it carries when non-empty.
         # An event turn is never batched, so it never grows these keys.
-        payload["messages"] = _overlap_message_entries(batch.members)
+        payload["messages"] = _overlap_message_entries(batch.members, converted)
         if batch.superseded:
-            payload["superseded"] = _overlap_message_entries(batch.superseded)
+            payload["superseded"] = _overlap_message_entries(batch.superseded, converted)
     return payload
 
 

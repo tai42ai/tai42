@@ -5,7 +5,7 @@ a single ``TaiApp`` protocol that exposes them as namespaces (``app.tools``,
 ``app.agent_kinds``, ...). The app members are partitioned across the
 sub-protocols — each lives in exactly one, save the shared leaf names
 ``store`` (``versioning`` + ``presets`` + ``tool_meta``), ``register``
-(``webhook_verifiers`` + ``channels`` + ``ownership`` + ``agent_kinds``) and ``get``
+(``webhook_verifiers`` + ``channels`` + ``ownership`` + ``agent_kinds`` + ``page_kinds``) and ``get``
 (``webhook_verifiers`` + ``channels`` + ``agent_kinds``). The runtime forwarding handle is
 ``tai42_app`` (see :mod:`tai42_contract.app.handle`).
 """
@@ -36,6 +36,7 @@ from .facets import (
     AppMedia,
     AppMonitoring,
     AppOwnership,
+    AppPageKinds,
     AppPresets,
     AppSandboxes,
     AppStates,
@@ -69,6 +70,11 @@ class TaiApp(Protocol):
     @property
     def agent_kinds(self) -> AppAgentKinds:
         """Agent-kind registration and lookup."""
+        ...
+
+    @property
+    def page_kinds(self) -> AppPageKinds:
+        """Page-kind registration."""
         ...
 
     @property
@@ -233,6 +239,7 @@ __all__ = [
     "AppMedia",
     "AppMonitoring",
     "AppOwnership",
+    "AppPageKinds",
     "AppPresets",
     "AppSandboxes",
     "AppStates",

@@ -1,5 +1,5 @@
 """``collect_kind_status`` reports the eleven pluggable kinds plus one row per
-DB-backed gated feature, each with the live ``active``/``default``/``off`` state of
+gated feature, each with the live ``active``/``default``/``off`` state of
 its registry or store config, and the NoOp-monitoring warning fires once per
 process only when NoOp is the active recorder."""
 
@@ -24,6 +24,7 @@ from tai42_skeleton.monitoring.registry import init_monitoring, reset_monitoring
 from tai42_skeleton.plugins.registry import StudioPluginError
 from tai42_skeleton.template import files_extra
 
+from .._deployment_settings import set_public_base_url, set_publish_domain
 from .._fakes.addressing_channels import DeliverOnlyChannel
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.refused_settings import RefusingSandbox, RefusingStorage, refused_value
@@ -43,16 +44,18 @@ _PLUGGABLE_KINDS = [
     "studio_plugins",
 ]
 
-# One row per DB-backed gated feature, appended after the pluggable kinds.
+# One row per gated feature, appended after the pluggable kinds.
 _GATED_KINDS = [
     "tool_runs",
     "interactions",
     "rate_limit",
     "marketplace_store",
     "tool_meta",
+    "media_formats",
     "connectors",
     "versioning",
     "states",
+    "publishing",
 ]
 
 _EXPECTED_KINDS = [*_PLUGGABLE_KINDS, *_GATED_KINDS]
@@ -123,7 +126,7 @@ def test_exact_kind_set(bound_app) -> None:
 
 
 def test_gated_features_off_when_unconfigured(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
-    # With no store env, every DB-backed gated feature reports ``off`` naming the env
+    # With no store env, every gated feature reports ``off`` naming the env
     # vars not set — the honest introspection state, never an error.
     for var in (
         "TAI_TOOL_RUNS_REDIS_URL",
@@ -134,15 +137,18 @@ def test_gated_features_off_when_unconfigured(bound_app, monkeypatch: pytest.Mon
         "TAI_DEFAULT_REDIS_URL",
     ):
         monkeypatch.delenv(var, raising=False)
+    set_public_base_url(monkeypatch, None)
     for kind in (
         "tool_runs",
         "interactions",
         "rate_limit",
         "marketplace_store",
         "tool_meta",
+        "media_formats",
         "connectors",
         "versioning",
         "states",
+        "publishing",
     ):
         assert _row(kind).state == "off"
 
@@ -211,6 +217,44 @@ def test_connectors_row_is_on_only_with_its_store_and_its_key(
         else:
             monkeypatch.setenv(var, value)
     assert _row("connectors") == expected
+
+
+@pytest.mark.parametrize(
+    ("base_url", "domain", "password", "state", "detail"),
+    [
+        (None, None, None, "off", "TAI_PUBLIC_BASE_URL not configured"),
+        (None, "pages.example.net", "pw", "off", "TAI_PUBLIC_BASE_URL not configured"),
+        ("http://127.0.0.1:8000", None, "pw", "off", "TAI_PUBLICATIONS_DOMAIN not configured"),
+        ("https://tai.example.net", None, None, "off", "TAI_DATABASE_DEFAULT_PG_PASSWORD not configured"),
+        ("http://127.0.0.1:8000", "pages.example.net", "pw", "active", "TAI_PUBLIC_BASE_URL configured"),
+        ("https://tai.example.net", None, "pw", "active", "TAI_PUBLIC_BASE_URL configured"),
+    ],
+    ids=[
+        "nothing set",
+        "base URL unset",
+        "domain is an address",
+        "store unset",
+        "domain set over an address",
+        "base URL set",
+    ],
+)
+def test_publishing_row_names_the_setting_that_turns_it_on(
+    bound_app,
+    monkeypatch: pytest.MonkeyPatch,
+    base_url: str | None,
+    domain: str | None,
+    password: str | None,
+    state: str,
+    detail: str,
+) -> None:
+    set_public_base_url(monkeypatch, base_url)
+    set_publish_domain(monkeypatch, domain)
+    if password is None:
+        monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
+    else:
+        monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", password)
+    row = _row("publishing")
+    assert (row.state, row.detail) == (state, detail)
 
 
 # -- gated-feature descriptor registry -----------------------------------------

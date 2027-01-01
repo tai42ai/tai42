@@ -13,7 +13,7 @@ from __future__ import annotations
 import functools
 import json
 import math
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import attrs
@@ -21,9 +21,11 @@ import jsonschema
 from jsonschema.exceptions import best_match
 from jsonschema.protocols import Validator
 from jsonschema.validators import extend, validator_for
-from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, QuestionFormat
+from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, FormShapeError, QuestionFormat, shape_reply
 from tai42_kit.utils.error_text import REFUSED_CHARACTER, failure_text
 
+from tai42_skeleton.conversations.drawn_replies import DrawnReplies, built_in_text
+from tai42_skeleton.interactions.form_shape_words import field_label
 from tai42_skeleton.interactions.form_shapes import FORM_FORMAT_CHECKER, scan_form_shapes
 from tai42_skeleton.interactions.schema_rules import answer_validator
 
@@ -125,17 +127,45 @@ def _schema_fault(answer: Any, schema: dict) -> Exception | None:
         return exc
 
 
-class FormFieldRefusedError(AnswerMismatchError):
+class AnswerRefusedError(AnswerMismatchError):
+    """An answer refused with the reply ``code``, its text filled from ``tokens``; the message is the built-in text."""
+
+    def __init__(self, code: str, tokens: Mapping[str, str | float] | None = None, *, field: str | None = None) -> None:
+        """Build the error of the reply ``code``, naming the answer's own ``field`` where one is refused."""
+        self.code = code
+        self.tokens = {} if tokens is None else dict(tokens)
+        super().__init__(built_in_text(code, **self.tokens), field=field)
+
+
+class FormFieldRefusedError(AnswerRefusedError):
     """A form's field refused by its shape: ``field`` is the form's own field that is or holds it.
 
     ``place`` is where in the ``answer`` what is refused stands.
     """
 
-    def __init__(self, message: str, *, field: str, place: tuple[str | int, ...], answer: dict[str, Any]) -> None:
-        """Build the error with its ``message``, its own ``field`` and the ``place`` refused in the ``answer``."""
-        super().__init__(message, field=field)
+    def __init__(self, error: FormShapeError, *, place: tuple[str | int, ...], answer: dict[str, Any]) -> None:
+        """Build the refusal of the shape ``error``, whose value stands at the ``place`` of the ``answer``."""
+        reply = shape_reply(error.kind, error.params)
+        super().__init__(reply.code, reply.tokens, field=error.field)
         self.place = place
         self.answer = answer
+
+
+def _schema_refusal(detail: str, *, field: str | None = None) -> AnswerRefusedError:
+    """The refusal whose words the check of a schema wrote itself."""
+    return AnswerRefusedError("answer_schema", {"detail": detail}, field=field)
+
+
+async def refusal_text(refused: AnswerMismatchError, replies: DrawnReplies) -> str:
+    """Why an answer was refused, as the person of the ``replies`` reads it."""
+    if isinstance(refused, AnswerRefusedError):
+        return await replies.text(refused.code, **refused.tokens)
+    return str(refused)
+
+
+def refused_fields_text(errors: Mapping[str, Any], schema: dict[str, Any], answer: Any) -> str:
+    """Why a form's own check refused it: the check's sentence of each field, led by the field's label."""
+    return "; ".join(f"{field_label(schema, answer, (name,))}: {sentence}" for name, sentence in errors.items())
 
 
 def schema_mismatch(answer: Any, schema: dict) -> tuple[str, str | None] | None:
@@ -226,14 +256,14 @@ def schema_mismatch_reason(answer: Any, schema: dict) -> str | None:
 def _check_text(_question: QuestionFormat, answer: Any) -> Any:
     """A TEXT answer must be a string."""
     if not isinstance(answer, str):
-        raise AnswerMismatchError("answer must be a string")
+        raise AnswerRefusedError("answer_not_text")
     return answer
 
 
 def _check_confirm(_question: QuestionFormat, answer: Any) -> Any:
     """A CONFIRM answer must be a boolean."""
     if not isinstance(answer, bool):
-        raise AnswerMismatchError("answer must be a boolean")
+        raise AnswerRefusedError("answer_not_yes_or_no")
     return answer
 
 
@@ -241,7 +271,7 @@ def _check_select(question: QuestionFormat, answer: Any) -> Any:
     """A SELECT answer must be one of the question's offered options."""
     options = (question.format_payload or {}).get("options", [])
     if answer not in options:
-        raise AnswerMismatchError(f"answer must be one of {options}")
+        raise AnswerRefusedError("answer_not_offered", {"options": str(options)})
     return answer
 
 
@@ -255,27 +285,26 @@ def _check_form(question: QuestionFormat, answer: Any) -> Any:
     two. The shapes (the effective schema with per-send option lists and reaction-fed choices typed
     only, then the date constraints) are judged by
     :func:`~tai42_skeleton.interactions.form_shapes.scan_form_shapes`: the first failing field is
-    refused with its plain sentence and its name, the same words every surface shows inside the form;
+    refused with the reply its broken shape reads as and its name;
     a fault no declared field owns (on the answer object itself, or under a key only
     ``additionalProperties``/``patternProperties`` govern) is refused with the schema's message and
     its location.
     """
     if not isinstance(answer, dict):
-        raise AnswerMismatchError("answer must be an object")
+        raise AnswerRefusedError("answer_not_object")
     payload = question.format_payload or {}
     schema = payload.get("schema")
     if not isinstance(schema, dict):
-        raise AnswerMismatchError("question schema is invalid: missing or non-object schema")
+        raise _schema_refusal("question schema is invalid: missing or non-object schema")
     try:
         scan = scan_form_shapes(question, answer)
     except ValueError as exc:
-        raise AnswerMismatchError(str(exc)) from exc
+        raise _schema_refusal(str(exc)) from exc
     if scan.errors:
-        first = scan.errors[0]
-        raise FormFieldRefusedError(first.message, field=first.field, place=scan.first, answer=scan.answer)
+        raise FormFieldRefusedError(scan.errors[0], place=scan.first, answer=scan.answer)
     if scan.unowned_faults:
         fault = scan.unowned_faults[0]
-        raise AnswerMismatchError(_schema_error_message(fault), field=_schema_error_field(fault))
+        raise _schema_refusal(_schema_error_message(fault), field=_schema_error_field(fault))
     return scan.answer
 
 
@@ -290,7 +319,7 @@ def _check_schema_only(question: QuestionFormat, answer: Any) -> Any:
     mismatch = schema_mismatch(answer, schema)
     if mismatch is not None:
         message, field = mismatch
-        raise AnswerMismatchError(message, field=field)
+        raise _schema_refusal(message, field=field)
     return answer
 
 
@@ -317,9 +346,9 @@ def _refuse_unstorable_characters(answer: Any) -> None:
         for text in texts:
             found = REFUSED_CHARACTER.search(text) if isinstance(text, str) else None
             if found is not None:
-                message = f"answer holds a character that cannot be stored (U+{ord(found[0]):04X})"
-                field = _schema_error_field(jsonschema.ValidationError(message, path=path))
-                raise AnswerMismatchError(message, field=field)
+                character = f"U+{ord(found[0]):04X}"
+                field = _schema_error_field(jsonschema.ValidationError(character, path=path))
+                raise AnswerRefusedError("answer_unstorable_character", {"character": character}, field=field)
 
 
 def check_answer(question: QuestionFormat, answer: Any) -> Any:
@@ -385,7 +414,7 @@ def _read_free_reply(question: QuestionFormat, reply: str) -> Any:
         if value_reason is None:
             return value
         reasons.append(f"{_VALUE_READING}, {value_reason}")
-    raise AnswerMismatchError(f"{_SCHEMA_MISMATCH_HEAD}: {'; '.join(reasons)}")
+    raise _schema_refusal(f"{_SCHEMA_MISMATCH_HEAD}: {'; '.join(reasons)}")
 
 
 def read_reply_text(question: QuestionFormat, reply: Any) -> Any:

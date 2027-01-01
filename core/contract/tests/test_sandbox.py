@@ -1012,13 +1012,11 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
     assert isinstance(facet.ask, Ask)
 
     answer = asyncio.run(
-        facet.ask(
-            "confirm?", on_mismatch=AnswerMismatchPolicy.BRIDGE, wording={"answer": {"rejected": "try again: {reason}"}}
-        )
+        facet.ask("confirm?", on_mismatch=AnswerMismatchPolicy.BRIDGE, wording={"answer": {"confirm": "Go ahead"}})
     )
     assert answer == AskAnswer(answer="ok", reply_to=None, params=None)
     assert captured["on_mismatch"] is AnswerMismatchPolicy.BRIDGE
-    assert captured["wording"] == {"answer": {"rejected": "try again: {reason}"}}
+    assert captured["wording"] == {"answer": {"confirm": "Go ahead"}}
 
 
 # -- Manifest wiring: kind, binding, sandbox_module ----------------------------

@@ -86,6 +86,16 @@ def test_fixed_kwargs_publishes_the_secret_reference_convention(document: str) -
     assert "SECRET REFERENCE" in description
 
 
+def test_the_media_formats_documents_publish_the_two_shapes_of_a_line() -> None:
+    bundle = build_document_schemas()
+    saved = bundle["documents"]["PlaceConversions"]["properties"]["conversions"]["items"]
+    read = bundle["documents"]["ConversionPlace"]["properties"]["conversions"]["items"]
+    assert saved == {"$ref": "#/$defs/ConversionLine"}
+    assert read == {"$ref": "#/$defs/ConversionPlaceLine"}
+    assert set(bundle["$defs"]["ConversionLine"]["properties"]) == {"from_format", "to_format"}
+    assert set(bundle["$defs"]["ConversionPlaceLine"]["properties"]) == {"from_format", "to_format", "tool", "loaded"}
+
+
 def _templated_text_is_marked(bundle: dict[str, Any]) -> None:
     templated = bundle["$defs"]["TemplatedText"]
     assert TEMPLATED_TEXT_ANNOTATION_KEY in templated

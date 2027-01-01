@@ -71,6 +71,7 @@ from .._fakes.owner_share import record_held_checks, record_share_and_publish
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.partial_delete_storage import PartialDeleteStorage
 from .._fakes.projected_tools import ProjectedToolsRecorder, projected_operation_tools
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_file_ownership import (
     MemoryStoredFileOwnership,
     StoredFilesStorage,
@@ -204,6 +205,8 @@ def entry_store(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnershi
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
     monkeypatch.setattr(templates_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=tm)))
@@ -496,6 +499,8 @@ async def test_delete_template_dir_partial_failure_still_broadcasts_evict(
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
         ),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
@@ -538,6 +543,8 @@ async def test_each_template_door_broadcasts_its_eviction_after_the_owner_share_
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
     bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
@@ -568,6 +575,8 @@ async def test_a_partial_template_directory_delete_broadcasts_after_the_owner_sh
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
     bus = _install(monkeypatch, manager, FakeBus(remotes=["serve-w1"]))  # type: ignore[arg-type]
@@ -598,6 +607,8 @@ def fork_child(monkeypatch: pytest.MonkeyPatch, files: MemoryStoredFileOwnership
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
         ),  # type: ignore[arg-type]
         fork_child_bus(),
@@ -670,6 +681,8 @@ def held_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
             stored_ids_starting_with=stored_ids_starting_with,
         ),  # type: ignore[arg-type]
         FakeBus(remotes=["serve-w1"]),
@@ -857,6 +870,8 @@ async def test_without_a_storage_provider_a_projected_template_tool_raises_the_s
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     _install(monkeypatch, tm)  # type: ignore[arg-type]
     monkeypatch.setattr(instance.app._storage_registry, "_provider", None)

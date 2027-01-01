@@ -4,7 +4,9 @@ A tag is readable when the gate would answer the principal's read on a route und
 governing-role grant map (:func:`~tai42_skeleton.access_control.role_grants.governing_grants`)
 and level rule (:func:`~tai42_skeleton.access_control.role_gate.level_satisfies`) the
 per-route decision applies, over the tags a role's level can open
-(:func:`~tai42_skeleton.access_control.role_surface.grantable_feature_tags`).
+(:func:`~tai42_skeleton.access_control.role_surface.grantable_feature_tags`), and the tags whose every
+read is open to everyone signed in
+(:func:`~tai42_skeleton.access_control.role_surface.open_read_feature_tags`).
 """
 
 from __future__ import annotations
@@ -31,10 +33,11 @@ async def readable_feature_tags(tags: Collection[str]) -> frozenset[str]:
     - No caller bound with access control on: none (fail-closed).
     - Otherwise the caller's standing is resolved at one policy version; a principal that
       cannot carry authority raises ``PermissionDeniedError``. A role pointer naming a deleted
-      role reads none (the gate denies its holders every route). A tag is readable iff a
-      role's level can open it and the governing role's level on it satisfies ``read``; a
-      principal no level governs reads every tag a level can open. A tag no level opens (its
-      routes all admin-only, or none served by this deployment) is an admin's alone.
+      role reads none (the gate denies its holders every route). A tag whose every read is
+      self-service is readable whatever the role. Any other is readable iff a role's level can
+      open it and the governing role's level on it satisfies ``read``; a principal no level
+      governs reads every tag a level can open. A tag neither opens (a read of it admin-only and
+      no route a level opens, or none served by this deployment) is an admin's alone.
     """
     asked = frozenset(tags)
     if not asked or not access_control_settings().enable:
@@ -77,14 +80,15 @@ async def _resolved_standing(user_id: str, *, verified_claims: Mapping[str, Any]
 
 
 async def _granted_reads(standing: Standing, version: int, asked: frozenset[str]) -> frozenset[str]:
-    """The tags of ``asked`` the role governing ``standing`` reads at ``version``."""
-    from tai42_skeleton.access_control.role_surface import grantable_feature_tags
+    """The tags of ``asked`` that ``standing`` reads at ``version``: by its governing role, or open to every role."""
+    from tai42_skeleton.access_control.role_surface import grantable_feature_tags, open_read_feature_tags
 
     try:
         grants = await governing_grants(standing.policy, standing.owner_policy, version)
     except DocumentNotFoundError:
         return frozenset()
+    open_to_all = asked & open_read_feature_tags()
     grantable = asked & grantable_feature_tags()
     if grants is None:
-        return frozenset(grantable)
-    return frozenset(tag for tag in grantable if level_satisfies(grants.get(tag, "none"), "read"))
+        return open_to_all | grantable
+    return open_to_all | frozenset(tag for tag in grantable if level_satisfies(grants.get(tag, "none"), "read"))

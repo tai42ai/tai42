@@ -86,4 +86,10 @@ describe('the chat page stylesheet', () => {
       /\} (\/\*[^/]*\*\/ )?\.tai-btn \{ min-width: auto;[^}]*overflow-wrap: break-word;/,
     );
   });
+
+  it("sizes a reaction's buttons after the rule every button shares, so their touch width holds", () => {
+    const shared = flat.indexOf('.tai-btn { min-width: auto;');
+    expect(shared).toBeGreaterThan(-1);
+    expect(flat.indexOf('.tcw-react { min-height')).toBeGreaterThan(shared);
+  });
 });

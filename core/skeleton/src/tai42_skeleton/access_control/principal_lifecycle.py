@@ -27,6 +27,7 @@ from tai42_skeleton.access_control.user import (
     DEPLOYMENT_PRINCIPAL,
     DeploymentPrincipalRemovalError,
 )
+from tai42_skeleton.media_formats.store import remove_conversions_of
 from tai42_skeleton.operations.limits.store import person_limits_store
 
 if TYPE_CHECKING:
@@ -192,10 +193,10 @@ async def delete_principal(user_id: str, owned: OwnedChoice | None, *, person: s
     its record is written with the delete. ``owned`` says whether the team things and shared connections
     the principal owns are kept, each passing to the administrator performing the removal, or deleted;
     ``None``, no choice made, stands for a principal that owns none. The guard deletes both rows in
-    one transaction, with ``person``'s per-person settings override where ``person`` is given, so
-    the rows and the override go together or not at all. After it commits, the policy version is
-    bumped, so the principal and every key it owned are refused from the next request, the owned
-    keys are revoked (see :func:`revoke_owned_keys`), and the end is completed
+    one transaction, with the principal's own media conversions and, where ``person`` is given,
+    ``person``'s per-person settings override, so all go together or not at all. After it commits,
+    the policy version is bumped, so the principal and every key it owned are refused from the next
+    request, the owned keys are revoked (see :func:`revoke_owned_keys`), and the end is completed
     (:func:`~tai42_skeleton.ownership.end_steps.complete_end`). The first of them to fail raises,
     and nothing after it runs in this call: the bump as :class:`EnforcementNotRefreshedError`, the
     keys' revocation as :class:`OwnedKeysNotRevokedError`, the end's completion as ``complete_end``
@@ -219,6 +220,7 @@ async def delete_principal(user_id: str, owned: OwnedChoice | None, *, person: s
             raise KeyError(f"cannot remove policy for unknown principal: {user_id!r}")
         if not principal_existed:
             raise KeyError(f"cannot remove unknown principal: {user_id!r}")
+        await remove_conversions_of(user_id, guard.connection)
         if person is not None:
             await person_limits_store().remove(person, conn=guard.connection)
         opened = await record_principal_end(guard, listed)

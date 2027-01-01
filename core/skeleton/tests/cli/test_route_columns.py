@@ -209,11 +209,28 @@ def test_no_silent_hand_fallback_where_a_model_exists() -> None:
 
 class _PrintedTable(NamedTuple):
     """Where the rows of a ``print_records`` table come from: the keys of the route's body that hold
-    them, and the row fields each computed column is computed from."""
+    them, each a list of rows or one row (``root`` where the body is the list itself), none where the body is
+    the one row, and the row fields each computed column is computed from."""
 
     row_keys: tuple[str, ...]
     computed: dict[str, tuple[str, ...]]
 
+
+_CONVERSION_FIELDS: dict[str, tuple[str, ...]] = {
+    "OWNER": ("owner",),
+    "FROM": ("from_format",),
+    "TO": ("to_format",),
+    "TOOL": ("tool",),
+    "FILE ARGUMENT": ("file_argument",),
+    "DEFAULT": ("is_default",),
+    "LOADED": ("loaded",),
+}
+_PLACE_FIELDS: dict[str, tuple[str, ...]] = {
+    "KIND": ("kind",),
+    "NAME": ("name",),
+    "OWNER": ("owner",),
+    "CONVERTS": ("conversions",),
+}
 
 _PRINTED_TABLES = {
     "agents.py::list_agents": _PrintedTable(("items",), {"active_version": ("version",)}),
@@ -227,6 +244,16 @@ _PRINTED_TABLES = {
         },
     ),
     "mcp.py::list_mcp_advertised_tools": _PrintedTable(("tools",), {}),
+    "media_formats.py::list_formats": _PrintedTable(
+        ("items",), {"FORMAT": ("format",), "LABEL": ("label",), "KIND": ("kind",)}
+    ),
+    "media_formats.py::list_conversions": _PrintedTable(("items",), _CONVERSION_FIELDS),
+    "media_formats.py::declare_conversion": _PrintedTable((), _CONVERSION_FIELDS),
+    "media_formats.py::set_default_conversion": _PrintedTable((), _CONVERSION_FIELDS),
+    "media_formats.py::list_places": _PrintedTable(("items",), _PLACE_FIELDS),
+    "media_formats.py::set_place": _PrintedTable((), _PLACE_FIELDS),
+    "publications.py::list_versions": _PrintedTable(("root",), {"source": ("body",)}),
+    "publications.py::show_app": _PrintedTable(("live", "test"), {"lane": ()}),
     "session.py::list_sessions": _PrintedTable(("items",), {"origin_key": ("origin",)}),
 }
 
@@ -239,13 +266,16 @@ def _printing_commands() -> dict[str, ast.FunctionDef]:
 
 
 def _printed_columns(label: str, func: ast.FunctionDef) -> tuple[str, ...]:
-    """The columns of the one ``print_records`` call of ``func``, a literal or a constant of its module."""
+    """The columns of the one ``print_records`` call of ``func``: a literal, or a name of ``func`` or of its module."""
     (columns,) = [
         node.args[1]
         for node in ast.walk(func)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print_records"
     ]
     if isinstance(columns, ast.Name):
+        for node in ast.walk(func):
+            if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == columns.id:
+                return _column_names(node.value)
         module = importlib.import_module(f"tai42_cli.commands.{label.partition('.py::')[0]}")
         return tuple(getattr(module, columns.id))
     return _column_names(columns)
@@ -258,13 +288,16 @@ def test_every_command_that_calls_print_records_declares_its_table() -> None:
 @pytest.mark.parametrize("label", _PRINTED_TABLES)
 def test_every_column_of_a_printed_table_is_a_field_its_route_sends(label: str) -> None:
     func, table = _printing_commands()[label], _PRINTED_TABLES[label]
-    ((method, path),) = _covers_routes(func)
     gen = _load_generator()
-    (model,) = [m.response_model for m in gen.load_api_routes() if m.path == path and method in m.methods]
-    body = gen._body_fields(model)
-    sent = {field for key in table.row_keys for field in gen._row_columns(gen._list_element(body[key].annotation))}
     shown = {field for column in _printed_columns(label, func) for field in table.computed.get(column, (column,))}
-    assert shown <= sent, f"{label} shows fields {method} {path} does not send: {sorted(shown - sent)}"
+    routes = _covers_routes(func)
+    assert routes, f"{label} covers no route"
+    for method, path in sorted(routes):
+        (model,) = [m.response_model for m in gen.load_api_routes() if m.path == path and method in m.methods]
+        body = gen._body_fields(model)
+        rows = [gen._list_element(body[key].annotation) or body[key].annotation for key in table.row_keys]
+        sent = {field for row in rows for field in gen._row_columns(row)} if rows else set(body)
+        assert shown <= sent, f"{label} shows fields {method} {path} does not send: {sorted(shown - sent)}"
 
 
 @pytest.mark.parametrize(

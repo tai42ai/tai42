@@ -18,7 +18,11 @@ rejects it loudly.
 
 from __future__ import annotations
 
+import logging
 import re
+from collections.abc import Mapping
+
+logger = logging.getLogger(__name__)
 
 # A pragmatic BCP 47 subset: a 2-3 letter primary language subtag, then any number of
 # 2-8 alnum subtags (script, region, variant), then any extensions (a one-character subtag
@@ -75,3 +79,19 @@ def normalize_optional_locale(tag: str | None) -> str | None:
     if tag is None:
         return None
     return canonical_locale(tag)
+
+
+def accept_language_locale(headers: Mapping[str, str]) -> str | None:
+    """The canonical locale a browser asks for first, off the ``accept-language`` header of its request.
+
+    An absent header, a wildcard (``*``) and a malformed range, which is logged, name no locale: ``None``,
+    so the request still runs.
+    """
+    top = headers.get("accept-language", "").split(",", 1)[0].split(";", 1)[0].strip()
+    if not top or top == "*":
+        return None
+    try:
+        return canonical_locale(top)
+    except InvalidLocaleError:
+        logger.warning("dropping the malformed Accept-Language %r", top)
+        return None

@@ -19,6 +19,7 @@ from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.record_scripts import FAILED_BY_RECEIPT
 from tai42_skeleton.conversations.record_store_base import Landing
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
 from tai42_skeleton.conversations.sends import notification_part, recorded_send
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn_sender import answers_participant_turn
@@ -44,7 +45,7 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     message of the reply failed by receipt, which ends the record ``failed`` by the receipt door or by
     the settle of its send; the participant is then sent
     the SAME uniform client-safe text a failed turn the participant sent is answered with, through the
-    same channel, resolved via the route's ``reply_texts.error`` in the conversation's language when it
+    same channel, worded by the route's ``reply_texts.error`` in the conversation's language when it
     holds one (a fault reading either falls back to the built-in text). A transport end of a reply whose counted
     message the channel already reported failed sends it too, once, from the write that ends the record.
 
@@ -64,13 +65,12 @@ async def notify_refusal(store: ConversationRecordStore, record: ConversationRec
     if not answers_participant_turn(record):
         return
 
-    from tai42_skeleton.conversations.turn.outcome import _error_answer_text
     from tai42_skeleton.conversations.turn.standing_locales import line_wording
 
     route, locales = await line_wording(record)
     sender_identity = record.our_identity if route is None else route.our_identity
     notification = ChannelNotification(
-        message=_error_answer_text(route, locales),
+        message=resolved_reply_texts(route, locales).text("error"),
         recipient=record.client_address,
         sender_identity=sender_identity,
     )

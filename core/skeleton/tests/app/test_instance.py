@@ -55,6 +55,7 @@ def test_the_route_connection_referee_and_the_connect_ask_binding_are_armed_at_s
 def test_the_media_claiming_kinds_register_at_startup_and_reload(monkeypatch):
     # A read, a claim and the reaper ask a claim's kind through its registered reader, so every epoch registers them.
     from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
+    from tai42_skeleton.conversations.media_meta import CONVERSION_MEDIA_KIND, file_names_result
     from tai42_skeleton.conversations.settings import conversations_settings
     from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND, record_names_media
     from tai42_skeleton.interactions import media_claims
@@ -66,7 +67,12 @@ def test_the_media_claiming_kinds_register_at_startup_and_reload(monkeypatch):
     assert register_platform_claiming_kinds in instance.app._reload_handlers.values()
     monkeypatch.setattr(media_claims, "_KINDS", {})
     register_platform_claiming_kinds()
-    readers = {INPUT_MEDIA_KIND: input_names_media, "schedule": schedule_names_media, "hook": hook_names_media}
+    readers = {
+        INPUT_MEDIA_KIND: input_names_media,
+        "schedule": schedule_names_media,
+        "hook": hook_names_media,
+        CONVERSION_MEDIA_KIND: file_names_result,
+    }
     assert {
         **{
             name: media_claims.ClaimingKind(name=name, names_media=reader, retention_seconds=None)
@@ -78,6 +84,14 @@ def test_the_media_claiming_kinds_register_at_startup_and_reload(monkeypatch):
             retention_seconds=conversations_settings().answer_retention_ttl_seconds,
         ),
     } == media_claims._KINDS
+
+
+def test_the_conversion_place_kinds_register_at_startup_and_reload():
+    # A place is read and saved through its registered kind, so every epoch registers them.
+    from tai42_skeleton.app.conversion_place_kinds import register_platform_conversion_place_kinds
+
+    assert register_platform_conversion_place_kinds in instance.app._startup_handlers.values()
+    assert register_platform_conversion_place_kinds in instance.app._reload_handlers.values()
 
 
 def _unwrapped(handlers) -> list:

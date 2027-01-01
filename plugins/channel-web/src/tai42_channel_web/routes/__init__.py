@@ -4,7 +4,7 @@ Importing this package registers every door as a side effect: each door submodul
 carries its ``@tai42_app.http.custom_route`` declaration, and the imports at the foot
 of this module load them all.
 
-The chat routes are PUBLIC; the entry-gate, words and settings management routes are
+The chat routes are PUBLIC; the entry-gate and settings management routes are
 AUTHED — they carry the platform api key and declare an explicit action-class.
 
 * ``GET /api/channels/web/chat/{identity}`` — the standalone chat page for one web
@@ -19,6 +19,11 @@ AUTHED — they carry the platform api key and declare an explicit action-class.
   conversation. The address comes from the session registration, never the body; the
   message is bridged through ``conversations.accept`` and, on success, appended to
   the transcript so the visitor's SSE stream replays it.
+* ``POST /api/channels/web/messages/{message_id}/reaction`` — body ``{identity, emoji,
+  removed}``; the visitor puts an emoji on a message of their own conversation, or takes it
+  off. ``message_id`` is the medium message id of the message. The reaction goes through
+  ``conversations.accept_reaction`` and, on success, a ``chat.message_reaction`` frame is
+  appended to the transcript.
 * ``POST /api/channels/web/uploads/{identity}`` — the visitor uploads one file (multipart, one
   file per part) AHEAD of the send, on the chat the path names. The bytes stream through the ONE ``app.media``
   ingest chokepoint as PENDING media (no owning message yet), and the door returns the
@@ -71,10 +76,10 @@ answer door's refusals of an answer
 elsewhere), ``question_closed`` (409, it was withdrawn) and ``question_expired`` (409, its
 deadline passed before the answer landed), and the question doors' one not-found
 ``question_gone`` (404, unknown, ended or another conversation's — the cause is not
-told). A refusal the platform gave a reason for —
-the answer door's 400 ``answer_refused`` and the react door's refused reaction (400) — also carries that reason as
-``reason``, so a client can fill it into a sentence of its own; ``error`` is never more
-than that reason or the door's fixed line.
+told). The answer door's 400s ``answer_refused`` and ``answer_retries_spent`` and the react
+door's refused reaction (400) also carry the reason the person is told as ``reason``, so a
+client can fill it into a sentence of its own; ``error`` is never more than that reason or
+the door's fixed line.
 
 The chat page door is the exception: its caller is a browser NAVIGATION, which would
 render a JSON body as text, so every refusal it answers is a minimal HTML page under
@@ -91,17 +96,14 @@ list, revoke codes and toggle the gate for a web route, keyed by the platform ap
 key, and each declares an explicit ``read``/``write`` action-class (an authed route
 with none fails to register). Entry codes are hashed at rest, multi-use, optionally
 expiring; the raw code is returned once at mint and never read back. A gate refuses
-uniformly. The words doors (``GET`` / ``PUT`` / ``DELETE /api/channels/web/words/{identity}``)
-read, replace and clear a web route's own words: its refusal pages, drawn by the chat page
-door, and the widget's refusal sentences, handed to the bundle on ``#root``'s ``data-words``.
-The settings doors (``GET`` / ``PUT`` / ``DELETE /api/channels/web/settings/{identity}``) read,
+uniformly. The settings doors (``GET`` / ``PUT`` / ``DELETE /api/channels/web/settings/{identity}``) read,
 replace and clear a web route's own settings; a member left unset has the installation's value.
 
 Flood control on these doors is NOT this plugin's: the platform's public-route limiter
 bounds requests per caller ahead of them, and the operator's ingress bounds what
 reaches the platform. What the plugin bounds is the one resource it owns — the
-dedicated store connection an open SSE stream pins (``stream.py``). The one client
-address it reads is on the messages door: the visitor id keys the conversation, but a
+dedicated store connection an open SSE stream pins (``stream.py``). The doors that start a
+turn read the client address: the visitor id keys the conversation, but a
 visitor mints and rotates that id freely, so the accountable turn cap is keyed on the
 request's network client bucket instead — the same value the public-route limiter
 derives — never on the resettable visitor id.
@@ -119,5 +121,4 @@ from tai42_channel_web.routes import (  # noqa: F401  (route registration side-e
     settings_routes,
     stream_routes,
     upload_routes,
-    words_routes,
 )

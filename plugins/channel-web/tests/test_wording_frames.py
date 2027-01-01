@@ -31,19 +31,19 @@ _FORM_SCHEMA = {"type": "object", "properties": {"name": {"type": "string"}}, "r
 
 
 async def test_deliver_carries_the_question_wording_in_the_frame(fake_redis: FakeRedis):
-    # A text ask's answer controls, refusal line and settled-state words ride the frame
+    # A text ask's answer controls and settled-state words ride the frame
     # under ``wording``, with only the members the caller set present.
     await WebChannel().deliver(
         make_delivery(
             answer_format="text",
             wording=Wording(
-                answer=AnswerWording(submit="Send it", reply_hint="Type a reply", rejected="No good: {reason}"),
+                answer=AnswerWording(submit="Send it", reply_hint="Type a reply"),
                 status=StatusWording(answered="Done", expired="Too late", sending="Sending"),
             ),
         )
     )
     assert only_transcript_entry(fake_redis)["wording"] == {
-        "answer": {"submit": "Send it", "reply_hint": "Type a reply", "rejected": "No good: {reason}"},
+        "answer": {"submit": "Send it", "reply_hint": "Type a reply"},
         "status": {"answered": "Done", "expired": "Too late", "sending": "Sending"},
     }
 

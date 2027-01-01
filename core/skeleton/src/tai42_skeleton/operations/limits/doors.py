@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Final, get_args
 
 from tai42_contract.access_control import acting_principal
@@ -31,7 +32,7 @@ from tai42_skeleton.operations.limits.store import (
     PersonLimitsOverride,
     person_limits_store,
 )
-from tai42_skeleton.operations.limits.usage import usage_of
+from tai42_skeleton.operations.limits.usage import CountedLimit, usage_of
 
 #: The sentence of every refusal that needs a person's settings where no principal acts.
 NO_PRINCIPAL_ACTS: Final = "no principal acts, so no person's limits apply"
@@ -69,9 +70,19 @@ def _require_count(field: str, value: Any) -> None:
         raise BadRequestError(f"{field} must be at most {_COUNT_FIELDS[field]}")
 
 
-def _require_admitted(field: str, value: Any) -> None:
+def _require_version_bytes(value: Any, largest: int) -> None:
+    """Refuse a person's largest version that is no positive integer or passes ``largest``, the deployment's own."""
+    field = "max_publication_version_bytes"
+    if is_json_integer(value) and value > largest:
+        raise BadRequestError(f"{field} must be at most {largest}, the deployment's largest version")
+    _require_count(field, value)
+
+
+def _require_admitted(field: str, value: Any, defaults: PersonSettingsDefaults) -> None:
     """Refuse a ``value`` the setting ``field`` does not admit."""
-    if field in _COUNT_FIELDS:
+    if field == "max_publication_version_bytes":
+        _require_version_bytes(value, defaults.publications_max_version_bytes)
+    elif field in _COUNT_FIELDS:
         _require_count(field, value)
     elif field in _LITERAL_FIELDS:
         admitted = _LITERAL_FIELDS[field]
@@ -81,14 +92,19 @@ def _require_admitted(field: str, value: Any) -> None:
         raise BadRequestError(f"{field} must be true or false")
 
 
-def _checked_patch(patch: dict[str, Any]) -> dict[str, Any]:
+def _checked_patch(patch: dict[str, Any], defaults: PersonSettingsDefaults) -> dict[str, Any]:
     """``patch`` once every field it names is a setting and holds a value that setting admits, or ``null``."""
     for field, value in patch.items():
         if field not in OVERRIDE_FIELDS:
             raise BadRequestError(f"{field} is not a per-person setting")
         if value is not None:
-            _require_admitted(field, value)
+            _require_admitted(field, value, defaults)
     return patch
+
+
+async def _counted(limit: CountedLimit, value: int, principal_ids: Sequence[str]) -> CountedLimitFigure:
+    """The counted ``limit``'s ``value`` in effect, with how much of it ``principal_ids`` use now."""
+    return CountedLimitFigure(limit=value, used=await usage_of(limit, principal_ids))
 
 
 @operation(
@@ -109,14 +125,16 @@ async def get_my_limits() -> MyLimits:
     values = limits.values
     principals = limits.person.principal_ids
     return MyLimits(
-        max_open_sessions=CountedLimitFigure(
-            limit=values.max_open_sessions, used=await usage_of("max_open_sessions", principals)
-        ),
-        max_agents=CountedLimitFigure(limit=values.max_agents, used=await usage_of("max_agents", principals)),
+        max_open_sessions=await _counted("max_open_sessions", values.max_open_sessions, principals),
+        max_agents=await _counted("max_agents", values.max_agents, principals),
         max_lifetime_seconds=values.max_lifetime_seconds,
         network_reach=values.network_reach,
         environment_reach=values.environment_reach,
         share_with_everyone=values.share_with_everyone,
+        max_publications=await _counted("max_publications", values.max_publications, principals),
+        max_apps=await _counted("max_apps", values.max_apps, principals),
+        max_publication_version_bytes=values.max_publication_version_bytes,
+        publish_not_live=values.publish_not_live,
     )
 
 
@@ -147,16 +165,17 @@ async def get_person_limits(person: str) -> dict[str, Any]:
 async def set_person_limits(person: str, patch: dict[str, Any]) -> dict[str, Any]:
     """Write a person's override (admin only): a field present sets it, ``null`` clears it, an absent one stays.
 
-    Each limit is a positive integer up to its field's maximum, the network reach ``open`` or
-    ``tools-only``, the environment reach ``base`` or ``custom`` and sharing with everyone ``true``
-    or ``false``. Two writes of one person land one after the other, each over the override the
+    Each limit is a positive integer up to its field's maximum, a version's bytes up to the
+    deployment's largest version, the network reach ``open`` or ``tools-only``, the environment
+    reach ``base`` or ``custom``, and sharing with everyone and publishing without going live
+    ``true`` or ``false``. Two writes of one person land one after the other, each over the override the
     other left. The answer is the read's.
     """
     require_admin(await resolve_caller())
-    checked = _checked_patch(patch)
+    defaults = person_settings_defaults()
+    checked = _checked_patch(patch, defaults)
     resolved = await person_named(person)
     assert resolved.key is not None  # noqa: S101 — person_named answers a person with a key
-    defaults = person_settings_defaults()
     async with person_limits_store().held(resolved.key) as held:
         written = held.override.model_copy(update=checked)
         await held.put(written)

@@ -16,7 +16,7 @@
  * The submit button takes no press while a send is in flight (the double-click guard).
  * A `locked` page (an ended session) hides the controls behind a badge, exactly as the
  * question widget does. A 404 from the door means the form's token no longer resolves —
- * the card shows an inline "no longer available" line and withdraws the controls, since
+ * the card says so inline and withdraws the controls, since
  * the same token can only 404 again.
  *
  * SAFETY: the prompt renders through the SDK's `Markdown` (React elements only,
@@ -27,52 +27,30 @@ import { Badge, Markdown } from '@tai42/studio-sdk';
 import type { ReactElement } from 'react';
 import { useState } from 'react';
 
-import { isFormGone } from '@/api';
+import { isFormGone, visitorMessage } from '@/api';
+import { resolveFormWords, SESSION_ENDED_BADGE } from '@/card-words';
 import { LocationPin, MediaItems } from '@/media-card';
 import { SchemaFormAnswer } from '@/schema-form-answer';
-import type { ChatItem, FieldWording, FormWording, StatusWording } from '@/transcript-model';
+import type { ChatItem, StatusWording } from '@/transcript-model';
+import { replyText } from '@/words';
 
 /** The transcript item this card renders. */
 export type FormCardItem = Extract<ChatItem, { kind: 'form' }>;
 
 /** The platform's own words, drawn when the send set no wording for the card. */
 const SENT_BADGE = 'Sent';
-const CLOSED_BADGE = 'Session ended';
-const UNAVAILABLE_LINE = 'This form is no longer available.';
 const SUBMIT_LABEL = 'Send';
 const SENDING_LABEL = 'Sending the form';
-const BACK_LABEL = 'Back';
-
-const EMPTY_FIELDS: Readonly<Record<string, FieldWording>> = {};
-
-/** The card's form-chrome words resolved to the caller's or the platform's own. */
-function resolveFormWords(form: FormWording | null | undefined): {
-  readonly submit: string;
-  readonly back: string;
-  readonly fields: Readonly<Record<string, FieldWording>>;
-  readonly updateFailed: string | null;
-  readonly stepProgress: string | null;
-} {
-  return {
-    submit: form?.submit ?? SUBMIT_LABEL,
-    back: form?.back ?? BACK_LABEL,
-    fields: form?.fields ?? EMPTY_FIELDS,
-    updateFailed: form?.updateFailed ?? null,
-    stepProgress: form?.stepProgress ?? null,
-  };
-}
 
 /** The card's status words resolved to the caller's or the platform's own. */
 function resolveFormStatus(status: StatusWording | null | undefined): {
   readonly sent: string;
   readonly closed: string;
-  readonly unavailable: string;
   readonly sending: string;
 } {
   return {
     sent: status?.sent ?? SENT_BADGE,
-    closed: status?.closed ?? CLOSED_BADGE,
-    unavailable: status?.unavailable ?? UNAVAILABLE_LINE,
+    closed: status?.closed ?? SESSION_ENDED_BADGE,
     sending: status?.sending ?? SENDING_LABEL,
   };
 }
@@ -104,7 +82,7 @@ export function FormCard({ item, onSubmitForm, locked }: FormCardProps): ReactEl
   // through the card's token door and settles the local state.
   const submit = (values: unknown): void => {
     if (!isValuesObject(values)) {
-      setError('This form is malformed: it does not build an object to send.');
+      setError(replyText('form_malformed', { detail: 'it does not build an object to send.' }));
       return;
     }
     setSending(true);
@@ -120,12 +98,12 @@ export function FormCard({ item, onSubmitForm, locked }: FormCardProps): ReactEl
           setGone(true);
           return;
         }
-        setError(err instanceof Error ? err.message : String(err));
+        setError(visitorMessage(err));
       },
     );
   };
 
-  const form = resolveFormWords(item.wording?.form);
+  const form = resolveFormWords(item.wording?.form, SUBMIT_LABEL);
   const status = resolveFormStatus(item.wording?.status);
   return (
     <div className="tcw-row tcw-row--out tcw-row--start">
@@ -139,7 +117,7 @@ export function FormCard({ item, onSubmitForm, locked }: FormCardProps): ReactEl
         {item.location !== null ? <LocationPin location={item.location} /> : null}
         {gone ? (
           <p className="tcw-form-gone" role="status">
-            {status.unavailable}
+            {replyText('question_unavailable')}
           </p>
         ) : null}
         {!gone && !locked ? (
@@ -157,7 +135,6 @@ export function FormCard({ item, onSubmitForm, locked }: FormCardProps): ReactEl
             sendingLabel={status.sending}
             backLabel={form.back}
             fieldWording={form.fields}
-            updateFailedLine={form.updateFailed}
             stepProgressLine={form.stepProgress}
           />
         ) : null}

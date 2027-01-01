@@ -7,6 +7,7 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from tai42_kit.interactions import RADIO_OPTION_THRESHOLD
@@ -20,8 +21,6 @@ from tai42_channel_slack.forms import (
     FORM_OPEN_ACTION_ID,
     FORM_SUBMIT_CALLBACK_ID,
     build_message_blocks,
-    decode_open_value,
-    encode_open_value,
     fields_view,
     shown_fields,
     start_view,
@@ -52,13 +51,11 @@ def _question(
         display=display or {},
         time_zone=None,
         timeout_at=datetime(2030, 1, 1, tzinfo=UTC),
-        conversation=None,
-        thread_key=None,
     )
 
 
 def _opened(question: QuestionRecord, time_zone: str | None = None) -> ViewRecord:
-    return start_view(question, view_id="V1", workspace_id="T1", time_zone=time_zone)
+    return start_view(question, view_id="V1", workspace_id="T1", conversation="C1", time_zone=time_zone)
 
 
 def _view(schema: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -110,13 +107,13 @@ _SCHEMA: dict[str, Any] = {
 
 
 def test_message_blocks_carry_the_text_and_the_open_button():
-    section, actions = build_message_blocks("Give us your *details*", "int-42", None, None)
+    section, actions = build_message_blocks("Give us your *details*", "int-42", None)
 
     assert section == _mrkdwn("Give us your *details*")
     (button,) = actions["elements"]
     assert button["type"] == "button"
     assert button["action_id"] == FORM_OPEN_ACTION_ID
-    assert decode_open_value(button["value"]) == ("int-42", None)
+    assert button["value"] == "int-42"
     assert button["text"] == {"type": "plain_text", "text": "Fill form"}
 
 
@@ -125,7 +122,7 @@ def test_the_fields_view_leads_with_the_question_and_carries_its_id():
 
     assert view["type"] == "modal"
     assert view["callback_id"] == FORM_SUBMIT_CALLBACK_ID
-    assert json.loads(view["private_metadata"]) == {"id": "int-42"}
+    assert json.loads(view["private_metadata"]) == {"id": "int-42", "conversation": "C1"}
     assert view["title"] == {"type": "plain_text", "text": "Please respond"}
     assert view["submit"] == {"type": "plain_text", "text": "Submit"}
     assert view["close"] == {"type": "plain_text", "text": "Cancel"}
@@ -803,13 +800,13 @@ def test_paged_form_submit_takes_the_last_page_label_not_the_form_submit():
 
 
 def test_open_button_reads_the_open_label():
-    _section, actions = build_message_blocks("Q", "int-1", "Start here", None)
+    _section, actions = build_message_blocks("Q", "int-1", "Start here")
     assert actions["elements"][0]["text"] == {"type": "plain_text", "text": "Start here"}
 
 
 def test_open_label_over_75_characters_is_refused():
     with pytest.raises(FormSchemaError, match=r"open button label.*75"):
-        build_message_blocks("Q", "int-1", "x" * 76, None)
+        build_message_blocks("Q", "int-1", "x" * 76)
 
 
 def test_required_fields_have_no_optional_flag_others_do():
@@ -887,7 +884,7 @@ def test_too_many_options_is_a_loud_cap_error():
 
 def test_a_long_question_is_drawn_whole_in_the_message_and_the_modal():
     question = "word " * 1000
-    sections = [b for b in build_message_blocks(question, "int-1", None, None) if b["type"] == "section"]
+    sections = [b for b in build_message_blocks(question, "int-1", None) if b["type"] == "section"]
     assert [len(section["text"]["text"]) <= 3000 for section in sections] == [True, True]
     assert " ".join(section["text"]["text"] for section in sections) == question
     drawn = [b for b in _view(_SCHEMA, question=question)["blocks"] if b["type"] == "section"]
@@ -916,19 +913,6 @@ def test_a_line_that_takes_the_view_past_the_block_cap_is_refused():
     fields_view(question, view)
     with pytest.raises(FormSchemaError, match="modal exceeds 100 blocks"):
         fields_view(question, replace(view, lines=(ViewLine(field="f0", text="no", about="f0", painted=None),)))
-
-
-def test_the_open_value_carries_the_id_and_the_callers_unavailable_line():
-    value = encode_open_value("int-1", "הטופס כבר לא זמין")
-    assert "הטופס" in value
-    assert decode_open_value(value) == ("int-1", "הטופס כבר לא זמין")
-
-
-def test_the_open_value_is_measured_in_characters_against_slacks_cap():
-    room = 2000 - len(encode_open_value("int-1", ""))
-    assert len(encode_open_value("int-1", "ש" * room)) == 2000
-    with pytest.raises(FormSchemaError, match="open button value exceeds 2000"):
-        build_message_blocks("q", "int-1", None, "ש" * (room + 1))
 
 
 def _state() -> dict[str, Any]:
@@ -1429,18 +1413,21 @@ def test_a_line_of_a_hidden_field_is_not_drawn():
     assert len(fields_view(question, replace(_opened(question), lines=(line,)))["blocks"]) == 2
 
 
-def test_private_metadata_holds_the_id_and_the_callers_unavailable_line_alone():
-    question = _question(_COND_SCHEMA, {"kind": "a"}, None, None, wording={"status": {"unavailable": "Closed now."}})
+def test_the_open_button_and_the_view_carry_what_slack_admits():
+    interaction_id = str(uuid4())
+    question = replace(_question(_COND_SCHEMA), interaction_id=interaction_id)
+    view = replace(_opened(question), conversation="C0123456789")
+    (button,) = build_message_blocks("Q", interaction_id, None)[-1]["elements"]
+
+    assert button["value"] == interaction_id
+    assert len(button["value"]) <= 2000
+    assert len(fields_view(question, view)["private_metadata"]) <= 3000
+
+
+def test_private_metadata_holds_the_question_and_the_conversation_alone():
+    question = _question(_COND_SCHEMA, {"kind": "a"})
     view = replace(_opened(question), display={"total": "42"}, time_zone="Asia/Jerusalem")
-    assert json.loads(fields_view(question, view)["private_metadata"]) == {"id": "int-42", "unavailable": "Closed now."}
-
-
-def test_private_metadata_is_measured_in_characters_against_slacks_cap():
-    room = 3000 - len('{"id":"int-42","unavailable":""}')
-    view = _view(_COND_SCHEMA, wording={"status": {"unavailable": "ש" * room}})
-    assert len(view["private_metadata"]) == 3000
-    with pytest.raises(FormSchemaError, match="private_metadata exceeds 3000"):
-        _view(_COND_SCHEMA, wording={"status": {"unavailable": "ש" * (room + 1)}})
+    assert json.loads(fields_view(question, view)["private_metadata"]) == {"id": "int-42", "conversation": "C1"}
 
 
 def test_a_hebrew_list_fits_as_its_english_twin_does():
@@ -1489,27 +1476,25 @@ def _line_of(view: dict[str, Any]) -> str:
 def test_the_waiting_and_sent_views_hold_one_line_and_submit_nothing():
     form = {"title": "Your details", "cancel": "Leave"}
     question = _question(_COND_SCHEMA, wording={"form": form})
+    opened = _opened(question)
     for view, line in [
-        (waiting_view(question), "Sending your answer…"),
-        (sent_view(question), "Your answer was sent."),
+        (waiting_view(question, opened), "Sending your answer…"),
+        (sent_view(question, opened), "Your answer was sent."),
     ]:
         assert _line_of(view) == line
         assert (view["title"]["text"], view["close"]["text"]) == ("Your details", "Leave")
 
 
 def test_the_waiting_view_takes_the_callers_words():
-    assert _line_of(waiting_view(_question(_COND_SCHEMA, wording={"status": {"sending": "שולחים…"}}))) == "שולחים…"
+    question = _question(_COND_SCHEMA, wording={"status": {"sending": "שולחים…"}})
+    assert _line_of(waiting_view(question, _opened(question))) == "שולחים…"
 
 
-@pytest.mark.parametrize(
-    ("status", "line"),
-    [({"unavailable": "Closed <now>."}, "Closed &lt;now&gt;."), ({}, "This question is no longer available.")],
-)
-def test_the_unavailable_view_is_read_from_the_view_the_payload_carries(status: dict[str, str], line: str):
+def test_the_unavailable_view_takes_its_frame_from_the_view_the_payload_carries():
     form = {"title": "Your details", "cancel": "Leave"}
-    payload_view = _view(_COND_SCHEMA, wording={"form": form, "status": status})
-    view = unavailable_view(payload_view)
-    assert _line_of(view) == line
+    payload_view = _view(_COND_SCHEMA, wording={"form": form})
+    view = unavailable_view(payload_view, "Closed <now>.")
+    assert _line_of(view) == "Closed &lt;now&gt;."
     assert (view["title"], view["close"]) == (payload_view["title"], payload_view["close"])
 
 

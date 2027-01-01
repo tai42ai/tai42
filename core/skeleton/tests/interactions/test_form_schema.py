@@ -17,8 +17,7 @@ from tai42_contract.channels import Channel
 from tai42_contract.interactions import FormShapeKind
 
 from tai42_skeleton.interactions.form_answer_rules import (
-    date_constraint_errors,
-    date_constraint_mismatch,
+    date_refusals,
     effective_answer_schema,
 )
 from tai42_skeleton.interactions.form_schema import (
@@ -772,32 +771,11 @@ def test_effective_schema_skips_per_send_options_for_a_choice_field():
 # === submit-time date enforcement ===========================================
 
 
-def _field(result) -> str | None:
-    return result[1] if result is not None else None
-
-
-def test_date_constraint_mismatch_bounds_and_unavailable():
-    schema = _date_prop(minDate="2024-01-01", maxDate="2024-12-31", unavailableDates=["2024-07-04", "sunday"])
-    assert date_constraint_mismatch(schema, {"d": "2024-06-15"}) is None  # a Saturday in range
-    assert _field(date_constraint_mismatch(schema, {"d": "2023-12-31"})) == "d"  # before min
-    assert _field(date_constraint_mismatch(schema, {"d": "2025-01-01"})) == "d"  # after max
-    assert _field(date_constraint_mismatch(schema, {"d": "2024-07-04"})) == "d"  # explicit unavailable
-    assert _field(date_constraint_mismatch(schema, {"d": "2024-07-07"})) == "d"  # a Sunday
-
-
-def test_date_constraint_mismatch_range_order_and_span():
-    schema = _range_schema(minDays=2, maxDays=3)
-    assert date_constraint_mismatch(schema, {"start": "2024-01-01", "end": "2024-01-02"}) is None  # 2 inclusive days
-    assert _field(date_constraint_mismatch(schema, {"start": "2024-01-05", "end": "2024-01-01"})) == "end"
-    assert _field(date_constraint_mismatch(schema, {"start": "2024-01-01", "end": "2024-01-01"})) == "end"  # 1 day < 2
-    assert _field(date_constraint_mismatch(schema, {"start": "2024-01-01", "end": "2024-01-10"})) == "end"  # 10 > 3
-
-
 def _date_errors(schema, answer) -> list[tuple[str, FormShapeKind, dict]]:
-    return list(date_constraint_errors(schema, answer))
+    return [(str(place[0]), kind, params) for place, kind, params in date_refusals(schema, answer)]
 
 
-def test_date_constraint_errors_bounds_and_unavailable():
+def test_date_refusals_bounds_and_unavailable():
     schema = _date_prop(minDate="2024-01-01", maxDate="2024-12-31", unavailableDates=["2024-07-04", "sunday"])
     assert _date_errors(schema, {"d": "2024-06-15"}) == []  # a Saturday in range
     assert _date_errors(schema, {"d": "2023-12-31"}) == [("d", FormShapeKind.MIN_DATE, {"minDate": "2024-01-01"})]
@@ -806,7 +784,7 @@ def test_date_constraint_errors_bounds_and_unavailable():
     assert _date_errors(schema, {"d": "2024-07-07"}) == [("d", FormShapeKind.DATE_UNAVAILABLE, {"date": "2024-07-07"})]
 
 
-def test_date_constraint_errors_range_order_and_span():
+def test_date_refusals_range_order_and_span():
     schema = _range_schema(minDays=2, maxDays=3)
     assert _date_errors(schema, {"start": "2024-01-01", "end": "2024-01-02"}) == []  # 2 inclusive days
     assert _date_errors(schema, {"start": "2024-01-05", "end": "2024-01-01"}) == [
@@ -821,7 +799,7 @@ def test_date_constraint_errors_range_order_and_span():
     ]
 
 
-def test_date_constraint_errors_yield_every_failing_date_field():
+def test_date_refusals_yield_every_failing_date_field():
     schema = {
         "type": "object",
         "properties": {
@@ -1124,14 +1102,6 @@ def test_timed_range_span_counts_the_dates():
     assert _date_errors(schema, {**_DAY, "start_time": "08:00", "end_time": "09:00"}) == [
         ("end", FormShapeKind.RANGE_SPAN, {"minDays": 2, "days": 1})
     ]
-
-
-def test_date_constraint_mismatch_names_the_end_time_with_the_time_sentence():
-    answer = {**_DAY, "start_time": "10:00", "end_time": "09:30"}
-    assert date_constraint_mismatch(_timed_range(), answer) == (
-        "The end time must be on or after the start time",
-        "end_time",
-    )
 
 
 # === what an inbox form is held to ==========================================

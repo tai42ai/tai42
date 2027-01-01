@@ -7,6 +7,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetBody
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_kit.utils.data import JqProgramError, run_jq_first
@@ -20,6 +21,11 @@ from ..._fakes.binding_save_seam import admit_every_state
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.jq_owner_views import serve_owner_views
 from .conftest import _create, _manifest
+
+_PDF_TO_TEXT = ConversionLine(from_format="application/pdf", to_format="text/plain")
+_CSV_TO_TEXT = ConversionLine(from_format="text/csv", to_format="text/plain")
+_PDF_TWICE = [_PDF_TO_TEXT, ConversionLine(from_format="application/pdf", to_format="text/csv")]
+_TWICE_REFUSED = "application/pdf is converted by two lines: a place has one line per from-format"
 
 # -- save_version: schema branch + store errors ------------------------------
 
@@ -380,5 +386,65 @@ def test_a_rollback_that_adds_a_branch_starts_it_with_no_display_row_of_an_earli
 
             assert await instance.app.tool_meta.store.get_meta("p_exta") is None
             assert await instance.app.tools.has_tool("p_exta")
+
+    asyncio.run(run())
+
+
+# -- the conversions a version holds ------------------------------------------
+
+
+async def _active_conversions(name: str) -> list[ConversionLine]:
+    return (await instance.app.presets.store.get_active_body(name)).conversions
+
+
+def test_the_conversions_are_carried_replaced_cleared_and_rolled_back(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p", conversions=[_PDF_TO_TEXT])
+            await preset_ops.save_version(name="p", description="new")
+            assert await _active_conversions("p") == [_PDF_TO_TEXT]
+            await preset_ops.save_version(name="p", conversions=[_CSV_TO_TEXT])
+            assert await _active_conversions("p") == [_CSV_TO_TEXT]
+            await preset_ops.save_version(name="p", conversions=[])
+            assert await _active_conversions("p") == []
+            await preset_ops.rollback_preset(name="p", version=1)
+            assert await _active_conversions("p") == [_PDF_TO_TEXT]
+
+    asyncio.run(run())
+
+
+def test_every_version_read_gives_the_conversions_as_a_list(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p")
+            saved = await preset_ops.save_version(name="p", conversions=[_PDF_TO_TEXT])
+            assert saved["body"]["conversions"] == [_PDF_TO_TEXT.model_dump()]
+            assert (await preset_ops.get_version(name="p", version="1"))["body"]["conversions"] == []
+            rows = {row["version"]: row["body"]["conversions"] for row in await preset_ops.list_versions(name="p")}
+            assert rows == {1: [], 2: [_PDF_TO_TEXT.model_dump()]}
+
+    asyncio.run(run())
+
+
+def test_a_save_and_a_rollback_refuse_two_lines_of_one_from_format(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p")
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await preset_ops.save_version(name="p", conversions=_PDF_TWICE)
+            assert caught.value.message == _TWICE_REFUSED
+
+            await preset_ops.save_version(name="p", description="new")
+            real_get_version = instance.app.presets.store.get_version
+
+            async def twice(self, name, version):
+                row = await real_get_version(name, version)
+                return SimpleNamespace(body={**row.body, "conversions": [line.model_dump() for line in _PDF_TWICE]})
+
+            monkeypatch.setattr(type(instance.app.presets.store), "get_version", twice)
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await preset_ops.rollback_preset(name="p", version=1)
+            assert caught.value.message == _TWICE_REFUSED
+            assert (await instance.app.presets.store.get_preset("p")).active_version == 2
 
     asyncio.run(run())

@@ -32,7 +32,6 @@ describe('wordingOf', () => {
       form: {
         submit: 'File it',
         back: 'Previous',
-        updateFailed: null,
         stepProgress: null,
         fields: {
           kind: {
@@ -68,7 +67,6 @@ describe('wordingOf', () => {
       form: {
         submit: null,
         back: null,
-        updateFailed: null,
         stepProgress: null,
         fields: {
           email: {
@@ -105,8 +103,6 @@ describe('wordingOf', () => {
     expect(
       wordingOf({
         form: {
-          error_line: 'Fix the fields below',
-          update_failed: 'Could not update: {reason}',
           step_progress: 'Page {step}/{steps}',
           fields: {
             agree: { true_label: 'Agreed', false_label: 'Declined', length_hint: 'unused' },
@@ -124,7 +120,6 @@ describe('wordingOf', () => {
       form: {
         submit: null,
         back: null,
-        updateFailed: 'Could not update: {reason}',
         stepProgress: 'Page {step}/{steps}',
         fields: {
           agree: {
@@ -158,8 +153,6 @@ describe('wordingOf', () => {
   });
 
   it('rejects a blank form line or per-field member', () => {
-    expect(wordingOf({ form: { error_line: ' ' } })).toBeUndefined();
-    expect(wordingOf({ form: { update_failed: '' } })).toBeUndefined();
     expect(wordingOf({ form: { step_progress: '  ' } })).toBeUndefined();
     expect(wordingOf({ form: { fields: { a: { length_hint: ' ' } } } })).toBeUndefined();
     expect(wordingOf({ form: { fields: { a: { no_items: '' } } } })).toBeUndefined();
@@ -167,7 +160,7 @@ describe('wordingOf', () => {
 
   it('defaults absent form members to null and an absent field map to empty', () => {
     expect(wordingOf({ form: { submit: 'Go' } })).toEqual({
-      form: { submit: 'Go', back: null, updateFailed: null, stepProgress: null, fields: {} },
+      form: { submit: 'Go', back: null, stepProgress: null, fields: {} },
       choice: null,
       answer: null,
       status: null,
@@ -207,8 +200,6 @@ describe('wordingOf', () => {
           decline: 'No',
           submit: 'Send',
           reply_hint: 'Type',
-          rejected: 'Nope: {reason}',
-          rejected_final: 'Closed',
         },
       }),
     ).toEqual({
@@ -220,8 +211,6 @@ describe('wordingOf', () => {
         decline: 'No',
         submit: 'Send',
         replyHint: 'Type',
-        rejected: 'Nope: {reason}',
-        rejectedFinal: 'Closed',
       },
       status: null,
     });
@@ -229,7 +218,6 @@ describe('wordingOf', () => {
 
   it('rejects an unknown answer key and a blank member', () => {
     expect(wordingOf({ answer: { nope: 'x' } })).toBeUndefined();
-    expect(wordingOf({ answer: { rejected_final: '' } })).toBeUndefined();
     expect(wordingOf({ answer: { confirm: '  ' } })).toBeUndefined();
   });
 
@@ -242,7 +230,6 @@ describe('wordingOf', () => {
           expired: 'Too late',
           closed: 'Ended',
           sent: 'Submitted',
-          unavailable: 'Gone',
           countdown: {
             seconds_left: '{seconds} s left',
             one_second_left: '1 s left',
@@ -262,7 +249,6 @@ describe('wordingOf', () => {
         expired: 'Too late',
         closed: 'Ended',
         sent: 'Submitted',
-        unavailable: 'Gone',
         countdown: {
           secondsLeft: '{seconds} s left',
           oneSecondLeft: '1 s left',

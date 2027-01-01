@@ -22,6 +22,7 @@ import asyncio
 import logging
 
 import pytest
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
 from tai42_contract.presets.errors import PresetNotFoundError
@@ -568,6 +569,22 @@ def test_a_seed_with_an_output_map_creates_the_mapped_preset(versioning_pg) -> N
 
             assert await instance.app.tools.run_tool("echo_loud", {}) == "HELLO"
             assert (await instance.app.presets.store.get_active_body("echo_loud")).output_map == "ascii_upcase"
+
+    asyncio.run(run())
+
+
+def test_a_seed_brings_its_conversions(versioning_pg) -> None:
+    line = ConversionLine(from_format="application/pdf", to_format="text/plain")
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            instance.app.presets.register_seed(
+                PresetSeed(name="echo_file", description="d", base_tool="echo", conversions=[line])
+            )
+
+            await preset_ops.apply_preset_seeds()
+
+            assert (await instance.app.presets.store.get_active_body("echo_file")).conversions == [line]
 
     asyncio.run(run())
 

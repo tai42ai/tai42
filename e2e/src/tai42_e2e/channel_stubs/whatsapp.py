@@ -96,12 +96,12 @@ class FakeWhatsApp:
     ``media_download``) under the access token each carried, the exchange under its
     code, with the answers a test sets. The builders synthesize the requests aimed at the SUT's own
     ``/api/channels/whatsapp/inbound`` door: the GET verify handshake, a genuinely
-    X-Hub-Signature-256-signed inbound text message, an interactive button/list reply, a
+    X-Hub-Signature-256-signed inbound text message, a reaction, an interactive button/list reply, a
     completed-Flow ``nfm_reply``, a signed status webhook, one post batching several of these
     (:meth:`build_batch`), and an encrypted Flow data-endpoint request (:meth:`build_flow_exchange`)
     whose reply :meth:`decrypt_flow_response` reads, and a messaging account's ``account_update`` event.
-    Once ``receipts.door`` is set, each accepted ``/messages`` send is followed by a signed
-    ``delivered`` status for its wamid (:class:`AutoReceipts`)."""
+    Once ``receipts.door`` is set, each accepted ``/messages`` send but a reaction is followed by a
+    signed ``delivered`` status for its wamid (:class:`AutoReceipts`)."""
 
     def __init__(self, host: str = "127.0.0.1") -> None:
         self.host = host
@@ -245,6 +245,34 @@ class FakeWhatsApp:
         _set_reply_context(message, phone_number_id, context_id)
         value = {"metadata": {"phone_number_id": phone_number_id}, "messages": [message]}
         return self._sign_batch(value, app_secret=app_secret, valid=valid)
+
+    def build_inbound_reaction(
+        self,
+        *,
+        app_secret: str,
+        phone_number_id: str,
+        wa_id: str | None = None,
+        message_id: str,
+        emoji: str | None,
+        wamid: str | None = None,
+        from_user_id: str | None = None,
+    ) -> SignedInbound:
+        """A genuine inbound REACTION: ``emoji`` put on the message whose wamid is ``message_id``, or, with
+        ``emoji`` ``None``, the sender's emoji taken off it, which Meta tells by leaving the ``emoji`` key out.
+        Signed like ``build_inbound``; a pinned ``wamid``, the reaction's own id, replays it. ``wa_id`` and
+        ``from_user_id`` name the sender as in ``build_inbound``."""
+        reaction = {"message_id": message_id}
+        if emoji is not None:
+            reaction["emoji"] = emoji
+        message: dict[str, Any] = {
+            "id": wamid if wamid is not None else self._mint_wamid(),
+            "timestamp": _meta_timestamp(None),
+            "type": "reaction",
+            "reaction": reaction,
+        }
+        _set_sender(message, wa_id, from_user_id)
+        value = {"metadata": {"phone_number_id": phone_number_id}, "messages": [message]}
+        return self._sign_batch(value, app_secret=app_secret, valid=True)
 
     def build_inbound_image(
         self,
@@ -529,7 +557,8 @@ class FakeWhatsApp:
             )
             contact = _echoed_contact(payload, self.respelled)
             accepted = {"messaging_product": "whatsapp", "contacts": [contact], "messages": [{"id": wamid}]}
-            door = self.receipts.due(body)
+            # Meta reports a reaction ``sent`` alone, never ``delivered``.
+            door = None if payload.get("type") == "reaction" else self.receipts.due(body)
             if door is None:
                 return JSONResponse(accepted)
             status = self.build_status(

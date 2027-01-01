@@ -34,8 +34,9 @@ leaf (``Any`` / ``object``) stays wrapped.
 
 An ``input_map`` (a jq program, which requires an ``input_schema``) turns the caller's
 validated object into the base tool's arguments; ``$fixed`` reads the preset's fixed kwargs
-as stored, and the fixed kwargs are merged over the mapped arguments, never overridden by
-them (:func:`merge_fixed`).
+as stored, ``$converted`` what the caller's files were converted to, each under its reference
+as the caller wrote it, and the fixed kwargs are merged over the mapped arguments, never
+overridden by them (:func:`merge_fixed`).
 
 A preset's OUTPUT STAGE is its ``output_map`` (a jq program over the base's result) then
 its ``output_schema`` (an object JSON Schema the stage's result must match), applied to
@@ -49,7 +50,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from fastmcp.exceptions import ToolError
@@ -57,6 +58,7 @@ from fastmcp.exceptions import ValidationError as FastMCPValidationError
 from fastmcp.tools import Tool
 from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import ArgTransform
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetOutputStage
 from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.template import TemplatedText
@@ -72,7 +74,7 @@ from tai42_kit.utils.render import resolve_schema_body
 from tai42_skeleton.presets.maps import resolve_preset_maps
 from tai42_skeleton.presets.owner_view import texts_owner
 from tai42_skeleton.presets.secret_refs import resolve_secret_refs
-from tai42_skeleton.tools.binding.preset_tool import PresetTool, fixed_value_copy
+from tai42_skeleton.tools.binding.preset_tool import AuthoredArguments, PresetTool, fixed_value_copy
 from tai42_skeleton.tools.binding.secret_arguments import reveal_for_validation, secret_accepting_keys
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
@@ -81,8 +83,6 @@ if TYPE_CHECKING:
     from tai42_contract.app import TaiApp
 
 logger = logging.getLogger(__name__)
-
-type _AuthoredArguments = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
 async def preset_bind(
@@ -96,6 +96,7 @@ async def preset_bind(
     input_schema: TemplatedText | dict[str, Any] | None = None,
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
+    conversions: list[ConversionLine] | None = None,
 ) -> PresetTool:
     """Return a FastMCP tool transform of ``base_tool`` as the new named tool ``name``.
 
@@ -108,7 +109,8 @@ async def preset_bind(
     makes the exposed tool advertise the AUTHORED schema as its own input contract and routes
     the caller's validated object into the base tool's ``payload_arg`` (the base tool must have
     registered ``PresetInputSchemaSupport``; without it this is a loud error — the mechanism
-    carries no base-tool knowledge). The output stage is described in the module docstring.
+    carries no base-tool knowledge). The tool holds the preset's ``conversions``. The output stage is
+    described in the module docstring.
 
     Each schema and map is a ``TemplatedText`` union: this bind is the single point every
     preset builds its live tool through (the live rehydrate/reload AND the save-time dry-run
@@ -155,7 +157,7 @@ async def preset_bind(
     else:
         advertised_output_schema = base.output_schema
 
-    authored: tuple[dict[str, Any], _AuthoredArguments] | None = None
+    authored: tuple[dict[str, Any], AuthoredArguments] | None = None
     if input_map_text is not None:
         assert input_schema is not None  # noqa: S101 resolve_preset_maps refuses an input map without one
         authored = input_schema, _mapped_arguments(fixed_kwargs, stored_fixed, name, input_schema, input_map_text)
@@ -174,8 +176,10 @@ async def preset_bind(
         description=description,
         hidden_constants=fixed_kwargs if authored is None else {},
         authored=authored,
+        maps_input=input_map_text is not None,
         output_schema=advertised_output_schema,
         stage=stage,
+        conversions=conversions or [],
     )
 
 
@@ -206,14 +210,17 @@ def _preset_tool(
     name: str,
     description: str,
     hidden_constants: dict[str, Any],
-    authored: tuple[dict[str, Any], _AuthoredArguments] | None,
+    authored: tuple[dict[str, Any], AuthoredArguments] | None,
+    maps_input: bool,
     output_schema: dict[str, Any] | None,
     stage: PresetOutputStage | None,
+    conversions: list[ConversionLine],
 ) -> PresetTool:
     """The live tool of a preset over ``base``.
 
     ``authored`` is the authored input schema with what makes the base's arguments of an object it admits; without
-    one the preset takes the base's own arguments but its ``hidden_constants``.
+    one the preset takes the base's own arguments but its ``hidden_constants``. ``maps_input`` says whether an input
+    map makes them.
     """
     tool = cast(
         PresetTool,
@@ -227,7 +234,9 @@ def _preset_tool(
             output_schema=output_schema,
         ),
     )
+    tool.maps_input = maps_input
     tool.stage = stage
+    tool.conversions = conversions
     if authored is not None:
         input_schema, tool.authored_arguments = authored
         tool.parameters = _with_property_objects(input_schema)
@@ -296,21 +305,25 @@ def _validate_caller_object(preset: str, caller_object: dict[str, Any], input_sc
 
 def _mapped_arguments(
     fixed_kwargs: dict[str, Any], stored_fixed: dict[str, Any], name: str, input_schema: dict[str, Any], input_map: str
-) -> _AuthoredArguments:
+) -> AuthoredArguments:
     """What makes the base's arguments of the caller's object by the ``input_map`` of the preset ``name``.
 
     The object is validated against ``input_schema``, the map is run with ``$fixed`` bound to the
-    stored fixed kwargs, and the fixed kwargs are merged over the mapped arguments
-    (:func:`merge_fixed`), which the base validates. The map decides where the caller's data goes, so
-    the base needs no ``PresetInputSchemaSupport``. The map composes in the view of the jq
-    library of the preset's owner, read as the preset stands at the call; a preset that is gone refuses it.
+    stored fixed kwargs and ``$converted`` to the converted files, and the fixed kwargs are merged over
+    the mapped arguments (:func:`merge_fixed`), which the base validates. The map decides where the
+    caller's data goes, so the base needs no ``PresetInputSchemaSupport``. The map composes in the view
+    of the jq library of the preset's owner, as the preset stands at the call: the ``owner`` given, else
+    read here, where a preset that is gone refuses it.
     """
 
-    async def map_arguments(caller_object: dict[str, Any]) -> dict[str, Any]:
+    async def map_arguments(
+        caller_object: dict[str, Any], converted: Mapping[str, Any], owner: str | None
+    ) -> dict[str, Any]:
         _validate_caller_object(name, caller_object, input_schema)
         try:
-            async with bound_view(await preset_owner(name)):
-                mapped = await run_jq_first(input_map, caller_object, variables={"fixed": stored_fixed})
+            async with bound_view(owner if owner is not None else await preset_owner(name)):
+                variables = {"fixed": stored_fixed, "converted": dict(converted)}
+                mapped = await run_jq_first(input_map, caller_object, variables=variables)
         except PresetGoneError as exc:
             raise ToolError(str(exc)) from None
         except (JqProgramError, TypeError) as exc:
@@ -368,7 +381,7 @@ def deep_merge(baked: dict[str, Any], caller: dict[str, Any]) -> dict[str, Any]:
 
 def _payload_arguments(
     fixed_kwargs: dict[str, Any], name: str, input_schema: dict[str, Any], payload_arg: str
-) -> _AuthoredArguments:
+) -> AuthoredArguments:
     """What routes the caller's object, validated against ``input_schema``, into the base's ``payload_arg``.
 
     Mechanism only — no base-tool knowledge in the kernel. FastMCP validates no caller against an
@@ -400,7 +413,9 @@ def _payload_arguments(
         baked_payload_defaults = raw_baked_payload
     constants = {key: value for key, value in fixed_kwargs.items() if key != payload_arg}
 
-    async def route_payload(caller_object: dict[str, Any]) -> dict[str, Any]:
+    async def route_payload(
+        caller_object: dict[str, Any], _converted: Mapping[str, Any], _owner: str | None
+    ) -> dict[str, Any]:
         # Step 1: validate the caller's OWN object, so a caller mistake surfaces verbatim.
         _validate_caller_object(name, caller_object, input_schema)
         if not baked_payload_present:

@@ -31,8 +31,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from tai42_contract.channels import (
-    ChannelDeliveryError,
-    ChannelInputError,
     ChannelNotification,
     ChannelTemplate,
     Option,
@@ -59,6 +57,7 @@ from tai42_skeleton.channels.notify import notify_user as _notify_user
 from tai42_skeleton.interactions.settings import interactions_store_configured
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotSupportedError, UpstreamError, operation
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.errors import translate_channel_refusal
 from tai42_skeleton.operations.response_models.notifications import NotificationListing, NotifyResult
 
 with warnings.catch_warnings():
@@ -415,29 +414,14 @@ async def notify_user(
             },
             "notification",
         )
-        await _notify_user(notification, channel=channel, audience=audience)
+        with translate_channel_refusal():
+            await _notify_user(notification, channel=channel, audience=audience)
     except SenderIdentityNotAllowedError as exc:
         raise BadRequestError(str(exc)) from exc
     except AudienceOutsidePersonError as exc:
         raise ForbiddenError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    except ChannelInputError as exc:
-        # A permanent refusal of the input's shape/content — retrying cannot succeed, so it
-        # is a client error (400), never a retryable 502 like a delivery failure.
-        raise BadRequestError(str(exc)) from exc
-    except NotImplementedError as exc:
-        raise NotSupportedError(str(exc)) from exc
-    except ChannelDeliveryError as exc:
-        if exc.retryable:
-            # A transient delivery failure (a medium 5xx, a rate limit, a transport fault) may
-            # land on a retry: a 503, distinct from the permanent 502 below, carrying the
-            # medium's own retry_after when it named one so the caller can honor the wait.
-            extra: dict[str, object] | None = {"retry_after": exc.retry_after} if exc.retry_after is not None else None
-            raise UnavailableError(str(exc), extra=extra) from exc
-        # A permanent delivery refusal (a rejected recipient, a bad credential) cannot be
-        # retried — a 502, the non-retryable upstream surface.
-        raise UpstreamError(str(exc)) from exc
     if channel is None:
         return "notification recorded to the internal sink"
     return f"notification sent via '{channel}'"

@@ -158,6 +158,13 @@ _STATES_TOOLS_ENTRY = {"title": "builtin-states", "module": "tai42_skeleton.tool
 _OWNED_KINDS_ENTRY = {"title": "e2e-owned-kinds", "module": "tai42_e2e_fixtures.owned_kinds"}
 
 
+# The platform's reader of documents, the first conversions' tool, and the fixture tools that convert.
+_MEDIA_CONVERSION_TOOL_ENTRIES: list[dict] = [
+    {"title": "builtin-document-link-to-text", "module": "tai42_skeleton.tools.builtin.document_link_to_text"},
+    {"title": "e2e-media-convert", "module": "tai42_e2e_fixtures.media_convert"},
+]
+
+
 # Projects the management operations onto the MCP tool surface with the default curation:
 # destructive ops exposed, the tier-1 ``run_tool`` blocked, tier-2 ``/api/auth/*`` ops
 # default-excluded. An op projects whether or not the profile mounts its router.

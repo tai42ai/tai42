@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MediaCard, type MediaCardItem, type SendReply } from '@/media-card';
+import { mountPageRoot } from '@/page-root.test-support';
 import type { CardOption, LocationPoint, MediaItem, OptionSection } from '@/transcript-model';
 
 afterEach(() => {
@@ -136,10 +137,7 @@ describe('MediaCard', () => {
   it.each(['', '/platform'])(
     'draws every served reference under the deployment root %j',
     (deploymentRoot) => {
-      const root = document.createElement('div');
-      root.id = 'root';
-      root.dataset.deploymentRoot = deploymentRoot;
-      document.body.appendChild(root);
+      mountPageRoot({ deploymentRoot });
       const served = (letter: string): string => `/api/interactions/media/${letter.repeat(43)}`;
       const item = (kind: MediaItem['kind'], letter: string): MediaItem => ({
         kind,
@@ -159,7 +157,6 @@ describe('MediaCard', () => {
           ],
         }),
       );
-      root.remove();
 
       const drawn = [...container.querySelectorAll('[src], a[href]')].map(
         (el) => el.getAttribute('src') ?? el.getAttribute('href'),

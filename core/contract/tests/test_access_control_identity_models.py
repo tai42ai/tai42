@@ -1,8 +1,9 @@
-"""Tests for the ``Principal`` and ``IdentityRecord`` contract shapes.
+"""Tests for the ``Principal``, ``IdentityRecord`` and ``AuthorizationServerMetadata`` contract shapes.
 
 ``Principal`` is the unit of identity every credential belongs to; ``IdentityRecord``
 is the stored api-key record, which now declares a REQUIRED ``owner_user_id`` because
-every api key belongs to a principal. These pin the validated shape, its defaults, and
+every api key belongs to a principal; ``AuthorizationServerMetadata`` is what a provider
+that runs an authorization server answers about it. These pin the validated shape, its defaults, and
 its fail-loud validation — not any store or enforcement (skeleton).
 """
 
@@ -13,7 +14,13 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
-from tai42_contract.access_control import IdentityRecord, Principal
+from tai42_contract.access_control import (
+    AuthIdentity,
+    AuthorizationServerMetadata,
+    IdentityProvider,
+    IdentityRecord,
+    Principal,
+)
 
 
 def test_principal_exported_from_package():
@@ -95,3 +102,37 @@ def test_identity_record_carries_owner_and_extra_claims():
     # Extra fields ride as identity claims (extra="allow").
     assert record.model_dump()["email"] == "a@x.test"
     assert record.model_dump()["description"] == "laptop"
+
+
+_SERVER_METADATA = {
+    "authorization_endpoint": "https://public.example/authorize",
+    "token_endpoint": "https://public.example/token",
+    "response_types_supported": ["code"],
+    "grant_types_supported": ["authorization_code"],
+    "code_challenge_methods_supported": ["S256"],
+    "token_endpoint_auth_methods_supported": ["none"],
+    "client_id_metadata_document_supported": True,
+}
+
+
+def test_authorization_server_metadata_carries_its_fields():
+    assert AuthorizationServerMetadata.model_validate(_SERVER_METADATA).model_dump() == _SERVER_METADATA
+
+
+@pytest.mark.parametrize("field", list(_SERVER_METADATA))
+def test_authorization_server_metadata_requires_every_field(field: str):
+    with pytest.raises(ValidationError, match=field):
+        AuthorizationServerMetadata.model_validate({k: v for k, v in _SERVER_METADATA.items() if k != field})
+
+
+def test_authorization_server_metadata_forbids_unknown_keys():
+    with pytest.raises(ValidationError, match="issuer"):
+        AuthorizationServerMetadata.model_validate({**_SERVER_METADATA, "issuer": "https://public.example"})
+
+
+def test_a_provider_runs_no_authorization_server_by_default():
+    class _Provider(IdentityProvider):
+        async def validate_token(self, token: str) -> AuthIdentity | None:
+            return None
+
+    assert _Provider().authorization_server_metadata() is None

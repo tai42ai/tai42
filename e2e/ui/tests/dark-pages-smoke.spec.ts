@@ -44,8 +44,8 @@ test.describe('', { tag: needs('setting:default-routers-all') }, () => {
     // Capabilities.
     { navLabel: 'Tools', heading: 'Tools' },
     { navLabel: 'Agents', heading: 'Agents' },
-    { navLabel: 'Sessions', heading: 'Sessions' },
     { navLabel: 'Presets', heading: 'Presets' },
+    { navLabel: 'Media formats', heading: 'Media formats' },
     { navLabel: 'Variables', heading: 'Variables' },
     { navLabel: 'My things', heading: 'My things' },
     // Connections. The MCP config editor lives on the Manifest screen (its secret-ref flow is
@@ -54,9 +54,10 @@ test.describe('', { tag: needs('setting:default-routers-all') }, () => {
     // Doors: the Doors page, then the pages the door registry names.
     { navLabel: 'Doors', heading: 'Doors' },
     { navLabel: 'Conversations', heading: 'Conversations' },
+    { navLabel: 'Publishing', heading: 'Publishing' },
     { navLabel: 'Scheduling', heading: 'Scheduling' },
-    { navLabel: 'Served endpoints', heading: 'Served endpoints' },
     { navLabel: 'Hooks', heading: 'Hooks' },
+    { navLabel: 'Served endpoints', heading: 'Served endpoints' },
     // Activity.
     { navLabel: 'Interactions', heading: 'Interactions' },
     { navLabel: 'Notifications', heading: 'Notifications' },

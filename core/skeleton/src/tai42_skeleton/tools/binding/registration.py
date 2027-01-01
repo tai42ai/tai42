@@ -20,6 +20,7 @@ from tai42_skeleton.tools.binding.branch import _BranchBindingMixin, branch_name
 from tai42_skeleton.tools.binding.call_connection import (
     CONNECTION_ARGUMENT,
     connection_argument_description,
+    platform_arguments_of,
     refuse_an_own_connection_argument,
     takes_connection_argument,
 )
@@ -334,6 +335,10 @@ class _RegistrationMixin(_BranchBindingMixin):
             for title, server in dict(self._app._mounted_servers).items()
             for name in asked & self.mcp_bound_names(title)
         }
+
+    def platform_arguments(self, tool: Tool) -> frozenset[str]:
+        """The arguments of the bound ``tool`` that the platform added, and that are none of the tool's own."""
+        return platform_arguments_of(self._require_manifest(), self._app._mounted_servers, tool)
 
     def available_extensions(self) -> list[dict[str, Any]]:
         return self._extension_registry.available_extensions()

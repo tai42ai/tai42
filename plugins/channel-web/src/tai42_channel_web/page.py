@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from html import escape
 from pathlib import Path
+from typing import Any
 
 PUBLIC_MANIFEST_FILENAME = "public-manifest.json"
 HTML_CONTENT_TYPE = "text/html; charset=utf-8"
@@ -222,7 +223,7 @@ def render_page(
     mount_base: str,
     deployment_root: str,
     max_attachments: int,
-    words: dict[str, str] | None = None,
+    replies: dict[str, dict[str, Any]],
 ) -> str:
     """The chat page shell around the built bundle.
 
@@ -242,12 +243,10 @@ def render_page(
     widget posts a reacting form's on-change round-trip to (its ``{interaction_id}``
     placeholder filled with the open question's id), overriding the widget's default in-app
     door so a web-chat form reacts through this plugin's own session door.
-    ``data-words`` carries the route's own refusal sentences (``words``, the set
-    ``WebWords.transport`` members) as JSON, written only when the route set any, and the
-    bundle draws its built-in sentence for every member absent from it. Every
-    interpolated value is HTML-escaped — the identity is a URL segment, the title is
-    the chat's setting and the words are the route's, none of which may break out of its
-    attribute or element.
+    ``data-words`` carries ``replies`` as JSON: every text the bundle draws that no sender
+    wrote, by code. Every interpolated value is HTML-escaped — the identity is a URL
+    segment, the title is the chat's setting and a reply may be the route's own text, none
+    of which may break out of its attribute or element.
     """
     head = [
         '<meta charset="utf-8">',
@@ -262,12 +261,12 @@ def render_page(
         f'integrity="{escape(build.integrity[name])}">'
         for name in build.styles
     ]
-    words_attr = f' data-words="{escape(json.dumps(words))}"' if words else ""
     body = [
         f'<div id="root" data-identity="{escape(identity)}" data-api-base="{escape(mount_base)}" '
         f'data-deployment-root="{escape(deployment_root)}" '
         f'data-max-attachments="{escape(str(max_attachments))}" '
-        f'data-reaction-endpoint="{escape(_reaction_endpoint(mount_base))}"{words_attr}></div>',
+        f'data-reaction-endpoint="{escape(_reaction_endpoint(mount_base))}" '
+        f'data-words="{escape(json.dumps(replies))}"></div>',
         f'<script type="module" src="{escape(_asset_url(mount_base, build.entry))}" '
         f'integrity="{escape(build.integrity[build.entry])}"></script>',
     ]
@@ -281,9 +280,7 @@ def render_refusal(title: str, message: str, code: str | None = None) -> str:
     Self-contained under ``REFUSAL_CSP``: no script, no stylesheet, and no inline
     ``style`` — the browser's own defaults render it, with ``color-scheme`` so a dark
     browser does not paint it unreadably. ``code`` rides a meta named
-    ``REFUSAL_CODE_META``. Callers pass the built-in words, the deployment's settings
-    or the route's own stored words, so every refusal page is byte-constant per route:
-    no request-derived value is ever interpolated.
+    ``REFUSAL_CODE_META``. No request-derived value is ever interpolated.
     """
     head = [
         '<meta charset="utf-8">',

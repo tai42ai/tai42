@@ -17,6 +17,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool
 from mcp.types import Icon, ToolAnnotations
 from tai42_contract.app import TaiApp, tai42_app
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.secrets import SecretValue, mask_secrets
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import SchemaBodyError
@@ -168,6 +169,15 @@ async def test_bind_sets_description():
     # carries NO native tags (grouping is the tool_meta overlay's job).
     tool = await preset_bind(_app(_base_tool()), "weather", {}, name="p", description="Desc")
     assert tool.description == "Desc"
+
+
+async def test_the_tool_holds_the_conversions_and_shows_them_in_no_schema():
+    lines = [ConversionLine(from_format="application/pdf", to_format="text/plain")]
+    tool = await preset_bind(_app(_base_tool()), "weather", {}, name="p", conversions=lines)
+    plain = await preset_bind(_app(_base_tool()), "weather", {}, name="p")
+    assert (tool.conversions, plain.conversions) == (lines, [])
+    assert tool.to_mcp_tool() == plain.to_mcp_tool()
+    assert "conversions" not in tool.model_dump()
 
 
 async def test_baked_kwarg_is_fixed_and_rejected_when_passed():

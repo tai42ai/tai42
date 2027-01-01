@@ -40,11 +40,13 @@ from tai42_contract.channels import (
     InboundAnswerResult,
     InboundBridge,
 )
-from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
+from tai42_contract.conversations import refused_answer_text
+from tai42_contract.interactions.models import AnswerMismatchPolicy
 from tai42_kit.interactions import CallbackUrlRefusedError, pin_callback_url
 
 from tai42_skeleton.channels.participant_notice import send_participant_notice
 from tai42_skeleton.conversations import cache as conversations_cache
+from tai42_skeleton.conversations.drawn_replies import DrawnReplies, conversation_replies
 from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions.callback_claim import claim_typed_answer, resolve_claim, ticket_of
 from tai42_skeleton.interactions.settings import callback_url_prefix
@@ -57,8 +59,6 @@ logger = logging.getLogger(__name__)
 # its importers keep a single import site.
 __all__ = [
     "ANSWER_REJECTED_EVENT_TOPIC",
-    "ANSWER_REJECTED_FINAL_NOTICE",
-    "ANSWER_REJECTED_RETRY_NOTICE",
     "CALLBACK_DISCARDED_EVENT_TOPIC",
     "INBOUND_UNROUTED_EVENT_TOPIC",
     "AnswerForwardError",
@@ -67,23 +67,6 @@ __all__ = [
     "InboundBridge",
     "handle_inbound_answer",
 ]
-
-# The participant-facing notice when the claim refuses a still-live ask's answer and the
-# participant can answer again in place. Composed with the claim's human-readable reason
-# so the participant knows exactly what to fix — nothing is silently swallowed. Tone
-# matches the conversation bridge's other participant-safe replies.
-ANSWER_REJECTED_RETRY_NOTICE = "Sorry, that didn't match what the question expects. {reason} Please try again."
-
-# The participant-facing notice when the claim refuses the answer AND the ask cannot be
-# re-answered in place (a hard mismatch): the reply is bridged as a fresh turn, so
-# the participant is told the question is closed rather than left waiting on a retry.
-ANSWER_REJECTED_FINAL_NOTICE = "Sorry, that answer wasn't accepted and this question is now closed. {reason}"
-
-# The ``{reason}`` filler when the claim gave no human-readable reason: a generic sentence that
-# names the fact without echoing the participant's content. One per arm — the re-answerable retry
-# and the hard-mismatch final notice — so the notice reads cleanly whether or not a reason was given.
-_NO_REASON_RETRY = "The answer wasn't in the expected format."
-_NO_REASON_FINAL = "The answer wasn't accepted."
 
 # The platform-event topic emitted when the claim refuses an answer.
 # Core states the fact; a deployment wires a hook (topic -> a tool such as
@@ -184,6 +167,7 @@ async def _bridge(bridge: InboundBridge) -> None:
             medium_message_id=bridge.medium_message_id,
             reply_to_medium_message_id=bridge.reply_to_medium_message_id,
             params=bridge.params,
+            locale=bridge.locale,
         )
     except LookupError:
         await _emit_inbound_unrouted(bridge, reason="no_route")
@@ -192,23 +176,6 @@ async def _bridge(bridge: InboundBridge) -> None:
             bridge.client_address,
             bridge.channel_id,
         )
-
-
-def _notice_text(wording: Wording | None, member: str, default: str, error: str, no_reason: str) -> str:
-    """The participant-facing rejection notice: the caller's ``wording.answer`` sentence when set, else ``default``.
-
-    ``member`` is ``"rejected"`` (the ask stays open, the participant may answer again) or
-    ``"rejected_final"`` (the ask is closed). The caller's sentence off the parked ask's
-    ``Correlation.wording`` REPLACES the built-in default. A literal ``{reason}`` token is filled
-    by a PLAIN substitution (``str.replace``, never ``str.format``), so a sentence without the
-    token is sent verbatim and stray braces in authored text never raise. In the caller's sentence
-    the token takes the claim's ``error``, empty when the claim gave no reason; in the
-    built-in default it takes ``error``, else the arm's own English ``no_reason`` filler.
-    """
-    template = getattr(wording.answer, member) if wording is not None and wording.answer is not None else None
-    if template:
-        return template.replace("{reason}", error)
-    return default.replace("{reason}", error or no_reason)
 
 
 async def _notify_participant(bridge: InboundBridge, message: str, *, route_name: str | None = None) -> None:
@@ -396,6 +363,13 @@ async def handle_inbound_answer(
         await _emit_callback_discarded(bridge, interaction_id=entry.interaction_id, reason=pin_failure)
         return InboundAnswerResult(outcome=InboundAnswerOutcome.NO_CORRELATION)
 
+    # Under the digression policy no person is told of a refusal, so its words are not looked up.
+    digression = entry.on_mismatch is AnswerMismatchPolicy.BRIDGE
+    replies = (
+        DrawnReplies()
+        if digression
+        else conversation_replies(channel_id, bridge.our_identity, bridge.client_address, inbound_locale=bridge.locale)
+    )
     ticket = ticket_of(entry.callback_url)
     claim, route_name = AnswerClaim(AnswerClaimOutcome.GONE), None
     resolved = await resolve_claim(ticket)
@@ -410,6 +384,7 @@ async def handle_inbound_answer(
             params=bridge.params,
             medium_message_id=bridge.medium_message_id,
             reply_to_medium_message_id=bridge.reply_to_medium_message_id,
+            replies=replies,
         )
 
     match claim.outcome:
@@ -425,9 +400,10 @@ async def handle_inbound_answer(
                 bridge=bridge,
                 channel_id=channel_id,
                 route_name=route_name,
+                replies=replies,
             )
         case AnswerClaimOutcome.HANDLER_FAILED:
-            raise AnswerForwardError(f"the question's submit check failed: {claim.reason}")
+            raise AnswerForwardError(f"the submit check of question {entry.interaction_id} failed")
         case (
             AnswerClaimOutcome.ALREADY_ANSWERED
             | AnswerClaimOutcome.WITHDRAWN
@@ -460,11 +436,13 @@ async def _handle_live_rejection(
     bridge: InboundBridge,
     channel_id: str,
     route_name: str | None,
+    replies: DrawnReplies,
 ) -> InboundAnswerResult:
     """Resolve a LIVE ask's refusal of an inbound answer.
 
     The claim is the policy authority: its ``retry_in_place`` says whether the participant can
-    answer again on the same ask. ``route_name`` is the route the ask went on.
+    answer again on the same ask. ``route_name`` is the route the ask went on, ``replies`` the
+    replies of the participant's conversation.
     """
     error, field, retry_in_place = _bounded_reason(claim.reason or ""), claim.field, claim.retry_in_place
     if entry.on_mismatch is AnswerMismatchPolicy.BRIDGE:
@@ -501,7 +479,7 @@ async def _handle_live_rejection(
         if not bridge.owns_retry_notice:
             await _notify_participant(
                 bridge,
-                _notice_text(entry.wording, "rejected", ANSWER_REJECTED_RETRY_NOTICE, error, _NO_REASON_RETRY),
+                refused_answer_text(await replies.texts(), error, closed=False),
                 route_name=route_name,
             )
         await _emit_answer_rejected(
@@ -534,7 +512,7 @@ async def _handle_live_rejection(
     await store.release_correlation(correlation_key)
     await _notify_participant(
         bridge,
-        _notice_text(entry.wording, "rejected_final", ANSWER_REJECTED_FINAL_NOTICE, error, _NO_REASON_FINAL),
+        refused_answer_text(await replies.texts(), error, closed=True),
         route_name=route_name,
     )
     await _emit_answer_rejected(

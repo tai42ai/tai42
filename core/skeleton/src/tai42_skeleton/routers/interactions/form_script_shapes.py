@@ -22,13 +22,12 @@ SHAPE_CHECKS = """  function dateUnavailable(el) {
     return false;
   }
   // The sentence for a control's broken shape: the caller's own (data-invalid), else the
-  // platform's sentence for that kind (data-msg-<kind>), else the page's refusal line, which has no
-  // reason to fill.
+  // reply for that kind (data-msg-<kind>), else the page's line of a refused form.
   function shapeSentence(el, kind) {
     var own = el.getAttribute('data-invalid');
     if (own !== null) { return own; }
     var platform = el.getAttribute('data-msg-' + kind);
-    return platform !== null ? platform : reasonText('rejected');
+    return platform !== null ? platform : text('refused');
   }
   // A regex the browser cannot compile (another dialect's syntax) is left to the answer door,
   // which checks every shape again and refuses with the field named. The unicode flag is what makes
@@ -77,7 +76,7 @@ SHAPE_CHECKS = """  function dateUnavailable(el) {
   // data-range-instant, is ordered by the answer door), and a range END's time its order against
   // the START's time on the same date. A range END date below a START-drawn min but not below its
   // own is an order error, not a bound one. An empty value is unfilled — a required one shows the
-  // caller's required sentence when set, else the browser's own prompt.
+  // sentence set for it, else the browser's own prompt.
   function shapeError(el) {
     var v = browserJudges(el) ? el.validity : null;
     if (v && v.badInput && (el.type === 'time' || el.type === 'datetime-local')) { return shapeSentence(el, 'format'); }

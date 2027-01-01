@@ -13,22 +13,24 @@ A control that can show an error carries Meta's ``error-message`` bound to the s
 ``<name>__err``; a ``rangeStart`` pair drawn as one range control binds its START's ``__err``,
 the object ``{start-date, end-date}`` carrying each end's text. The endpoint fills each text with
 the caller's ``wording.form.fields[<name>].required`` for a missing value or ``invalid`` for any
-other shape, else this channel's own word for the broken shape (:func:`channel_word`, each within
-Meta's tightest ``error-message`` cap). A shape drawn as
-a native ``pattern`` carries the helper text Meta requires: the field's description, else the
-caller's ``invalid`` sentence, else :func:`helper_word`, which names the expected form with an
-example where the shape has one. On an optional control the drawn ``pattern`` also admits the
-empty value, which is the field left unanswered.
+other shape, else the conversation's text of this channel's own reply for the broken shape
+(:mod:`~tai42_channel_whatsapp.control_texts`). A shape drawn as a native ``pattern`` carries the
+helper text Meta requires: the field's description, else the caller's ``invalid`` sentence, else
+:func:`helper_word`, which names the expected form with an example where the shape has one. On an
+optional control the drawn ``pattern`` also admits the empty value, which is the field left
+unanswered.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, NamedTuple, assert_never
+from typing import Any, NamedTuple
 
 from tai42_contract.interactions import FormShapeKind
 from tai42_contract.interactions.models import named_choices
 from tai42_kit.interactions import FORMAT_PATTERNS, TIME_OF_KEY, TYPED_TIME_PATTERN
+
+from tai42_channel_whatsapp.control_texts import CONTROL_TEXT_MAX_CHARS, built_in_control_text, control_code
 
 #: The Flow controls Meta lets carry an ``error-message`` (outside a ``Form`` wrapper, as here).
 ERROR_MESSAGE_TYPES = frozenset(
@@ -37,8 +39,8 @@ ERROR_MESSAGE_TYPES = frozenset(
 
 #: Meta's ``error-message`` cap per control: 30 characters on a text control, 80 elsewhere.
 ERROR_MESSAGE_MAX_CHARS = {
-    "TextInput": 30,
-    "TextArea": 30,
+    "TextInput": CONTROL_TEXT_MAX_CHARS,
+    "TextArea": CONTROL_TEXT_MAX_CHARS,
     "Dropdown": 80,
     "RadioButtonsGroup": 80,
     "CheckboxGroup": 80,
@@ -49,7 +51,7 @@ ERROR_MESSAGE_MAX_CHARS = {
 INTEGER_PATTERN = "^-?[0-9]+$"
 
 #: The sample sentence an ``__err`` screen-data declaration carries (Meta requires an example per key).
-ERROR_EXAMPLE = "Not an accepted value"
+ERROR_EXAMPLE = built_in_control_text("control_other")
 
 #: The key a date carries that is the date of a date-and-time field: ``{"name", "timeZone"}``.
 DATE_TIME_KEY = "dateTime"
@@ -73,17 +75,6 @@ _DRAWING_KEYWORDS = frozenset(
     }
 )
 
-# The channel's word for a broken ``format``, naming the form the value must take (each within 30).
-_FORMAT_WORDS = {
-    "email": "Use name@example.com",
-    "date": "Use YYYY-MM-DD",
-    "time": "Use HH:MM",
-    "date-time": "Use YYYY-MM-DDTHH:MM:SS+HH:MM",
-}
-
-# The channel's word for a value of the wrong JSON type (each within 30).
-_TYPE_WORDS = {"integer": "Enter a whole number", "number": "Enter a number"}
-
 # The helper text a natively checked ``format`` shows when the field has no description and the
 # caller no ``invalid`` sentence: the expected form with an example that passes its pattern (within 80).
 _FORMAT_HELPERS = {
@@ -106,64 +97,17 @@ class NativePattern(NamedTuple):
     params: Mapping[str, Any]
 
 
-def channel_word(kind: FormShapeKind, params: Mapping[str, Any]) -> str:  # noqa: C901, PLR0912 one exhaustive match over the kinds is the channel's one table of words
-    """This channel's own word for a broken shape of ``kind`` — within Meta's 30-character text-control cap.
-
-    Shown in a control's ``error-message`` when the caller set no ``wording.form.fields[<name>].required``
-    (for a missing value) or ``invalid`` (for any other shape).
-    ``params`` is the broken shape's bound as the form-shape check reports it: a ``format`` word names
-    the form the value must take and a ``type`` word the kind of value. Exhaustive over :class:`FormShapeKind`.
-    """
-    match kind:
-        case FormShapeKind.REQUIRED:
-            return "This field is required"
-        case FormShapeKind.TYPE:
-            return _TYPE_WORDS.get(str(params.get("type")), "Enter a valid value")
-        case FormShapeKind.FORMAT:
-            return _FORMAT_WORDS.get(str(params.get("format")), "Not in the expected form")
-        case FormShapeKind.PATTERN:
-            return "Not in the expected form"
-        case FormShapeKind.MIN_LENGTH:
-            return "Too short"
-        case FormShapeKind.MAX_LENGTH:
-            return "Too long"
-        case FormShapeKind.MINIMUM:
-            return "Too low"
-        case FormShapeKind.MAXIMUM:
-            return "Too high"
-        case FormShapeKind.MIN_ITEMS:
-            return "Choose more options"
-        case FormShapeKind.MAX_ITEMS:
-            return "Choose fewer options"
-        case FormShapeKind.ENUM:
-            return "Choose an offered option"
-        case FormShapeKind.MIN_DATE:
-            return "Choose a later date"
-        case FormShapeKind.MAX_DATE:
-            return "Choose an earlier date"
-        case FormShapeKind.DATE_UNAVAILABLE:
-            return "That date is unavailable"
-        case FormShapeKind.RANGE_ORDER:
-            return "End time is before start" if params.get("by") == "time" else "End is before start"
-        case FormShapeKind.RANGE_SPAN:
-            return "Range length not allowed"
-        case FormShapeKind.OTHER:
-            return ERROR_EXAMPLE
-        case _ as unreachable:
-            assert_never(unreachable)
-
-
 def helper_word(kind: FormShapeKind, params: Mapping[str, Any]) -> str:
     """The helper text a native ``pattern`` of ``kind`` shows when nothing else words it — within Meta's 80.
 
     A ``time``/``date-time`` format and the whole-number shape show the expected form with an
-    example; any other shape shows :func:`channel_word`.
+    example; any other shape shows the built-in text of its control's error.
     """
     if kind is FormShapeKind.FORMAT and str(params.get("format")) in _FORMAT_HELPERS:
         return _FORMAT_HELPERS[str(params.get("format"))]
     if kind is FormShapeKind.TYPE and str(params.get("type")) in _TYPE_HELPERS:
         return _TYPE_HELPERS[str(params.get("type"))]
-    return channel_word(kind, params)
+    return built_in_control_text(control_code(kind, params))
 
 
 def native_pattern(prop: dict[str, Any], component: dict[str, Any]) -> NativePattern | None:

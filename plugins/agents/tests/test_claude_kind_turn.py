@@ -139,6 +139,46 @@ def test_a_turn_sends_its_input_and_gives_its_events_each_acknowledged_once_the_
     run(scenario)
 
 
+def test_a_turn_s_files_carry_their_conversion_s_result_or_its_error() -> None:
+    async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
+        relay = await started(kind, rt)
+        text = ResolvedAttachment(path=".inbox/3/a.txt", media_type="text/plain", kind=MediaKind.DOCUMENT)
+        converted = ResolvedAttachment(
+            path=".inbox/3/a.pdf", media_type="application/pdf", kind=MediaKind.DOCUMENT, converted=text
+        )
+        refused = ResolvedAttachment(
+            path=".inbox/3/b.pdf",
+            media_type="application/pdf",
+            kind=MediaKind.DOCUMENT,
+            conversion_error="The document is locked.",
+        )
+        unseen = [UnseenLine(role="user", content="And this", attachments=[refused])]
+        events = aiter(kind.turn(rt, ResolvedInput(turn=3, text="Look", attachments=[converted], unseen=unseen)))
+        first = asyncio.ensure_future(anext(events))
+        sent = (await read(relay))["input"]
+        assert sent["attachments"] == [
+            {
+                "path": ".inbox/3/a.pdf",
+                "media_type": "application/pdf",
+                "kind": "document",
+                "converted": {"path": ".inbox/3/a.txt", "media_type": "text/plain", "kind": "document"},
+            }
+        ]
+        assert sent["unseen"][0]["attachments"] == [
+            {
+                "path": ".inbox/3/b.pdf",
+                "media_type": "application/pdf",
+                "kind": "document",
+                "conversion_error": "The document is locked.",
+            }
+        ]
+        send(relay, final(1, 3, "Seen"), TurnDoneFrame(seq=2, turn=3))
+        assert await first == final_event("Seen", "life/1")
+        assert [event async for event in events] == [usage("life/2")]
+
+    run(scenario)
+
+
 ON_TURN_4 = Acknowledged(frame_id="life/9", turn=AcknowledgedTurn(turn=4, frame_id=None), asks=[])
 
 

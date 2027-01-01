@@ -91,7 +91,6 @@ def test_broad_public_matcher_does_not_unauth_registry(guarded_client):
 # -- ``/.well-known/`` paths, public through the shell tier alone (no route row) --------------
 
 _UNREGISTERED_DOCUMENTS = [
-    "/.well-known/oauth-authorization-server",
     "/.well-known/oauth-authorization-server/mcp",
     "/.well-known/openid-configuration",
 ]

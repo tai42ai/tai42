@@ -12,6 +12,7 @@ from tai42_kit.interactions import display_slot_text, offered_picks
 
 from tai42_channel_whatsapp.endpoint_form_sidecar import EndpointForm
 from tai42_channel_whatsapp.flow_pictures import embed_display_pictures
+from tai42_channel_whatsapp.flow_token import FlowToken
 from tai42_channel_whatsapp.flows_components import component_names, payload_labels
 from tai42_channel_whatsapp.flows_date_time import split_parts, split_values
 from tai42_channel_whatsapp.flows_readback import picked_carrier, picked_names
@@ -20,7 +21,7 @@ from tai42_channel_whatsapp.flows_screen_data import review_choices
 from tai42_channel_whatsapp.flows_second_line import data_source_rows
 from tai42_channel_whatsapp.flows_send_data import field_init_value, range_init_value
 from tai42_channel_whatsapp.inbound.form_geometry import form_geometry, screen_fields
-from tai42_channel_whatsapp.inbound.form_lines import error_line
+from tai42_channel_whatsapp.inbound.form_lines import form_texts, refused_line
 from tai42_channel_whatsapp.inbound.forms import coerce_value
 from tai42_channel_whatsapp.inbound.step_values import carried_value, range_pair_values, shown_carriers
 
@@ -84,7 +85,9 @@ def _updated_values(update: dict[str, Any], form: EndpointForm, data: dict[str, 
     return held
 
 
-async def update_data(update: dict[str, Any], form: EndpointForm, data: dict[str, Any], screen: str) -> dict[str, Any]:
+async def update_data(
+    update: dict[str, Any], form: EndpointForm, data: dict[str, Any], screen: str, token: FlowToken
+) -> dict[str, Any]:
     """The keys a FORM UPDATE sets in the ``data`` of ``screen``, the one the answer shows.
 
     They are the carriers of its field values, its option lists, display slots and error message, and what a
@@ -98,8 +101,7 @@ async def update_data(update: dict[str, Any], form: EndpointForm, data: dict[str
     unfilled (a text block's own text, or empty; an image's empty source, so its alt text shows),
     and a number or boolean is written as the web widget writes it
     (:func:`~tai42_kit.interactions.display_slot_text`). The error message of an update carrying
-    field errors is the caller's ``error_line`` (an ask's sidecar or the carrier of ``data``, the
-    request's), else ``Label: message`` per field.
+    field errors is the refusal line of the conversation ``token`` names, listing them (:func:`refused_line`).
     """
     properties, _, _, _ = form_geometry(form)
     names = component_names(properties)
@@ -124,8 +126,9 @@ async def update_data(update: dict[str, Any], form: EndpointForm, data: dict[str
             out[key] = unfilled[key] if value is None else display_slot_text(value)
     errors = update.get("errors") or {}
     if errors:
-        out["error_message"] = error_line(
-            form, data, [(labels.get(str(field), str(field)), str(message)) for field, message in errors.items()]
+        out["error_message"] = refused_line(
+            await form_texts(token),
+            [(labels.get(str(field), str(field)), str(message)) for field, message in errors.items()],
         )
     out.update(_read_back(form, screen, {**data, **out, **held}))
     return out

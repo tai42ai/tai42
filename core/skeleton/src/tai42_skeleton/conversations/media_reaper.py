@@ -4,11 +4,12 @@ A run-until-cancelled loop that walks the durable ``media-meta:expiry`` index fo
 past its horizon — a PENDING upload no record owns, past its last claim's or its upload's
 ``pending_ttl_seconds``, removed only where no claiming record names it; a BOUND media past the
 installation's answer retention; a media its record let go, removed only where that record no longer
-names it — and, per member, deletes the blob, then the metadata hash, then the expiry member, in THAT order, so a crash
-mid-delete is re-driven on the next pass and never leaves an orphan. The blob path is a pure function of
-the ``media_id`` (``inbound_media_blob_path``), so the reaper derives it from the durable index member
-alone: a member whose hash is already gone is still reclaimed. Nothing else deletes a blob / meta hash /
-expiry member: the hash carries no Redis TTL, so this loop closes the orphaned-blob gap that an object
+names it — and, per member, deletes the blob, then the metadata hash with its expiry member, in THAT order, so a crash
+mid-delete is re-driven on the next pass and never leaves an orphan. The results of a file's conversions end with
+it: let go before its delete and made due after it, while a file whose delete fails still names them and keeps them.
+The blob path is a pure function of the ``media_id`` (``inbound_media_blob_path``), so the reaper derives it from the
+durable index member alone: a member whose hash is already gone is still reclaimed. Nothing else deletes a blob /
+meta hash / expiry member: the hash carries no Redis TTL, so this loop closes the orphaned-blob gap that an object
 store's lack of TTL would otherwise leave.
 
 A per-member delete fault that is NOT a missing blob is logged loudly AND evented, and the member is
@@ -24,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
@@ -32,9 +34,18 @@ from tai42_contract.states import StateContext
 from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
 from tai42_skeleton.authz.execution import bind_internal_identity
 from tai42_skeleton.conversations.cache import get_conversations_manager
-from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore, inbound_media_blob_path
+from tai42_skeleton.conversations.media_meta import (
+    CONVERSION_MEDIA_KIND,
+    InboundMediaMetaStore,
+    inbound_media_blob_path,
+)
 from tai42_skeleton.hooks.platform_events import emit_platform_event
-from tai42_skeleton.interactions.media_claims import kept_by_its_record, settle_written_claims
+from tai42_skeleton.interactions.media_claims import (
+    kept_by_its_record,
+    let_go_owned_media,
+    release_owned_media,
+    settle_written_claims,
+)
 from tai42_skeleton.settings.media_ingest import media_retention_settings
 from tai42_skeleton.states.context import state_context
 
@@ -50,8 +61,13 @@ logger = logging.getLogger(__name__)
 MEDIA_REAP_FAILED_EVENT_TOPIC = "conversations_media_reap_failed"
 
 
-async def _reap_one_media(manager: ResourceManager, store: InboundMediaMetaStore, media_id: str) -> None:
+async def _reap_one_media(
+    manager: ResourceManager, store: InboundMediaMetaStore, media_id: str, *, result_ids: Sequence[str]
+) -> None:
     """Delete one due member's blob (if present) then its metadata hash + expiry member, idempotently.
+
+    The conversion results the member owns, ``result_ids``, are let go before the delete; those its record names
+    when it goes are made due after it.
 
     A missing blob (``FileNotFoundError``) is the contract's own idempotent-caller instruction: it means
     the blob is already absent (a re-driven crash, or a record whose upload never landed), so the record
@@ -61,12 +77,15 @@ async def _reap_one_media(manager: ResourceManager, store: InboundMediaMetaStore
     precedes the record delete, so the member is never removed while its blob may still exist. The blob is
     no stored file and the pass no request's write, so the delete is made under no owner's standing.
     """
+    for result_id in result_ids:
+        await let_go_owned_media(result_id, kind=CONVERSION_MEDIA_KIND, record_id=media_id)
     storage_path = inbound_media_blob_path(media_id)
     try:
         await manager.delete_object(storage_path, standing=nullcontext())
     except FileNotFoundError:
         logger.warning("media retention reaper: blob %s already absent; dropping its metadata record", storage_path)
-    await store.delete(media_id)
+    for result_id in await store.delete(media_id):
+        await release_owned_media(result_id, kind=CONVERSION_MEDIA_KIND, record_id=media_id)
 
 
 async def _reap_due_media_member(manager: ResourceManager, store: InboundMediaMetaStore, media_id: str) -> bool:
@@ -87,7 +106,7 @@ async def _reap_due_media_member(manager: ResourceManager, store: InboundMediaMe
             return False
     elif meta is not None and await kept_by_its_record(meta, read_score=score):
         return False
-    await _reap_one_media(manager, store, media_id)
+    await _reap_one_media(manager, store, media_id, result_ids=() if meta is None else meta.result_ids)
     return True
 
 

@@ -3,8 +3,9 @@
 The web channel has no vendor, so there is no recording stub to point it at: its own
 public routes ARE the medium. A visitor holds exactly ONE credential — the secret token
 the chat page mints into that chat's own cookie (:func:`session_cookie_name`) — and the durable conversation
-ADDRESS behind it (the ``visitor_id``) is never sent to the client: the page registers
-the pair server-side and every door resolves the cookie through that registration.
+ADDRESS behind it (the ``visitor_id``) admits nothing: the page registers the pair
+server-side, every door resolves the cookie through that registration, and what a visitor
+sends is answered with the address it entered.
 
 So a spec that must NAME the address — an ask's ``"<identity>:<visitor id>"`` recipient,
 or the transcript key it censuses — reads it out of the registration in the plugin's own
@@ -24,13 +25,14 @@ import hashlib
 import json
 import secrets
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import cast
 from urllib.parse import quote
 
 import httpx
 import redis as redis_lib
 
+from tai42_e2e.publications import host_header
 from tai42_e2e.sse import sse_frames
 
 # The plugin's own key shapes in its store: a session registration holds the visitor id a
@@ -116,21 +118,36 @@ async def get_chat_page(
         )
 
 
+def _host_headers(published_url: str | None) -> dict[str, str]:
+    """The headers that name the published address a request is for; none at the platform's own host."""
+    return {} if published_url is None else host_header(published_url)
+
+
 @dataclass
 class WebChatClient:
     """One visitor of one web route: a base origin, the route identity, the cookie token
     the visitor holds, and the server-side ``visitor_id`` that token is registered
     against — the conversation's address, known here only because a spec read the
-    registration."""
+    registration.
+
+    ``published_url`` is the address the chat is published at, where the visitor is there: no
+    such name resolves, so each request goes to the base origin with that address's ``Host``."""
 
     base_url: str
     identity: str
     token: str
     visitor_id: str
+    published_url: str | None = None
 
     @classmethod
     async def open_page(
-        cls, base_url: str, identity: str, *, store_url: str, query: dict[str, str] | None = None
+        cls,
+        base_url: str,
+        identity: str,
+        *,
+        store_url: str,
+        query: dict[str, str] | None = None,
+        published_url: str | None = None,
     ) -> tuple[WebChatClient, httpx.Response]:
         """GET the chat page and adopt the session cookie the server minted, exactly as a
         first-time visitor's browser does, then read the visitor id that token was
@@ -142,9 +159,12 @@ class WebChatClient:
         submits it once as the visitor's first message) and the ``tai_entry`` gate code. Every
         OTHER name is a link param captured with this session and delivered to the turn's tool
         payload under ``.params`` — the shell HTML is identical either way; the caller stands in
-        for the bundle by sending whatever the query implies."""
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(f"{base_url.rstrip('/')}/api/channels/web/chat/{identity}", params=query)
+        for the bundle by sending whatever the query implies.
+
+        With ``published_url`` the page is the one at the root of that address."""
+        page_path = f"/api/channels/web/chat/{identity}" if published_url is None else "/"
+        async with httpx.AsyncClient(timeout=10.0, headers=_host_headers(published_url)) as client:
+            response = await client.get(f"{base_url.rstrip('/')}{page_path}", params=query)
         cookie = session_cookie_name(identity)
         token = response.cookies.get(cookie)
         if token is None:
@@ -157,6 +177,7 @@ class WebChatClient:
             identity=identity,
             token=token,
             visitor_id=registered_visitor_id(store_url, token),
+            published_url=published_url,
         )
         return client_obj, response
 
@@ -189,11 +210,15 @@ class WebChatClient:
         """A one-shot client carrying the visitor's cookie jar. httpx wants the jar on the
         client, not the request, so every door call gets its own — which also keeps a
         negative's substituted (or absent) cookie from leaking into the next call."""
-        return httpx.AsyncClient(timeout=httpx.Timeout(timeout), cookies=self.cookies if cookies is None else cookies)
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(timeout),
+            cookies=self.cookies if cookies is None else cookies,
+            headers=_host_headers(self.published_url),
+        )
 
     async def asset(self, name: str) -> httpx.Response:
         """GET one built bundle file by the exact name the page's shell links."""
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, headers=_host_headers(self.published_url)) as client:
             return await client.get(self._url(f"/assets/{name}"))
 
     async def send(
@@ -253,6 +278,13 @@ class WebChatClient:
         async with self._client(15.0, cookies) as client:
             return await client.post(self._url(f"/questions/{interaction_id}/answer"), json=body)
 
+    async def react(self, message_id: str, emoji: str, *, removed: bool = False) -> httpx.Response:
+        """POST the visitor's ``emoji`` on the message ``message_id`` names, or its removal. The id is the message's
+        id at the medium: an agent's transcript entry is named by it."""
+        body = {"identity": self.identity, "emoji": emoji, "removed": removed}
+        async with self._client(15.0, None) as client:
+            return await client.post(self._url(f"/messages/{quote(message_id, safe='')}/reaction"), json=body)
+
     async def rotate(
         self,
         *,
@@ -278,12 +310,7 @@ class WebChatClient:
         token = response.cookies.get(session_cookie_name(target))
         if token is None:
             return None, response
-        fresh = type(self)(
-            base_url=self.base_url,
-            identity=target,
-            token=token,
-            visitor_id=registered_visitor_id(store_url, token),
-        )
+        fresh = replace(self, identity=target, token=token, visitor_id=registered_visitor_id(store_url, token))
         return fresh, response
 
     @contextlib.asynccontextmanager

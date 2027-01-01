@@ -389,7 +389,7 @@ async def _rebuild_from_live_grants(key: str) -> CallerIdentity:
     """
     if not access_control_settings().enable:
         return DEPLOYMENT_IDENTITY
-    return await build_execution_identity(key, bound_fingerprint=await _live_fingerprint(key))
+    return await build_execution_identity(key, bound_fingerprint=await live_fingerprint(key))
 
 
 async def rebuild_execution_identity(key: str) -> CallerIdentity | None:
@@ -428,7 +428,14 @@ async def rebuild_door_identity(key: str, *, door: str) -> CallerIdentity:
         raise _bind_refusal(door, key, refusal) from refusal
 
 
-async def _live_fingerprint(key: str) -> str:
+async def live_fingerprint(key: str) -> str:
+    """What a binding to ``key`` anchors to now: a minted key's fingerprint, or an account's anchor.
+
+    An account with no anchor answers ``""``, and so does every ``key`` with access control off, where the deployment's
+    own principal is the one there is.
+    """
+    if not access_control_settings().enable:
+        return ""
     enforcer = policy_enforcer(access_control_settings())
     version = await enforcer.current_policy_version()
     policy = await enforcer.get_policy_at(key, version)

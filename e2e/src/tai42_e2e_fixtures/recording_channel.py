@@ -1,15 +1,17 @@
-"""Two channels that record every send, delivery and settle they are handed, and take a message in at their door.
+"""Two channels that record every send, delivery, settle and reaction they are handed, and take a message in at a door.
 
 Imported via a manifest ``channel_modules`` entry; on import it registers :data:`RECORDING_CHANNEL`, which delivers
-forms, and :data:`RECORDING_PLAIN_CHANNEL`, which delivers none, as a channel plugin does, and the inbound route of each
-at :data:`RECORDING_INBOUND_PATH` under the channel's door. A test posts a participant's message there and reads back,
-per recipient address, what the channel was handed (:func:`recording_key`): a ``notify`` (its message), a ``deliver``
-(the question's id, text, format, schema, callback and deadline), a ``settle`` (the question's id, recipient, deadline
-and end). A delivery to a recipient address holding :data:`REFUSES_FORMS_MARK` is refused with a ``ChannelInputError``
-where it carries a form, and every delivery to one holding :data:`REFUSES_DELIVERIES_MARK`; a notice to one holding
-:data:`REFUSES_NOTICES_MARK` is refused with a ``ChannelDeliveryError``. A refused act is recorded with ``refused`` set
-before it raises. The first notice to one holding :data:`OUTWAITS_FIRST_NOTICE_MARK` is recorded and never answered,
-so the platform's send bound ends it. Every other send succeeds at once, each with one message id of its own.
+forms and takes message reactions, and :data:`RECORDING_PLAIN_CHANNEL`, which does neither, as a channel plugin does,
+and the inbound route of each at :data:`RECORDING_INBOUND_PATH` under the channel's door. A test posts a participant's
+message there and reads back, per recipient address, what the channel was handed (:func:`recording_key`): a ``notify``
+(its message), a ``deliver`` (the question's id, text, format, schema, callback and deadline), a ``settle`` (the
+question's id, recipient, deadline and end), a ``react`` (the identity it goes from, the medium's id of the message and
+the emoji). A delivery to a recipient address holding :data:`REFUSES_FORMS_MARK` is refused with a
+``ChannelInputError`` where it carries a form, and every delivery to one holding :data:`REFUSES_DELIVERIES_MARK`; a
+notice to one holding :data:`REFUSES_NOTICES_MARK` is refused with a ``ChannelDeliveryError``; a reaction whose emoji is
+:data:`REFUSED_EMOJI` is refused with a ``ChannelInputError``. A refused act is recorded with ``refused`` set before it
+raises. The first notice to one holding :data:`OUTWAITS_FIRST_NOTICE_MARK` is recorded and never answered, so the
+platform's send bound ends it. Every other send succeeds at once, each with one message id of its own.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from tai42_contract.channels import (
     ChannelInputError,
     ChannelNotification,
     ChannelSettlement,
+    MessageReaction,
     SendOutcome,
 )
 from tai42_contract.conversations import channel_door
@@ -39,6 +42,7 @@ from tai42_e2e_fixtures.recording_channel_names import (
     RECORDING_CHANNEL,
     RECORDING_INBOUND_PATH,
     RECORDING_PLAIN_CHANNEL,
+    REFUSED_EMOJI,
     REFUSES_DELIVERIES_MARK,
     REFUSES_FORMS_MARK,
     REFUSES_NOTICES_MARK,
@@ -65,9 +69,11 @@ class _RecordingChannel(StubAddressing):
 
     max_message_chars: ClassVar[int] = 8000
     supports_form_delivery: bool
+    supports_message_reactions: bool
 
-    def __init__(self, *, supports_form_delivery: bool) -> None:
+    def __init__(self, *, supports_form_delivery: bool, supports_message_reactions: bool) -> None:
         self.supports_form_delivery = supports_form_delivery
+        self.supports_message_reactions = supports_message_reactions
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         outcome = await self._outcome(notification, [uuid4().hex])
@@ -112,6 +118,19 @@ class _RecordingChannel(StubAddressing):
         }
         await push_probe_record(recording_key(address), record)
 
+    async def react_to_message(self, reaction: MessageReaction) -> None:
+        refused = reaction.emoji == REFUSED_EMOJI
+        record = {
+            "act": "react",
+            "sender_identity": reaction.sender_identity,
+            "medium_message_id": reaction.medium_message_id,
+            "emoji": reaction.emoji,
+            "refused": refused,
+        }
+        await push_probe_record(recording_key(reaction.recipient), record)
+        if refused:
+            raise ChannelInputError(f"no emoji {reaction.emoji!r} on this channel")
+
 
 async def _notices(key: str) -> int:
     """How many notices are recorded under ``key``."""
@@ -148,8 +167,10 @@ def _register_inbound(channel: str) -> None:
         return Response(status_code=204)
 
 
-for _name, _forms in ((RECORDING_CHANNEL, True), (RECORDING_PLAIN_CHANNEL, False)):
-    tai42_app.channels.register(_name, _RecordingChannel(supports_form_delivery=_forms))
+for _name, _rich in ((RECORDING_CHANNEL, True), (RECORDING_PLAIN_CHANNEL, False)):
+    tai42_app.channels.register(
+        _name, _RecordingChannel(supports_form_delivery=_rich, supports_message_reactions=_rich)
+    )
     _register_inbound(_name)
 
 

@@ -348,11 +348,10 @@ async def ask(
 
     ``wording`` (a ``Wording`` or its dict) is the OPTIONAL per-send catalogue of the question's
     platform-drawn texts — a form's chrome, a choice list's control words, a non-form question's
-    answer controls, the lines of the delivery message, the pages a link opens, the refusal
-    sentence the participant reads, and status copy — grouped by what each decorates. Each member
-    is admitted only on a send that draws it (a member a format has no control for is refused
-    loudly, never silently dropped); absent, every surface shows its own word. It rides a
-    ``channel`` delivery so the channel draws the caller's text.
+    answer controls, the lines of the delivery message, the pages a link opens, and status copy —
+    grouped by what each decorates. Each member is admitted only on a send that draws it (a member a
+    format has no control for is refused loudly, never silently dropped); absent, every surface
+    shows its own word. It rides a ``channel`` delivery so the channel draws the caller's text.
 
     ``time_zone`` is the IANA time zone of the people asked: a form's moving dates are counted from
     its day (absent, from UTC's), and a date and time answered without an offset is read in it.

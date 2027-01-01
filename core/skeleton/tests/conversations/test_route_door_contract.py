@@ -20,6 +20,7 @@ from tai42_skeleton.jq_library.store import JqLibraryFile
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.jq_owner_views import serve_broken_library, serve_owner_views
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from ..template._manager_fixtures import _InMemoryStorage, _no_holders, _none_held_alone
 from .conftest import (
@@ -128,6 +129,8 @@ def _serve_stored_library(files: dict[str, str]) -> None:
         held_templates=_no_holders,
         held_alone=_none_held_alone,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     bind_library_provider(holder)
 

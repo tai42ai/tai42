@@ -27,6 +27,7 @@ from pydantic import JsonValue
 from tai42_contract.agent_kinds import EngineOrigin, SessionRuntime, TurnRuntime
 from tai42_contract.connectors.models import ConnectionCredential, ResolvedConnection
 from tai42_contract.interactions import AskAnswer, MediaKind, MediaNotFoundError
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.sandbox import (
     SESSION_MARKER_NAME,
     PreparedEnvironment,
@@ -204,17 +205,34 @@ def _set_event() -> asyncio.Event:
 
 @dataclass
 class RecordedRouteTurn:
-    """One route's turn the holder opened: what on, the input and binding it gave, whether the holder had it hand."""
+    """One route's turn the holder opened: what on, the input and binding it gave, how often the holder had it start its
+    working sign, whether the holder had it hand."""
 
     opening: RouteTurnOpening
     turns: RecordedRouteTurns
     input: ShapedInput
     binding: InputBinding | None
+    signs_started: int = 0
     handed: bool = False
 
     @property
     def shaped(self) -> ShapedInput | None:
         return self.input if self.binding is not None else None
+
+    @property
+    def route_name(self) -> str:
+        return self.opening.route_name
+
+    @property
+    def conversions(self) -> Sequence[ConversionLine]:
+        return self.turns.conversions
+
+    @property
+    def route_owner(self) -> str:
+        return self.turns.route_owner
+
+    def start_sign(self) -> None:
+        self.signs_started += 1
 
     async def hand(self) -> None:
         if self.turns.hand_raises is not None:
@@ -229,8 +247,8 @@ class RecordedRouteTurns:
     Each opened turn gives ``injected`` (else the input as written, with ``lines``) and runs under ``binding``;
     ``builds_none`` has it build no input, as a start program's null; ``admits`` are the media its start program adds,
     admitted to the input before the opening goes on, a refusal failing it as the start program's; ``open_raises``
-    and ``hand_raises`` have the step raise. An opening sets ``opening_reached``, then waits for ``hold_open``.
-    ``ends`` holds each settle and take-back, in order.
+    and ``hand_raises`` have the step raise. ``conversions`` and ``route_owner`` are the route's. An opening sets
+    ``opening_reached``, then waits for ``hold_open``. ``ends`` holds each settle and take-back, in order.
     ``applied`` holds each apply of a turn's binding's updates, ``(bound, value, input_id, answers_reply)``, recorded in
     place of the states side; ``apply_raises`` has it raise.
     """
@@ -244,6 +262,8 @@ class RecordedRouteTurns:
     injected: ShapedInput | None = None
     lines: list[ShapedLine] = field(default_factory=list[ShapedLine])
     binding: InputBinding | None = None
+    conversions: list[ConversionLine] = field(default_factory=list[ConversionLine])
+    route_owner: str = "alice"
     builds_none: bool = False
     admits: list[str] = field(default_factory=list[str])
     open_raises: BaseException | None = None

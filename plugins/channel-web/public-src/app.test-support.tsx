@@ -26,6 +26,7 @@ export function streamState(overrides: Partial<ChatStreamState> = {}): ChatStrea
     visitorId: VISITOR_ID,
     items: [],
     settled: new Map(),
+    reactions: new Map(),
     working: null,
     connected: true,
     backlogLoaded: true,
@@ -46,6 +47,7 @@ export function agentSaid(id: string, text: string): ChatItem {
     kind: 'message',
     id,
     direction: 'out',
+    mediumMessageId: null,
     text,
     ts: TS,
     media: null,
@@ -61,7 +63,16 @@ export function visitorSaid(
   text: string,
   clientMessageId: string | null = null,
 ): ChatItem {
-  return { kind: 'message', id, direction: 'in', text, ts: TS, media: null, clientMessageId };
+  return {
+    kind: 'message',
+    id,
+    direction: 'in',
+    mediumMessageId: `medium-${id}`,
+    text,
+    ts: TS,
+    media: null,
+    clientMessageId,
+  };
 }
 
 export function agentSentMedia(id: string, options: readonly string[]): ChatItem {

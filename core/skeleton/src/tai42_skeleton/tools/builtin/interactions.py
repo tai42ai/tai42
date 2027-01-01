@@ -167,14 +167,12 @@ async def ask(
         wording: The caller's per-send catalogue of the question's platform-drawn texts, in the
             end-user's language (absent, every surface shows its own word). An object grouped by
             what each word decorates — ``form`` (a form's chrome: title/open/cancel/back/submit,
-            review line, the refusal summary line, the could-not-update sentence, the
-            step-progress line, and per-field picker placeholders, yes/no words, length hint,
+            review line, the step-progress line, and per-field picker placeholders, yes/no words, length hint,
             required sentence and list words), ``choice`` (a choice list's control
             label, numbered-reply hint, group name), ``answer`` (a non-form question's open /
-            affirmative / negative / submit controls, reply hint, and the ``rejected`` /
-            ``rejected_final`` refusal sentences), ``lines`` (the delivery message's answer-link /
-            deadline / reply / options lines), ``answer_page`` (the confirm/done/awaiting pages,
-            the form page's submitted copy and its own validation/error sentences) and ``status``
+            affirmative / negative / submit controls and reply hint), ``lines`` (the delivery message's answer-link /
+            deadline / reply / options lines), ``answer_page`` (the confirm/done/awaiting pages and
+            the form page's submitted copy) and ``status``
             (in-flight and settled status copy). Each member is admitted only on a send that draws
             it; a member a format has no control for is refused loudly.
         time_zone: The IANA time zone of the people asked (``Europe/Paris``). A form's moving dates

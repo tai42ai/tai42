@@ -8,14 +8,10 @@ import type { JsonSchema } from '@tai42/studio-sdk';
 import { Button, ExternalLinkButton, Spinner, TextInput } from '@tai42/studio-sdk';
 import type { ReactElement } from 'react';
 
+import { resolveFormWords } from '@/card-words';
 import { MalformedNotice, SchemaFormAnswer } from '@/schema-form-answer';
-import type {
-  ChatItem,
-  FormPage,
-  FormPrefill,
-  FormReactions,
-  FormWording,
-} from '@/transcript-model';
+import type { ChatItem, FormPage, FormPrefill, FormReactions } from '@/transcript-model';
+import { replyText } from '@/words';
 
 /** The transcript item this card renders. */
 export type QuestionItem = Extract<ChatItem, { kind: 'question' }>;
@@ -32,8 +28,6 @@ const SENDING_LABEL = 'Sending your answer';
 export const SELECT_GROUP_LABEL = 'Choose an option';
 /** The terminal button of a one-page form answered as an ask. */
 const FORM_SUBMIT_LABEL = 'Answer';
-/** The button that returns to a stepped form's previous step. */
-const FORM_BACK_LABEL = 'Back';
 
 interface ControlsProps {
   /** The chat's name, which a form's reaction is posted under. */
@@ -187,18 +181,6 @@ function isSchemaObject(value: unknown): value is JsonSchema {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** A question's form words resolved to the caller's or the widget's own; the two lines
- *  stay `null` when the send set none, so the form draws its own. */
-function resolveFormWords(form: FormWording | null | undefined) {
-  return {
-    submit: form?.submit ?? FORM_SUBMIT_LABEL,
-    back: form?.back ?? FORM_BACK_LABEL,
-    fields: form?.fields ?? {},
-    updateFailed: form?.updateFailed ?? null,
-    stepProgress: form?.stepProgress ?? null,
-  };
-}
-
 function FormAnswer({
   identity,
   question,
@@ -219,9 +201,13 @@ function FormAnswer({
   readonly idPrefix: string;
 }): ReactElement {
   if (!isSchemaObject(schema)) {
-    return <MalformedNotice message="This form is malformed: its schema must be an object." />;
+    return (
+      <MalformedNotice
+        message={replyText('form_malformed', { detail: 'its schema must be an object.' })}
+      />
+    );
   }
-  const form = resolveFormWords(question.wording?.form);
+  const form = resolveFormWords(question.wording?.form, FORM_SUBMIT_LABEL);
   return (
     <SchemaFormAnswer
       schema={schema}
@@ -239,7 +225,6 @@ function FormAnswer({
       sendingLabel={question.wording?.status?.sending ?? SENDING_LABEL}
       backLabel={form.back}
       fieldWording={form.fields}
-      updateFailedLine={form.updateFailed}
       stepProgressLine={form.stepProgress}
     />
   );

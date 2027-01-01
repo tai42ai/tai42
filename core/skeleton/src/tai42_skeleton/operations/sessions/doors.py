@@ -20,7 +20,7 @@ API_SESSIONS_DOOR = DoorDeclaration(
     identity="caller",
     thread="session",
     may_start=(),
-    studio_page="sessions",
+    studio_page="agents",
     owner=__name__,
 )
 

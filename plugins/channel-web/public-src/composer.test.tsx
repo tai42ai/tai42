@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { MAX_MESSAGE_CHARS } from '@/api';
 import { charactersLeftAnnouncement, Composer, type ComposerProps } from '@/composer';
+import { mountPageRoot } from '@/page-root.test-support';
 import type { AttachItem } from '@/uploads';
 
 afterEach(cleanup);
@@ -133,6 +134,26 @@ describe('the message length cap', () => {
         selector: '[role="status"]',
       }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("the route's own texts", () => {
+  it('are drawn at the length limit and at the attachment cap', () => {
+    mountPageRoot(
+      {},
+      {
+        message_too_long: 'Mehr passt nicht.',
+        attachments_limit: { one: 'Nur eine Datei.', other: 'Bis zu {max} Dateien.' },
+      },
+      'de',
+    );
+    renderComposer({ value: draftWithRoom(0), attachAtCap: true, maxAttachments: 3 });
+
+    expect(screen.getByText('Mehr passt nicht.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Attach a file' })).toHaveAttribute(
+      'title',
+      'Bis zu 3 Dateien.',
+    );
   });
 });
 

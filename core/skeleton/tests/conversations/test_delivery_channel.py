@@ -38,6 +38,7 @@ from tai42_skeleton.conversations import ledger as ledger_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import sends as sends_module
 from tai42_skeleton.conversations import working_signal
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.ledger import ChannelSendLedger
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import masked_part
@@ -46,7 +47,6 @@ from tai42_skeleton.conversations.route_connection import RouteConnectionRefused
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
-from tai42_skeleton.conversations.turn import outcome as outcome_module
 
 from .._deployment_settings import set_public_base_url
 from .conftest import RETENTION, FakeManager, _FakeApp, create_record, sent, sent_ids
@@ -247,7 +247,7 @@ async def test_a_non_retryable_provider_refusal_is_terminal_and_notifies(monkeyp
     assert await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-refused") == []
     assert await store.resolve_outbound("twilio", "w1-1") == "m-refused"
     # Two answer chunks were attempted (the second raised before its ledger write), then the notice.
-    assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb", built_in_text("error")]
 
 
 async def test_a_retryable_provider_refusal_is_terminal_with_no_notice(monkeypatch, delivery_redis, store):
@@ -266,7 +266,7 @@ async def test_a_retryable_provider_refusal_is_terminal_with_no_notice(monkeypat
     assert await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-transient") == []
     # Only the two answer chunks were attempted; no notice went out.
     assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb"]
-    assert outcome_module._ERROR_ANSWER_TEXT not in channel.sends
+    assert built_in_text("error") not in channel.sends
 
 
 async def test_a_permanent_input_refusal_is_terminal_and_notifies_the_participant(monkeypatch, delivery_redis, store):
@@ -286,7 +286,7 @@ async def test_a_permanent_input_refusal_is_terminal_and_notifies_the_participan
     assert await ChannelSendLedger(ConversationsSettings()).sent_chunks("m-input") == []
     assert await store.resolve_outbound("twilio", "w1-1") == "m-input"
     # The last send is the uniform notice — the two answer chunks attempted, then the notice.
-    assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["aaaaaaaaaa", "bbbbbbbbbb", built_in_text("error")]
 
 
 async def test_a_refusal_notice_uses_the_route_reply_texts_error_when_set(
@@ -405,7 +405,7 @@ async def test_a_completion_delivered_reply_refusal_notifies_the_participant(mon
 
     assert (await stored_record(store, "m-cmpl")).delivery_status is DeliveryStatus.FAILED
     # The media answer never went out; the ONE send is the uniform could-not-deliver notice.
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == [built_in_text("error")]
 
 
 async def test_an_event_turn_reply_refusal_sends_no_participant_notice(monkeypatch, delivery_redis, store, caplog):
@@ -480,7 +480,7 @@ async def test_a_session_reply_refusal_notifies_only_for_a_turn_the_participant_
     )
 
     assert (await stored_record(store, "m-session")).delivery_status is DeliveryStatus.FAILED
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT] * sends
+    assert channel.sends == [built_in_text("error")] * sends
 
 
 async def test_a_refusal_notice_falls_back_and_logs_when_the_route_lookup_faults(
@@ -512,7 +512,7 @@ async def test_a_refusal_notice_falls_back_and_logs_when_the_route_lookup_faults
         )
 
     assert (await stored_record(store, "m-routefault")).delivery_status is DeliveryStatus.FAILED
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == [built_in_text("error")]
     assert any("could not read route" in r.message and r.levelno == logging.ERROR for r in caplog.records)
 
 
@@ -585,7 +585,7 @@ async def test_a_multi_part_send_stops_and_fails_mid_sequence_on_a_refusal(monke
     )
 
     # Part three never went out; the notice follows the two attempted parts.
-    assert channel.sends == ["first", "second", outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == ["first", "second", built_in_text("error")]
     assert (await stored_record(store, "m-stopfail")).delivery_status is DeliveryStatus.FAILED
     assert await store.resolve_outbound("twilio", "w1-1") == "m-stopfail"
 
@@ -688,7 +688,7 @@ async def test_a_media_part_to_a_text_only_channel_is_refused_terminally(monkeyp
     )
 
     # The media answer never went out; the ONE send is the uniform could-not-deliver notice.
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == [built_in_text("error")]
     assert (await stored_record(store, "m-nocap")).delivery_status is DeliveryStatus.FAILED
 
 
@@ -1253,7 +1253,7 @@ async def test_an_answer_over_the_fan_out_cap_is_refused_as_an_error_outcome(mon
     record = await stored_record(store, "m-huge")
     assert record.delivery_status is DeliveryStatus.FAILED
     # Exactly one client-safe notice went out; the answer itself was never fanned out.
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == [built_in_text("error")]
     assert record.attempts == 1
 
 
@@ -1341,7 +1341,7 @@ def _refuse_reject_parameter(template):
 
 
 async def _assert_refused_before_any_send(store, channel, message_id: str, caplog, *needles: str) -> None:
-    assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
+    assert channel.sends == [built_in_text("error")]
     assert (await stored_record(store, message_id)).delivery_status is DeliveryStatus.FAILED
     assert await ChannelSendLedger(ConversationsSettings()).sent_chunks(message_id) == []
     errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
@@ -1616,7 +1616,7 @@ async def test_a_reply_s_held_media_with_no_public_address_is_an_input_refusal(
             store, await stored_record(store, "m-nobase"), "worker-1", store.settings
         )
 
-    assert [sent.message for sent in channel.notifications] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [sent.message for sent in channel.notifications] == [built_in_text("error")]
     assert (await stored_record(store, "m-nobase")).delivery_status is DeliveryStatus.FAILED
     assert "permanently refused the input" in caplog.text
     assert "a media this platform holds on a channel send requires TAI_PUBLIC_BASE_URL to be set" in caplog.text
@@ -1794,7 +1794,7 @@ async def test_the_notice_of_a_refused_reply_goes_out_as_the_account_its_route_a
     )
 
     [notice] = channel.notifications
-    assert (notice.message, notice.sender_identity) == (outcome_module._ERROR_ANSWER_TEXT, _MOVED_IDENTITY)
+    assert (notice.message, notice.sender_identity) == (built_in_text("error"), _MOVED_IDENTITY)
     assert moved_route == [("c-2", "svc"), ("c-2", "svc")]
 
 

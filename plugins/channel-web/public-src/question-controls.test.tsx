@@ -35,8 +35,6 @@ function answerWording(partial: Partial<AnswerWording>): AnswerWording {
     decline: null,
     submit: null,
     replyHint: null,
-    rejected: null,
-    rejectedFinal: null,
     ...partial,
   };
 }
@@ -45,7 +43,6 @@ function formWording(partial: Partial<FormWording>): FormWording {
   return {
     submit: null,
     back: null,
-    updateFailed: null,
     stepProgress: null,
     fields: {},
     ...partial,
@@ -63,7 +60,6 @@ function statusWording(partial: Partial<StatusWording>): StatusWording {
     expired: null,
     closed: null,
     sent: null,
-    unavailable: null,
     countdown: null,
     ...partial,
   };
@@ -169,7 +165,9 @@ describe('QuestionControls', () => {
     const malformed = { ...question('form'), schema: null } as unknown as QuestionItem;
     renderCard(malformed);
 
-    expect(screen.getByRole('alert')).toHaveTextContent(/malformed/i);
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'This form is malformed: its schema must be an object.',
+    );
   });
 });
 

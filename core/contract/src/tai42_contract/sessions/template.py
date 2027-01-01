@@ -6,6 +6,7 @@ from typing import Any, ClassVar, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
 from tai42_contract.sandbox.models import PreparedEnvironmentPackages
 from tai42_contract.sessions.stored_folder import StoredFolder
@@ -54,8 +55,9 @@ class AgentTemplateBody(BaseModel):
     ``tools`` absent is the deployment default; ``retry`` is the choice every tool call of the agent is
     made at; ``sandbox_profile``, a profile's name, absent is the deployment's default profile;
     ``retention_seconds``, how long an ended session stays before it is removed, absent is the
-    deployment's. The rules each field's value meets past its type and bound are the platform's refusals
-    at a save, not this model's.
+    deployment's; ``conversions`` are the lines the files handed to its sessions are converted by. The
+    rules each field's value meets past its type and bound are the platform's refusals at a save, not
+    this model's.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
@@ -71,6 +73,7 @@ class AgentTemplateBody(BaseModel):
     keep_running: bool = False
     retention_seconds: int | None = Field(default=None, gt=0)
     kind_settings: dict[str, Any] = Field(default_factory=dict[str, Any])
+    conversions: list[ConversionLine] = Field(default_factory=list[ConversionLine])
 
 
 class AgentTemplate(AgentTemplateBody):

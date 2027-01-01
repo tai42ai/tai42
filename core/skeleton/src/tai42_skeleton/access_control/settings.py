@@ -219,6 +219,7 @@ class AccessControlSettings(TaiBaseSettings):
             "/trigger/{token}",
             "/oauth/client-metadata.json",
             "/.well-known/oauth-protected-resource/{endpoint_path:path}",
+            "/.well-known/oauth-authorization-server",
             "/{spa_path:path}",
         ),
         description=(

@@ -27,14 +27,16 @@ def test_every_route_meets_the_self_describe_bar(api_routes: list[RouteMetadata]
         assert meta.summary, f"{meta.path} missing a summary"
         assert meta.tags, f"{meta.path} missing tags"
         assert isinstance(meta.authed, bool), f"{meta.path} has a non-bool authed"
-        # request_model is REQUIRED for every authed route that reads a body; a
+        # A request model is REQUIRED for every authed route that reads a body; a
         # public external route (authed=False) may accept an opaque provider body.
         if meta.authed and meta.reads_body:
-            assert meta.request_model is not None, f"{meta.path} reads a body but declares no request_model"
+            assert meta.request_model or meta.request_models_by_media_type, (
+                f"{meta.path} reads a body but declares no request model"
+            )
         # A route declares a typed body OR a reasoned no-body, never a bare None:
         # response_model=None REQUIRES a non-blank no_body_reason (the registration
         # guard enforces this; the bar is mirrored here as the offline backstop for
-        # core routers, exactly like reads_body => request_model above).
+        # core routers, exactly like reads_body => a request model above).
         if meta.response_model is None:
             assert meta.no_body_reason, f"{meta.path} declares response_model=None but no no_body_reason"
             assert meta.no_body_reason.strip(), f"{meta.path} declares response_model=None but a blank no_body_reason"
@@ -130,6 +132,9 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     # does not answer is a 503; neither is reload-gated, so each carries that 503 alone.
     ("POST", "/api/sandbox/profiles"),
     ("PUT", "/api/sandbox/profiles/{name}"),
+    # A publish from a session whose files the compute's end interrupted answers a 503; it is not
+    # reload-gated, so it carries that 503 alone.
+    ("POST", "/api/publications/{name}/versions"),
     # A model call that loses its hold on its thread while it runs answers a 503 of its own.
     ("POST", "/api/model-call"),
     # The limits doors refuse a principal two accounts providers claim with a 503; none is
@@ -142,10 +147,11 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     # it is not reload-gated, so it carries that 503 alone.
     ("GET", "/api/mcp-status/{title}/advertised-tools"),
     ("POST", "/api/conversations/{route_name}/thread/messages"),
-    # The send door declares the transient channel-delivery UnavailableError (503,
-    # retryable, carrying the medium's retry_after); it is not reload-gated, so it
-    # carries that 503 alone.
+    # The send door and the message-reaction door declare the transient channel-delivery
+    # UnavailableError (503, retryable, carrying the medium's retry_after); neither is
+    # reload-gated, so each carries that 503 alone.
     ("POST", "/api/notifications"),
+    ("POST", "/api/conversations/{route_name}/messages/{message_id}/reaction"),
     # The states doors that read, scan or migrate records wait for the subject's or the state's pending
     # saves first: a save that does not finish within the drain timeout is a retriable 503.
     ("POST", "/api/state-retention/prune"),
@@ -253,6 +259,8 @@ _EXPECTED_503_GATE_AND_COMPLETION_OWED: set[tuple[str, str]] = {
     # preset raised; both are reload-gated.
     ("POST", "/api/presets/{name}/rollback"),
     ("POST", "/api/presets/{name}/versions"),
+    # Setting a place's lines is its kind's own save.
+    ("PUT", "/api/media-formats/places/{kind}/{name}"),
 }
 
 # The shapes each class publishes, in the order the 503 slot lists them.
@@ -414,6 +422,7 @@ _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
     ("POST", "/api/mcp-status/reload-failed"),
     ("POST", "/api/mcp-status/{title}/deregister"),
     ("POST", "/api/mcp-status/{title}/reload"),
+    ("PUT", "/api/media-formats/places/{kind}/{name}"),
     ("POST", "/api/presets"),
     ("DELETE", "/api/presets/{name}"),
     ("POST", "/api/presets/{name}/rename"),
@@ -449,6 +458,11 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/sessions/{session_id}/fork"),
     ("PUT", "/api/sessions/{session_id}/files/{path:path}"),
     ("POST", "/api/media"),
+    ("POST", "/api/media-formats/conversions"),
+    ("PUT", "/api/media-formats/conversions/{from_format}/{to_format}/default"),
+    ("POST", "/api/media-formats/my-conversions"),
+    ("PUT", "/api/media-formats/my-conversions/{from_format}/{to_format}/default"),
+    ("PUT", "/api/media-formats/places/{kind}/{name}"),
     ("POST", "/api/agents-config/entries"),
     ("POST", "/api/agents"),
     ("POST", "/api/agents/validate"),
@@ -476,6 +490,7 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/fleet/reload-config"),
     ("POST", "/api/backup/export"),
     ("POST", "/api/backup/import"),
+    ("POST", "/api/backup/publication-files"),
     ("POST", "/api/config/env"),
     ("POST", "/api/config/reload"),
     ("PUT", "/api/config/profiles/{name}"),
@@ -496,6 +511,7 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/conversations/{route_name}/share"),
     ("POST", "/api/conversations/{route_name}/events"),
     ("POST", "/api/conversations/{route_name}/messages"),
+    ("POST", "/api/conversations/{route_name}/messages/{message_id}/reaction"),
     ("POST", "/api/conversations/{route_name}/thread/messages"),
     ("PUT", "/api/conversations/{route_name}/thread/mode"),
     ("PUT", "/api/conversations/persons/{person_id}/locale"),
@@ -556,6 +572,12 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}/fold"),
     ("POST", "/api/states/{name}/records/{target_kind}/{target_name}/{kind}/{key}/template-jq/{program}"),
     ("POST", "/api/render-template"),
+    ("POST", "/api/publications"),
+    ("POST", "/api/publications/{name}/live"),
+    ("POST", "/api/publications/{name}/rename"),
+    ("PUT", "/api/publications/{name}/settings"),
+    ("POST", "/api/publications/{name}/share"),
+    ("POST", "/api/publications/{name}/versions"),
     ("POST", "/api/resources/get"),
     ("POST", "/api/run-tool"),
     ("POST", "/api/sandbox/profiles"),
@@ -592,6 +614,12 @@ def test_declared_reload_gated_set_matches_ground_truth(api_routes: list[RouteMe
 def test_declared_reads_body_set_matches_ground_truth(api_routes: list[RouteMetadata]) -> None:
     declared = {(method, meta.path) for meta in api_routes if meta.reads_body for method in meta.methods}
     assert declared == _EXPECTED_READS_BODY
+
+
+def test_every_publications_route_declares_the_refusal_while_publishing_is_off(api_routes: list[RouteMetadata]) -> None:
+    family = [meta for meta in api_routes if meta.path.startswith(("/api/publications", "/api/publishing"))]
+    undeclared = {meta.path for meta in family if 501 not in meta.error_statuses}
+    assert (len(family), undeclared) == (15, {"/api/publishing/tls-ask"})
 
 
 def test_tool_runs_submission_documents_the_202_accepted(spec: dict) -> None:
@@ -667,6 +695,12 @@ _OFF_GATE_501_DOORS: set[tuple[str, str]] = {
     ("POST", "/api/marketplace/upgrade-all"),
     ("PATCH", "/api/tool-meta/tools/{tool_name}"),
     ("POST", "/api/tool-meta/folders"),
+    ("POST", "/api/media-formats/conversions"),
+    ("PUT", "/api/media-formats/conversions/{from_format}/{to_format}/default"),
+    ("DELETE", "/api/media-formats/conversions/{from_format}/{to_format}/{tool}"),
+    ("POST", "/api/media-formats/my-conversions"),
+    ("PUT", "/api/media-formats/my-conversions/{from_format}/{to_format}/default"),
+    ("DELETE", "/api/media-formats/my-conversions/{from_format}/{to_format}/{tool}"),
     ("POST", "/api/connections/start"),
     ("POST", "/api/presets"),
     ("POST", "/api/presets/validate"),

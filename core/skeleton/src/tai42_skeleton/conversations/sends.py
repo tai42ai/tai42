@@ -341,7 +341,7 @@ async def route_sender(route: ConversationRoute, channel: str) -> str:
     return _route_identity(route)
 
 
-async def _require_sender(route: ConversationRoute, channel: str, our_identity: str) -> None:
+async def require_sender(route: ConversationRoute, channel: str, our_identity: str) -> None:
     """Refuse a send of ``channel`` begun as ``our_identity`` where ``route`` sends as another or not at all."""
     sender = await route_sender(route, channel)
     if canonical_address(our_identity) != sender:
@@ -474,7 +474,7 @@ async def _record_and_send(
     await claim.settle()
     if route_name is not None:
         try:
-            await _require_sender(route, channel, address.our_identity)
+            await require_sender(route, channel, address.our_identity)
         except BaseException as exc:
             ended = None if ask is None or attempts is None else attempts.ask(ask)
             await _end(store, begun, status=DeliveryStatus.FAILED, error=named_error_text(exc), ask=ended)
@@ -628,6 +628,7 @@ __all__ = [
     "notification_media",
     "notification_part",
     "recorded_send",
+    "require_sender",
     "route_sender",
     "send_recorded",
 ]

@@ -87,6 +87,13 @@ def test_core_sections_restore_the_documents_before_every_section_naming_an_agen
         assert documents < names.index(naming), naming
 
 
+def test_core_sections_restore_the_publications_settings_right_after_the_documents():
+    registry = BackupRegistry()
+    register_core_sections(registry)
+    names = [info.name for info in registry.sections()]
+    assert names[names.index("versioned_documents") + 1] == "publication_settings"
+
+
 def test_register_duplicate_name_raises():
     registry = BackupRegistry()
     registry.register_section("dup", lambda: 1, lambda _p: {})

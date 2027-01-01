@@ -56,7 +56,8 @@ _KWARGS_HELP = f"Baked fixed kwargs as a JSON object. {_KWARGS_REFERENCE_SENTENC
 _SCHEMA_HELP = "A JSON Schema object, or a template reference object."
 _INPUT_MAP_HELP = (
     "A jq program that turns the caller's input (.) into the base tool's arguments; $fixed holds the "
-    "preset's fixed kwargs. Needs --input-schema."
+    "preset's fixed kwargs, $converted the converted files, each under the reference the caller gave. "
+    "Needs --input-schema."
 )
 _OUTPUT_MAP_HELP = "A jq program that reshapes the base tool's result (.) before the output schema is checked."
 _MAP_TEMPLATE_HELP = 'The program as a template object (JSON), e.g. {"id": "…", "kwargs": {}}.'

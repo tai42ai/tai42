@@ -18,7 +18,6 @@ from tai42_contract.interactions import (
 
 from tai42_skeleton.interactions import callback_claim, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
-from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError, ForbiddenError, UpstreamError
 from tai42_skeleton.routers import interactions as router
@@ -119,7 +118,7 @@ async def test_callback_react_handler_error_is_502(wired, fake_client_ctx):
     body = _body({"kind": "field_changed", "field": "name"}, {"name": "x"})
     resp = await router.callback_react(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 502
-    assert response_error(resp) == "boom"
+    assert response_error(resp) == "Sorry, this form could not be updated right now. Please try again."
 
 
 async def test_callback_react_logs_an_invalid_update_once(wired, fake_client_ctx, caplog):
@@ -322,4 +321,4 @@ async def test_callback_answer_whose_form_was_withdrawn_before_its_submit_check_
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
 
     assert resp.status_code == 409
-    assert response_json(resp) == {"error": ask_withdrawn_text("i1", "cancelled")}
+    assert response_json(resp) == {"error": "This question is no longer available."}

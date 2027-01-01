@@ -34,6 +34,7 @@ from tai42_skeleton.extensions import ExtensionRegistry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.middleware.rate_limit import warn_if_rate_limiting_off
 from tai42_skeleton.operations.registry import operation_registry
+from tai42_skeleton.publications.kinds import reset_page_kind_registry
 from tai42_skeleton.sessions.kind_registry import reset_kind_registry
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_applied_env
 from tai42_skeleton.tools import ToolRegistry
@@ -93,6 +94,10 @@ class BootMixin(LifecycleState):
         # Clear the agent-kind registry's write-target generation: each agents-module import of
         # this pass registers its item's kind again.
         reset_kind_registry()
+
+        # Clear the page-kind registry's write-target generation: each module that registers a page
+        # kind registers it again on this pass's import.
+        reset_page_kind_registry()
 
         # Clear the identity-provider registry's write-target generation before
         # _initialize_components() re-imports the manifest's identity-plugin modules,

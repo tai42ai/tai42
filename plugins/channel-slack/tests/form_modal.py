@@ -60,8 +60,6 @@ def make_question(properties: dict[str, Any], **parts: Any) -> QuestionRecord:
         "display": {},
         "time_zone": None,
         "timeout_at": datetime.now(UTC) + timedelta(minutes=10),
-        "conversation": CONVERSATION,
-        "thread_key": f"{TEST_WORKSPACE_ID}:{CONVERSATION}:1.1",
     }
     return QuestionRecord(**{**fields, **parts})
 
@@ -133,7 +131,13 @@ class OpenModal:
         cls, slack: SlackViews, question: QuestionRecord, *, view_id: str = "V1", time_zone: str | None = None
     ) -> OpenModal:
         """Open the form as its button does."""
-        record = start_view(question, view_id=view_id, workspace_id=TEST_WORKSPACE_ID, time_zone=time_zone)
+        record = start_view(
+            question,
+            view_id=view_id,
+            workspace_id=TEST_WORKSPACE_ID,
+            conversation=CONVERSATION,
+            time_zone=time_zone,
+        )
         modal = cls(view_id)
         modal.show(fields_view(question, record))
         await open_view(record)

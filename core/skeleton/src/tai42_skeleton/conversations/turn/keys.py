@@ -47,6 +47,14 @@ def _api_bucket_key(route_name: str, caller_principal: str) -> str:
     return f"{route_name}|caller:{caller_principal}"
 
 
+def _reaction_bucket_key(route_name: str, cap_key: str) -> str:
+    """The rate-bucket key of the message reactions of ``cap_key``, the party :func:`_channel_bucket_key` takes.
+
+    A route name holds no ``:``, so it never meets a door's ``<route>|…`` key.
+    """
+    return f"reaction:{route_name}|{cap_key}"
+
+
 def _deferred_bucket_key(thread_id: str) -> str:
     """The rate-bucket key of the conversation a deferred call's turn enters, whatever its route and door.
 

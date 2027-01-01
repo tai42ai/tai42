@@ -59,7 +59,7 @@ def test_socket_factory_keeps_every_passed_timeout_but_the_read():
 @pytest.mark.filterwarnings("ignore:Use `streamable_http_client` instead:DeprecationWarning")
 @pytest.mark.parametrize("transport_class", [HTTPUDSTransport, SSEUDSTransport])
 async def test_a_server_with_the_sdks_default_host_check_connects_and_its_client_has_no_read_timeout(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, transport_class: type[base.BaseUDSTransport]
+    monkeypatch: pytest.MonkeyPatch, uds_dir: Path, transport_class: type[base.BaseUDSTransport]
 ) -> None:
     clients: list[httpx.AsyncClient] = []
     socket_factory = base.BaseUDSTransport._socket_factory
@@ -73,7 +73,7 @@ async def test_a_server_with_the_sdks_default_host_check_connects_and_its_client
     app = server.streamable_http_app() if transport_class is HTTPUDSTransport else server.sse_app()
 
     async with (
-        served_on_a_socket(app, tmp_path / "s.sock") as socket_path,
+        served_on_a_socket(app, uds_dir / "s.sock") as socket_path,
         asyncio.timeout(WAIT_TIMEOUT_S),
         transport_class(socket_path=str(socket_path)).connect_session() as session,
     ):

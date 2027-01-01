@@ -189,6 +189,12 @@ class _ComponentSchemas:
         return self._definitions[name]
 
 
+def _request_models(meta: RouteMetadata) -> dict[str, type[BaseModel]]:
+    """The model of each request the route reads, by its media type; a read method reads the JSON one as its query."""
+    json_model = {} if meta.request_model is None else {"application/json": meta.request_model}
+    return {**json_model, **meta.request_models_by_media_type}
+
+
 def _route_model_modes(
     metas: Iterable[RouteMetadata],
 ) -> set[tuple[type[BaseModel], JsonSchemaMode]]:
@@ -203,8 +209,7 @@ def _route_model_modes(
         if meta.response_model is not None:
             pairs.add((meta.response_model, _SERIALIZATION))
         pairs.update((model, _SERIALIZATION) for model in meta.error_models.values())
-        if meta.request_model is not None:
-            pairs.add((meta.request_model, _VALIDATION))
+        pairs.update((model, _VALIDATION) for model in _request_models(meta).values())
         if meta.query_model is not None:
             pairs.add((meta.query_model, _VALIDATION))
     return pairs
@@ -479,15 +484,15 @@ def _operation(meta: RouteMetadata, method: str, schemas: _ComponentSchemas) -> 
     if parameters:
         operation["parameters"] = parameters
 
-    # A body-reading (write) method takes a ``requestBody`` from its ``request_model`` in
-    # validation mode, under each media type the route reads it as; a read method documents
-    # the model as query params instead.
-    if meta.request_model is not None and method_to_action(method) == "write":
-        body_schema = schemas.ref(meta.request_model, _VALIDATION)
+    # A body-reading (write) method takes a ``requestBody`` with the model of each media type the
+    # route reads, in validation mode; a read method documents its ``request_model`` as query
+    # params instead.
+    request_models = _request_models(meta)
+    if request_models and method_to_action(method) == "write":
         operation["requestBody"] = {
             "required": True,
             "content": {
-                media_type: {"schema": body_schema} for media_type in meta.request_media_types or ("application/json",)
+                media_type: {"schema": schemas.ref(model, _VALIDATION)} for media_type, model in request_models.items()
             },
         }
 

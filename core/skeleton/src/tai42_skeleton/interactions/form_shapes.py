@@ -4,11 +4,10 @@
 values against the SAME effective schema the answer door applies — per-send option lists stamped,
 reaction-fed choices typed only, fields hidden by their ``visibleWhen`` dropped — plus the platform
 date constraints, and returns one :class:`~tai42_contract.interactions.FormShapeError` per failing
-field: a typed kind, the bound it names and the platform's plain sentence
-(:func:`~tai42_skeleton.interactions.form_shape_words.shape_sentence`, the one table of the
-platform's words for a broken shape). Every surface calls it inside the form
+field: a typed kind, the bound it names and the built-in text of the reply it reads as
+(:func:`~tai42_contract.interactions.shape_reply`). Every surface calls it inside the form
 before the submit leaves it, and the answer door refuses a FORM answer with its first error, so the
-door and every in-form check have one owner of the rules and of the words.
+door and every in-form check have one owner of the rules.
 
 The typed string formats are asserted by :data:`FORM_FORMAT_CHECKER`. python-jsonschema treats
 ``format`` as a bare annotation unless a ``FormatChecker`` carrying a checker for it is passed, and
@@ -27,13 +26,14 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any, NamedTuple, cast
 
 import jsonschema
-from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat
+from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat, shape_reply
 from tai42_contract.interactions.models.form_choices import named_choices
 from tai42_kit.interactions import options_with_times_written, with_times_written
 from tai42_kit.interactions.form_fields import FormFields, own_fields
 from tai42_kit.interactions.form_shown import shown_form
 from tai42_kit.interactions.form_vocabulary import FORMAT_PATTERNS
 
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.interactions.form_answer_rules import (
     date_refusals,
     effective_answer_schema,
@@ -44,7 +44,6 @@ from tai42_skeleton.interactions.form_answer_rules import (
 )
 from tai42_skeleton.interactions.form_left_empty import Told, asked_faults, filled, told_fault
 from tai42_skeleton.interactions.form_schema import check_form_schema_rules, form_schema_validator
-from tai42_skeleton.interactions.form_shape_words import shape_sentence
 from tai42_skeleton.interactions.moving_dates import with_dates_written
 from tai42_skeleton.interactions.schema_rules import answer_validator
 
@@ -127,7 +126,8 @@ _KEYWORD_KINDS: dict[str, tuple[FormShapeKind, str]] = {
 
 
 def _error(field: str, kind: FormShapeKind, params: dict[str, Any]) -> FormShapeError:
-    return FormShapeError(field=field, kind=kind, params=params, message=shape_sentence(kind, params))
+    reply = shape_reply(kind, params)
+    return FormShapeError(field=field, kind=kind, params=params, message=built_in_text(reply.code, **reply.tokens))
 
 
 def _keyword_error(field: str, error: jsonschema.ValidationError) -> FormShapeError:
@@ -135,10 +135,6 @@ def _keyword_error(field: str, error: jsonschema.ValidationError) -> FormShapeEr
     if is_choice_list_fault(error):
         return _error(field, FormShapeKind.ENUM, {})
     keyword = str(error.validator)
-    if keyword == "required":
-        # The field missing is one inside ``field``, which is not itself the one left out.
-        sentence = shape_sentence(FormShapeKind.REQUIRED, {})
-        return _error(field, FormShapeKind.OTHER, {"keyword": keyword}).model_copy(update={"message": sentence})
     mapped = _KEYWORD_KINDS.get(keyword)
     if mapped is None:
         return _error(field, FormShapeKind.OTHER, {"keyword": keyword})

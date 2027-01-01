@@ -14,6 +14,7 @@ from tai42_e2e.manifests.feature_env import (
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
+    _MEDIA_CONVERSION_TOOL_ENTRIES,
     _PROJECTED_API_TOOLS,
     _TOOLBOX_EXTRA_TOOL_ENTRIES,
     _builtin_entries,
@@ -90,7 +91,7 @@ def build_core_stack(res: StackResources, variants: Variants) -> StackConfig:
     probe_tools = _probe_tools_entry(with_backend_branches=True)
     manifest = {
         "default_routers": "none",
-        "routers_modules": _CORE_ROUTERS,
+        "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.media_formats"],
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
         "storage_module": variants.storage.module,
@@ -103,7 +104,7 @@ def build_core_stack(res: StackResources, variants: Variants) -> StackConfig:
             # LLM stub's ``/v1/embeddings``, and ``classify`` against the stub's ``/v1/systemone``,
             # each via the tool's per-call ``base_url``.
             *_TOOLBOX_EXTRA_TOOL_ENTRIES,
-            {"title": "builtin-file-loader", "module": "tai42_skeleton.tools.builtin.file_loader"},
+            *_MEDIA_CONVERSION_TOOL_ENTRIES,
             # The fields probe runs on the backend worker through its ``sync_task`` branch.
             {
                 "title": "e2e-fields",

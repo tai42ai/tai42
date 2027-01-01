@@ -12,7 +12,6 @@ one there is resolves.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal, assert_never
@@ -26,6 +25,7 @@ from tai42_skeleton.sessions.template_reach import templates_in_reach
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.references import template_fault_lines
 from tai42_skeleton.tools.dispatch_gate import own_view
+from tai42_skeleton.tools.registered import registered_tools
 
 
 @dataclass(frozen=True)
@@ -58,9 +58,7 @@ async def tools_a_write_may_name(names: Iterable[str]) -> set[str]:
 
     Each distinct name is looked up once. A tool only an administrator may run is among them.
     """
-    distinct = list(dict.fromkeys(names))
-    bound = await asyncio.gather(*(instance.app.tools.has_tool(name) for name in distinct))
-    served = {name for name, is_bound in zip(distinct, bound, strict=True) if is_bound}
+    served = await registered_tools(instance.app, names)
     return served if acting_principal() is None else await own_view(instance.app, served)
 
 

@@ -41,10 +41,20 @@ from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.backup.registry import BackupRegistry, _empty_report, defer_to_import_end
 from tai42_skeleton.backup.sections import register_core_sections
-from tai42_skeleton.routers.backup import export_backup, import_backup, list_sections
+from tai42_skeleton.backup.settings import backup_settings
+from tai42_skeleton.middleware import body_limit
+from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
+from tai42_skeleton.routers.backup import (
+    export_backup,
+    export_publication_files_archive,
+    import_backup,
+    import_publication_files_archive,
+    list_sections,
+)
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 
 from .._fakes.access_control_gate import set_access_control, set_execution_gate
+from .._fakes.app_storage import install_app_storage
 from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_listing import no_mcp_listing
@@ -54,7 +64,7 @@ from .._fakes.stored_settings import serve_stored_settings
 from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 from .._fakes.write_span import ExclusiveWriteStore
 from .._http_requests import http_request
-from .._http_responses import response_data, response_error, response_json
+from .._http_responses import response_data, response_error, response_json, sent_body
 from .._textless_errors import textless_errors
 from ..access_control.conftest import install_access_control_redis, install_access_control_stores
 from ..config.fake_pipeline import FakeConfigStore
@@ -302,8 +312,8 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     # markers it resolves, ``manifest`` before ``storage``, whose provider it names, ``storage`` before every other
     # section naming a stored file, ``jq_library`` before ``states``, ``states`` before every section that restores
     # a binding, the variables before the connectors naming them, the sandbox profiles before every section naming
-    # one, the connectors before every section naming a connection, and the versioned documents before every
-    # section naming an agent or a preset.
+    # one, the connectors before every section naming a connection, and the versioned documents before the
+    # publications' settings and before every section naming an agent or a preset.
     assert [s["name"] for s in sections] == [
         "env",
         "manifest",
@@ -311,6 +321,7 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
         "jq_library",
         "access_control",
         "person_limits",
+        "media_formats",
         "variables",
         "sandbox_profiles",
         "connector_categories",
@@ -320,6 +331,7 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
         "sub_mcp",
         "states",
         "versioned_documents",
+        "publication_settings",
         "webhooks",
         "conversations",
         "conversation_target_config",
@@ -337,6 +349,8 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     assert by_name["variables"] is True
     # A person's override is limits and reaches keyed by the person's id.
     assert by_name["person_limits"] is False
+    # A conversion is two formats, a tool's name and its owner's id.
+    assert by_name["media_formats"] is False
     # A sandbox profile and a custom connector's record hold no secret.
     assert by_name["sandbox_profiles"] is False
     assert by_name["connectors"] is False
@@ -345,6 +359,8 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     # The versioned-document store covers secret-bearing bodies (preset kwargs,
     # AC-policy conditions), so its one kind-agnostic section is flagged secret.
     assert by_name["versioned_documents"] is True
+    # A publication's settings name tools, a profile, a target and a domain, and the token of a link.
+    assert by_name["publication_settings"] is False
     # The connector categories are public grouping metadata — no secrets — so the
     # section is not flagged.
     assert by_name["connector_categories"] is False
@@ -989,6 +1005,7 @@ def _no_provider_storage() -> _StorageFacet:
     """The storage facet with a REAL resource manager and no storage provider registered (dead by default)."""
     from tai42_skeleton.template import ResourceManager
 
+    from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
     from .._fakes.stored_use import EveryStoredIdUsable
     from .._fakes.template_holders import app_held_templates
 
@@ -998,6 +1015,8 @@ def _no_provider_storage() -> _StorageFacet:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     return _storage(manager)
 
@@ -1921,3 +1940,101 @@ async def test_versioned_documents_section_round_trips_through_router(monkeypatc
     assert data["ok"] is True
     assert data["sections"]["versioned_documents"]["created"] == 3
     assert {d["name"] for d in target.documents} == {"wv", "guard"}
+
+
+# -- the archive of the published files --------------------------------------
+
+_ARCHIVE_PATH = "/api/backup/publication-files"
+_PUBLISHED = {"publications/s/p/index.html": b"<h1>hi</h1>", "publications/s/q.tar": bytes(range(256)) * 20}
+
+
+def _archive_post(archive: bytes, query: str = "") -> Request:
+    return http_request("POST", _ARCHIVE_PATH, body=archive, query=query, after_body="disconnect")
+
+
+async def _exported_archive(monkeypatch) -> bytes:
+    install_app_storage(monkeypatch, InMemoryBytesStorage(_PUBLISHED))
+    return await sent_body(await export_publication_files_archive(_get_req()))
+
+
+async def test_the_published_files_travel_through_the_two_archive_doors(monkeypatch):
+    install_app_storage(monkeypatch, InMemoryBytesStorage(_PUBLISHED))
+    sent = await export_publication_files_archive(_get_req())
+    assert (sent.status_code, sent.media_type) == (200, "application/x-tar")
+    assert sent.headers["content-disposition"].startswith('attachment; filename="tai-publication-files-')
+    archive = await sent_body(sent)
+
+    target = InMemoryBytesStorage()
+    install_app_storage(monkeypatch, target)
+    response = await import_publication_files_archive(_archive_post(archive))
+
+    assert response.status_code == 200
+    assert response_data(response) == {"written": 2, "skipped": 0, "refused": []}
+    assert target.items == _PUBLISHED
+
+
+@pytest.mark.parametrize(
+    ("query", "report", "stored"),
+    [
+        ("", {"written": 1, "skipped": 1, "refused": []}, b"standing"),
+        ("mode=skip", {"written": 1, "skipped": 1, "refused": []}, b"standing"),
+        ("mode=overwrite", {"written": 2, "skipped": 0, "refused": []}, b"<h1>hi</h1>"),
+    ],
+)
+async def test_the_archive_s_import_follows_the_mode_of_its_query(monkeypatch, query, report, stored):
+    archive = await _exported_archive(monkeypatch)
+    target = InMemoryBytesStorage({"publications/s/p/index.html": b"standing"})
+    install_app_storage(monkeypatch, target)
+
+    response = await import_publication_files_archive(_archive_post(archive, query))
+
+    assert response_data(response) == report
+    assert target.items["publications/s/p/index.html"] == stored
+
+
+async def test_the_archive_s_import_refuses_a_mode_it_does_not_have(monkeypatch):
+    target = InMemoryBytesStorage()
+    install_app_storage(monkeypatch, target)
+
+    response = await import_publication_files_archive(_archive_post(b"", "mode=merge"))
+
+    assert response.status_code == 422
+    assert [field["loc"] for field in response_json(response)["fields"]] == [["mode"]]
+
+
+async def test_the_archive_s_import_refuses_a_body_that_is_no_archive(monkeypatch):
+    install_app_storage(monkeypatch, InMemoryBytesStorage())
+
+    response = await import_publication_files_archive(_archive_post(b"no tar"))
+
+    assert response.status_code == 400
+    assert response_error(response).startswith("the body is not a whole tar archive: ")
+
+
+async def test_the_archive_doors_without_a_storage_provider_answer_501(monkeypatch):
+    install_app_storage(monkeypatch, None)
+
+    for response in (
+        await export_publication_files_archive(_get_req()),
+        await import_publication_files_archive(_archive_post(b"")),
+    ):
+        assert response.status_code == 501
+        assert response_error(response) == "storage needs a storage-provider plugin"
+
+
+async def test_an_archive_past_its_own_bound_is_refused_naming_the_setting():
+    limit = backup_settings().max_archive_bytes
+    body_limit._reset_body_limit_route_matchers_cache()
+    request = http_request("POST", _ARCHIVE_PATH, headers={"content-length": str(limit + 1)})
+    sent: list[Any] = []
+
+    async def never_reached(*_asgi: object) -> None:
+        raise AssertionError("the archive past the bound reached the route")
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    await BodyLimitMiddleware(never_reached)(request.scope, request.receive, send)
+
+    assert sent[0]["status"] == 413
+    assert json.loads(sent[1]["body"]) == {"error": f"the archive exceeds TAI_BACKUP_MAX_ARCHIVE_BYTES ({limit})"}

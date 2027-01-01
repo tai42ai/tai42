@@ -20,9 +20,16 @@ pytestmark = pytest.mark.usefixtures("writer_exit_edge")
 
 _OVERRIDES = {
     "m-one": PersonLimitsOverride(max_agents=3),
+    "m-three": PersonLimitsOverride(
+        max_publications=3, max_apps=1, max_publication_version_bytes=1000, publish_not_live=True
+    ),
     "m-two": PersonLimitsOverride(network_reach="tools-only", share_with_everyone=False),
 }
-_ARCHIVED = {"m-one": {"max_agents": 3}, "m-two": {"network_reach": "tools-only", "share_with_everyone": False}}
+_ARCHIVED = {
+    "m-one": {"max_agents": 3},
+    "m-three": {"max_publications": 3, "max_apps": 1, "max_publication_version_bytes": 1000, "publish_not_live": True},
+    "m-two": {"network_reach": "tools-only", "share_with_everyone": False},
+}
 
 
 @pytest.fixture
@@ -50,7 +57,7 @@ async def test_an_import_on_an_empty_store_creates_every_override(
 ) -> None:
     report = await _imported(_ARCHIVED, mode)
 
-    assert report == BackupSectionReport(created=2, details={"skipped_existing": 0})
+    assert report == BackupSectionReport(created=3, details={"skipped_existing": 0})
     assert store.rows == _OVERRIDES
 
 
@@ -59,7 +66,7 @@ async def test_skip_leaves_an_override_that_stands(store: MemoryPersonLimits) ->
 
     report = await _imported(_ARCHIVED)
 
-    assert report == BackupSectionReport(created=1, details={"skipped_existing": 1})
+    assert report == BackupSectionReport(created=2, details={"skipped_existing": 1})
     assert store.rows == {**_OVERRIDES, "m-one": PersonLimitsOverride(max_agents=9)}
 
 
@@ -68,7 +75,7 @@ async def test_overwrite_replaces_an_override_that_stands_whole(store: MemoryPer
 
     report = await _imported(_ARCHIVED, "overwrite")
 
-    assert report == BackupSectionReport(created=1, updated=1, details={"skipped_existing": 0})
+    assert report == BackupSectionReport(created=2, updated=1, details={"skipped_existing": 0})
     assert store.rows == _OVERRIDES
 
 

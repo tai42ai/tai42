@@ -2,6 +2,10 @@
 // vitest's `expect`, used by the component tests.
 import '@testing-library/jest-dom/vitest';
 
+import { beforeEach } from 'vitest';
+
+import { mountPageRoot } from '@/page-root.test-support';
+
 /* jsdom implements none of the layout/observer APIs the Radix primitives and the
    scrolling transcript touch; these stubs are intentionally inert. Geometry reads
    back as zero, so the tests assert BEHAVIOUR (which control appeared, what was
@@ -25,3 +29,8 @@ if (typeof Element !== 'undefined') {
   Element.prototype.setPointerCapture = function setPointerCapture(): void {};
   Element.prototype.releasePointerCapture = function releasePointerCapture(): void {};
 }
+
+// Every page is served with its texts on `#root`; a case that needs more mounts its own.
+beforeEach(() => {
+  if (typeof document !== 'undefined') mountPageRoot();
+});

@@ -67,6 +67,7 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     # A body carrying no file is rejected (400) before anything is ingested, so this proves the
     # upload door is mounted without storing a media.
     "tai42_skeleton.routers.media": ("POST", "/api/media", {}),
+    "tai42_skeleton.routers.media_formats": ("GET", "/api/media-formats", None),
     "tai42_skeleton.routers.member_actions": ("GET", "/api/auth/member-actions", None),
     "tai42_skeleton.routers.members": ("GET", "/api/auth/members", None),
     # A concrete non-``/api`` GET (like ``/health``). The route is ``authed=True``, but
@@ -84,6 +85,8 @@ STUDIO_ROUTE_ANCHORS: dict[str, tuple[str, str, dict | None]] = {
     # The principal listing is authed: on this bare stack (gate off) it answers 200,
     # proving the door is mounted.
     "tai42_skeleton.routers.principals": ("GET", "/api/auth/principals", None),
+    # Publishing is off on this stack, which has no public address: the mounted route answers 501.
+    "tai42_skeleton.routers.publications": ("GET", "/api/publications", None),
     "tai42_skeleton.routers.resources": ("POST", "/api/resources/get", {}),
     # The runs-index list door is an unconditional collection GET: with no run-index
     # store configured on the bare stack it answers an empty page (200), proving the

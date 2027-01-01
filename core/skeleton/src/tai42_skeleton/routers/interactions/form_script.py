@@ -10,7 +10,7 @@ from the answer), bounds each range END's date picker by its shown START's date,
 readback from the entered values, and best-effort-rejects an unavailable date before POSTing the
 union as ``{"answer": {...}}`` JSON to THIS same callback URL. Before a step advances or the form
 submits it checks every visible control's declared shape (:mod:`.form_script_shapes`) and pins the
-field's sentence (the caller's ``data-invalid``, else the platform's ``data-msg-<kind>``) under its
+field's sentence (the caller's ``data-invalid``, else its ``data-msg-<kind>``) under its
 row, keeping the visitor on the step. On 200 it swaps to the submitted state, or to the
 already-answered one when another answer stands; on 400 it pins the refused field's sentence (the
 caller's ``data-required`` / ``data-invalid``, else the door's own) under the field the door names
@@ -34,11 +34,8 @@ The script body is a constant — only the field markup the page draws before it
 
 from __future__ import annotations
 
-import json
-
 from .form_script_choices import CHOICE_LISTS
 from .form_script_shapes import SHAPE_CHECKS
-from .pages import ALREADY_ANSWERED_TEXT
 
 FORM_SUBMIT_SCRIPT = "".join(
     (
@@ -81,39 +78,24 @@ FORM_SUBMIT_SCRIPT = "".join(
   var lastUpdate = null;
   var waiting = null;
   var updateLine = null;
-  // The page's own sentences: the caller's words ride escaped data-* attributes the renderer
-  // writes only when set; absent, each reads the platform's own default below. The script stays a
-  // byte constant — it reads attributes and writes textContent, never interpolating a caller string
-  // into markup, never innerHTML from a caller string, never String.replace (split/join fills the
-  // {reason} token so a $-sequence in a reason is never interpreted).
-  var DEFAULT_TEXT = {
-    rejected: 'Invalid submission, please check your answers.',
-    closed: 'This question is closed and takes no more answers.',
-    failed: 'Submission failed, please try again.',
-    network_error: 'Network error, please try again.',
-    update_failed: 'The form could not update, please try again.',
-    choose_one: 'Please choose at least one option.',
-    date_unavailable: 'That date is unavailable, please choose another.'
-  };
-  function text(name) {
-    var v = form.getAttribute('data-text-' + name);
-    return v === null ? DEFAULT_TEXT[name] : v;
+  // Every sentence the page shows rides an escaped data-* attribute the renderer writes. The script
+  // stays a byte constant — it reads attributes and writes textContent, never interpolating a text
+  // into markup, never innerHTML from one, never String.replace (split/join fills the {reason} token
+  // so a $-sequence in a reason is never interpreted).
+  function text(name) { return form.getAttribute('data-text-' + name).split('{reason}').join('').trimEnd(); }
+  // A line beside what the door told: its own text for that, with the reason filled in.
+  function toldText(name, reason) {
+    if (!reason) { return text(name); }
+    return form.getAttribute('data-text-' + name + '-told').split('{reason}').join(reason).trimEnd();
   }
-  function reasonText(name, reason) {
-    var tmpl = form.getAttribute('data-text-' + name);
-    if (tmpl !== null) { return tmpl.split('{reason}').join(reason || ''); }
-    return reason || DEFAULT_TEXT[name];
-  }
-  // The page's end state, in the caller's words for it (data-<end>-heading / data-<end>-text).
-  function showEnd(end, defaultText) {
+  // The page's end state (data-<end>-heading / data-<end>-text).
+  function showEnd(end) {
     var h = document.createElement('h1');
     h.dir = 'auto';
-    var hv = form.getAttribute('data-' + end + '-heading');
-    h.textContent = (hv === null) ? 'Done' : hv;
+    h.textContent = form.getAttribute('data-' + end + '-heading');
     var p = document.createElement('p');
     p.dir = 'auto';
-    var pv = form.getAttribute('data-' + end + '-text');
-    p.textContent = (pv === null) ? defaultText : pv;
+    p.textContent = form.getAttribute('data-' + end + '-text');
     document.body.innerHTML = '';
     document.body.appendChild(h);
     document.body.appendChild(p);
@@ -444,9 +426,11 @@ FORM_SUBMIT_SCRIPT = "".join(
       if (resp.status === 200) {
         return resp.json().then(function (data) { return { update: data.data.update, status: 200 }; });
       }
+      // A handler that failed (502) tells no reason, so the line stands alone.
+      if (resp.status === 502) { return { update: null, failure: text('update_failed'), status: 502 }; }
       return resp.json().then(function (data) { return data && data.error; }, function () { return ''; })
         .then(function (reason) {
-          return { update: null, failure: reasonText('update_failed', reason), status: resp.status };
+          return { update: null, failure: toldText('update_failed', reason), status: resp.status };
         });
     }).catch(function () {
       return { update: null, failure: text('network_error') };
@@ -471,20 +455,15 @@ FORM_SUBMIT_SCRIPT = "".join(
       postReaction({ kind: 'field_changed', field: name });
     }
   }
-  // The line of a refused answer: the caller's sentence with its {reason} filled when set, else the
-  // page's own line beside a pinned sentence, else the door's sentence itself.
-  function refusalLine(pinned, reason) {
-    var own = form.getAttribute('data-text-rejected') !== null;
-    return pinned && !own ? text('rejected') : reasonText('rejected', reason);
-  }
   // A refusal the person can answer again: each refused field's sentence is pinned once under it and
   // the first one's step shown. The door names one field with its own sentence, which gives way to
-  // the caller's for that field, or the fields its submit check refused, each with the check's.
+  // the one set for that field, or the fields its submit check refused, each with the check's. Beside
+  // a pinned sentence the page's line gives no reason; with none the line gives the door's.
   function showRefusal(data, answer) {
     if (data.errors) {
       applyErrors(data.errors);
       turnToFirst(Object.keys(data.errors));
-      err.textContent = refusalLine(true);
+      err.textContent = text('refused');
       return;
     }
     var row = null;
@@ -494,12 +473,7 @@ FORM_SUBMIT_SCRIPT = "".join(
       row = pinFieldError(data.field, words === null ? data.error : words);
       turnToFirst([data.field]);
     }
-    err.textContent = refusalLine(row !== null, data.error);
-  }
-  // A refusal no other answer changes: the question was withdrawn (the door's reason) or is gone.
-  function showClosed(reason) {
-    err.textContent = form.getAttribute('data-text-closed') === null && reason
-      ? text('closed') + ' ' + reason : reasonText('closed', reason);
+    err.textContent = row === null ? toldText('refused', data.error) : text('refused');
   }
   function sendAnswer() {
     var answer = collect();
@@ -512,24 +486,20 @@ FORM_SUBMIT_SCRIPT = "".join(
       if (resp.status === 200) {
         return resp.json().then(function (data) {
           if (data.data.status === 'already_answered') {
-            showEnd('done', """,
-        json.dumps(ALREADY_ANSWERED_TEXT),
-        """);
+            showEnd('done');
           } else {
-            showEnd('submitted', 'Your response has been submitted.');
+            showEnd('submitted');
           }
         });
       }
       press = null;
       if (resp.status === 400) {
         return resp.json().then(function (data) { showRefusal(data, answer); }, function () {
-          err.textContent = reasonText('rejected');
+          err.textContent = text('refused');
         });
       }
-      if (resp.status === 404) { showClosed(''); return; }
-      if (resp.status === 409) {
-        return resp.json().then(function (data) { showClosed(data.error); }, function () { showClosed(''); });
-      }
+      // A refusal no other answer changes: the question was withdrawn or is gone.
+      if (resp.status === 404 || resp.status === 409) { err.textContent = text('closed'); return; }
       err.textContent = text('failed');
     }).catch(function () {
       press = null;
@@ -572,7 +542,7 @@ FORM_SUBMIT_SCRIPT = "".join(
       var crow = el.closest('[data-field-row]');
       if (crow && crow.hidden) { continue; }
       if (el.validity && el.validity.valueMissing) {
-        // The caller's required sentence when set, pinned like a broken shape; else the
+        // The sentence set for a missing value, pinned like a broken shape; else the
         // browser's own prompt.
         var own = el.getAttribute('data-required');
         if (own === null) { el.reportValidity(); return false; }
@@ -593,7 +563,7 @@ FORM_SUBMIT_SCRIPT = "".join(
       if (groups[g].closest('[data-field-row]').hidden) { continue; }
       if (!groups[g].querySelector('input[type="checkbox"]:checked')) {
         var groupWords = groups[g].getAttribute('data-required');
-        err.textContent = groupWords === null ? text('choose_one') : groupWords;
+        err.textContent = groupWords === null ? groups[g].getAttribute('data-msg-min_items') : groupWords;
         return false;
       }
     }
@@ -602,7 +572,7 @@ FORM_SUBMIT_SCRIPT = "".join(
       var drow = dates[d].closest('[data-field-row]');
       if (drow && drow.hidden) { continue; }
       if (dateUnavailable(dates[d])) {
-        err.textContent = text('date_unavailable');
+        err.textContent = dates[d].getAttribute('data-msg-date_unavailable');
         dates[d].focus();
         return false;
       }

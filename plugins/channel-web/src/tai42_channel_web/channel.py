@@ -1,6 +1,6 @@
-"""The web chat channel: ``deliver`` posts a question, ``notify`` posts a fire-and-forget agent message.
+"""The web chat channel: a question, a fire-and-forget agent message, an emoji on the visitor's message.
 
-Both post into a visitor's chat transcript.
+``deliver``, ``notify`` and ``react_to_message`` each post into a visitor's chat transcript.
 
 Both ends of a web conversation are the SAME anonymous visitor: they send inbound
 messages through the public message route and receive agent output on their own SSE
@@ -44,11 +44,13 @@ from tai42_contract.channels import (
     ChannelNotification,
     ChannelSettlement,
     LinkOption,
+    MessageReaction,
     Option,
     OptionSection,
     ReplyOption,
     SendOutcome,
 )
+from tai42_contract.conversations import ReplyTextDeclaration
 from tai42_contract.interactions.models import (
     DisplayBlock,
     FieldElement,
@@ -62,6 +64,7 @@ from tai42_contract.interactions.models import (
     Wording,
 )
 
+from tai42_channel_web.reply_texts import WEB_REPLY_TEXTS
 from tai42_channel_web.store.forms import FormRecord, store_form_record
 from tai42_channel_web.store.questions import (
     QuestionRecord,
@@ -73,6 +76,7 @@ from tai42_channel_web.store.transcript import (
     append_form,
     append_media,
     append_message,
+    append_message_reaction,
     append_question,
     transcript_order,
 )
@@ -358,6 +362,7 @@ class WebChannel:
     supports_form_reaction: ClassVar[bool] = True
     # The widget's date and time control answers with the browser's own offset.
     supports_form_date_time: ClassVar[bool] = True
+    reply_texts: ClassVar[tuple[ReplyTextDeclaration, ...]] = WEB_REPLY_TEXTS
     # notify carries a media card and a tappable option list (reply chips + link
     # actions, flat or sectioned); the central notify_user / conversations-delivery
     # capability guards read these before dispatching. Templates stay unsupported.
@@ -371,6 +376,8 @@ class WebChannel:
     # the same schema-driven widget as a fillable card, and the submission enters the
     # conversation as a participant message through this plugin's own form door.
     supports_form_notifications: ClassVar[bool] = True
+    # react_to_message puts an emoji on the visitor's own message; the page draws it there.
+    supports_message_reactions: ClassVar[bool] = True
     # The chat page is served by this deployment and fetches a served media reference from it,
     # so a picture the platform holds arrives here as that reference.
     fetches_media_from_this_deployment: ClassVar[bool] = True
@@ -464,7 +471,7 @@ class WebChannel:
                     ),
                     # The send's platform-drawn texts ride the question frame so the widget
                     # draws the caller's answer controls, field placeholders, badges,
-                    # countdown and refusal line; absent, the widget shows its own words.
+                    # countdown; absent, the widget shows its own words.
                     wording=_wording_frame(delivery.wording),
                 )
                 # Set INSIDE the gate: leaving the ``async with`` is a suspension
@@ -634,6 +641,24 @@ class WebChannel:
                 _wording_frame(notification.wording),
             )
         return SendOutcome(our_identity=identity, address=address, message_ids=[entry_id])
+
+    async def react_to_message(self, reaction: MessageReaction) -> None:
+        """Put an emoji on the visitor's message: append one ``chat.message_reaction`` frame to the pair's transcript.
+
+        The pair resolves exactly as ``notify`` resolves it. A store fault raises a retryable
+        :class:`ChannelDeliveryError`.
+        """
+        target = await self.resolve_address(reaction.recipient, reaction.sender_identity)
+        identity, address = target.our_identity, target.address
+        try:
+            async with transcript_order(identity, address):
+                await append_message_reaction(
+                    identity, address, reaction.medium_message_id, "out", reaction.emoji, removed=False
+                )
+        except RedisError as exc:
+            raise ChannelDeliveryError(
+                f"could not put the reaction on the message {reaction.medium_message_id}: {exc}", retryable=True
+            ) from exc
 
     async def signal_working(
         self,

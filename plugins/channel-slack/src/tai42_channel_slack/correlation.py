@@ -4,8 +4,7 @@
   answered in its message's thread, the key of :func:`thread_key`. ``channel:slack:thread-of:<interaction_id>``
   names that key, so a question that ended elsewhere finds it.
 * ``channel:slack:form:<interaction_id>`` -> a ``form`` question's record: the shared correlation record with
-  the :class:`QuestionRecord`'s own fields beside it. Reserved before the send, so a quick tap finds it, and
-  completed once the post answers.
+  the :class:`QuestionRecord`'s own fields beside it. Reserved before the send, so a quick tap finds it.
 * ``channel:slack:view:<view_id>`` -> one person's open form (:class:`ViewRecord`), a hash whose ``stage`` and
   ``paints`` are fields of their own: the stage is written outside the view's turn too, and an arriving act
   reads the paints. ``channel:slack:form-views:<interaction_id>`` is the set of the views open on a question.
@@ -27,7 +26,7 @@ from typing import Any, Literal, cast
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import Correlation
-from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
+from tai42_contract.interactions.models import AnswerMismatchPolicy
 from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
 from tai42_kit.conversations.inbound_claim import (
     DeliveryClaim,
@@ -37,7 +36,6 @@ from tai42_kit.conversations.inbound_claim import (
 from tai42_kit.conversations.pending_reply import (
     RedisCorrelationStore,
     decode_correlation_record,
-    encode_correlation_record,
     reply_lifetime_seconds,
     reserve_pending_reply,
 )
@@ -75,8 +73,7 @@ _WRITE_VIEW_LUA = (
 class QuestionRecord:
     """A ``form`` question as it was asked; no entry a person makes writes it.
 
-    ``time_zone`` is the question's own zone. ``conversation`` and ``thread_key`` are ``None`` until the
-    post answers with them.
+    ``time_zone`` is the question's own zone.
     """
 
     interaction_id: str
@@ -90,8 +87,6 @@ class QuestionRecord:
     display: dict[str, Any]
     time_zone: str | None
     timeout_at: datetime
-    conversation: str | None
-    thread_key: str | None
 
 
 @dataclass(frozen=True)
@@ -112,7 +107,8 @@ class ViewLine:
 class ViewRecord:
     """One person's open form, the one truth every paint of the view draws.
 
-    ``workspace_id`` is the workspace whose bot opened the view and serves its acts, ``counts`` is
+    ``workspace_id`` is the workspace whose bot opened the view and serves its acts, ``conversation`` the
+    conversation the question was asked in, as the tap that opened the view names it, ``counts`` is
     each field's write count, ``time_zone`` the zone the form's moments are entered in, ``paints`` how many
     times the view was painted since its open, and ``form_wrote`` whether the form's logic wrote into the answer
     since the person last submitted the fields.
@@ -120,6 +116,7 @@ class ViewRecord:
 
     view_id: str
     workspace_id: str
+    conversation: str
     interaction_id: str
     stage: Stage
     values: dict[str, Any]
@@ -186,13 +183,11 @@ async def store_correlation(
     timeout_at: datetime,
     *,
     on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY,
-    wording: Wording | None = None,
 ) -> None:
     """Hold the posted question's thread, ``key`` its :func:`thread_key`, until the question's deadline.
 
-    ``on_mismatch`` and ``wording`` are the ask's digression policy and per-send catalogue, which the shared
-    answer ladder reads off the record on a threaded reply. A spent deadline raises ``ChannelDeliveryError``
-    (nothing written); a ``key`` already held raises
+    ``on_mismatch`` is the ask's digression policy, which the shared answer ladder reads off the record on a
+    threaded reply. A spent deadline raises ``ChannelDeliveryError`` (nothing written); a ``key`` already held raises
     :class:`~tai42_kit.conversations.pending_reply.PendingReplyExistsError` (the held record kept).
     """
     entry = Correlation(
@@ -200,7 +195,6 @@ async def store_correlation(
         interaction_id=interaction_id,
         ttl_deadline=timeout_at,
         on_mismatch=on_mismatch,
-        wording=wording,
     )
     async with open_redis() as redis:
         # Before the record it names, so a record that stands can always be found by its question.
@@ -221,18 +215,6 @@ async def reserve_question(record: QuestionRecord, entry: Correlation) -> None:
         await reserve_pending_reply(
             redis, _form_key(record.interaction_id), entry, extras=_fields_of(record, but=_CORRELATION_HOLDS)
         )
-
-
-async def complete_question(interaction_id: str, *, conversation: str, thread_key: str) -> None:
-    """Write where the question was posted on its record; a question that ended meanwhile is not written back."""
-    key = _form_key(interaction_id)
-    async with open_redis() as redis:
-        raw = await cast("Awaitable[str | None]", redis.get(key))
-        if raw is None:
-            return
-        entry, extras = decode_correlation_record(raw)
-        posted = {**extras, "conversation": conversation, "thread_key": thread_key}
-        await redis.set(key, encode_correlation_record(entry, posted), xx=True, keepttl=True)
 
 
 async def get_question(interaction_id: str) -> QuestionRecord | None:

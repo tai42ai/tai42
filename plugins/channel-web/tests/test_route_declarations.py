@@ -19,6 +19,7 @@ _CHAT_DOORS = {
     ("GET", "/stream"): (False, (400, 401, 501, 503), {"GET": ("text/event-stream",)}),
     ("POST", "/session/rotate"): (True, (400, 403, 413, 422, 501), None),
     ("POST", "/messages"): (True, (400, 401, 403, 404, 413, 422, 501, 503), None),
+    ("POST", "/messages/{message_id}/reaction"): (True, (400, 401, 403, 404, 413, 422, 501, 503), None),
     ("POST", "/forms/{token}"): (True, (400, 401, 403, 404, 413, 422, 501, 503), None),
     ("POST", "/questions/{interaction_id}/answer"): (True, (400, 401, 403, 404, 409, 413, 422, 500, 501), None),
     ("POST", "/questions/{interaction_id}/react"): (
@@ -63,7 +64,7 @@ def test_the_upload_door_declares_its_own_family(stub_app: _StubApp) -> None:
 def test_every_public_route_declares_a_family_and_a_budget(stub_app: _StubApp) -> None:
     # The stub records ``authed`` only when a route passes it; a declared plugin route takes
     # its publicness from tai-plugin.yml, so the public set is every route that declares no
-    # action-class (the gate, words and settings management routes each declare one).
+    # action-class (the gate and settings management routes each declare one).
     public = [route for route in stub_app.http.routes if route.action is None]
     assert {route.path for route in public} >= {path for _method, path in _CHAT_DOORS} | {"/uploads/{identity}"}
     for route in public:
@@ -73,9 +74,9 @@ def test_every_public_route_declares_a_family_and_a_budget(stub_app: _StubApp) -
 
 
 def test_every_route_naming_a_chat_in_its_path_is_matched_on_the_raw_path(stub_app: _StubApp) -> None:
-    # A name holding a slash travels as one encoded segment, so every door of the five families
+    # A name holding a slash travels as one encoded segment, so every door of the four families
     # must be marked, the last registered one included.
     marked = {route.path for route in stub_app.http.routes if route.raw_path_matched}
     named = {route.path for route in stub_app.http.routes if "{identity}" in route.path}
     assert marked == named
-    assert {path.split("/")[1] for path in named} == {"chat", "gates", "words", "settings", "uploads"}
+    assert {path.split("/")[1] for path in named} == {"chat", "gates", "settings", "uploads"}

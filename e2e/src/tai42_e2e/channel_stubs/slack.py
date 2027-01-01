@@ -8,7 +8,7 @@ import itertools
 import json
 import time
 import uuid
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Request, Response
@@ -50,9 +50,9 @@ class FakeSlack:
 
     Serves ``chat.postMessage`` (minting a ``ts`` thread anchor), ``chat.postEphemeral``,
     ``views.open`` (minting the view's id), ``views.update``, ``users.info``, ``files.info``,
-    ``auth.test`` and ``auth.revoke``. ``calls`` holds each of them under its method name and bot
-    token, with the answers a test sets; a message or view Slack took is in its own list too. Any
-    other path answers a loud 500."""
+    ``reactions.add``, ``auth.test`` and ``auth.revoke``. ``calls`` holds each of them under its
+    method name and bot token, with the answers a test sets; a message, view or reaction Slack took
+    is in its own list too. Any other path answers a loud 500."""
 
     def __init__(self, host: str = "127.0.0.1") -> None:
         self.host = host
@@ -65,6 +65,8 @@ class FakeSlack:
         self.views: list[dict[str, Any]] = []
         # The ``views.update`` re-renders, in order: each ``{"view_id", "view"}``.
         self.view_updates: list[dict[str, Any]] = []
+        # The emoji ``reactions.add`` put, each on the message of ``channel`` named by ``timestamp``.
+        self.reactions: list[dict[str, Any]] = []
         # The installation ``auth.test`` answers, by bot token: ``team_id``, ``team`` and ``user_id``.
         self.workspaces: dict[str, dict[str, str]] = {}
         # The file objects ``files.info`` answers, by file id.
@@ -105,6 +107,7 @@ class FakeSlack:
         self.ephemerals.clear()
         self.views.clear()
         self.view_updates.clear()
+        self.reactions.clear()
         self.workspaces.clear()
         self.files.clear()
         self.media.clear()
@@ -230,6 +233,36 @@ class FakeSlack:
             authorizations=[{"team_id": team_id}],
         )
 
+    def build_reaction(
+        self,
+        kind: Literal["reaction_added", "reaction_removed"],
+        *,
+        signing_secret: str,
+        channel: str,
+        message_ts: str,
+        reaction: str,
+        event_id: str,
+        team_id: str = SLACK_TEAM,
+        user: str = SLACK_PARTICIPANT_USER,
+    ) -> SignedInbound:
+        """A genuine ``reaction_added`` or ``reaction_removed`` event: ``user`` put the emoji named
+        ``reaction`` on the message ``message_ts`` of ``channel``, or took it off, delivered to the
+        installation of the workspace ``team_id``."""
+        event = {
+            "type": kind,
+            "user": user,
+            "reaction": reaction,
+            "item": {"type": "message", "channel": channel, "ts": message_ts},
+            "event_ts": f"{next(self._ts)}.000400",
+        }
+        return self._event_callback(
+            event,
+            signing_secret=signing_secret,
+            team_id=team_id,
+            event_id=event_id,
+            authorizations=[{"team_id": team_id}],
+        )
+
     def build_tokens_revoked(
         self, *, signing_secret: str, team_id: str = SLACK_TEAM, bot_user_id: str = SLACK_BOT_USER
     ) -> SignedInbound:
@@ -295,6 +328,21 @@ class FakeSlack:
             if (answer := self.calls.take("views.update", bearer_token(request), payload)) is not None:
                 return answer
             self.view_updates.append({"view_id": payload.get("view_id"), "view": payload.get("view")})
+            return JSONResponse({"ok": True})
+
+        @app.post("/api/reactions.add")
+        async def reactions_add(request: Request) -> JSONResponse:
+            token, payload = bearer_token(request), await request.json()
+            if (answer := self.calls.take("reactions.add", token, payload)) is not None:
+                return answer
+            self.reactions.append(
+                {
+                    "token": token,
+                    "channel": payload.get("channel"),
+                    "name": payload.get("name"),
+                    "timestamp": payload.get("timestamp"),
+                }
+            )
             return JSONResponse({"ok": True})
 
         @app.get("/api/users.info")

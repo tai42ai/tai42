@@ -22,6 +22,7 @@ from tai42_sandbox_docker.netfilter import JUMPS_SCRIPT, RESOLVERS_SCRIPT, insta
 from tai42_sandbox_docker.provider import DockerSandbox
 
 from .conftest import (
+    JUMPS_LISTING,
     NETFILTER_IMAGE,
     FakeContainer,
     FakeDocker,
@@ -29,6 +30,7 @@ from .conftest import (
     HelperAnswer,
     answer_helper,
     answer_helper_of_a_restarted_engine,
+    answer_helper_until_installed,
     docker_sandbox,
 )
 
@@ -354,6 +356,16 @@ async def test_a_start_over_a_restarted_engine_whose_event_stream_is_silent_inst
     assert fake_docker.helper_scripts[2:] == [JUMPS_SCRIPT, *install]
     await _ensure(fake_docker, held, sandbox, forked=False)
     assert fake_docker.helper_scripts[5:] == [JUMPS_SCRIPT]
+
+
+async def test_a_filter_whose_bridge_chain_is_not_listed_is_installed_again(fake_docker: FakeDocker) -> None:
+    sandbox = _provider(fake_docker)
+    fake_docker.helper_answer = answer_helper_until_installed(f"{JUMPS_LISTING}--\n{JUMPS_LISTING}--\n")
+    held = await installed_filter(_ENGINE)
+    await _ensure(fake_docker, held, sandbox, forked=True)
+    assert fake_docker.helper_scripts == [JUMPS_SCRIPT, RESOLVERS_SCRIPT, install_script(["10.0.2.3"], [], _OPEN_REACH)]
+    await _ensure(fake_docker, held, sandbox, forked=False)
+    assert fake_docker.helper_scripts[3:] == [JUMPS_SCRIPT]
 
 
 async def test_a_start_with_no_installed_reach_installs(fake_docker: FakeDocker) -> None:

@@ -28,6 +28,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_
 
 from tai42_skeleton.channels import settle as settle_module
 from tai42_skeleton.channels.settle import complete_owed_settle
+from tai42_skeleton.conversations.drawn_replies import DrawnReplies
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions import withdrawal as withdrawal_module
@@ -320,6 +321,7 @@ async def _answered_over_the_callback(wired, state: InteractionState) -> None:
         params=None,
         medium_message_id=None,
         reply_to_medium_message_id=None,
+        replies=DrawnReplies(),
     )
     assert claim.outcome is AnswerClaimOutcome.ANSWERED
 

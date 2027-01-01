@@ -354,9 +354,9 @@ async def test_run_tool_raise_during_execution_is_500(monkeypatch: pytest.Monkey
 
 async def test_run_tool_passes_a_501_from_the_tool_through_unchanged(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
     refusal = NotSupportedError("needs the files extra", extra={"code": "files-not-configured"})
-    _install(monkeypatch, tools=_Tools({"file_loader"}, run_exc=refusal))
+    _install(monkeypatch, tools=_Tools({"document_link_to_text"}, run_exc=refusal))
     with caplog.at_level(logging.DEBUG, logger=tools_ops.logger.name), pytest.raises(NotSupportedError) as caught:
-        await tools_ops.run_tool("file_loader", {"source": "a.txt"})
+        await tools_ops.run_tool("document_link_to_text", {"source": "a.txt"})
     assert caught.value is refusal
     assert caught.value.status == 501
     assert_nothing_logged(caplog, tools_ops.logger.name)

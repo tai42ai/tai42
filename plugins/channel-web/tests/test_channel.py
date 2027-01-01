@@ -1,6 +1,6 @@
-"""``WebChannel.deliver``, ``.settle`` and ``.notify`` — recipient splitting, reserve-before-
-append ordering, the release-on-append-failure path, the settled frame of a question that
-ended elsewhere, and the text-only notify."""
+"""``WebChannel``'s sends — recipient splitting, reserve-before-append ordering, the
+release-on-append-failure path, the settled frame of a question that ended elsewhere, the
+notify cards, and the emoji put on the visitor's message."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from tai42_contract.channels import (
     ChannelSettlement,
     ChannelTemplate,
     LinkOption,
+    MessageReaction,
     OptionSection,
     ReplyOption,
 )
@@ -35,6 +36,7 @@ from tai42_contract.interactions.models import (
 
 from tai42_channel_web import channel as channel_module
 from tai42_channel_web.channel import WebChannel
+from tai42_channel_web.store.transcript import transcript_order
 
 from .conftest import (
     CALLBACK,
@@ -1188,3 +1190,60 @@ async def test_a_form_record_lives_as_long_as_the_chat_s_own_transcript(fake_red
     token, _ = _only_form_record(fake_redis)
     assert fake_redis.ttls[f"channel:web:form:{token}"] == 3600
     assert fake_redis.ttls[TRANSCRIPT_KEY] == 3600
+
+
+def _message_reaction(**overrides: str) -> MessageReaction:
+    fields = {"recipient": VISITOR_ID, "sender_identity": IDENTITY, "medium_message_id": "web-1", "emoji": "👍"}
+    return MessageReaction(**{**fields, **overrides})
+
+
+def test_web_channel_advertises_message_reactions():
+    assert WebChannel.supports_message_reactions is True
+
+
+async def test_react_to_message_appends_the_out_frame_to_the_pair_it_is_addressed_to(fake_redis: FakeRedis):
+    await WebChannel().react_to_message(_message_reaction())
+
+    assert list(fake_redis.streams) == [TRANSCRIPT_KEY]
+    ((_, fields),) = fake_redis.streams[TRANSCRIPT_KEY]
+    assert fields["event"] == "chat.message_reaction"
+    payload = json.loads(fields["data"])
+    assert payload == {
+        "id": payload["id"],
+        "ts": payload["ts"],
+        "message_id": "web-1",
+        "direction": "out",
+        "emoji": "👍",
+        "removed": False,
+    }
+
+
+async def test_react_to_message_waits_for_the_conversations_write_order(fake_redis: FakeRedis):
+    async with transcript_order(IDENTITY, VISITOR_ID):
+        reacting = asyncio.create_task(WebChannel().react_to_message(_message_reaction()))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert TRANSCRIPT_KEY not in fake_redis.streams
+    await reacting
+    assert len(fake_redis.streams[TRANSCRIPT_KEY]) == 1
+
+
+async def test_react_to_message_refuses_an_identity_the_doors_could_never_read_back(fake_redis: FakeRedis):
+    with pytest.raises(ChannelDeliveryError):
+        await WebChannel().react_to_message(_message_reaction(sender_identity="site:alpha"))
+    assert fake_redis.streams == {}
+
+
+async def test_a_reaction_store_fault_raises_a_retryable_delivery_error(
+    fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    async def _down(*args: object, **kwargs: object) -> str:
+        raise RedisConnectionError("connection refused")
+
+    monkeypatch.setattr(fake_redis, "xadd", _down)
+
+    with pytest.raises(ChannelDeliveryError) as excinfo:
+        await WebChannel().react_to_message(_message_reaction())
+    assert excinfo.value.retryable is True

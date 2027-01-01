@@ -47,6 +47,7 @@ from tests._fakes.addressing_channels import AddressingChannel
 from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.conversations import route_connection, working_signal
 from tai42_skeleton.conversations import sends as sends_module
+from tai42_skeleton.conversations.drawn_replies import DrawnReplies
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.send_models import AskReply, AskSend
@@ -236,7 +237,7 @@ async def _claim(interactions, answer, *, external: bool = False, **medium_ids: 
     if external:
         asked = {"answer_format": AnswerFormat.EXTERNAL, "format_payload": {"url": "https://cb.example/x"}}
         state = state.model_copy(update={"request": state.request.model_copy(update=asked)})
-    beside = {"medium_message_id": None, "reply_to_medium_message_id": None, **medium_ids}
+    beside = {"medium_message_id": None, "reply_to_medium_message_id": None, "replies": DrawnReplies(), **medium_ids}
     return await callback_claim.claim_typed_answer(_INTERACTION, state, answer, ticket="tkt", params=None, **beside)
 
 

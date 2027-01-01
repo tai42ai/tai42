@@ -6,9 +6,10 @@
 -- versioned-document store and its role_audit append-only triggers, the
 -- access-control policy/route tables, the
 -- marketplace install-attribution record, the per-person settings overrides, the
--- ownership acts' transfers and ended principals, the tool-metadata overlay, and
--- the platform-side runs index. One transaction (the runner wraps each file); every
--- object guards with IF NOT EXISTS / ON CONFLICT so a replay is inert.
+-- publications' settings and app sandboxes, the media conversions, the ownership acts'
+-- transfers and ended principals, the tool-metadata overlay, and the platform-side runs
+-- index. One transaction (the runner wraps each file); every object guards with
+-- IF NOT EXISTS / ON CONFLICT so a replay is inert.
 -- ============================================================
 
 -- ------------------------------------------------------------
@@ -709,15 +710,92 @@ CREATE TABLE IF NOT EXISTS variables (
 -- principal id of a human principal no provider claims. A column holding NULL
 -- falls to the deployment default; a row with every column NULL overrides nothing.
 CREATE TABLE IF NOT EXISTS person_limits (
-    person                TEXT    NOT NULL,
-    max_open_sessions     BIGINT  CHECK (max_open_sessions > 0),
-    max_agents            BIGINT  CHECK (max_agents > 0),
-    max_lifetime_seconds  BIGINT  CHECK (max_lifetime_seconds > 0),
-    network_reach         TEXT    CHECK (network_reach IN ('open', 'tools-only')),
-    environment_reach     TEXT    CHECK (environment_reach IN ('base', 'custom')),
-    share_with_everyone   BOOLEAN,
+    person                         TEXT    NOT NULL,
+    max_open_sessions              BIGINT  CHECK (max_open_sessions > 0),
+    max_agents                     BIGINT  CHECK (max_agents > 0),
+    max_lifetime_seconds           BIGINT  CHECK (max_lifetime_seconds > 0),
+    network_reach                  TEXT    CHECK (network_reach IN ('open', 'tools-only')),
+    environment_reach              TEXT    CHECK (environment_reach IN ('base', 'custom')),
+    share_with_everyone            BOOLEAN,
+    max_publications               BIGINT  CHECK (max_publications > 0),
+    max_apps                       BIGINT  CHECK (max_apps > 0),
+    max_publication_version_bytes  BIGINT  CHECK (max_publication_version_bytes > 0),
+    publish_not_live               BOOLEAN,
     PRIMARY KEY (person)
 );
+
+-- ============================================================
+-- Publications — the settings and the sandboxes of a publication
+-- ============================================================
+-- A publication is a versioned document; each row here goes with it.
+-- `publication_settings` is an override row: a publication with no row has every
+-- column's default. `domain` is stored lower-cased. `test_token` is the token of an
+-- app's test version, NULL where the app has none.
+CREATE TABLE IF NOT EXISTS publication_settings (
+    document_id      BIGINT  NOT NULL REFERENCES versioned_documents (id) ON DELETE CASCADE,
+    tools            TEXT[]  NOT NULL DEFAULT '{}',
+    sandbox_profile  TEXT,
+    target           TEXT,
+    domain           TEXT,
+    test_token       TEXT,
+    PRIMARY KEY (document_id),
+    CONSTRAINT publication_settings_domain_unique UNIQUE (domain)
+);
+
+-- One row per sandbox of an app. `session` is the sandbox session's id, NULL before
+-- the first create. `held_version` is the version whose files stand whole in it,
+-- NULL where none does, `held_profile` the profile it was last brought up with, NULL
+-- the deployment's `default`.
+-- `starting_since` is the hold of the worker bringing the lane up, NULL while none
+-- does. The last four columns are the last start's; its `start_outcome` is `ok`,
+-- `start_failed` where the app did not answer or `sandbox_failed` where its sandbox
+-- could not be brought up, NULL before the first.
+CREATE TABLE IF NOT EXISTS publication_apps (
+    document_id     BIGINT       NOT NULL REFERENCES versioned_documents (id) ON DELETE CASCADE,
+    lane            TEXT         NOT NULL CHECK (lane IN ('live', 'test')),
+    session         TEXT,
+    held_version    INTEGER,
+    held_profile    TEXT,
+    starting_since  TIMESTAMPTZ,
+    started_at      TIMESTAMPTZ,
+    start_outcome   TEXT         CHECK (start_outcome IN ('ok', 'start_failed', 'sandbox_failed')),
+    start_error     TEXT,
+    start_output    TEXT,
+    PRIMARY KEY (document_id, lane)
+);
+
+-- ============================================================
+-- Media conversions — which tool turns one file format into another
+-- ============================================================
+-- One row per tool of a pair of formats in a list: `owner` is the principal whose own
+-- list the row is in, NULL the list for everyone, and `NULLS NOT DISTINCT` makes the
+-- rows without an owner one list. `declared_by` is a principal's id or `platform`.
+-- `declared_at` is the statement's own time, not its transaction's start, so the rows
+-- of writers that waited for one another stand in the order they were written.
+CREATE TABLE IF NOT EXISTS media_conversions (
+    owner          TEXT,
+    from_format    TEXT        NOT NULL,
+    to_format      TEXT        NOT NULL,
+    tool           TEXT        NOT NULL,
+    file_argument  TEXT        NOT NULL,
+    is_default     BOOLEAN     NOT NULL,
+    declared_by    TEXT        NOT NULL,
+    declared_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT media_conversions_tool_unique UNIQUE NULLS NOT DISTINCT (owner, from_format, to_format, tool),
+    CHECK (from_format <> to_format)
+);
+
+-- A pair has one default at most in each list.
+CREATE UNIQUE INDEX IF NOT EXISTS media_conversions_default
+    ON media_conversions (owner, from_format, to_format) NULLS NOT DISTINCT WHERE is_default;
+
+INSERT INTO media_conversions (from_format, to_format, tool, file_argument, is_default, declared_by) VALUES
+    ('application/pdf', 'text/plain', 'document_link_to_text', 'source', true, 'platform'),
+    ('application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'text/plain', 'document_link_to_text', 'source', true, 'platform'),
+    ('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'text/plain', 'document_link_to_text', 'source', true, 'platform'),
+    ('application/vnd.openxmlformats-officedocument.presentationml.presentation', 'text/plain', 'document_link_to_text', 'source', true, 'platform'),
+    ('text/csv', 'text/plain', 'document_link_to_text', 'source', true, 'platform')
+ON CONFLICT DO NOTHING;
 
 -- ============================================================
 -- Ownership acts — the one-record transfers and the ended principals

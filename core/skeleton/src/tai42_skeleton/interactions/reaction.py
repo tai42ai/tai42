@@ -74,6 +74,7 @@ from tai42_kit.interactions import (
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.run_bound import RunBound, bounded_run
 
+from tai42_skeleton.conversations.drawn_replies import built_in_text, question_replies
 from tai42_skeleton.interactions.answer_check import schema_mismatch
 from tai42_skeleton.interactions.continuation_frame import continuation_frame
 from tai42_skeleton.interactions.form_shapes import unsent_choices
@@ -348,6 +349,7 @@ async def enforce_submitted_check(
         answer if isinstance(answer, dict) else {},
         extra_fields=True,
         log_invalid_update=True,
+        locale=None,
     )
     errors = update.get("errors")
     if errors:
@@ -355,7 +357,12 @@ async def enforce_submitted_check(
 
 
 async def react(
-    interaction_id: str, event: Any, partial_values: Any, *, log_invalid_update: bool = False
+    interaction_id: str,
+    event: Any,
+    partial_values: Any,
+    *,
+    locale: str | None,
+    log_invalid_update: bool = False,
 ) -> dict[str, Any]:
     """Run the open form's reaction for ``event`` with the values filled so far; return its FORM UPDATE.
 
@@ -365,10 +372,16 @@ async def react(
     update. STATELESS — the durable record is never touched.
 
     ``log_invalid_update`` logs an invalid update here, for a door that does not log the error itself; a
-    handler that raises or times out is always logged.
+    handler that raises or times out is always logged. ``locale`` is the language hint of the person's
+    request, by which a refused one is told.
     """
     return await _react(
-        interaction_id, event, partial_values, extra_fields=False, log_invalid_update=log_invalid_update
+        interaction_id,
+        event,
+        partial_values,
+        extra_fields=False,
+        log_invalid_update=log_invalid_update,
+        locale=locale,
     )
 
 
@@ -380,22 +393,29 @@ def reaction_deadline_seconds(reactions: FormReactions) -> float:
 
 
 async def _react(
-    interaction_id: str, event: Any, partial_values: Any, *, extra_fields: bool, log_invalid_update: bool
+    interaction_id: str,
+    event: Any,
+    partial_values: Any,
+    *,
+    extra_fields: bool,
+    log_invalid_update: bool,
+    locale: str | None,
 ) -> dict[str, Any]:
     # ``extra_fields`` admits values under names the form does not declare: a submitted answer already
     # passed the form's own schema, which decides them; mid-form values are declared fields alone.
     if not interactions_store_configured():
         # With no store configured no interaction can exist — the same closed signal a
         # missing interaction gives, so the door is no configured oracle.
-        raise FormReactionClosedError("interaction is not open")
+        raise FormReactionClosedError(built_in_text("reaction_not_open"))
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, interaction_id)
+        replies = question_replies(interaction_id, state, inbound_locale=locale)
         if state is None or state.status != "pending":
-            raise FormReactionClosedError("interaction is not open")
+            raise FormReactionClosedError(await replies.text("reaction_not_open"))
         request = state.request
         if request.reaction_tool is None or request.answer_format is not AnswerFormat.FORM:
-            raise FormReactionClosedError("interaction is not a reacting form")
+            raise FormReactionClosedError(await replies.text("reaction_unsupported"))
         payload = request.format_payload or {}
         schema = payload.get("schema")
         reactions_raw = payload.get("reactions")
@@ -406,10 +426,10 @@ async def _react(
         reactions = FormReactions.model_validate(reactions_raw)
         normalized_event = _normalize_event(event, reactions)
         if not isinstance(partial_values, dict):
-            raise FormReactionRequestError("reaction values must be an object")
+            raise FormReactionRequestError(await replies.text("reaction_values_not_object"))
         mismatch = schema_mismatch(partial_values, {**_types_only_schema(schema), "additionalProperties": extra_fields})
         if mismatch is not None:
-            raise FormReactionRequestError(f"reaction values do not fit the schema: {mismatch[0]}")
+            raise FormReactionRequestError(await replies.text("reaction_values_schema", detail=mismatch[0]))
         fingerprint = await store.continuation_fingerprint(r, interaction_id)
         identity = request.continuation_identity
         state_ctx = request.continuation_state_context

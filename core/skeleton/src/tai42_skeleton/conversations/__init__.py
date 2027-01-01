@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.conversations.pending import pending_messages
     from tai42_skeleton.conversations.sends import send_recorded
     from tai42_skeleton.conversations.turn.api_door import submit_api_message
-    from tai42_skeleton.conversations.turn.event_door import submit_event
+    from tai42_skeleton.conversations.turn.event_door import accept_reaction, submit_event
     from tai42_skeleton.conversations.turn.intake import accept
     from tai42_skeleton.conversations.turn.redrive import redrive_accepted
 
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 # in the agent contract, the execution-identity authorizer and the HTTP client.
 _LAZY: dict[str, tuple[str, str]] = {
     "accept": ("turn.intake", "accept"),
+    "accept_reaction": ("turn.event_door", "accept_reaction"),
     "submit_api_message": ("turn.api_door", "submit_api_message"),
     "submit_event": ("turn.event_door", "submit_event"),
     "record_delivery_status": ("delivery", "record_delivery_status"),
@@ -54,6 +55,7 @@ def __getattr__(name: str) -> Any:
 __all__ = [
     "ConversationsSettings",
     "accept",
+    "accept_reaction",
     "get_conversations_manager",
     "pending_messages",
     "record_delivery_status",

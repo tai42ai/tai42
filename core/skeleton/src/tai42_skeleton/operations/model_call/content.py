@@ -24,17 +24,16 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage
 from langchain_core.messages.content import create_file_block, create_image_block
 from tai42_contract.access_control import acting_principal
-from tai42_contract.app import tai42_app
 from tai42_contract.errors import OperationError
 from tai42_contract.interactions import MediaNotFoundError, PrincipalMediaOrigin, served_media_id
 from tai42_contract.ownership import OwnershipAct
 from tai42_kit.data_uri import data_uri_type
 from tai42_kit.llm.image_blocks import ImageLinkRefusedError, check_image_links
-from tai42_kit.utils.state_context import current_state_context
 
-from tai42_skeleton.interactions.media_claims import media_refusal, read_settled_media
+from tai42_skeleton.interactions.media_claims import media_refusal
+from tai42_skeleton.interactions.media_ingest import bind_run_upload, run_upload_origin
 from tai42_skeleton.interactions.served_media import load_own_pending_upload, load_served_media
-from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, OperationFailedError
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 from tai42_skeleton.operations.model_call.input import (
     Attachment,
     ImageUrl,
@@ -110,15 +109,6 @@ def _block_of(data: bytes, mime: str, name: str) -> dict[str, Any]:
     return dict(create_file_block(base64=encoded, mime_type=mime))
 
 
-def _run_row() -> str:
-    """The run row a pending media is bound to: the row the dispatch scope deposited."""
-    context = current_state_context()
-    run = context.run if context is not None else None
-    if run is None:
-        raise OperationFailedError("a pending media is bound to the run's row, and this run has none")
-    return run
-
-
 async def _read_media(media_id: str, uploads: dict[str, PrincipalMediaOrigin]) -> ReadAttachment:
     """The media's block; a pending upload of the caller's is added to ``uploads``, any other not served is refused."""
     principal = acting_principal()
@@ -129,7 +119,7 @@ async def _read_media(media_id: str, uploads: dict[str, PrincipalMediaOrigin]) -
         raise media_refusal(media_id) from exc
     read = ReadAttachment(block=_block_of(media.data, media.mime, media_id), mime=media.mime)
     if pending is not None and principal is not None:
-        uploads[media_id] = PrincipalMediaOrigin(principal=principal, record_id=_run_row())
+        uploads[media_id] = run_upload_origin(principal)
     return read
 
 
@@ -261,12 +251,7 @@ async def check_input(
 async def bind_uploads(checked: CheckedInput) -> None:
     """Bind each pending media of the input to the run's row; one a record took meanwhile stays that record's."""
     for media_id, origin in checked.uploads.items():
-        try:
-            await tai42_app.media.bind_media(media_id, origin=origin)
-        except MediaNotFoundError as exc:
-            again = await read_settled_media(media_id)
-            if again is None or again.pending or again.retiring:
-                raise media_refusal(media_id) from exc
+        await bind_run_upload(media_id, origin=origin)
 
 
 __all__ = [

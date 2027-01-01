@@ -112,6 +112,19 @@ async def test_valid_reply_invokes_shared_ladder_and_acks_forwarded(http_recorde
     assert http_recorder.requests == []
 
 
+@pytest.mark.parametrize(("sender", "locale"), [({"language_code": "pt-br"}, "pt-BR"), ({}, None)])
+async def test_an_answer_hands_the_ladder_the_senders_language(
+    http_recorder, fake_redis, channels, sender: dict[str, str], locale: str | None
+):
+    _seed_options(fake_redis, ["red", "blue"])
+    reply, tap = _reply_update(), _callback_update(data="1")
+    reply["message"]["from"] = tap["callback_query"]["from"] = sender
+    for update in (reply, tap):
+        assert (await inbound(make_inbound_request(update, headers=_VALID_HEADERS))).status_code == 200
+
+    assert [call.bridge.locale for call in channels.inbound_calls] == [locale, locale]
+
+
 async def test_missing_wrong_and_wrong_length_secret_all_deny_identically(http_recorder, fake_redis):
     responses = [
         await inbound(make_inbound_request(_reply_update())),
@@ -491,22 +504,19 @@ async def test_ladder_retry_kept_outcome_acks_rejected(http_recorder, fake_redis
     assert len(channels.inbound_calls) == 1
 
 
-async def test_ladder_reads_the_delivered_on_mismatch_and_wording_off_the_store(http_recorder, fake_redis, channels):
+async def test_ladder_reads_the_delivered_on_mismatch_off_the_store(http_recorder, fake_redis, channels):
     # End-to-end within the plugin: a delivered ask parks a correlation record carrying its
-    # ``on_mismatch`` policy and per-send ``wording``, and an off-format reply hands THAT store
-    # to the shared ladder — so the ladder draws the caller's refusal sentence (retry) or
-    # bridges the reply (bridge) off the record, never the built-in fallback.
-    from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, Wording
+    # ``on_mismatch`` policy, and an off-format reply hands THAT store
+    # to the shared ladder, which honours the policy it reads off the record.
+    from tai42_contract.interactions.models import AnswerMismatchPolicy
 
     from tai42_channel_telegram.channel import TelegramChannel
 
-    wording = Wording(answer=AnswerWording(rejected="Por favor responde sí o no. {reason}"))
     await TelegramChannel().deliver(
         ChannelDelivery(
             interaction_id="int-1",
             question="Yes or no?",
             answer_format="text",
-            wording=wording,
             on_mismatch=AnswerMismatchPolicy.BRIDGE,
             callback_url=_CALLBACK,
             timeout_at=datetime.now(UTC) + timedelta(seconds=600),
@@ -522,7 +532,6 @@ async def test_ladder_reads_the_delivered_on_mismatch_and_wording_off_the_store(
     entry = await call.store.get_correlation(call.correlation_key)
     assert entry is not None
     assert entry.on_mismatch is AnswerMismatchPolicy.BRIDGE
-    assert entry.wording == wording
 
 
 # --- inline-keyboard callback taps (select / suggested-reply / notify options) ---

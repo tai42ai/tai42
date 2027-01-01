@@ -252,6 +252,26 @@ def test_preset_body_defaults():
     assert body.extensions == []
     assert body.output_schema is None
     assert body.input_schema is None
+    assert body.conversions == []
+
+
+def test_preset_body_round_trips_its_conversions():
+    from tai42_contract.media_formats import ConversionLine
+    from tai42_contract.presets import PresetBody
+
+    line = ConversionLine(from_format="application/pdf", to_format="text/plain")
+    body = PresetBody(base_tool="web_search", description="d", conversions=[line])
+    assert body.model_dump()["conversions"] == [{"from_format": "application/pdf", "to_format": "text/plain"}]
+    assert PresetBody(**body.model_dump()) == body
+
+
+def test_preset_body_refuses_a_malformed_conversion_at_its_line():
+    from tai42_contract.presets import PresetBody
+
+    same = {"from_format": "text/plain", "to_format": "text/plain"}
+    with pytest.raises(pydantic.ValidationError) as caught:
+        PresetBody.model_validate({"base_tool": "b", "description": "d", "conversions": [same]})
+    assert [error["loc"] for error in caught.value.errors()] == [("conversions", 0, "to_format")]
 
 
 def test_preset_body_round_trips_input_schema():
@@ -282,6 +302,14 @@ def test_preset_store_create_preset_threads_input_schema():
     sig = inspect.signature(PresetStore.create_preset)
     assert sig.parameters["input_schema"].default is None
     assert sig.parameters["output_schema"].default is None
+
+
+def test_preset_store_create_preset_takes_the_conversions():
+    from tai42_contract.presets import PresetStore
+
+    conversions = inspect.signature(PresetStore.create_preset).parameters["conversions"]
+    assert conversions.default is None
+    assert conversions.kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def test_preset_store_create_preset_requires_the_new_preset_s_ownership_record():
@@ -377,7 +405,7 @@ def test_preset_store_is_runtime_checkable():
 
 def test_preset_store_save_version_editable_fields_carry_forward_by_default():
     # The carry-forward sentinel expressed at the signature level: fixed_kwargs /
-    # extensions default to None (= carry the active value forward), while
+    # extensions / conversions default to None (= carry the active value forward), while
     # output_schema / input_schema use the distinct CARRY_FORWARD sentinel (their
     # cleared state is None, so None cannot double as "not provided"). description is
     # now an editable per-version field defaulting to None (= carry forward, explicit
@@ -400,11 +428,12 @@ def test_preset_store_save_version_editable_fields_carry_forward_by_default():
         "input_map",
         "output_map",
         "state_binding",
+        "conversions",
         "tags",
         "checked",
         "tx",
     ]
-    for field in ("fixed_kwargs", "extensions"):
+    for field in ("fixed_kwargs", "extensions", "conversions"):
         assert sig.parameters[field].default is None, f"{field} must default to the carry-forward sentinel"
     assert sig.parameters["output_schema"].default is CARRY_FORWARD
     assert sig.parameters["input_schema"].default is CARRY_FORWARD
@@ -415,6 +444,7 @@ def test_preset_store_save_version_editable_fields_carry_forward_by_default():
     for field in ("input_map", "output_map", "state_binding"):
         assert sig.parameters[field].default is CARRY_FORWARD
         assert sig.parameters[field].kind is inspect.Parameter.KEYWORD_ONLY
+    assert sig.parameters["conversions"].kind is inspect.Parameter.KEYWORD_ONLY
     assert sig.parameters["tags"].default is None
     assert sig.parameters["tags"].kind is inspect.Parameter.KEYWORD_ONLY
     assert sig.parameters["checked"].default is None

@@ -408,6 +408,57 @@
   text-align: start;
 }
 
+/* -- Reactions ------------------------------------------------------------- */
+
+/* The emoji on an entry with its action, and the row of choices below them. */
+.tcw-reactions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--tai-space-1);
+  margin-top: var(--tai-space-1);
+}
+
+.tcw-reactions--in {
+  justify-content: flex-end;
+}
+
+.tcw-reaction,
+.tcw-react {
+  min-height: 1.75rem;
+  padding: 2px var(--tai-space-2);
+}
+
+/* The other side's emoji wears the chip's look and none of a control's. */
+.tcw-reaction--shown {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--tai-color-border);
+  border-radius: var(--tai-radius-md);
+  background: var(--tai-color-surface-raised);
+  color: var(--tai-color-text);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.tcw-reaction[aria-pressed='true'] {
+  border-color: var(--tai-color-accent);
+  background: var(--tai-color-accent-tint);
+}
+
+/* The entry's time, as a control: its size here, its muted colour the ghost button's. */
+.tcw-react {
+  font-size: var(--tai-text-xs);
+}
+
+@media (pointer: coarse) {
+  .tcw-reaction:not(.tcw-reaction--shown),
+  .tcw-react {
+    min-width: var(--tai-control-height-coarse);
+    min-height: var(--tai-control-height-coarse);
+  }
+}
+
 /* -- Questions ------------------------------------------------------------- */
 
 .tcw-question {
@@ -467,6 +518,15 @@
   gap: var(--tai-space-2);
   color: var(--tai-color-err-text);
   font-size: var(--tai-text-sm);
+}
+
+.tcw-question-malformed > .tai-badge {
+  flex: none;
+}
+
+/* A field's error of more than one line stays beside its mark. */
+.tcw-form-page .tai-field-error {
+  flex-wrap: nowrap;
 }
 
 .tcw-countdown {
@@ -933,12 +993,13 @@
 
 .tcw-pill {
   width: fit-content;
+  max-width: calc(100% - 2 * var(--tai-space-4));
   display: flex;
   align-items: center;
   gap: var(--tai-space-2);
   margin: 0 auto var(--tai-space-2);
   padding: var(--tai-space-1) var(--tai-space-3);
-  border-radius: var(--tai-radius-full);
+  border-radius: var(--tai-radius-lg);
   border: 1px solid var(--tai-color-border);
   background: var(--tai-color-surface-raised);
   color: var(--tai-color-text-muted);
@@ -1132,6 +1193,7 @@
   padding: 0;
   color: var(--tai-color-err-text);
   font-size: var(--tai-text-xs);
+  text-align: start;
   text-decoration: underline;
 }
 

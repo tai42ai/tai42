@@ -11,7 +11,8 @@ over the exact raw body. Steps:
 3. Any other ``event_callback`` -> resolve the connection of the installation it is
    delivered to (none served: logged, acked), then claim its ``event_id``.
 4. A reply in a pending question's thread is its answer; any other human message
-   bridges to its conversation; content the door cannot pass on gets its notice. Ack 200.
+   bridges to its conversation; content the door cannot pass on gets its notice. An emoji a
+   person puts on a message or takes off one goes to its conversation as a reaction. Ack 200.
 
 The handler works inline so the 2xx lands inside Slack's 3-second window. An event
 already handled is acked as a duplicate; one another delivery is handling now is
@@ -29,6 +30,7 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
+from tai42_contract.channels import MessageReactionIn
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 
@@ -42,7 +44,7 @@ from tai42_channel_slack.correlation import (
 )
 from tai42_channel_slack.inbound.files import bridge_files
 from tai42_channel_slack.inbound.message_text import typed_text
-from tai42_channel_slack.inbound.routing import bridge_message, refuse_content, resolve_answer
+from tai42_channel_slack.inbound.routing import bridge_message, bridge_reaction, refuse_content, resolve_answer
 from tai42_channel_slack.inbound.verification import InboundRejectedError, read_verified_body
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
@@ -60,6 +62,9 @@ _PARTICIPANT_TEXT_SUBTYPES = frozenset({"me_message", "thread_broadcast"})
 # A message that shares files, its ``text`` their caption.
 _FILE_SUBTYPE = "file_share"
 
+# The events of an emoji on an item, each with whether it says the emoji was taken off.
+_REACTION_REMOVED = {"reaction_added": False, "reaction_removed": True}
+
 
 @tai42_app.http.custom_route(
     "/inbound",
@@ -74,10 +79,11 @@ async def slack_inbound(request: Request) -> Response:
     """Receive a Slack Events API delivery, verify it, and route it.
 
     A reply in a pending question's thread answers it; any other human message goes
-    to the bridge. Unverifiable requests get a constant 401; a missing signing secret a logged
-    500. Verified traffic with nothing to do (the bot's own echoes, non-participant
-    subtypes) is acked 200 ``ignored``, and so is a blank message once its unreadable
-    notice is sent (Slack needs a 2xx or it retries and disables the subscription).
+    to the bridge, and a person's emoji on a message, or its removal, to the reaction door.
+    Unverifiable requests get a constant 401; a missing signing secret a logged 500. Verified
+    traffic with nothing to do (the bot's own echoes and reactions, non-participant subtypes, a
+    reaction on anything but a message) is acked 200 ``ignored``, and so is a blank message once its
+    unreadable notice is sent (Slack needs a 2xx or it retries and disables the subscription).
     """
     try:
         raw = await read_verified_body(request)
@@ -158,6 +164,11 @@ async def _installed_bot(payload: dict[str, Any], event_id: str) -> SlackBot | N
     return await bot_for_workspace(workspace_id)
 
 
+def _is_bots_own(event: dict[str, Any], bot: SlackBot) -> bool:
+    """Whether the event's user is the bot itself."""
+    return event.get("user") == bot.bot_user_id
+
+
 def _is_participants_message(event: dict[str, Any], bot: SlackBot) -> bool:
     """Whether the event is a message a participant wrote.
 
@@ -165,20 +176,21 @@ def _is_participants_message(event: dict[str, Any], bot: SlackBot) -> bool:
     Every subtype but a file share and the participant-text ones (an edit, a deletion, a join, a pin) is no
     participant's utterance.
     """
-    if event.get("type") != "message" or event.get("bot_id") is not None or event.get("user") == bot.bot_user_id:
+    if event.get("type") != "message" or event.get("bot_id") is not None or _is_bots_own(event, bot):
         return False
     subtype = event.get("subtype")
     return subtype is None or subtype == _FILE_SUBTYPE or subtype in _PARTICIPANT_TEXT_SUBTYPES
 
 
 async def _process_event(bot: SlackBot, event: dict[str, Any], event_id: str) -> Response:
-    """Route one verified, claimed event: a question's answer first, else the conversation's own message."""
+    """Route one verified, claimed event: a reaction, a question's answer, else the conversation's own message."""
+    if event.get("type") in _REACTION_REMOVED:
+        return await _process_reaction(bot, event, event_id)
     if not _is_participants_message(event, bot):
         return JSONResponse({"status": "ignored"})
 
-    channel = event.get("channel")
-    if not isinstance(channel, str) or not channel:
-        logger.warning("slack inbound event %s: no channel to reply to; message not answered", event_id)
+    channel = _conversation(event, event_id)
+    if channel is None:
         return JSONResponse({"status": "ignored"})
     ts = _message_ts(event, event_id)
     quoted = _quoted_ts(event, ts)
@@ -232,6 +244,33 @@ async def _process_event(bot: SlackBot, event: dict[str, Any], event_id: str) ->
     return await bridge_message(bot, channel, text, event_id, medium_message_id=ts, reply_to_medium_message_id=None)
 
 
+async def _process_reaction(bot: SlackBot, event: dict[str, Any], event_id: str) -> Response:
+    """Hand a person's emoji on a message, or its removal, to the reaction door; any other reaction is ignored."""
+    item = event["item"]
+    if item["type"] != "message" or _is_bots_own(event, bot):
+        return JSONResponse({"status": "ignored"})
+    channel = _conversation(item, event_id)
+    if channel is None:
+        return JSONResponse({"status": "ignored"})
+    reaction = MessageReactionIn(
+        event_id=event_id,
+        emoji=event["reaction"],
+        removed=_REACTION_REMOVED[event["type"]],
+        participant=event["user"],
+        medium_message_id=_message_ts(item, event_id),
+    )
+    return await bridge_reaction(bot, channel, reaction)
+
+
+def _conversation(message: dict[str, Any], event_id: str) -> str | None:
+    """The conversation ``message`` stands in; ``None``, logged, where it names none."""
+    channel = message.get("channel")
+    if not isinstance(channel, str) or not channel:
+        logger.warning("slack inbound event %s: no channel to reply to; not answered", event_id)
+        return None
+    return channel
+
+
 def _quoted_ts(event: dict[str, Any], ts: str) -> str | None:
     """The ``ts`` of the message a thread reply quotes: its thread parent, or ``None``.
 
@@ -242,13 +281,13 @@ def _quoted_ts(event: dict[str, Any], ts: str) -> str | None:
     return thread_ts if isinstance(thread_ts, str) and thread_ts and thread_ts != ts else None
 
 
-def _message_ts(event: dict[str, Any], event_id: str) -> str:
-    """The message's own ``ts``, the id a later quote of it names.
+def _message_ts(message: dict[str, Any], event_id: str) -> str:
+    """The message's own ``ts``, the id a later quote of it or a reaction to it names.
 
-    Slack sets it on every message event, so one without it raises ``ValueError`` (a 500 the
-    door turns into Slack's retry), never a message bridged with no quotable id.
+    Slack sets it on every message event and on a reaction's message, so one without it raises
+    ``ValueError`` (a 500 the door turns into Slack's retry), never a turn with no message id.
     """
-    ts = event.get("ts")
+    ts = message.get("ts")
     if not isinstance(ts, str) or not ts:
-        raise ValueError(f"slack message event {event_id} carries no ts")
+        raise ValueError(f"slack event {event_id} carries no message ts")
     return ts

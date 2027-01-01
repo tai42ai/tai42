@@ -41,8 +41,8 @@ from tai42_skeleton.tools.adapters.lc_tool_to_func import lc_tool_to_func
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
     _build_input_model,
     _build_input_value,
-    _build_output_schema,
     _build_signature,
+    build_output_schema,
     mcp_tool_call_wrapper,
     mcp_tool_to_func,
 )
@@ -129,7 +129,7 @@ def test_build_output_schema_unwraps_result_envelope():
     class _T:
         outputSchema = tool_schema
 
-    out = _build_output_schema(_T())
+    out = build_output_schema(_T())
     # The inner ``result`` schema is lifted out and the parent ``$defs`` is
     # carried onto it.
     assert out["type"] == "string"
@@ -145,14 +145,14 @@ def test_build_output_schema_envelope_without_defs():
         }
 
     # Marked-enveloped but no parent ``$defs`` -> inner schema lifted as-is.
-    assert _build_output_schema(_T()) == {"type": "number"}
+    assert build_output_schema(_T()) == {"type": "number"}
 
 
 def test_build_output_schema_passthrough_when_not_enveloped():
     class _T:
         outputSchema: ClassVar[dict] = {"type": "integer"}
 
-    assert _build_output_schema(_T()) == {"type": "integer"}
+    assert build_output_schema(_T()) == {"type": "integer"}
 
 
 def test_build_output_schema_preserves_object_with_result_field_without_marker():
@@ -167,7 +167,7 @@ def test_build_output_schema_preserves_object_with_result_field_without_marker()
     class _T:
         outputSchema = schema
 
-    assert _build_output_schema(_T()) == schema
+    assert build_output_schema(_T()) == schema
 
 
 def test_unmarked_single_result_field_value_not_unwrapped():

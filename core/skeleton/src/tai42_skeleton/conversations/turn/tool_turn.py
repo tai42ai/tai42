@@ -12,7 +12,7 @@ from contextlib import AbstractAsyncContextManager, AsyncExitStack, nullcontext
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from tai42_contract.channels import ReplyWindow
-from tai42_contract.conversations import ConversationRoute, HandOverReceipt, Person, TurnSupersededError
+from tai42_contract.conversations import ROUTE_KIND, ConversationRoute, HandOverReceipt, Person, TurnSupersededError
 from tai42_contract.interactions import (
     LocationElement,
     MediaItem,
@@ -34,7 +34,9 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.target_validators import caller_ask_landing_for_tool_route
 from tai42_skeleton.conversations.turn import accessors
+from tai42_skeleton.conversations.turn.context import FileOutcomes
 from tai42_skeleton.conversations.turn.dispatch import _VisitActs
+from tai42_skeleton.conversations.turn.message_media import named_media_ids
 from tai42_skeleton.conversations.turn.model_call import (
     ModelCallInputError,
     model_call_face,
@@ -55,6 +57,7 @@ from tai42_skeleton.conversations.turn.route_identity import bind_route_turn
 from tai42_skeleton.conversations.turn.route_reply import mapped_reply
 from tai42_skeleton.interactions.hand_over import hand_over
 from tai42_skeleton.interactions.parked_runs import list_parked
+from tai42_skeleton.media_formats.convert import ConvertingPlace, convert_files, with_converted
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.door_run import door_arguments
 
@@ -180,6 +183,14 @@ async def _tool_outcome_of_result(
     return await mapped_reply(route, result, turn=turn, asks=[], parked=parked)
 
 
+async def _converted_files(route: ConversationRoute, files: list[MediaItem]) -> FileOutcomes:
+    """Convert ``files`` by the route's lines, under the bound identity; each outcome by its file's url."""
+    place = ConvertingPlace(ROUTE_KIND, route.route_name)
+    gone = await convert_files(place, route.conversions, route.owner, named_media_ids(files))
+    handed_on = await with_converted({item.url: item for item in files}.values(), route.conversions, gone)
+    return {item.url: item.converted for item in handed_on if item.converted is not None}
+
+
 async def _run_tool_turn(
     route: ConversationRoute,
     text: str,
@@ -200,8 +211,8 @@ async def _run_tool_turn(
 ) -> tuple[_ToolOutcome, TargetAction]:
     """Dispatch one tool turn as the route's runs_as key; return its resolved outcome and target action.
 
-    The turn is one bind of the route's key: the door contract, the dispatch and the reply
-    mapping render and run under it; a refused bind or use is the turn's error outcome.
+    The turn is one bind of the route's key: the conversion of the turn's files, the door contract, the dispatch and
+    the reply mapping render and run under it; a refused bind or use is the turn's error outcome.
 
     The outcome is a :class:`_SilentOutcome` or a :class:`_ResolvedOutcome`; the target action is
     what the visit did with the tool, heard from its acts.
@@ -228,6 +239,8 @@ async def _run_tool_turn(
     ``LocationElement``) ride the payload under those stable keys under the SAME rule — present ONLY when the
     inbound carried them, so a media-/location-unaware route sees a byte-identical payload and still reads the
     whole turn as ``message``.
+    The files of the turn and of what the target missed are converted by the route's ``conversions`` before the
+    payload is built, which carries each one's outcome on the file; a conversion that fails does not stop the turn.
     Every tool turn's payload carries a generic ``turn`` block (:func:`_turn_block`);
     an EVENT turn additionally carries ``event`` and nulls ``message``/``sender``.
     A reply that is ``None`` or blank is a deliberate silent outcome; a mapping fault, a
@@ -255,29 +268,30 @@ async def _run_tool_turn(
     the call did not mark its hand-over receipt the turn records ``target_action`` ``"none"``.
     """
     acts = _VisitActs()
-    payload = turn_payload(
-        route,
-        text,
-        client_address,
-        thread_id,
-        record=record,
-        batch=batch,
-        person=person,
-        locales=locales,
-        params=params,
-        form=form,
-        form_tag=form_tag,
-        attachments=attachments,
-        location=location,
-        reply_window=reply_window,
-        unseen=unseen,
-    )
-    # One bind spans the turn: the door contract, the dispatch and the reply mapping all run
-    # as the route's key.
+    # One bind spans the turn: the conversion, the door contract, the dispatch and the reply mapping
+    # all run as the route's key.
     async with AsyncExitStack() as turn_bind:
         bound = await bind_route_turn(turn_bind, route)
         if not isinstance(bound, CallerIdentity):
             return bound, acts.action
+        payload = turn_payload(
+            route,
+            text,
+            client_address,
+            thread_id,
+            record=record,
+            batch=batch,
+            person=person,
+            locales=locales,
+            params=params,
+            form=form,
+            form_tag=form_tag,
+            attachments=attachments,
+            location=location,
+            reply_window=reply_window,
+            unseen=unseen,
+            converted=await _converted_files(route, [*(attachments or []), *unseen.media]),
+        )
         # The run's currently parked interactions on this turn's subject, read once and bound as
         # ``$parked`` in every door jq, dumped to the one compact shape every door presents.
         parked = parked_entries_for_jq(await list_parked())

@@ -20,6 +20,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.preset_stages import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
 from tai42_contract.presets.errors import (
     PresetActiveVersionMovedError,
@@ -92,6 +93,7 @@ class PresetStore(Protocol):
         input_map: TemplatedText | str | None = None,
         output_map: TemplatedText | str | None = None,
         state_binding: StateBinding | None = None,
+        conversions: Sequence[ConversionLine] | None = None,
         tags: list[str] | None = None,
         ownership: PresetOwnership,
         tx: VersionedStoreTransaction | None = None,
@@ -100,7 +102,8 @@ class PresetStore(Protocol):
 
         ``spec`` carries ``name``/``description``/
         ``base_tool``/``fixed_kwargs``; ``extensions`` (the combos list) and the
-        optional ``output_schema`` / ``input_schema`` / ``input_map`` / ``output_map`` ride alongside — all of them
+        optional ``output_schema`` / ``input_schema`` / ``input_map`` / ``output_map`` ride alongside, as do
+        the ``conversions`` of the caller's files (``None`` stores none) — all of them
         land in the persisted :class:`PresetBody`. ``tags`` labels version 1 in the
         SAME create commit (``None`` leaves it untagged); a caller that must tag the
         first version does so atomically, never through a separate follow-up write.
@@ -122,6 +125,7 @@ class PresetStore(Protocol):
         input_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
         output_map: TemplatedText | str | CarryForward | None = CARRY_FORWARD,
         state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
+        conversions: Sequence[ConversionLine] | None = None,
         tags: list[str] | None = None,
         checked: ActiveVersion[PresetBody] | None = None,
         tx: VersionedStoreTransaction | None = None,
@@ -134,9 +138,9 @@ class PresetStore(Protocol):
 
         A version body is the FULL :class:`PresetBody`, so the view reconstructs
         the new body by ALWAYS carrying ``base_tool`` forward from the ACTIVE
-        version body, then applying each of ``fixed_kwargs``, ``extensions`` under
+        version body, then applying each of ``fixed_kwargs``, ``extensions``, ``conversions`` under
         one UNIFORM sentinel: omitted/``None`` = carry the active value forward
-        unchanged; an explicit empty list (``extensions=[]``) = deliberately CLEAR
+        unchanged; an explicit empty list (``extensions=[]``, ``conversions=[]``) = deliberately CLEAR
         that field. An explicitly provided empty list is a value, never "not
         provided". ``output_schema``, ``input_schema``, ``input_map`` and
         ``output_map`` each follow the SAME rule but with a distinct

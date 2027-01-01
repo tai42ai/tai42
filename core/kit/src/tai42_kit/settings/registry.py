@@ -6,11 +6,8 @@ A subclass self-registers through ``TaiBaseSettings.__pydantic_init_subclass__``
 (base.py). This module holds the storage and the extraction that turns a model's
 ``model_fields`` into JSON-safe field metadata.
 
-The registrations held at one moment are taken with :func:`settings_registrations` and put back with
-:func:`restore_settings_registrations`, so a caller that imports modules under a proposed env and a
-proposed manifest and then gives them up leaves the registry as it found it. A module imported
-meanwhile stays cached, so its groups do not register at a later import of it:
-:func:`register_settings_again` registers them.
+The groups are one part of what :mod:`~tai42_kit.settings.registrations` takes and puts back. A group
+such a restore took out registers again with :func:`register_settings_again`.
 """
 
 import enum
@@ -559,36 +556,13 @@ def _clear_registry() -> None:
     unbind_respawn_class_env()
 
 
-class SettingsRegistrations:
-    """An opaque token for the settings groups registered at one moment.
-
-    Made by :func:`settings_registrations` and read only by :func:`restore_settings_registrations`.
-    """
-
-    __slots__ = ("_registered",)
-
-    _registered: Mapping[str, SettingsClassInfo]
-
-    @classmethod
-    def _holding(cls, registered: Mapping[str, SettingsClassInfo]) -> "SettingsRegistrations":
-        """A token holding ``registered``, keyed as the registry."""
-        token = cls.__new__(cls)
-        token._registered = registered
-        return token
+def _group_registrations() -> dict[str, SettingsClassInfo]:
+    """The settings groups registered now, keyed as the registry."""
+    return dict(_REGISTRY)
 
 
-def settings_registrations() -> SettingsRegistrations:
-    """The settings groups registered now, for :func:`restore_settings_registrations` to put back."""
-    return SettingsRegistrations._holding(dict(_REGISTRY))
-
-
-def restore_settings_registrations(registrations: SettingsRegistrations) -> None:
-    """Make the registered settings groups those ``registrations`` holds, no listener called.
-
-    A group first registered since leaves the registry until its class is defined again (a module
-    re-import) or :func:`register_settings_again` registers it.
-    """
-    before = registrations._registered
+def _restore_group_registrations(before: Mapping[str, SettingsClassInfo]) -> None:
+    """Make the registered settings groups those of ``before``, no listener called; the others are taken out."""
     _TAKEN_OUT.update({name: _settings_class_of(info) for name, info in _REGISTRY.items() if name not in before})
     _REGISTRY.clear()
     _REGISTRY.update(before)
@@ -617,10 +591,12 @@ def register_settings_again(packages: Collection[str]) -> None:
 
 @contextmanager
 def registrations_kept() -> Iterator[None]:
-    """Run the block; on exit the registered settings groups are again those of entry — for tests only.
+    """Run the block; on exit the settings package's registrations are again those of entry — for tests only.
 
     The entry registrations come back without a listener being called.
     """
+    from tai42_kit.settings.registrations import restore_settings_registrations, settings_registrations
+
     saved, taken_out = settings_registrations(), dict(_TAKEN_OUT)
     try:
         yield
@@ -634,17 +610,19 @@ def registrations_kept() -> Iterator[None]:
 def registered_only(*settings_classes: type[BaseSettings]) -> Iterator[None]:
     """Hold a registry of ``settings_classes`` alone for the block, then put the earlier one back — for tests only.
 
-    The registry is cleared before the block and after it, each time with the bound respawn-class
-    env; the earlier registrations come back without a listener being called.
+    The bound respawn-class env is dropped before the block and after it; the earlier registrations
+    come back without a listener being called.
     """
-    with registrations_kept():
-        _clear_registry()
-        for cls in settings_classes:
-            _register(cls)
-        try:
-            yield
-        finally:
+    from tai42_kit.settings.respawn_class_env import unbind_respawn_class_env
+
+    try:
+        with registrations_kept():
             _clear_registry()
+            for cls in settings_classes:
+                _register(cls)
+            yield
+    finally:
+        unbind_respawn_class_env()
 
 
 def _registered_infos() -> list[SettingsClassInfo]:

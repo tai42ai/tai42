@@ -32,6 +32,7 @@ _SENDS: dict[str, _Send] = {
     "audio": lambda n, to: client.send_audio(n, to, _LINK),
     "location": lambda n, to: client.send_location(n, to, 1.5, 2.5, None, None),
     "template": lambda n, to: client.send_template(n, to, ChannelTemplate(name="ping", language="en")),
+    "reaction": lambda n, to: client.send_reaction(n, to, "wamid.IN", "👍"),
     "flow": lambda n, to: client.send_flow(n, to, "hi", "flow-1", "token", "FORM", {}),
 }
 

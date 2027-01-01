@@ -23,7 +23,7 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.errors import ClientConnectError, ClientDisconnectedError, ClientRequestNotRunError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
-from tai42_contract.tools import FailureState, RetryLevel, failure_state, failure_state_scope
+from tai42_contract.tools import FailureState, RetryLevel, failure_state, failure_state_scope, tool_call_frame
 
 # Import the app first so ``app`` is bound, so the adapter import
 # chain resolves against a constructed app.
@@ -46,16 +46,19 @@ from tai42_skeleton.connectors.token_injection import (
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import mcp_health
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import (
-    _build_output_schema,
+    SENT_ANSWER,
+    SentAnswer,
+    build_output_schema,
     mcp_tool_call_wrapper,
 )
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 from tai42_skeleton.tools.naming import normalized_name
+from tai42_skeleton.tools.run_value import tool_run_value
 
 from .._fakes.failing_mcp_client import failing_mcp_client
 from .._fakes.no_arguments_input_model import NO_ARGUMENTS_SCHEMA, no_arguments_input_model
 from .._fakes.refused_credential import refused_call, unauthorized
-from .._fakes.remote_mcp_tool import SERVER_TITLE, TOOL_NAME, bind_remote_tool, served, wire
+from .._fakes.remote_mcp_tool import SERVER_TITLE, TOOL_NAME, WireClient, bind_remote_tool, served, wire
 from .._fakes.resolved_connection import resolved_connection
 
 CONN_ID = "11111111-1111-1111-1111-111111111111"
@@ -188,7 +191,7 @@ def _error_of(result: Any) -> dict[str, Any]:
     return payload
 
 
-# -- _build_output_schema (no caller mutation) --------------------------------
+# -- build_output_schema (no caller mutation) --------------------------------
 
 
 def test_build_output_schema_does_not_mutate_caller():
@@ -201,7 +204,7 @@ def test_build_output_schema_does_not_mutate_caller():
     }
     tool = mcp.Tool(name="t", inputSchema={"type": "object"}, outputSchema=output_schema)
 
-    inner = _build_output_schema(tool)
+    inner = build_output_schema(tool)
 
     # The returned inner schema carries the hoisted $defs...
     assert inner["$defs"] == {"Foo": {"type": "object"}}
@@ -903,3 +906,104 @@ def test_a_batched_tool_whose_server_was_not_reached_is_called_once_more_inside_
     assert [made["outcome"] for made in row.attempts] == ["success"]
     assert client.enter_count == 2
     assert result == ["sent"]
+
+
+# -- the answer as it was sent, for a call that brings a holder ----------------
+
+_NO_ARGUMENTS: dict[str, Any] = {"type": "object", "properties": {}}
+_WRAPPED_TEXT: dict[str, Any] = {
+    "type": "object",
+    "properties": {"result": {"type": "string"}},
+    "x-fastmcp-wrap-result": True,
+}
+_PICTURE = mcp.types.ImageContent(type="image", data="aGk=", mimeType="image/png")
+
+
+def _text(text: str) -> mcp.types.TextContent:
+    return mcp.types.TextContent(type="text", text=text)
+
+
+@pytest.mark.parametrize(
+    ("answer", "output_schema", "value"),
+    [
+        (mcp.types.CallToolResult(content=[_text("1.50")]), None, 1.5),
+        (mcp.types.CallToolResult(content=[_text("4711"), _text("plain")]), None, [4711, "plain"]),
+        (mcp.types.CallToolResult(content=[]), None, []),
+        (mcp.types.CallToolResult(content=[_PICTURE]), None, _PICTURE.model_dump(mode="json", by_alias=True)),
+        (
+            mcp.types.CallToolResult(content=[_text("total 12")], structuredContent={"total": 12}),
+            None,
+            {"total": 12},
+        ),
+        (
+            mcp.types.CallToolResult(content=[_text("1.50")], structuredContent={"result": "1.50"}),
+            _WRAPPED_TEXT,
+            "1.50",
+        ),
+        (
+            mcp.types.CallToolResult(content=[_text("1.50"), _PICTURE], structuredContent={"result": "1.50"}),
+            _WRAPPED_TEXT,
+            "1.50",
+        ),
+    ],
+    ids=["number", "two texts", "empty", "picture", "structured", "wrapped", "wrapped beside a picture"],
+)
+@pytest.mark.usefixtures("door_context", "as_the_platform", "run_rows")
+def test_a_holder_is_given_the_answer_as_sent_and_the_run_keeps_its_value(
+    answer: mcp.types.CallToolResult, output_schema: dict[str, Any] | None, value: Any
+):
+    sent = SentAnswer()
+
+    async def call() -> tuple[str, Any, Any]:
+        async with served(_NO_ARGUMENTS, WireClient(answer), output_schema=output_schema) as tool:
+            run_tool = app._tool_binding.run_tool
+            return tool, await run_tool(tool, {}), await run_tool(tool, {}, extras={SENT_ANSWER: sent})
+
+    tool, without, with_holder = asyncio.run(call())
+
+    assert without == with_holder
+    assert sent.content == answer.content
+    assert tool_run_value(tool, sent.value) == with_holder
+    assert with_holder == value
+
+
+@pytest.mark.usefixtures("door_context", "as_the_platform", "run_rows")
+def test_a_nested_call_leaves_nothing_in_the_holder():
+    sent = SentAnswer()
+    client = WireClient(_text_result("1.50"))
+
+    async def call() -> Any:
+        async with served(_NO_ARGUMENTS, client) as tool:
+
+            @app.tools.tool(force=True)
+            async def relay() -> str:
+                """Answer what the mounted tool answers."""
+                return f"relayed {await app.tools.run_tool(tool, {})}"
+
+            return await app._tool_binding.run_tool("relay", {}, extras={SENT_ANSWER: sent})
+
+    assert asyncio.run(call()) == "relayed 1.5"
+    assert client.sent == [{}]
+    assert sent == SentAnswer()
+
+
+def test_the_held_value_stays_as_returned_when_the_returned_one_is_changed():
+    sent = SentAnswer()
+    client = _FakeMcpClient(responses=[_ok_result({"lines": ["a"]})])
+
+    with tool_call_frame("list_messages", {SENT_ANSWER: sent}):
+        returned = asyncio.run(_run_wrapper(client=client, config=_plain_http_config()))
+    returned["lines"].append("b")
+
+    assert sent.value == {"lines": ["a"]}
+
+
+def test_an_error_answer_is_held_as_it_is_handed_back():
+    sent = SentAnswer()
+    answer = _text_result("no such page", is_error=True)
+
+    with tool_call_frame("list_messages", {SENT_ANSWER: sent}):
+        returned = asyncio.run(_run_wrapper(client=_FakeMcpClient(responses=[answer]), config=_plain_http_config()))
+
+    assert returned == answer
+    assert (sent.content, sent.value) == (answer.content, answer)

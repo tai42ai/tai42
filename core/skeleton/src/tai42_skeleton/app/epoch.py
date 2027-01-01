@@ -4,9 +4,8 @@ An **epoch** is the process's live serving generation. A reload builds a NEW epo
 off to the side under a proposed env and a proposed manifest, persists that config where the
 caller hands its store call and — only if both succeed — swaps the epoch in atomically (the ASGI
 dispatch slot plus the current-epoch pointer) and retires the previous one. A failed build is DISCARDED with zero
-mutation of the live epoch, the process env restored from its pre-build snapshot
-(:func:`~tai42_skeleton.app.applied_env.restore_env`) and the plugin layer activated before it active
-again, so the old epoch keeps serving.
+mutation of the live epoch and the process outside the generation put back as it stood before the build
+(:mod:`~tai42_skeleton.app.process_before`), so the old epoch keeps serving.
 The one build has two endings: a bus member swaps it in (:func:`build_and_swap_epoch`);
 a process that is not a bus member (a job child a backend worker forked) has no
 serving surface to swap into and discards the proven build
@@ -36,7 +35,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import weakref
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping
@@ -46,31 +44,17 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from tai42_kit.clients import advance_client_epoch, current_client_epoch
-from tai42_kit.settings import (
-    RespawnClassBindings,
-    SettingsRegistrations,
-    reset_all_settings,
-    respawn_class_bindings,
-    restore_respawn_class_bindings,
-    restore_settings_registrations,
-    settings_registrations,
-    unbind_respawn_class_env,
-)
+from tai42_kit.settings import unbind_respawn_class_env
 from tai42_kit.settings.cache_registry import restamp_settings_born_after, settings_birth_mark
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 from tai42_skeleton.app import epoch_defaults
-from tai42_skeleton.app.applied_env import (
-    applied_env_keys,
-    apply_env_and_reset_settings,
-    clear_applied_env,
-    restore_env,
-)
+from tai42_skeleton.app.applied_env import apply_env_and_reset_settings, clear_applied_env
 from tai42_skeleton.app.discarded_build import mark_discarded_build
 from tai42_skeleton.app.epoch_retire import retire_epoch
+from tai42_skeleton.app.process_before import ProcessBefore
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.retired_generations import detach_retired_generations
-from tai42_skeleton.config.deployment_env import describe_env_readers
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp
@@ -80,7 +64,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.manifest import Manifest
-    from tai42_skeleton.marketplace.environments.activate import LayerActivation
 
 logger = logging.getLogger(__name__)
 
@@ -552,41 +535,6 @@ async def _outside_any_request[T](step: Callable[[], Awaitable[T]], *, builds: E
     return await asyncio.create_task(_step(), context=reload_gate.step_context())
 
 
-@dataclass(frozen=True)
-class _ProcessBefore:
-    """What a build changes of the process outside its own generation, as it stood before the build."""
-
-    env: dict[str, str]
-    applied_keys: set[str]
-    bindings: RespawnClassBindings
-    settings_groups: SettingsRegistrations
-    activation: LayerActivation
-
-    @classmethod
-    def taken(cls) -> _ProcessBefore:
-        """The process as it stands now."""
-        from tai42_skeleton.marketplace.environments.activate import layer_activation
-
-        return cls(
-            env=dict(os.environ),
-            applied_keys=set(applied_env_keys()),
-            bindings=respawn_class_bindings(),
-            settings_groups=settings_registrations(),
-            activation=layer_activation(),
-        )
-
-    def put_back(self) -> None:
-        """Make the process's env, settings groups, respawn-class bindings and activated plugin layer these again."""
-        from tai42_skeleton.marketplace.environments.activate import restore_layer_activation
-
-        restore_env(self.env, self.applied_keys)
-        restore_settings_registrations(self.settings_groups)
-        describe_env_readers()
-        restore_respawn_class_bindings(self.bindings)
-        reset_all_settings()
-        restore_layer_activation(self.activation)
-
-
 @dataclass
 class _EpochBuild:
     """A generation built off to the side: the epoch, its serving handle, and what a discard puts back."""
@@ -594,7 +542,7 @@ class _EpochBuild:
     epoch: Epoch
     serving_app: ASGIApp
     settings_mark: Any
-    before: _ProcessBefore
+    before: ProcessBefore
 
 
 async def _build_epoch(
@@ -620,7 +568,7 @@ async def _build_epoch(
     rebuild = rebuild or epoch_defaults.default_rebuild
     build_serving_app = build_serving_app or epoch_defaults.default_build_serving_app
 
-    before = _ProcessBefore.taken()
+    before = ProcessBefore.taken()
     new_epoch = Epoch(number=current_client_epoch())
     try:
         apply_env_and_reset_settings(proposed_env, ownership)
@@ -647,14 +595,12 @@ async def _build_epoch(
     return _EpochBuild(new_epoch, serving_app, settings_mark, before)
 
 
-async def _discard_build(new_epoch: Epoch, before: _ProcessBefore) -> None:
+async def _discard_build(new_epoch: Epoch, before: ProcessBefore) -> None:
     """Discard a generation built off to the side; the live epoch keeps serving with zero mutation.
 
-    Drops every staged generation and puts the process back as it stood ``before`` the build: the
-    env, the settings groups the build's imports registered, their respawn-class
-    bindings, the settings accessor cache and, where the build activated another build of the plugin
-    layer, the activated one with its modules. Every other module the build imported stays cached; the
-    next build that loads a package registers its groups again
+    Drops every staged generation and puts the process outside the generation back as it stood
+    ``before`` the build. A module it imported first stays cached outside the packages put back; the
+    next build that loads its package registers its groups again
     (:func:`~tai42_kit.settings.register_settings_again`). A lifespan the build entered belongs to
     the discarded generation and is closed with it.
     """

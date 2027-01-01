@@ -27,8 +27,7 @@ from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.data_uri import data_uri_type, read_data_uri
 from tai42_kit.llm.settings import ContextOverflowOwn, ThreadRetentionOwn
 
-#: The key an attachment's JSON schema carries so a schema form knows the field for the attach control.
-ATTACHMENT_ANNOTATION_KEY: Final = "x-tai42-attachment"
+from tai42_skeleton.tools.binding.schema import ATTACHMENT_ANNOTATION_KEY
 
 #: What a line's text names an image given in a ``data:`` URI.
 INLINE_IMAGE_NAME: Final = "inline image"
@@ -173,7 +172,6 @@ class ModelCallRequest(ModelCallArguments):
 
 
 __all__ = [
-    "ATTACHMENT_ANNOTATION_KEY",
     "Attachment",
     "ImageUrl",
     "ModelCallArguments",

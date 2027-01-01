@@ -1,6 +1,7 @@
 """Display-media models and their url discipline.
 
 ``MediaItem`` is one media element shown with a message (image/document/video/audio/link);
+``ConvertedMedia`` is what a file's conversion to another format came to;
 ``check_media_list`` bounds a list of them; ``validate_action_url`` validates a tappable
 link-action URL; ``served_media_id`` extracts a served-media reference's stored id.
 ``MediaOrigin``, ``PrincipalMediaOrigin`` and ``IngestedMedia`` are the origin/result shapes of the served-media
@@ -13,10 +14,17 @@ import ipaddress
 import re
 from collections.abc import Sequence
 from enum import StrEnum
+from operator import not_
 from typing import Final
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from tai42_contract.urls import is_loopback_host
 
@@ -223,6 +231,25 @@ def _validate_file_media_url(url: str, kind: MediaKind) -> None:
         raise ValueError(f"{kind_name} media url must be an absolute https URL or a served-media reference")
 
 
+class ConvertedMedia(BaseModel):
+    """What the conversion of one file to another format came to: a result, or the failure's text.
+
+    ``format`` is the format converted to, ``None`` for a file that is gone. ``tool`` is the default
+    that counted, whether or not it could be started, ``None`` where the pair has no conversion or
+    the file is gone. ``url`` is the result's served reference, ``None`` after a failure. ``text`` is
+    the whole text where ``format`` is ``text/plain``, else ``None``. ``error`` is the failure's text,
+    ``None`` for a result.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    format: str | None = None
+    tool: str | None = None
+    url: str | None = None
+    text: str | None = None
+    error: str | None = None
+
+
 class MediaItem(BaseModel):
     """One media item shown WITH a message — a display element, and inbound a participant's sent media.
 
@@ -242,7 +269,8 @@ class MediaItem(BaseModel):
     line — raw whitespace and control/format characters are rejected. ``caption`` is the
     accessibility text — the image's alt text, a file's label, or the link's display label.
     ``filename`` is the document's suggested display name; it is meaningful ONLY for a
-    ``document`` item and is refused on every other kind.
+    ``document`` item and is refused on every other kind. ``converted`` is the outcome of the
+    file's conversion, which a place builds on what it hands on; a door takes a file without it.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -251,6 +279,7 @@ class MediaItem(BaseModel):
     url: str
     caption: str | None = None
     filename: str | None = None
+    converted: ConvertedMedia | None = Field(default=None, exclude_if=not_, json_schema_extra={"readOnly": True})
 
     @field_validator("url")
     @classmethod
@@ -384,6 +413,11 @@ def check_media_list(items: Sequence[MediaItem]) -> None:
     total = sum(len(item.url) for item in items)
     if total > MEDIA_TOTAL_URI_CHARS:
         raise ValueError(f"media total url length must be at most {MEDIA_TOTAL_URI_CHARS} characters, got {total}")
+
+
+def media_as_sent(item: MediaItem) -> MediaItem:
+    """``item`` as a door takes it: the file as its sender gave it, without ``converted``, which only a place builds."""
+    return item if item.converted is None else item.model_copy(update={"converted": None})
 
 
 def validate_action_url(value: str) -> str:

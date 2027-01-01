@@ -19,16 +19,24 @@ from tai42_contract.interactions import (
     FormReactionHandlerError,
     InteractionResponse,
     InteractionState,
+    QuestionFormat,
 )
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
+from tai42_skeleton.conversations.drawn_replies import DrawnReplies
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
 from tai42_skeleton.conversations.route_settings import named_route_settings
 from tai42_skeleton.conversations.send_models import AskReply
 from tai42_skeleton.conversations.settings import conversations_settings
-from tai42_skeleton.interactions.answer_check import FormFieldRefusedError, check_answer, read_reply_text
+from tai42_skeleton.interactions.answer_check import (
+    FormFieldRefusedError,
+    check_answer,
+    read_reply_text,
+    refusal_text,
+    refused_fields_text,
+)
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_dispatch import EXTERNAL_CALLBACK_ANSWERED_BY, continuation_due_timing
 from tai42_skeleton.interactions.expiry import expired_refusal
@@ -76,23 +84,24 @@ async def claim_typed_answer(
     params: dict[str, str] | None,
     medium_message_id: str | None,
     reply_to_medium_message_id: str | None,
+    replies: DrawnReplies,
 ) -> AnswerClaim:
     """Check ``answer`` against the question ``state`` holds, then claim it atomically and record it.
 
     ``ticket`` and ``state`` are :func:`resolve_claim`'s. A ``free`` ask's reply text is read by the reply
     reader; the answer recorded is the one the stored format's check returns. ``params``, the channel's opaque
     enrichment, and the two medium ids (the reply's own and that of the message it quoted) ride the stored
-    :class:`InteractionResponse`.
+    :class:`InteractionResponse`. A refusal's reason is one of the ``replies``.
     """
     settings = interactions_settings()
     store = InteractionStore(settings.key_prefix)
     async with client_ctx(RedisClient, settings.redis) as r:
         if state is None:
-            return await _ended(r, store, interaction_id, None)
+            return await _ended(r, store, interaction_id, None, replies)
         if is_caller_ask(state):
             return AnswerClaim(AnswerClaimOutcome.CALLER_ASK, reason=CALLER_ASK_RESOLUTION_REFUSED)
         if state.status != "pending":
-            return await _ended(r, store, interaction_id, state)
+            return await _ended(r, store, interaction_id, state, replies)
 
         request = state.request
         question = stored_question(request)
@@ -101,23 +110,24 @@ async def claim_typed_answer(
                 answer = read_reply_text(question, answer)
             answer = check_answer(question, answer)
         except AnswerMismatchError as exc:
-            payload = question.format_payload or {}
-            rows = row_labels(exc.place, payload.get("wording")) if isinstance(exc, FormFieldRefusedError) else []
-            reason = f"{', '.join(rows)}: {exc}" if rows else str(exc)
+            reason = await _mismatch_reason(exc, question, replies)
             return AnswerClaim(AnswerClaimOutcome.REFUSED, reason=reason, field=exc.field)
 
         # Run here whatever the sender ran first: a sender's own check never stands in for it.
         try:
             await enforce_submitted_check(interaction_id, request.answer_format, request.format_payload, answer)
         except SubmittedCheckRejectedError as exc:
-            return AnswerClaim(AnswerClaimOutcome.REFUSED, reason=exc.reason, errors=exc.errors)
+            schema = (question.format_payload or {})["schema"]
+            reason = refused_fields_text(exc.errors, schema, answer)
+            return AnswerClaim(AnswerClaimOutcome.REFUSED, reason=reason, errors=exc.errors)
         except FormReactionClosedError as exc:
             now = await store.get_state(r, interaction_id)
             if now is not None and now.status == "pending":
-                return AnswerClaim(AnswerClaimOutcome.CLOSED, reason=exc.reason)
-            return await _ended(r, store, interaction_id, now)
-        except FormReactionHandlerError as exc:
-            return AnswerClaim(AnswerClaimOutcome.HANDLER_FAILED, reason=exc.reason)
+                logger.info("interaction %s takes no submission: %s", interaction_id, exc)
+                return AnswerClaim(AnswerClaimOutcome.CLOSED, reason=await replies.text("question_unavailable"))
+            return await _ended(r, store, interaction_id, now, replies)
+        except FormReactionHandlerError:
+            return AnswerClaim(AnswerClaimOutcome.HANDLER_FAILED, reason=await replies.text("form_submit_failed"))
 
         response = InteractionResponse(
             interaction_id=interaction_id,
@@ -128,11 +138,25 @@ async def claim_typed_answer(
             medium_message_id=medium_message_id,
             reply_to_medium_message_id=reply_to_medium_message_id,
         )
-        return await _record(r, store, ticket, state, response)
+        return await _record(r, store, ticket, state, response, replies)
+
+
+async def _mismatch_reason(refused: AnswerMismatchError, question: QuestionFormat, replies: DrawnReplies) -> str:
+    """Why the answer was refused, led by the rows of the form's lists the refused field stands in."""
+    text = await refusal_text(refused, replies)
+    if not isinstance(refused, FormFieldRefusedError):
+        return text
+    rows = row_labels(refused.place, (question.format_payload or {}).get("wording"))
+    return f"{', '.join(rows)}: {text}" if rows else text
 
 
 async def _record(
-    r: Any, store: InteractionStore, ticket: str, state: InteractionState, response: InteractionResponse
+    r: Any,
+    store: InteractionStore,
+    ticket: str,
+    state: InteractionState,
+    response: InteractionResponse,
+    replies: DrawnReplies,
 ) -> AnswerClaim:
     """Claim ``response`` for its question and, where this call won, record the reply and let the run go on.
 
@@ -159,20 +183,24 @@ async def _record(
             continuation_first_attempt_at_ms=due_first_attempt_at_ms,
         )
     except BadRequestError as exc:
-        return AnswerClaim(AnswerClaimOutcome.REFUSED, reason=exc.message)
+        reason = await replies.text("answer_schema", detail=exc.message)
+        return AnswerClaim(AnswerClaimOutcome.REFUSED, reason=reason)
     if not claimed:
-        return await _ended(r, store, interaction_id, await store.get_state(r, interaction_id))
+        return await _ended(r, store, interaction_id, await store.get_state(r, interaction_id), replies)
     await _record_ask_reply(response)
     await _let_the_run_go_on(store, r, state.request, response)
     return AnswerClaim(AnswerClaimOutcome.ANSWERED)
 
 
-async def _ended(r: Any, store: InteractionStore, interaction_id: str, state: InteractionState | None) -> AnswerClaim:
+async def _ended(
+    r: Any, store: InteractionStore, interaction_id: str, state: InteractionState | None, replies: DrawnReplies
+) -> AnswerClaim:
     """How a question no longer pending ended; one no state is held of is withdrawn while its mark stands, else gone."""
     if state is None:
         withdrawn = await withdrawn_mark_refusal(r, store, interaction_id)
         if withdrawn is not None:
-            return AnswerClaim(AnswerClaimOutcome.WITHDRAWN, reason=withdrawn)
+            logger.info("an answer came too late: %s", withdrawn)
+            return AnswerClaim(AnswerClaimOutcome.WITHDRAWN, reason=await replies.text("question_unavailable"))
         return AnswerClaim(AnswerClaimOutcome.GONE)
     if expired_refusal(interaction_id, state) is not None:
         return AnswerClaim(AnswerClaimOutcome.GONE)

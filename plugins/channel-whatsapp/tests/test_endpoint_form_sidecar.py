@@ -28,7 +28,6 @@ async def test_endpoint_form_sidecar_round_trips(fake_redis: FakeRedis):
         option_fields=["a"],
         invalid={"a": "Use your work address"},
         required={"a": "We need your address"},
-        lines={"error_line": "Please check the form", "update_failed": "Not refreshed: {reason}"},
     )
     await cache_endpoint_form("int-9", form, datetime.now(UTC) + timedelta(minutes=5))
 
@@ -43,7 +42,7 @@ async def test_endpoint_form_sidecar_miss_returns_none(fake_redis: FakeRedis):
 
 async def test_endpoint_form_sidecar_not_written_past_deadline(fake_redis: FakeRedis):
     form = EndpointForm(
-        schema={"type": "object"}, pages=None, reactions=None, option_fields=[], invalid={}, required={}, lines={}
+        schema={"type": "object"}, pages=None, reactions=None, option_fields=[], invalid={}, required={}
     )
     await cache_endpoint_form("int-past", form, datetime.now(UTC) - timedelta(minutes=1))
     assert await get_endpoint_form("int-past") is None
@@ -68,17 +67,13 @@ _WHOLE_SIDECAR = {
     "option_fields": [],
     "invalid": {},
     "required": {},
-    "lines": {},
 }
 
 
 @pytest.mark.parametrize(
     "broken",
     [
-        {"lines": None},
         {"required": None},
-        {"lines": {"title": "A screen title"}},
-        {"lines": {"error_line": 3}},
         {"required": {"a": ["not", "text"]}},
         {"invalid": {"a": None}},
     ],
@@ -100,7 +95,7 @@ async def test_a_whole_endpoint_form_sidecar_reads(fake_redis: FakeRedis):
 
 async def test_drop_endpoint_form_deletes_the_sidecar_and_is_idempotent(fake_redis: FakeRedis):
     form = EndpointForm(
-        schema={"type": "object"}, pages=None, reactions=None, option_fields=[], invalid={}, required={}, lines={}
+        schema={"type": "object"}, pages=None, reactions=None, option_fields=[], invalid={}, required={}
     )
     await cache_endpoint_form("int-9", form, datetime.now(UTC) + timedelta(minutes=5))
     await drop_endpoint_form("int-9")

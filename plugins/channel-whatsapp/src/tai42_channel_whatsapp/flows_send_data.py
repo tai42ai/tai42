@@ -40,11 +40,9 @@ from tai42_channel_whatsapp.flows_dates import (
     valid_iso_date,
 )
 from tai42_channel_whatsapp.flows_endpoint import (
-    FORM_LINE_MEMBERS,
     error_carriers,
     error_fields,
     form_endpoint_driven,
-    form_line_carrier,
     reaction_sets,
     required_fields,
     shaped_fields,
@@ -63,7 +61,6 @@ def build_flow_data(
     field_invalid: dict[str, str] | None = None,
     askless: bool = False,
     field_required: dict[str, str] | None = None,
-    form_lines: dict[str, str] | None = None,
     reactions: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The ``flow_action_payload.data`` a per-send form carries.
@@ -87,9 +84,8 @@ def build_flow_data(
     ``error-message`` gets an empty ``__err`` (no error shown; a merged range START's is the object
     ``{start-date, end-date}`` of two empty strings); for an ask-less (``askless``)
     endpoint-driven form every shaped field's ``__invalid`` carries the caller's ``field_invalid``
-    sentence, every field the shape check can report missing its ``__required`` the caller's
-    ``field_required`` sentence, and each form-line carrier the caller's ``form_lines`` line, each else
-    the empty string. Every date field whose carriers are read
+    sentence and every field the shape check can report missing its ``__required`` the caller's
+    ``field_required`` sentence, each else the empty string. Every date field whose carriers are read
     (:func:`~tai42_channel_whatsapp.flows_dates.reads_bound_carriers`: a ``CalendarPicker``, or any
     date field of an ask-less endpoint-driven form) carries the values of the bounds its schema declares
     (:func:`~tai42_channel_whatsapp.flows_dates.date_bound_values`; a merged range START the pair's,
@@ -159,7 +155,7 @@ def build_flow_data(
             option_fields,
             names,
             range_merges,
-            _CallerWords(field_invalid or {}, field_required or {}, form_lines or {}) if askless_endpoint else None,
+            _CallerWords(field_invalid or {}, field_required or {}) if askless_endpoint else None,
         )
     )
     data.update(floor_carriers(properties, names, option_fields, range_merges, list(properties), values))
@@ -194,8 +190,8 @@ def _shape_carriers(
 ) -> dict[str, Any]:
     # The per-send shape carriers: an empty ``__err`` for every control binding an error-message (a
     # merged range's the empty ``{start-date, end-date}`` object), and (an ask-less endpoint-driven
-    # form, ``words`` given) each shaped field's ``__invalid`` sentence, each reportable-missing
-    # field's ``__required`` sentence and each form-line carrier's line, empty when unset.
+    # form, ``words`` given) each shaped field's ``__invalid`` sentence and each
+    # reportable-missing field's ``__required`` sentence, empty when unset.
     bound = error_fields(properties, required, option_fields, names, set(range_merges))
     carriers = error_carriers(properties, names, bound, range_merges, {})
     if words is not None:
@@ -203,18 +199,15 @@ def _shape_carriers(
             carriers[f"{names[name]}__invalid"] = words.invalid.get(name, "")
         for name in required_fields(properties, required):
             carriers[f"{names[name]}__required"] = words.required.get(name, "")
-        for member in FORM_LINE_MEMBERS:
-            carriers[form_line_carrier(member)] = words.lines.get(member, "")
     return carriers
 
 
 @dataclass(frozen=True)
 class _CallerWords:
-    # The caller's words an ask-less endpoint-driven form carries as screen data: the per-field
-    # ``invalid`` and ``required`` sentences and the form-level lines, by property name / member.
+    # The caller's words an ask-less endpoint-driven form carries as screen data: the ``invalid`` and
+    # ``required`` sentences, by property name.
     invalid: dict[str, str]
     required: dict[str, str]
-    lines: dict[str, str]
 
 
 def field_init_value(name: str, prop: dict[str, Any], values: dict[str, Any]) -> Any:

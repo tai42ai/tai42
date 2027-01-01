@@ -18,4 +18,27 @@ UNSUPPORTED_TEXT = "This content type is not supported here."
 #: The built-in ``reply_texts.rejected_too_large``: a file over the size its account takes.
 TOO_LARGE_TEXT = "That file is too large to accept here."
 
-__all__ = ["ERROR_ANSWER_TEXT", "SLOW_DOWN_TEXT", "TOO_LARGE_TEXT", "UNAVAILABLE_TEXT", "UNSUPPORTED_TEXT"]
+#: The built-in ``reply_texts.question_unavailable``: an act on a question that is over.
+QUESTION_UNAVAILABLE_TEXT = "This question is no longer available."
+
+
+def answer_rejected_text(reason: str) -> str:
+    """The built-in ``reply_texts.answer_rejected``: an answer refused for ``reason`` that may be given again."""
+    return f"Sorry, that didn't match what the question expects. {reason} Please try again."
+
+
+def form_refused_text(fields: str) -> str:
+    """The built-in ``reply_texts.form_refused``: a form sent with ``fields`` that hold no value it takes."""
+    return f"Invalid submission, please check your answers. {fields}"
+
+
+__all__ = [
+    "ERROR_ANSWER_TEXT",
+    "QUESTION_UNAVAILABLE_TEXT",
+    "SLOW_DOWN_TEXT",
+    "TOO_LARGE_TEXT",
+    "UNAVAILABLE_TEXT",
+    "UNSUPPORTED_TEXT",
+    "answer_rejected_text",
+    "form_refused_text",
+]

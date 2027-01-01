@@ -5,10 +5,13 @@ Both are read against the deployment ceiling as it is now.
 
 from __future__ import annotations
 
+from tai42_contract.sandbox import SandboxRefusedError
 from tai42_contract.sandbox.models import SandboxNetwork
 from tai42_contract.sandbox.policy import network_openness
 
+from tai42_skeleton.access_control.management import principal_display_name
 from tai42_skeleton.app import instance
+from tai42_skeleton.operations.limits.effective import effective_limits
 
 
 def _ceiling() -> SandboxNetwork:
@@ -42,4 +45,19 @@ def opened_network(network: SandboxNetwork | None, reach: str) -> SandboxNetwork
     return "none" if reach == "tools-only" else _ceiling()
 
 
-__all__ = ["ceiling_refusal", "network_refusal", "opened_network"]
+async def network_for_person(asked: SandboxNetwork | None, person: str, *, asker: str) -> SandboxNetwork:
+    """The tier a sandbox of ``person`` runs on: ``asked``, else the most the person's network reach allows.
+
+    An ``asked`` above the reach or the deployment ceiling raises :class:`SandboxRefusedError`, ``asker`` naming
+    what asks for it as :func:`network_refusal` takes it.
+    """
+    reach = (await effective_limits(person)).values.network_reach
+    if asked is None:
+        return opened_network(None, reach)
+    refusal = network_refusal(asked, reach, asker=asker, person=f"{await principal_display_name(person)}'s")
+    if refusal is not None:
+        raise SandboxRefusedError(refusal)
+    return asked
+
+
+__all__ = ["ceiling_refusal", "network_for_person", "network_refusal", "opened_network"]

@@ -45,12 +45,6 @@ _SELECTABLE_CONTROLS = frozenset(
 # The per-field screen-data carriers, by suffix on the field's component name.
 CARRIER_SUFFIXES = ("__init", "__ds", "__err", "__invalid", "__required", "__val", *DATE_BOUND_SUFFIXES)
 
-# The caller's form-level lines the data endpoint draws: ``error_line`` (the pop-up summary of a
-# refusal) and ``update_failed`` (the could-not-update notice). An ask reads them from its sidecar;
-# an ask-less form carries each as screen data under :func:`form_line_carrier`. The carriers are
-# reserved property names but NOT reaction markers: an answer's echo of the screen data keeps them.
-FORM_LINE_MEMBERS = ("error_line", "update_failed")
-
 # The largest request body the data endpoint reads; a larger one is answered 413, never truncated.
 ENDPOINT_BODY_MAX_BYTES = 1 * 1024 * 1024
 
@@ -67,11 +61,6 @@ def echoed_screen_data_max_bytes() -> int:
     largest decrypted request within :data:`ENDPOINT_BODY_MAX_BYTES` less the room kept for those.
     """
     return request_plaintext_max_bytes(ENDPOINT_BODY_MAX_BYTES) - _FOOTER_REQUEST_RESERVE_BYTES
-
-
-def form_line_carrier(member: str) -> str:
-    """The screen-data key an ask-less endpoint-driven form carries the caller's ``member`` line under."""
-    return f"tai42_{member}"
 
 
 def required_fields(properties: dict[str, Any], required: set[str]) -> frozenset[str]:
@@ -178,8 +167,8 @@ def guard_endpoint_names(
     """Refuse an endpoint-driven form whose component names or payload keys collide with each other.
 
     An endpoint-driven payload keys each value by its schema name — a per-case field's by its cases'
-    component names (``case_names``, one entry per drawn control) — beside the event markers, the
-    form-line carriers (:func:`form_line_carrier`), every field's carriers (``<name>__init`` …), the
+    component names (``case_names``, one entry per drawn control) — beside the event markers,
+    every field's carriers (``<name>__init`` …), the
     values the conditions compare with (:func:`~tai42_channel_whatsapp.flows_visibility.compared_values`) and
     the display slots' data keys (``slot_keys``); a key spelled like another would be read as the
     other. A per-case control also shares the screen's
@@ -187,10 +176,8 @@ def guard_endpoint_names(
     field's control, or drawn by two fields, would bind two controls to one name. Raises
     ``ChannelInputError`` naming the colliding keys.
     """
-    line_carriers = {form_line_carrier(member) for member in FORM_LINE_MEMBERS}
     reserved = (
         set(RESERVED_REACTION_KEYS)
-        | line_carriers
         | {f"{cname}{suffix}" for cname in names.values() for suffix in CARRIER_SUFFIXES}
         | set(compared_values(properties, properties, names))
         | set(slot_keys)
@@ -198,9 +185,9 @@ def guard_endpoint_names(
     collision = sorted(reserved & set(properties))
     if collision:
         raise ChannelInputError(
-            f"form property names {collision} collide with the reserved data-endpoint markers, form-line "
-            f"carriers, field carriers or display slots of this form "
-            f"({sorted(RESERVED_REACTION_KEYS | line_carriers)}, "
+            f"form property names {collision} collide with the reserved data-endpoint markers, "
+            f"field carriers or display slots of this form "
+            f"({sorted(RESERVED_REACTION_KEYS)}, "
             f"<field>{'/<field>'.join(CARRIER_SUFFIXES)}/<field>__when_<n> "
             f"and slot_<slot>)"
         )

@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 
 from tai42_contract.interactions.models import (
-    REJECTION_NOTICE_MAX_CHARS,
     AnswerPageWording,
     AnswerWording,
     ChoiceWording,
@@ -17,7 +16,6 @@ from tai42_contract.interactions.models import (
     FieldWording,
     FormData,
     FormOption,
-    FormPageWording,
     FormWording,
     LineWording,
     PageCopy,
@@ -76,17 +74,12 @@ def test_form_wording_non_blank_at_least_one_and_strict():
     assert FormWording(fields={"colour": FieldWording(choice_label="Pick")}).fields["colour"].choice_label == "Pick"
 
 
-@pytest.mark.parametrize("member", ["error_line", "update_failed", "step_progress"])
+@pytest.mark.parametrize("member", ["review_empty", "step_progress"])
 def test_form_wording_line_members_non_blank_and_count_alone(member: str):
-    value = "Step {step} of {steps}" if member == "step_progress" else "Please check the form"
+    value = "Step {step} of {steps}" if member == "step_progress" else "Nothing yet"
     assert getattr(FormWording.model_validate({member: value}), member) == value
     with pytest.raises(ValueError, match=rf"wording.form.{member} must be non-blank when set"):
         FormWording.model_validate({member: "  "})
-
-
-def test_form_wording_update_failed_takes_an_optional_reason():
-    assert FormWording(update_failed="No pudimos actualizar: {reason}").update_failed is not None
-    assert FormWording(update_failed="No pudimos actualizar").update_failed == "No pudimos actualizar"
 
 
 def test_form_wording_step_progress_requires_both_tokens():
@@ -139,14 +132,6 @@ def test_answer_wording_non_blank_at_least_one_and_strict():
         AnswerWording.model_validate({"nope": "x"})
 
 
-def test_answer_wording_rejected_cap():
-    assert AnswerWording(rejected="x" * REJECTION_NOTICE_MAX_CHARS).rejected is not None
-    with pytest.raises(ValueError, match=f"wording.answer.rejected must be at most {REJECTION_NOTICE_MAX_CHARS}"):
-        AnswerWording(rejected="x" * (REJECTION_NOTICE_MAX_CHARS + 1))
-    with pytest.raises(ValueError, match=f"wording.answer.rejected_final must be at most {REJECTION_NOTICE_MAX_CHARS}"):
-        AnswerWording(rejected_final="x" * (REJECTION_NOTICE_MAX_CHARS + 1))
-
-
 def test_line_wording_tokens_non_blank_at_least_one_and_strict():
     lines = LineWording(
         answer_link="Answer here: {url}", deadline="By {deadline}", reply="Reply", options="Pick {options}"
@@ -168,28 +153,11 @@ def test_line_wording_tokens_non_blank_at_least_one_and_strict():
         LineWording.model_validate({"nope": "x"})
 
 
-def test_form_page_wording_non_blank_at_least_one_and_strict():
-    page = FormPageWording(failed="Did not send", network_error="No connection")
-    assert page.failed == "Did not send"
-    with pytest.raises(ValueError, match=r"wording.answer_page.form.choose_one must be non-blank when set"):
-        FormPageWording(choose_one="  ")
-    with pytest.raises(ValueError, match=r"wording.answer_page.form must set at least one member"):
-        FormPageWording()
-    with pytest.raises(ValueError, match=r"Extra inputs are not permitted"):
-        FormPageWording.model_validate({"nope": "x"})
-
-
-def test_form_page_wording_refuses_update_failed():
-    # The could-not-update sentence is a form word (``form.update_failed``), drawn on every form surface.
-    with pytest.raises(ValueError, match=r"Extra inputs are not permitted"):
-        FormPageWording.model_validate({"update_failed": "Could not refresh {reason}"})
-
-
 def test_answer_page_wording_at_least_one_and_strict():
-    page = AnswerPageWording(confirm=PageCopy(heading="Confirm"), form=FormPageWording(failed="No"))
+    page = AnswerPageWording(confirm=PageCopy(heading="Confirm"))
     assert page.confirm is not None
     with pytest.raises(
-        ValueError, match=r"wording.answer_page must set at least one of confirm, done, awaiting, submitted, form"
+        ValueError, match=r"wording.answer_page must set at least one of confirm, done, awaiting, submitted"
     ):
         AnswerPageWording()
     with pytest.raises(ValueError, match=r"Extra inputs are not permitted"):
@@ -231,8 +199,6 @@ _MEMBER_VALUE: dict[str, Any] = {
     "form.back": "Back",
     "form.submit": "Submit",
     "form.review_empty": "Nothing yet",
-    "form.error_line": "Please check the form",
-    "form.update_failed": "Could not refresh {reason}",
     "form.step_progress": "Step {step} of {steps}",
     "form.fields": {"colour": {"choice_label": "Pick"}},
     "choice.label": "Open the list",
@@ -243,8 +209,6 @@ _MEMBER_VALUE: dict[str, Any] = {
     "answer.decline": "No",
     "answer.submit": "Send",
     "answer.reply_hint": "Type here",
-    "answer.rejected": "Try again {reason}",
-    "answer.rejected_final": "Closed {reason}",
     "lines.answer_link": "Answer here: {url}",
     "lines.deadline": "By {deadline}",
     "lines.reply": "Reply on the channel",
@@ -253,13 +217,11 @@ _MEMBER_VALUE: dict[str, Any] = {
     "answer_page.done": {"heading": "Done"},
     "answer_page.awaiting": {"heading": "Awaiting"},
     "answer_page.submitted": {"heading": "Submitted"},
-    "answer_page.form": {"failed": "No"},
     "status.sending": "Sending",
     "status.answered": "Answered",
     "status.expired": "Expired",
     "status.closed": "Closed",
     "status.sent": "Sent",
-    "status.unavailable": "Gone",
     "status.countdown": {"one_second_left": "1 left"},
 }
 

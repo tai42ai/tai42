@@ -194,3 +194,79 @@ def test_backup_import_prints_the_report_and_its_notes_then_exits_nonzero_when_a
     else:
         assert "key 'A' is refused" in visible(result.output)
         assert result.output.splitlines()[-1] == "manifest: restored"
+
+
+_FILES_ROUTE = "/api/backup/publication-files"
+
+
+def test_backup_export_files_writes_the_archive_the_server_sent(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    archive = b"\x00tar\xff" * 40_000
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("GET", _FILES_ROUTE)
+        return httpx.Response(200, content=archive, headers={"content-type": "application/x-tar"})
+
+    target = tmp_path / "files.tar"
+    result = run_cli(monkeypatch, handler, ["backup", "export-files", str(target)], json_output=True)
+    assert result.exit_code == 0, result.output
+    assert target.read_bytes() == archive
+    assert json.loads(result.output) == {"file": str(target)}
+
+
+def test_backup_export_files_refused_by_the_server_leaves_the_local_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    target = tmp_path / "files.tar"
+    target.write_bytes(b"earlier")
+    result = run_cli(monkeypatch, lambda _r: error_response("not yours", 403), ["backup", "export-files", str(target)])
+    assert result.exit_code == 1, result.output
+    assert target.read_bytes() == b"earlier"
+
+
+def test_backup_export_files_names_a_file_it_cannot_write(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    target = tmp_path / "missing" / "files.tar"
+    result = run_cli(monkeypatch, lambda _r: httpx.Response(200, content=b"x"), ["backup", "export-files", str(target)])
+    assert result.exit_code == 1, result.output
+    assert "No such file or directory" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("argv", "mode"), [([], "skip"), (["--mode", "skip"], "skip"), (["--mode", "overwrite"], "overwrite")]
+)
+def test_backup_import_files_sends_the_archive_as_it_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, argv: list[str], mode: str
+) -> None:
+    source = tmp_path / "files.tar"
+    source.write_bytes(b"\x00tar\xff\n" * 40_000)
+    report = {"written": 2, "skipped": 1, "refused": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("POST", _FILES_ROUTE)
+        assert dict(request.url.params) == {"mode": mode}
+        assert request.headers["content-type"] == "application/x-tar"
+        assert request.read() == source.read_bytes()
+        return data_response(report)
+
+    result = run_cli(monkeypatch, handler, ["backup", "import-files", str(source), *argv], json_output=True)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == report
+
+
+def test_backup_import_files_prints_the_report_and_exits_nonzero_when_an_entry_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    source = tmp_path / "files.tar"
+    source.write_bytes(b"tar")
+    report = {"written": 0, "skipped": 0, "refused": ["notes/a.txt"]}
+    result = run_cli(monkeypatch, lambda _r: data_response(report), ["backup", "import-files", str(source)])
+    assert result.exit_code == 1, result.output
+    assert "notes/a.txt" in result.output
+
+
+def test_backup_import_files_refuses_a_file_it_cannot_read(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - never reached
+        raise AssertionError("no request is sent")
+
+    result = run_cli(monkeypatch, handler, ["backup", "import-files", str(tmp_path / "missing.tar")])
+    assert result.exit_code == 2, result.output
+    assert "cannot read" in visible(result.output)

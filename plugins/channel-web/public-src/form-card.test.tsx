@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatApiError } from '@/api';
 import { FormCard, type FormCardItem } from '@/form-card';
+import { mountPageRoot } from '@/page-root.test-support';
 import type { FormPage, FormPrefill, JsonSchema, MediaItem, Wording } from '@/transcript-model';
 
 afterEach(() => {
@@ -254,7 +255,11 @@ describe('FormCard', () => {
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled();
   });
 
-  it('says the form is no longer available on a 404 and withdraws the controls', async () => {
+  it.each([
+    [{}, 'This question is no longer available.'],
+    [{ question_unavailable: 'That form is closed.' }, 'That form is closed.'],
+  ])('says the form is gone on a 404 and withdraws the controls (route %j)', async (own, said) => {
+    mountPageRoot({}, own);
     // The token no longer resolves (expired, or never this conversation's):
     // retrying the same token can only 404 again, so no retry is offered. The
     // visitor can still type into the composer — only this card's controls go.
@@ -265,7 +270,7 @@ describe('FormCard', () => {
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    expect(await screen.findByText('This form is no longer available.')).toBeInTheDocument();
+    expect(await screen.findByText(said)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
@@ -278,10 +283,10 @@ describe('FormCard', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
   });
 
-  it("draws the caller's terminal button, sent badge, session-ended badge and no-longer-available line", async () => {
+  it("draws the caller's terminal button and sent badge", async () => {
     const user = userEvent.setup();
     const cardWording: Wording = {
-      form: { submit: 'File it', back: null, updateFailed: null, stepProgress: null, fields: {} },
+      form: { submit: 'File it', back: null, stepProgress: null, fields: {} },
       choice: null,
       answer: null,
       status: {
@@ -290,7 +295,6 @@ describe('FormCard', () => {
         expired: null,
         closed: 'Chat over',
         sent: 'Filed',
-        unavailable: 'That form is closed.',
         countdown: null,
       },
     };
@@ -319,42 +323,11 @@ describe('FormCard', () => {
         expired: null,
         closed: 'Chat over',
         sent: null,
-        unavailable: null,
         countdown: null,
       },
     };
     renderCard(formItem({ wording: cardWording }), { locked: true });
     expect(screen.getByText('Chat over')).toBeInTheDocument();
-  });
-
-  it("draws the caller's no-longer-available line on a 404", async () => {
-    const user = userEvent.setup();
-    const cardWording: Wording = {
-      form: null,
-      choice: null,
-      answer: null,
-      status: {
-        sending: null,
-        answered: null,
-        expired: null,
-        closed: null,
-        sent: null,
-        unavailable: 'That form is closed.',
-        countdown: null,
-      },
-    };
-    const onSubmitForm = vi.fn().mockRejectedValue(new ChatApiError('form not found', 404, null));
-    render(
-      <FormCard
-        item={formItem({ wording: cardWording })}
-        onSubmitForm={onSubmitForm}
-        locked={false}
-      />,
-    );
-
-    await user.type(screen.getByRole('textbox'), 'ship it');
-    await user.click(screen.getByRole('button', { name: 'Send' }));
-    expect(await screen.findByText('That form is closed.')).toBeInTheDocument();
   });
 });
 
@@ -388,9 +361,11 @@ describe('FormCard — a date range with a time on each end', () => {
     const values = { from: '2026-03-01', to: '2026-03-01', from_time: '10:00', to_time: '09:00' };
     const { onSubmitForm } = renderCard(enrichedItem(TIMED, { values, options: {} }, null));
     await user.click(screen.getByRole('button', { name: 'Send' }));
-    expect(await screen.findByText('must be on or after the start time')).toBeInTheDocument();
+    expect(
+      await screen.findByText('The end time must be on or after the start time'),
+    ).toBeInTheDocument();
     expect(screen.getByLabelText('To time')).toHaveAccessibleDescription(
-      'must be on or after the start time',
+      'The end time must be on or after the start time',
     );
     expect(onSubmitForm).not.toHaveBeenCalled();
   });

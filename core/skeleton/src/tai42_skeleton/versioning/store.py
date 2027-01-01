@@ -159,9 +159,11 @@ class PostgresVersionedStore(VersionedStore):
         *,
         tx: VersionedStoreTransaction | None = None,
         checked: ActiveVersion[Any] | None = None,
+        make_active: bool = True,
     ) -> DocumentVersion:
         """Append a new version and point active at it; an unknown document raises :class:`DocumentNotFoundError`.
 
+        With ``make_active`` false the active pointer stays where it is.
         Given ``checked``, raises :class:`DocumentActiveVersionMovedError` and writes nothing where that
         record's version is no longer the active one.
         """
@@ -194,16 +196,17 @@ class PostgresVersionedStore(VersionedStore):
                 (doc_id, new_version, Json(body), tags or []),
             )
             created_at = _require_row(await cur.fetchone())[0]
-            await cur.execute(
-                "UPDATE versioned_documents SET active_version = %s WHERE id = %s",
-                (new_version, doc_id),
-            )
+            if make_active:
+                await cur.execute(
+                    "UPDATE versioned_documents SET active_version = %s WHERE id = %s",
+                    (new_version, doc_id),
+                )
             return DocumentVersion(
                 version=new_version,
                 body=body,
                 tags=list(tags or []),
                 created_at=created_at.isoformat(),
-                is_current=True,
+                is_current=make_active,
             )
 
     async def list(self, kind: str) -> list[DocumentRecord]:
@@ -584,13 +587,16 @@ class PostgresVersionedStore(VersionedStore):
                 ownership=ownership,
             )
 
-    async def set_ownership(self, kind: str, name: str, ownership: dict[str, Any]) -> None:
+    async def set_ownership(
+        self,
+        kind: str,
+        name: str,
+        ownership: dict[str, Any],
+        *,
+        tx: VersionedStoreTransaction | None = None,
+    ) -> None:
         """Replace the active document's ownership fields; unknown raises :class:`DocumentNotFoundError`."""
-        async with (
-            _pool() as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with write_cursor(tx, _pool) as cur:
             await cur.execute(
                 "UPDATE versioned_documents SET ownership = %s WHERE kind = %s AND name = %s AND is_active",
                 (Json(ownership), kind, name),

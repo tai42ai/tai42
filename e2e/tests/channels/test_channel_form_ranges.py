@@ -11,7 +11,7 @@ Each end of a range of two ``date`` fields may pair with a ``format: time`` fiel
   by instant at the door;
 * slack's modal draws each ``timepicker`` right after its date's ``datepicker``, and a Submit with
   an earlier same-day end time is answered with the fields again, the refusal under the END time
-  alone (the caller's ``wording.answer.rejected`` wrapping it).
+  alone.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from tai42_e2e.asks import ask_over
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram
 from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.route_reply_texts import answer_rejected_text
 from tai42_e2e.stack import TaiStack
 
 from ._slack_support import SLACK_NEEDS, SlackModal
@@ -203,7 +204,7 @@ async def test_slack_modal_draws_each_timepicker_after_its_date_and_pins_the_tim
         for name, value in _EARLY_END.items():
             modal.enter(name, value)
         await modal.submit()
-        assert modal.under("end_time") == f":warning: {_TIME_ORDER}"
+        assert modal.under("end_time") == f":warning: {answer_rejected_text(_TIME_ORDER)}"
         assert [modal.under(name) for name in ("start", "start_time", "end")] == [None, None, None]
 
         # The fields drawn again keep what was picked, so the end time alone is picked anew.
@@ -215,30 +216,3 @@ async def test_slack_modal_draws_each_timepicker_after_its_date_and_pins_the_tim
         await cancel_and_wait(task)
     assert resolved == {**_EARLY_END, "end_time": "10:30"}
     assert not await is_pending(stack, stack.port_b, None, question)
-
-
-@pytest.mark.needs(*SLACK_NEEDS)
-async def test_slack_time_order_refusal_reads_the_caller_rejected_wrapper(
-    channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
-) -> None:
-    stack = channel_stack
-    question = uniq("slack_timed_words_q")
-    task = _ask_task(
-        stack,
-        {
-            "question": question,
-            "channel": "slack",
-            "answer_format": "form",
-            "schema": _TIMED_RANGE,
-            "wording": {"answer": {"rejected": "Rejected: {reason}"}},
-        },
-    )
-    try:
-        modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
-        for name, value in _EARLY_END.items():
-            modal.enter(name, value)
-        await modal.submit()
-        # The door's time sentence, wrapped by the caller's rejected words, under the END time.
-        assert modal.under("end_time") == f":warning: Rejected: {_TIME_ORDER}"
-    finally:
-        await cancel_and_wait(task)

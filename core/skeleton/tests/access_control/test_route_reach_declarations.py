@@ -115,7 +115,8 @@ def test_platform_self_service_declarations() -> None:
     # The platform's own caller self-service surfaces under the control plane: every own-key
     # route of the api-keys subtree, the tokens payload, the mint capabilities, the identity
     # projection, claim-link creation, the read-only scopes listing, logout, the caller's own
-    # per-person limits, the listing of what the caller owns, and the door registry the nav is built from.
+    # per-person limits, the listing of what the caller owns, the door registry the nav is built from, and the
+    # media formats with the conversions, the caller's own list of them and the lines of the caller's places.
     declared = {
         (method, meta.path)
         for meta in load_api_routes()
@@ -138,6 +139,13 @@ def test_platform_self_service_declarations() -> None:
         ("GET", "/api/me/limits"),
         ("GET", "/api/ownership/my-things"),
         ("GET", "/api/doors"),
+        ("GET", "/api/media-formats"),
+        ("GET", "/api/media-formats/conversions"),
+        ("POST", "/api/media-formats/my-conversions"),
+        ("PUT", "/api/media-formats/my-conversions/{from_format}/{to_format}/default"),
+        ("DELETE", "/api/media-formats/my-conversions/{from_format}/{to_format}/{tool}"),
+        ("GET", "/api/media-formats/places"),
+        ("PUT", "/api/media-formats/places/{kind}/{name}"),
     }
 
 

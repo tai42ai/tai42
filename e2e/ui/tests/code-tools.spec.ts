@@ -757,7 +757,7 @@ test.describe('', { tag: declared }, () => {
           )
           .toBe('idle');
 
-        await page.goto(`/sessions?session=${id}`);
+        await page.goto(`/agents?tab=sessions&session=${id}`);
         await page
           .getByRole('textbox', { name: 'Message' })
           .fill(JSON.stringify({ tool: echo, arguments: { text: 'one' } }));

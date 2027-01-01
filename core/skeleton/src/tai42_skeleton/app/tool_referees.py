@@ -5,12 +5,12 @@ the same public seams plugins use. Asked once for every tool name an action move
 each referee answers, keyed by name, one :class:`~tai42_contract.tools.ReferenceHolder` per live
 reference its store still has on that name: a schedule firing it or naming it in its arguments, a
 hook targeting it or naming it in its arguments, a conversation route pointing at it, a
-conversation config of it, an agent template listing it, a sub-MCP app serving it, a parked
-interaction whose resume continuation is it, a pending state save under it or with a deferred call
-of it still to run, or state records keyed under it as a ``tool`` subject target. A
-referee is asked a set of names and cannot tell a preset from its branches, so each holder's
-summary names the tool it holds. The settings and the tool-extensions map are not referees:
-they are the holder gather's own legs over the configuration it judges
+conversation config of it, an agent template or a publication listing it, a sub-MCP app serving
+it, a parked interaction whose resume continuation is it, a pending state save under it or with a
+deferred call of it still to run, state records keyed under it as a ``tool`` subject target, or a
+media conversion by it. A referee is asked a set of names and cannot tell a preset from its
+branches, so each holder's summary names the tool it holds. The settings and the tool-extensions
+map are not referees: they are the holder gather's own legs over the configuration it judges
 (:class:`~tai42_skeleton.operations.holders.JudgedConfig`).
 Every referee only reads (the previews and the unpick check of a config write call them). An
 empty answer is no objection; a raising referee fails the gate loudly: an unreadable holder
@@ -19,8 +19,9 @@ store must never let a stranding rename or delete through.
 A store whose records name things of other owned kinds answers a delete of each such kind through a
 referee of its own, registered for that kind: a schedule, a hook and a conversation route for the
 agent templates and the sessions they target, a route for the stored files its expressions name, the
-connections for the connector they are of and for a shared one of them, an agent template and a
-custom connector for the sandbox profile they name, a custom connector for the variables it reads.
+connections for the connector they are of and for a shared one of them, an agent template, a
+custom connector and a publication for the sandbox profile they name, a custom connector for the
+variables it reads.
 A name is unique within its kind alone, so each answers only for records naming a thing of its kind.
 
 The feature-OFF case is not an error: a referee whose backing store is unconfigured has no
@@ -40,11 +41,13 @@ from tai42_contract.connectors.types import CUSTOM_CONNECTOR_KIND
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.hooks.models import HookParams
 from tai42_contract.ownership.kinds import KindNoun
+from tai42_contract.publications import PublicationSettings
 from tai42_contract.sandbox_profiles import SANDBOX_PROFILE_KIND
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, SESSION_KIND, AgentTemplateBody
 from tai42_contract.tools import ReferenceHolder
 from tai42_contract.variables import VARIABLE_KIND
 
+from tai42_skeleton.media_formats.referees import media_conversion_referee
 from tai42_skeleton.storage.ownership import FILE_KIND
 from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.holder_kinds import HolderKind
@@ -326,6 +329,46 @@ async def _connector_profile_referee(names: frozenset[str]) -> dict[str, list[Re
     )
 
 
+async def _settings_of_publications() -> list[tuple[str, PublicationSettings]]:
+    """Each publication's name and settings, in name order; one with the defaults holds no name and may be absent."""
+    from tai42_kit.db import component_store_configured
+
+    from tai42_skeleton.db import SKELETON_COMPONENT
+    from tai42_skeleton.publications.settings_store import publication_settings_store
+
+    if not component_store_configured(SKELETON_COMPONENT):
+        return []
+    return [(publication, row.settings) for publication, row in (await publication_settings_store().all()).items()]
+
+
+async def _publication_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+    return _by_name(
+        (
+            tool,
+            holder_kinds.PUBLICATION.holder(
+                name=publication, summary=f"publication {publication!r} lists {tool!r} among its tools"
+            ),
+        )
+        for publication, settings in await _settings_of_publications()
+        for tool in dict.fromkeys(settings.tools)
+        if tool in names
+    )
+
+
+async def _publication_profile_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
+    return _by_name(
+        (
+            settings.sandbox_profile,
+            holder_kinds.PUBLICATION.holder(
+                name=publication,
+                summary=f"publication {publication!r} runs under sandbox profile {settings.sandbox_profile!r}",
+            ),
+        )
+        for publication, settings in await _settings_of_publications()
+        if settings.sandbox_profile is not None and settings.sandbox_profile in names
+    )
+
+
 async def _connector_variable_referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
     from tai42_skeleton.connectors.custom.record import names_held
     from tai42_skeleton.connectors.custom.store import list_custom_connectors
@@ -472,9 +515,11 @@ def register_platform_tool_referees() -> None:
         _conversation_route_referee,
         _conversation_config_referee,
         _agent_referee,
+        _publication_referee,
         _sub_mcp_referee,
         _parked_interaction_referee,
         _states_referee,
+        media_conversion_referee,
     ):
         tai42_app.tools.register_rename_referee(referee)
         tai42_app.tools.register_delete_referee(referee)
@@ -490,6 +535,7 @@ def register_platform_tool_referees() -> None:
         (_shared_connection_referee, CONNECTION_KIND),
         (_agent_profile_referee, SANDBOX_PROFILE_KIND),
         (_connector_profile_referee, SANDBOX_PROFILE_KIND),
+        (_publication_profile_referee, SANDBOX_PROFILE_KIND),
         (_connector_variable_referee, VARIABLE_KIND),
     ):
         tai42_app.tools.register_delete_referee(referee, kind.key)

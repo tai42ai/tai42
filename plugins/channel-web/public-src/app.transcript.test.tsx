@@ -11,6 +11,7 @@ import {
   send,
   streamState,
 } from '@/app.test-support';
+import { mountPageRoot } from '@/page-root.test-support';
 
 const api = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -45,14 +46,10 @@ afterEach(() => {
 
 describe('terminal states', () => {
   it("draws the route's own ended sentence on the banner and in the composer", () => {
-    const root = document.createElement('div');
-    root.id = 'root';
-    root.dataset.words = JSON.stringify({ session_ended: 'This talk is over.' });
-    document.body.appendChild(root);
+    mountPageRoot({}, { session_ended: 'This talk is over.' });
     stream.state = streamState({ sessionExpired: true });
 
     render(app());
-    root.remove();
 
     expect(screen.getByRole('alert')).toHaveTextContent('This talk is over.');
     expect(screen.getByLabelText('Message')).toHaveAttribute('placeholder', 'This talk is over.');

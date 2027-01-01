@@ -7,7 +7,7 @@
  * `ErrorState`). The SDK's `ConfirmDialog` reads a failure through the
  * shell's API client (`useApi`), which this page does not have.
  */
-import { Button, Dialog, errorMessage, ErrorState } from '@tai42/studio-sdk';
+import { Button, Dialog, ErrorState } from '@tai42/studio-sdk';
 import type { ReactElement } from 'react';
 
 export function ResetConfirmDialog({
@@ -17,7 +17,7 @@ export function ResetConfirmDialog({
   onClose,
 }: {
   readonly isPending: boolean;
-  readonly error: Error | null;
+  readonly error: string | null;
   readonly onConfirm: () => void;
   readonly onClose: () => void;
 }): ReactElement {
@@ -31,7 +31,7 @@ export function ResetConfirmDialog({
     >
       This clears the conversation on screen and starts a fresh one. You will not be able to come
       back to this one.
-      {error !== null ? <ErrorState message={errorMessage(error)} /> : null}
+      {error !== null ? <ErrorState message={error} /> : null}
       <div className="tai-dialog-actions">
         <Button type="button" onClick={onClose}>
           Cancel

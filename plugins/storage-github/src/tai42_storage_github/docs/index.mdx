@@ -45,6 +45,11 @@ branch's head commit (one REST call) and then reads the raw content host at that
 commit with a `Range` header; reading at the commit, never at the branch name,
 means it never serves a cached copy of an older version.
 
+Every write and delete is a commit on the branch, and GitHub refuses commits made side
+by side, so the provider makes them one after another: writing many files takes the sum
+of their times. A commit that meets one made elsewhere, such as a person's push, is made
+again a few times before GitHub's error is raised.
+
 Listing uses the recursive tree API and raises on a truncated response rather than
 acting on a partial listing. The API host is fixed, so GitHub Enterprise Server is
 not supported.

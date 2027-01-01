@@ -36,7 +36,6 @@ function statusWordingCatalogue(partial: Partial<StatusWording>): Wording {
       expired: null,
       closed: null,
       sent: null,
-      unavailable: null,
       countdown: null,
       ...partial,
     },
@@ -262,7 +261,9 @@ describe('QuestionCard', () => {
 
   it('shows the refusal on the card and keeps the controls answerable', async () => {
     const user = userEvent.setup();
-    const onAnswer = vi.fn().mockRejectedValue(new Error('That question was already answered.'));
+    const onAnswer = vi
+      .fn()
+      .mockRejectedValue(new ChatApiError('That question was already answered.', 409, null));
     render(
       <QuestionCard
         identity="site-alpha"
@@ -328,192 +329,5 @@ describe("QuestionCard draws the send's status wording", () => {
     );
     expect(screen.getByText('45 left!')).toHaveAttribute('aria-hidden', 'true');
     expect(screen.getByRole('status')).toHaveTextContent('Hurry up');
-  });
-
-  it("draws the caller's refusal line with the door reason on a 400", async () => {
-    const user = userEvent.setup();
-    const onAnswer = vi
-      .fn()
-      .mockRejectedValue(
-        new ChatApiError(
-          'That answer was not accepted.',
-          400,
-          'answer_refused',
-          'answer must be a boolean',
-        ),
-      );
-    render(
-      <QuestionCard
-        identity="site-alpha"
-        question={question('confirm', {
-          wording: {
-            form: null,
-            choice: null,
-            status: null,
-            answer: {
-              open: null,
-              confirm: null,
-              decline: null,
-              submit: null,
-              replyHint: null,
-              rejected: 'No good: {reason}',
-              rejectedFinal: null,
-            },
-          },
-        })}
-        settled={null}
-        onAnswer={onAnswer}
-        onAnswered={vi.fn()}
-        locked={false}
-      />,
-    );
-
-    await user.click(screen.getByRole('button', { name: 'Yes' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('No good: answer must be a boolean');
-  });
-
-  it('keeps the widget refusal copy for a non-400 failure even with a refusal line set', async () => {
-    const user = userEvent.setup();
-    const onAnswer = vi
-      .fn()
-      .mockRejectedValue(
-        new ChatApiError('That question was already answered.', 409, 'already_answered'),
-      );
-    render(
-      <QuestionCard
-        identity="site-alpha"
-        question={question('confirm', {
-          wording: {
-            form: null,
-            choice: null,
-            status: null,
-            answer: {
-              open: null,
-              confirm: null,
-              decline: null,
-              submit: null,
-              replyHint: null,
-              rejected: 'No good: {reason}',
-              rejectedFinal: null,
-            },
-          },
-        })}
-        settled={null}
-        onAnswer={onAnswer}
-        onAnswered={vi.fn()}
-        locked={false}
-      />,
-    );
-
-    await user.click(screen.getByRole('button', { name: 'Yes' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'That question was already answered.',
-    );
-  });
-  /** A confirm question whose send set the two refusal sentences given. */
-  function refusalQuestion(rejected: string | null, rejectedFinal: string | null) {
-    return question('confirm', {
-      wording: {
-        form: null,
-        choice: null,
-        status: null,
-        answer: {
-          open: null,
-          confirm: null,
-          decline: null,
-          submit: null,
-          replyHint: null,
-          rejected,
-          rejectedFinal,
-        },
-      },
-    });
-  }
-
-  it("draws the caller's closing sentence once the retries are spent", async () => {
-    const user = userEvent.setup();
-    const onAnswer = vi
-      .fn()
-      .mockRejectedValue(new ChatApiError('built-in line', 400, 'answer_retries_spent', null));
-    render(
-      <QuestionCard
-        identity="site-alpha"
-        question={refusalQuestion('No good: {reason}', 'That question is closed now.')}
-        settled={null}
-        onAnswer={onAnswer}
-        onAnswered={vi.fn()}
-        locked={false}
-      />,
-    );
-
-    await user.click(screen.getByRole('button', { name: 'Yes' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('That question is closed now.');
-  });
-
-  it('fills {reason} with nothing when the door gave no reason', async () => {
-    const user = userEvent.setup();
-    const onAnswer = vi
-      .fn()
-      .mockRejectedValue(new ChatApiError('built-in line', 400, 'answer_refused', null));
-    render(
-      <QuestionCard
-        identity="site-alpha"
-        question={refusalQuestion('No good.{reason}', null)}
-        settled={null}
-        onAnswer={onAnswer}
-        onAnswered={vi.fn()}
-        locked={false}
-      />,
-    );
-
-    await user.click(screen.getByRole('button', { name: 'Yes' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(/^No good\.$/);
-  });
-
-  it("draws the route's words when the send set no sentence for the refusal", async () => {
-    const user = userEvent.setup();
-    // The answer door's refusal already carries the route's transport sentence for its code.
-    const onAnswer = vi
-      .fn()
-      .mockRejectedValue(new ChatApiError('Closed now.', 400, 'answer_retries_spent', null));
-    render(
-      <QuestionCard
-        identity="site-alpha"
-        question={refusalQuestion('No good: {reason}', null)}
-        settled={null}
-        onAnswer={onAnswer}
-        onAnswered={vi.fn()}
-        locked={false}
-      />,
-    );
-
-    await user.click(screen.getByRole('button', { name: 'Yes' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent('Closed now.');
-  });
-
-  it("keeps the route's sentence for a body the route refused itself, even with a sentence set", async () => {
-    const user = userEvent.setup();
-    const onAnswer = vi
-      .fn()
-      .mockRejectedValue(new ChatApiError("That answer couldn't be sent.", 400, null, null));
-    render(
-      <QuestionCard
-        identity="site-alpha"
-        question={refusalQuestion('No good: {reason}', 'Closed: {reason}')}
-        settled={null}
-        onAnswer={onAnswer}
-        onAnswered={vi.fn()}
-        locked={false}
-      />,
-    );
-
-    await user.click(screen.getByRole('button', { name: 'Yes' }));
-
-    expect(await screen.findByRole('alert')).toHaveTextContent("That answer couldn't be sent.");
   });
 });

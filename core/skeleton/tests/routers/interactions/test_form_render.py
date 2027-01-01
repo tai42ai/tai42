@@ -9,10 +9,13 @@ import re
 
 import pytest
 
+from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.form_render import _reactions_attr
 
 from ._harness import _seed_form, _seed_form_payload, _seed_reacting_form, make_request
+
+_BUILT_IN = resolved_reply_texts(None, ())
 
 
 async def test_get_form_ticket_renders_schema_form(wired):
@@ -363,7 +366,7 @@ async def test_get_form_ticket_renders_chips_for_an_array_of_strings(wired):
     body = bytes(resp.body).decode()
     # Several chips selected -> checkboxes, data-kind="array"; the required group still carries
     # the data-array-required marker the submit script checks.
-    assert '<fieldset class="chips" data-array-required="1">' in body
+    assert '<fieldset class="chips" data-array-required="1" data-msg-min_items="Choose at least 1 option">' in body
     assert '<label class="choice chip"><input type="checkbox" data-field="tags" data-kind="array" value="a"' in body
 
 
@@ -549,17 +552,14 @@ async def test_get_form_ticket_select_without_a_choice_label_keeps_the_dash(wire
 
 
 async def test_get_form_ticket_draws_the_wording_text_attributes(wired):
-    # The caller's form-page sentences, refusal sentence and submitted copy ride escaped data-*
-    # attributes the constant script reads; each is written only when set.
+    # The caller's lines and end states ride escaped data-* attributes the constant script reads.
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
     payload = {
         "schema": schema,
         "wording": {
-            "answer": {"rejected": "No vale ({reason}).", "rejected_final": "Cerrada <{reason}>"},
             "form": {"step_progress": "Paso {step} de {steps}", "review_empty": "Nada <todavía>"},
             "answer_page": {
                 "done": {"heading": "Listo", "text": "Ya respondida"},
-                "form": {"failed": "Fallo al enviar.", "choose_one": "Elige una."},
                 "submitted": {"heading": "Enviado", "text": "Gracias"},
             },
         },
@@ -567,34 +567,18 @@ async def test_get_form_ticket_draws_the_wording_text_attributes(wired):
     await _seed_form_payload(wired, format_payload=payload)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     body = bytes(resp.body).decode()
-    assert 'data-text-rejected="No vale ({reason})."' in body
-    assert 'data-text-failed="Fallo al enviar."' in body
-    assert 'data-text-choose_one="Elige una."' in body
     assert 'data-submitted-heading="Enviado"' in body
     assert 'data-submitted-text="Gracias"' in body
-    assert 'data-text-closed="Cerrada &lt;{reason}&gt;"' in body
     assert 'data-text-step_progress="Paso {step} de {steps}"' in body
     assert 'data-text-review_empty="Nada &lt;todavía&gt;"' in body
     assert 'data-done-heading="Listo"' in body
     assert 'data-done-text="Ya respondida"' in body
-    # Unset members draw no attribute.
-    assert "data-text-network_error" not in body
-    assert "data-text-date_unavailable" not in body
 
 
-def test_the_form_page_says_already_answered_in_the_done_page_s_sentence():
-    from tai42_skeleton.routers.interactions.form_script import FORM_SUBMIT_SCRIPT
-    from tai42_skeleton.routers.interactions.pages import _render_done_page
-
-    sentence = re.findall('<p dir="auto">(.*)</p>', _render_done_page(None))[0]
-    assert f"showEnd('done', {json.dumps(sentence)});" in FORM_SUBMIT_SCRIPT
-
-
-def test_unset_sentences_draw_no_attribute():
+def test_an_unset_progress_and_empty_review_line_draw_no_attribute():
     markup = _markup(_page({"name": {"type": "string"}}))
-    assert "data-text-" not in markup
-    assert "data-submitted-" not in markup
-    assert "data-done-" not in markup
+    assert "data-text-step_progress" not in markup
+    assert "data-text-review_empty" not in markup
 
 
 async def test_get_form_ticket_renders_display_blocks_among_the_fields_and_review(wired):
@@ -807,7 +791,7 @@ def _page(
         payload["pages"] = pages
     if data is not None:
         payload["data"] = data
-    return _render_form_page(payload)
+    return _render_form_page(payload, _BUILT_IN)
 
 
 def test_a_pattern_field_carries_its_regex_and_the_platform_sentence():
@@ -842,7 +826,7 @@ def test_every_element_of_a_persons_text_takes_its_direction_from_it():
         assert f'{opened} dir="auto"' in body
     for control in ('<input data-field="name"', '<textarea data-field="note"'):
         assert re.search(rf'{control}[^>]* dir="auto"', body)
-    for page in (_render_confirm_page(None), _render_done_page(None), _render_awaiting_page(None)):
+    for page in (_render_confirm_page(None), _render_done_page(None, _BUILT_IN), _render_awaiting_page(None)):
         assert " lang=" not in page
         assert '<h1 dir="auto">' in page
         assert '<p dir="auto">' in page
@@ -942,7 +926,7 @@ def test_the_callers_invalid_sentence_rides_every_choice_and_checkbox():
     assert '<fieldset data-invalid="No &lt;pick&gt;">' in markup
     assert '<fieldset class="chips" data-invalid="No &lt;chip&gt;">' in markup
     assert '<select data-field="big" data-kind="string" dir="auto" data-invalid="No &lt;big&gt;">' in markup
-    assert '<fieldset data-array-required="1" data-invalid="No &lt;tags&gt;">' in markup
+    assert '<fieldset data-array-required="1" data-invalid="No &lt;tags&gt;" data-msg-min_items=' in markup
     assert '<fieldset class="chips" data-invalid="No &lt;pills&gt;">' in markup
     assert '<textarea data-field="lines" data-kind="arraytext" dir="auto" data-invalid="No &lt;lines&gt;">' in markup
     assert 'data-field="agree" data-kind="boolean" type="checkbox" ' in markup
@@ -959,7 +943,8 @@ def test_a_select_option_whose_second_line_is_folded_carries_its_label_alone():
             {
                 "schema": {"type": "object", "properties": {"pick": {"type": "string", "enum": ["v0"]}}},
                 "data": {"options": {"pick": options}},
-            }
+            },
+            _BUILT_IN,
         )
     )
     assert '<option value="v0" data-label="Label 0">Label 0 — &lt;more&gt;</option>' in markup
@@ -1173,19 +1158,6 @@ def test_the_page_script_bounds_each_range_end_picker_by_its_shown_start():
 # === the caller's form and field words on the callback page ==================
 
 
-def test_the_could_not_update_sentence_rides_the_form_chapter():
-    body = _page({"name": {"type": "string"}}, wording={"form": {"update_failed": "No se pudo actualizar: {reason}"}})
-    assert 'data-text-update_failed="No se pudo actualizar: {reason}"' in body
-
-
-def test_the_page_chapter_no_longer_carries_the_could_not_update_sentence():
-    body = _page(
-        {"name": {"type": "string"}},
-        wording={"answer_page": {"form": {"update_failed": "No se pudo actualizar."}}},
-    )
-    assert "data-text-update_failed" not in body.split("<script>")[0]
-
-
 def test_the_callers_length_hint_replaces_the_maximum_line():
     body = _page(
         {
@@ -1264,7 +1236,7 @@ def test_the_callers_required_sentence_rides_every_required_control():
     assert re.search(rf'<input data-field="name"[^>]* required data-required="{escaped}"', body)
     assert len(re.findall(rf'type="radio"[^>]* required data-required="{escaped}"', body)) == 2
     assert re.search(rf'<select data-field="big"[^>]* required data-required="{escaped}"', body)
-    assert re.search(rf'<fieldset data-array-required="1" data-required="{escaped}">', body)
+    assert re.search(rf'<fieldset data-array-required="1" data-required="{escaped}" ', body)
     assert re.search(rf'<input data-field="start"[^>]* required data-required="{escaped}"', body)
     assert re.search(rf'<input data-field="end"[^>]* required data-required="{escaped}"', body)
     assert re.search(rf'<input data-field="count"[^>]* required data-required="{escaped}"', body)

@@ -1677,10 +1677,9 @@ def test_a_restore_takes_out_the_groups_registered_since_and_puts_back_the_repla
 @pytest.mark.usefixtures("_no_registration_listeners")
 def test_a_group_taken_out_registers_again_and_binds_when_its_package_is_named(monkeypatch):
     bind_respawn_class_env()
-    before, bindings = settings_registrations(), respawn_class_bindings()
+    before = settings_registrations()
     registry._register(TakenOutSettings)
     restore_settings_registrations(before)
-    restore_respawn_class_bindings(bindings)
     monkeypatch.setenv("TAKENOUT_URL", "redis://b")
     calls: list[str] = []
     on_settings_registered(lambda info: calls.append(info.name))

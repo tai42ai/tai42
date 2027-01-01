@@ -40,7 +40,7 @@ from typing import Final, cast
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import Correlation, ReplyWindow
-from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
+from tai42_contract.interactions.models import AnswerMismatchPolicy
 from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
 from tai42_kit.conversations.inbound_claim import (
     DeliveryClaim,
@@ -98,21 +98,19 @@ async def reserve_pending(
     timeout_at: datetime,
     *,
     on_mismatch: AnswerMismatchPolicy,
-    wording: Wording | None,
 ) -> None:
     """Reserve the pair for one question until ``timeout_at``.
 
     A spent deadline raises ``ChannelDeliveryError``; a pair that already holds a question raises
-    the kit's ``PendingReplyExistsError``. The ask's ``on_mismatch`` digression policy and its
-    per-send ``wording`` catalogue are carried from the delivery onto the record, so the shared
-    answer ladder reads the caller's refusal sentence and policy when a typed reply is rejected.
+    the kit's ``PendingReplyExistsError``. The ask's ``on_mismatch`` digression policy is
+    carried from the delivery onto the record, so the shared answer ladder reads it when a typed
+    reply is rejected.
     """
     entry = Correlation(
         callback_url=callback_url,
         interaction_id=interaction_id,
         ttl_deadline=timeout_at,
         on_mismatch=on_mismatch,
-        wording=wording,
     )
     await twilio_correlation_store.reserve(correlation_key(twilio_number, human_number), entry)
 

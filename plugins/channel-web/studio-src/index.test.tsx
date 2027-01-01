@@ -1,7 +1,7 @@
 /**
  * The bundle's register entry: it captures the web channel item's mount base and registers
- * the `web` channel's one route panel, gated on the gate, words and settings routes under
- * that base. The panel draws the entry-gate, the words and the settings sections, each where
+ * the `web` channel's one route panel, gated on the gate and settings routes under
+ * that base. The panel draws the entry-gate and the settings sections, each where
  * the caller's projection reaches that section's routes. With no mount it still registers the panel (no
  * capability: full projection only), and every section then shows its unavailable card with
  * no request made.
@@ -44,7 +44,7 @@ function recordingContext(mounts: Record<string, string>) {
 }
 
 describe('register', () => {
-  it('registers the web panel gated on the gate, words and settings routes under the captured base', () => {
+  it('registers the web panel gated on the gate and settings routes under the captured base', () => {
     const { context, panels } = recordingContext({ web: '/api/chat-alt' });
     register(context);
     expect(getMountBase()).toBe('/api/chat-alt');
@@ -53,7 +53,7 @@ describe('register', () => {
       channel: 'web',
       title: 'Web chat',
       requiredCapabilities: {
-        routes: ['/api/chat-alt/gates', '/api/chat-alt/words', '/api/chat-alt/settings'],
+        routes: ['/api/chat-alt/gates', '/api/chat-alt/settings'],
       },
     });
   });
@@ -66,14 +66,13 @@ describe('register', () => {
     expect(panels[0]?.requiredCapabilities).toBeUndefined();
 
     const Panel = panels[0]!.component;
-    const request = doorRequest({ getGate: vi.fn(), getWords: vi.fn(), getSettings: vi.fn() });
+    const request = doorRequest({ getGate: vi.fn(), getSettings: vi.fn() });
     renderWithClient(
       <Panel pluginId="tai42_channel_web" route={webRoute()} />,
       stubClient(request),
       { projected: true },
     );
     expect(await screen.findByText('Entry gate unavailable')).toBeInTheDocument();
-    expect(screen.getByText('Words unavailable')).toBeInTheDocument();
     expect(screen.getByText('Settings unavailable')).toBeInTheDocument();
     expect(request).not.toHaveBeenCalled();
   });
@@ -86,7 +85,6 @@ describe('the web route panel', () => {
     const Panel = panels[0]!.component;
     const request = doorRequest({
       getGate: vi.fn().mockResolvedValue({ enabled: false, codes: [] }),
-      getWords: vi.fn().mockResolvedValue({}),
       getSettings: vi.fn().mockResolvedValue({}),
     });
     renderWithClient(
@@ -97,12 +95,12 @@ describe('the web route panel', () => {
     return request;
   }
 
-  it('draws the entry gate, the words and the settings in order for a full projection', async () => {
+  it('draws the entry gate and the settings in order for a full projection', async () => {
     renderRegistered();
     await screen.findByRole('heading', { name: 'Entry gate' });
     expect(
       screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent),
-    ).toEqual(['Entry gate', 'Words', 'Settings']);
+    ).toEqual(['Entry gate', 'Settings']);
   });
 
   it('draws only the entry gate where the projection reaches only the gate routes', async () => {
@@ -110,25 +108,10 @@ describe('the web route panel', () => {
       scopedProjection({ '/api/channels/web/gates/{identity}': ['GET'] }),
     );
     expect(await screen.findByText('No entry codes')).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Words' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Settings' })).not.toBeInTheDocument();
     expect(request.mock.calls.map((call) => call[0])).toEqual([
       '/api/channels/web/gates/web-ident',
     ]);
-  });
-
-  it('draws only the words where the projection reaches only the words routes', async () => {
-    const request = renderRegistered(
-      scopedProjection({ '/api/channels/web/words/{identity}': ['GET'] }),
-    );
-    expect(await screen.findByRole('heading', { name: 'Words' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Entry gate' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Settings' })).not.toBeInTheDocument();
-    await waitFor(() => {
-      expect(request.mock.calls.map((call) => call[0])).toEqual([
-        '/api/channels/web/words/web-ident',
-      ]);
-    });
   });
 
   it('draws only the settings where the projection reaches only the settings routes', async () => {
@@ -137,7 +120,6 @@ describe('the web route panel', () => {
     );
     expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Entry gate' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Words' })).not.toBeInTheDocument();
     await waitFor(() => {
       expect(request.mock.calls.map((call) => call[0])).toEqual([
         '/api/channels/web/settings/web-ident',

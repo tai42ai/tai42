@@ -4,7 +4,8 @@ One ``Protocol`` per feature area, grouped by subsystem into sibling modules. Th
 members are partitioned across these — each member lives in exactly one, save the shared
 leaf names: ``store`` (:class:`AppVersioning` + :class:`AppPresets` + :class:`AppToolMeta`)
 ``register`` (:class:`AppWebhookVerifiers` + :class:`AppChannels` + :class:`AppOwnership` +
-:class:`AppAgentKinds`) and ``get`` (:class:`AppWebhookVerifiers` + :class:`AppChannels` + :class:`AppAgentKinds`).
+:class:`AppAgentKinds` + :class:`AppPageKinds`) and ``get`` (:class:`AppWebhookVerifiers` +
+:class:`AppChannels` + :class:`AppAgentKinds`).
 Vendor return types follow the ``TYPE_CHECKING`` rule.
 """
 
@@ -29,6 +30,7 @@ from tai42_contract.app.facets.messaging import (
     PendingMessage,
 )
 from tai42_contract.app.facets.ownership import AppOwnership
+from tai42_contract.app.facets.publications import AppPageKinds
 from tai42_contract.app.facets.routing import (
     AppHttp,
     DeclaredRouteMetadata,
@@ -66,6 +68,7 @@ __all__ = [
     "AppMedia",
     "AppMonitoring",
     "AppOwnership",
+    "AppPageKinds",
     "AppPresets",
     "AppSandboxes",
     "AppStates",

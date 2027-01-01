@@ -25,6 +25,8 @@ from .mode import get_conversation_thread_mode, set_conversation_thread_mode
 from .models import MAX_THREAD_PAGE_SIZE
 from .operator_send import send_conversation_thread_message
 from .persons import get_conversation_person, set_conversation_person_locale
+from .reaction import react_to_message
+from .reply_codes import list_conversation_reply_codes
 from .routes import (
     create_conversation_route,
     delete_conversation_route,
@@ -63,9 +65,11 @@ __all__ = [
     "get_conversation_thread",
     "get_conversation_thread_mode",
     "list_conversation_configs",
+    "list_conversation_reply_codes",
     "list_conversation_routes",
     "list_conversation_threads",
     "list_failed_conversations",
+    "react_to_message",
     "route_registration",
     "search_conversation_messages",
     "send_conversation_thread_message",

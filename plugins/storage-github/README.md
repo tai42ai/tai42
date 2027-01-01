@@ -103,6 +103,11 @@ a log line, repr, or error message.
 - **Deletes** are two REST calls. A delete GitHub answers with a 404 is taken as a
   missing file only where the file is gone; one refused because the token may not write
   raises GitHub's error.
+- **One commit at a time**: every write and delete is a commit on the branch, and GitHub
+  answers `409` to commits made side by side. The provider makes its own one after another,
+  so writing many files takes the sum of their times. A commit that still meets one made
+  elsewhere (another process, a person's push) is made again up to seven times, each after a
+  short random wait; GitHub's error is raised where the last one is refused too.
 - **Listing** uses the recursive Git Trees API (one request) and raises loudly on
   a `truncated` response rather than acting on a partial listing. `list(directory)`
   reads the tree of that directory alone (`<branch>:<directory>`), so it grows with

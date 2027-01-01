@@ -19,6 +19,8 @@ import {
   isTimestamp,
   locationOf,
   mediaOf,
+  messageIdOf,
+  messageReactionOf,
   optionsOf,
   parseJson,
   sectionsOf,
@@ -32,6 +34,8 @@ import {
   type ChatItem,
   type LocationPoint,
   type MediaItem,
+  type MessageReaction,
+  NO_REACTIONS,
   type OptionSection,
   type SettledEnd,
   type StreamModel,
@@ -64,15 +68,14 @@ function malformed(event: string): FrameOutcome {
 function withItem(model: StreamModel, item: ChatItem): StreamModel {
   if (!model.ids.has(item.id)) {
     return {
+      ...model,
       items: [...model.items, item],
       ids: new Set(model.ids).add(item.id),
-      settled: model.settled,
     };
   }
   return {
+    ...model,
     items: model.items.map((existing) => (existing.id === item.id ? item : existing)),
-    ids: model.ids,
-    settled: model.settled,
   };
 }
 
@@ -87,6 +90,8 @@ function applyMessageFrame(
   if (typeof text !== 'string' || !isTimestamp(ts)) return malformed(event);
   const clientMessageId = clientMessageIdOf(payload.client_message_id);
   if (clientMessageId === undefined) return malformed(event);
+  const mediumMessageId = direction === 'in' ? messageIdOf(payload.medium_message_id) : null;
+  if (mediumMessageId === undefined) return malformed(event);
   // The visitor's own attachments ride the inbound message; parsed by the same
   // vetted-media check a card's media is, so one off-shape item taints the frame
   // rather than reaching an `src`/`href` unchecked.
@@ -98,7 +103,16 @@ function applyMessageFrame(
   const media = parsedMedia?.length === 0 ? null : parsedMedia;
   return {
     kind: 'model',
-    model: withItem(model, { kind: 'message', id, direction, text, ts, media, clientMessageId }),
+    model: withItem(model, {
+      kind: 'message',
+      id,
+      direction,
+      mediumMessageId,
+      text,
+      ts,
+      media,
+      clientMessageId,
+    }),
   };
 }
 
@@ -288,11 +302,7 @@ function withSettled(model: StreamModel, interactionId: string, end: SettledEnd)
   if (model.settled.has(interactionId)) return { kind: 'model', model };
   return {
     kind: 'model',
-    model: {
-      items: model.items,
-      ids: model.ids,
-      settled: new Map(model.settled).set(interactionId, end),
-    },
+    model: { ...model, settled: new Map(model.settled).set(interactionId, end) },
   };
 }
 
@@ -314,6 +324,37 @@ function applySettledFrame(
   const { interaction_id: interactionId, end } = payload;
   if (typeof interactionId !== 'string' || !isSettledEnd(end)) return malformed(event);
   return withSettled(model, interactionId, end);
+}
+
+/** Put one emoji on a message, or take it off. Recorded by the message's id rather than
+ * applied to its item, so a reaction that arrives before its message shows with it. */
+function withReaction(
+  model: StreamModel,
+  { messageId, direction, emoji, removed }: MessageReaction,
+): StreamModel {
+  const held = model.reactions.get(messageId) ?? NO_REACTIONS;
+  const side = held[direction];
+  if (side.includes(emoji) !== removed) return model;
+  const next = removed ? side.filter((one) => one !== emoji) : [...side, emoji];
+  return {
+    ...model,
+    reactions: new Map(model.reactions).set(messageId, { ...held, [direction]: next }),
+  };
+}
+
+/** A redelivered reaction changes nothing: folded again, an emoji since taken off would
+ * come back until the replay reached its removal. */
+function applyMessageReactionFrame(
+  model: StreamModel,
+  payload: Record<string, unknown>,
+  id: string,
+  event: string,
+): FrameOutcome {
+  const reaction = messageReactionOf(payload);
+  if (reaction === undefined || !isTimestamp(payload.ts)) return malformed(event);
+  if (model.ids.has(id)) return { kind: 'model', model };
+  const seen = { ...model, ids: new Set(model.ids).add(id) };
+  return { kind: 'model', model: withReaction(seen, reaction) };
 }
 
 function applyWorkingFrame(
@@ -352,6 +393,8 @@ export function applyFrame(model: StreamModel, frame: SseFrame): FrameOutcome {
       return applyAnsweredFrame(model, payload, frame.event);
     case 'chat.settled':
       return applySettledFrame(model, payload, frame.event);
+    case 'chat.message_reaction':
+      return applyMessageReactionFrame(model, payload, id, frame.event);
     case 'chat.unavailable':
       return applyUnavailableFrame(model, payload, id, frame.event);
     case 'chat.working':

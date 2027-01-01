@@ -36,6 +36,9 @@ ALLOWED_THIRD_PARTY = frozenset(
         "filetype",
         "httpx",
         "idna",
+        # jsonschema's optional format checkers (jsonpointer, rfc3339_validator and its six), which
+        # it imports where they are installed: the test-only skeleton's closure installs them.
+        "jsonpointer",
         "jsonschema",
         "jsonschema_specifications",
         # redis<6 imports PyJWT eagerly at import time.
@@ -50,10 +53,14 @@ ALLOWED_THIRD_PARTY = frozenset(
         "python_multipart",
         "redis",
         "referencing",
+        "rfc3339_validator",
         "rich",
         "rpds",
         # ruamel (YAML) reaches the graph through tai42_kit.utils.data.
         "ruamel",
+        "six",
+        # anyio imports sniffio where it is installed: the test-only skeleton's closure installs it.
+        "sniffio",
         "starlette",
         "typing_extensions",
         "typing_inspection",

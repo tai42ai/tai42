@@ -10,6 +10,7 @@ from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -115,12 +116,15 @@ EXPECTED_FACADE = {
     "claim_answer",
     "probe_interval_seconds",
     "record_send_receipt",
-    # conversations (7)
+    # conversations (10)
     "accept",
+    "accept_reaction",
     "pending_messages",
+    "reads_route",
     "record_delivery_status",
     "await_delivery",
     "send_recorded",
+    "reply_texts",
     "register_target_validator",
     "notify_inbound_rejected",
     # media (4)
@@ -308,7 +312,7 @@ EXPECTED_FACADE = {
 # The names more than one facet exposes, each with the facets that do.
 EXPECTED_SHARED = {
     "store": {"AppVersioning", "AppPresets", "AppToolMeta"},
-    "register": {"AppWebhookVerifiers", "AppChannels", "AppOwnership", "AppAgentKinds"},
+    "register": {"AppWebhookVerifiers", "AppChannels", "AppOwnership", "AppAgentKinds", "AppPageKinds"},
     "get": {"AppWebhookVerifiers", "AppChannels", "AppAgentKinds"},
     "react": {"AppChannels", "AppInteractions"},
 }
@@ -331,13 +335,16 @@ def test_declared_route_metadata_body_and_family_default_none():
     assert meta.max_body_bytes is None
     assert meta.resolve_max_body_bytes is None
     assert meta.max_body_refusal is None
-    assert meta.request_media_types is None
+    assert meta.request_models_by_media_type == {}
     assert meta.rate_limit_family is None
     assert meta.rate_limit_budget is None
 
 
 def test_declared_route_metadata_carries_body_and_family_overrides():
     from tai42_contract.app import DeclaredRouteMetadata, RateLimitBudget
+
+    class _Upload(BaseModel):
+        file: bytes
 
     meta = DeclaredRouteMetadata(
         reload_gated=False,
@@ -346,13 +353,13 @@ def test_declared_route_metadata_carries_body_and_family_overrides():
         success_status=200,
         max_body_bytes=26214400,
         max_body_refusal="the upload exceeds 26214400 bytes",
-        request_media_types=("multipart/form-data",),
+        request_models_by_media_type={"multipart/form-data": _Upload},
         rate_limit_family="synthetic_uploads",
         rate_limit_budget=RateLimitBudget(limit=20, burst=5),
     )
     assert meta.max_body_bytes == 26214400
     assert meta.max_body_refusal == "the upload exceeds 26214400 bytes"
-    assert meta.request_media_types == ("multipart/form-data",)
+    assert meta.request_models_by_media_type == {"multipart/form-data": _Upload}
     assert meta.rate_limit_family == "synthetic_uploads"
     assert meta.rate_limit_budget == RateLimitBudget(limit=20, burst=5)
 
@@ -417,6 +424,7 @@ def test_facade_partition_against_frozen_surface():
         AppMedia,
         AppMonitoring,
         AppOwnership,
+        AppPageKinds,
         AppPresets,
         AppSandboxes,
         AppStates,
@@ -431,6 +439,7 @@ def test_facade_partition_against_frozen_surface():
     subs = [
         AppTools,
         AppAgentKinds,
+        AppPageKinds,
         AppBackends,
         AppSandboxes,
         AppStorage,
@@ -471,12 +480,13 @@ def test_facade_partition_against_frozen_surface():
     assert shared == EXPECTED_SHARED
 
 
-def test_taiapp_exposes_twenty_seven_namespaces():
+def test_taiapp_exposes_twenty_eight_namespaces():
     from tai42_contract.app import TaiApp
 
     assert protocol_members(TaiApp) == {
         "tools",
         "agent_kinds",
+        "page_kinds",
         "backends",
         "sandboxes",
         "storage",
@@ -503,6 +513,15 @@ def test_taiapp_exposes_twenty_seven_namespaces():
         "compute",
         "ownership",
     }
+
+
+@pytest.mark.parametrize("method", ["bind", "create", "save_version"])
+def test_the_presets_facet_takes_the_conversions(method: str):
+    from tai42_contract.app import AppPresets
+
+    conversions = inspect.signature(getattr(AppPresets, method)).parameters["conversions"]
+    assert conversions.default is None
+    assert conversions.kind is inspect.Parameter.KEYWORD_ONLY
 
 
 def test_backend_surface_is_task_runtime_only():
@@ -803,6 +822,7 @@ def test_hosted_ui_is_a_zero_arg_query_of_the_declared_paths():
         "invite_query_key",
         "oauth_callback_path",
         "connectors_path",
+        "authorize_path",
     ]
 
 
@@ -863,6 +883,11 @@ def test_app_conversations_is_runtime_checkable_and_shaped():
         ) -> str:
             return "m-1"
 
+        async def accept_reaction(
+            self, channel: str, our_identity: str, client_address: str, cap_key: str, reaction: object
+        ) -> None:
+            return None
+
         async def record_delivery_status(
             self, channel: str, provider_message_id: str, status: object, *, errors: object = None
         ) -> None:
@@ -871,11 +896,17 @@ def test_app_conversations_is_runtime_checkable_and_shaped():
         async def await_delivery(self, channel: str, provider_message_id: str) -> None:
             return None
 
+        async def reply_texts(self, **kwargs: object) -> object:
+            return None
+
         async def send_recorded(self, **kwargs: object) -> object:
             return None
 
         async def pending_messages(self, *, after: str) -> list[object]:
             return []
+
+        async def reads_route(self, channel: str, our_identity: str, *, principal: str) -> bool:
+            return False
 
         def register_target_validator(self, target_kind: object, target_name: object, validator: object) -> None:
             return None
@@ -925,6 +956,15 @@ def test_facet_methods_are_coroutines_with_the_expected_parameters():
     ]
     reply_to_param = inspect.signature(AppConversations.accept).parameters["reply_to_medium_message_id"]
     assert reply_to_param.default is inspect.Parameter.empty
+    assert inspect.iscoroutinefunction(AppConversations.accept_reaction)
+    assert list(inspect.signature(AppConversations.accept_reaction).parameters) == [
+        "self",
+        "channel",
+        "our_identity",
+        "client_address",
+        "cap_key",
+        "reaction",
+    ]
     assert inspect.iscoroutinefunction(AppConversations.record_delivery_status)
     assert list(inspect.signature(AppConversations.record_delivery_status).parameters) == [
         "self",
@@ -938,6 +978,14 @@ def test_facet_methods_are_coroutines_with_the_expected_parameters():
         "self",
         "channel",
         "provider_message_id",
+    ]
+    assert inspect.iscoroutinefunction(AppConversations.reply_texts)
+    assert list(inspect.signature(AppConversations.reply_texts).parameters) == [
+        "self",
+        "channel",
+        "our_identity",
+        "client_address",
+        "inbound_locale",
     ]
     assert inspect.iscoroutinefunction(AppConversations.send_recorded)
     recorded_sig = inspect.signature(AppConversations.send_recorded)
@@ -958,6 +1006,10 @@ def test_facet_methods_are_coroutines_with_the_expected_parameters():
     pending_sig = inspect.signature(AppConversations.pending_messages)
     assert list(pending_sig.parameters) == ["self", "after"]
     assert pending_sig.parameters["after"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert inspect.iscoroutinefunction(AppConversations.reads_route)
+    reads_sig = inspect.signature(AppConversations.reads_route)
+    assert list(reads_sig.parameters) == ["self", "channel", "our_identity", "principal"]
+    assert reads_sig.parameters["principal"].kind is inspect.Parameter.KEYWORD_ONLY
     assert inspect.iscoroutinefunction(AppConversations.notify_inbound_rejected)
     rejected_sig = inspect.signature(AppConversations.notify_inbound_rejected)
     rejected_names = ["channel_id", "recipient", "sender_identity", "kind", "reason", "locale"]

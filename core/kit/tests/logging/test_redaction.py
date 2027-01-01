@@ -27,8 +27,10 @@ from tai42_kit.logging import (
     redact_url_userinfo,
     redact_urls_in_text,
     redaction,
+    redaction_registrations,
     register_record_redactor,
     register_transport_redaction,
+    restore_redaction_registrations,
 )
 from tai42_kit.logging.logger import AccessLogQueryMaskingFilter
 
@@ -358,6 +360,40 @@ def test_a_transport_marker_that_is_not_a_non_empty_string_is_refused():
     expected = "transport redactor 'bad': every marker must be a non-empty string, got ''"
     with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
         register_transport_redaction("bad", markers=("",), redact=_mask_synth)
+
+
+# --- the registrations taken and put back -----------------------------------------
+
+
+def _mask_all(_text: str) -> str:
+    return "<all masked>"
+
+
+def test_a_restore_gives_the_record_redactors_back_as_they_were_taken():
+    _register_synth()
+    install_record_redaction()
+    before = redaction_registrations()
+    register_record_redactor("synthetic", markers=("OTHER-",), redact=_mask_all)
+    register_record_redactor("later", markers=("LATER-",), redact=_mask_all)
+
+    restore_redaction_registrations(before)
+
+    assert _make("tai42_x", "SYNTH-secret").getMessage() == "SYNTH-<masked>"
+    assert _make("tai42_x", "OTHER-a LATER-b").getMessage() == "OTHER-a LATER-b"
+
+
+def test_a_restore_gives_the_transport_redactors_back_as_they_were_taken(caplog: pytest.LogCaptureFixture):
+    register_transport_redaction("synthetic", markers=("SYNTH-",), redact=_mask_synth)
+    before = redaction_registrations()
+    register_transport_redaction("synthetic", markers=("OTHER-",), redact=_mask_all)
+    register_transport_redaction("later", markers=("LATER-",), redact=_mask_all)
+
+    restore_redaction_registrations(before)
+
+    with caplog.at_level(logging.INFO):
+        logging.getLogger("httpx").info("SYNTH-secret")
+        logging.getLogger("httpx").info("OTHER-a LATER-b")
+    assert [record.getMessage() for record in caplog.records] == ["SYNTH-<masked>", "OTHER-a LATER-b"]
 
 
 # --- URL redaction ----------------------------------------------------------------

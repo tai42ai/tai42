@@ -23,6 +23,7 @@ from tai42_e2e.manifests.channels import (
 )
 from tai42_e2e.manifests.connectors import _connector_rows, connector_keys_env, packaged_installed_connector
 from tai42_e2e.manifests.feature_env import (
+    PUBLIC_HOST,
     STUB_CHANNEL_MODULE,
     _base_env,
     _memory_checkpoint_env,
@@ -33,6 +34,7 @@ from tai42_e2e.manifests.sessions import SANDBOX_FAKE_MODULE
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
+    _MEDIA_CONVERSION_TOOL_ENTRIES,
     _PROJECTED_API_TOOLS,
     _builtin_entries,
     _probe_tools_entry,
@@ -230,7 +232,8 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     sessions families are mounted with the fake kind over the fake sandbox provider, so a route whose
     ``agent`` target names a template of the fake kind opens a session per address, whose turn answers
     its input's text back; the media door is mounted so an api door message names the uploads its
-    attachments carry."""
+    attachments carry, and the media formats' door with the platform's reader and the fixture tools that
+    convert, so a file is converted on its way."""
     manifest = {
         "default_routers": "none",
         "lifecycle_modules": [variants.identity.lifecycle_module],
@@ -259,6 +262,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_skeleton.routers.agents",
             "tai42_skeleton.routers.sessions",
             "tai42_skeleton.routers.media",
+            "tai42_skeleton.routers.media_formats",
         ],
         "agents": [agent_kind_row(FAKE_KIND_MODULE)],
         "sandbox_module": SANDBOX_FAKE_MODULE,
@@ -279,6 +283,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             # The in-process conversation door tools (send_conversation_message / _event): a run
             # posts to a route or an existing thread under the deployment's own identity.
             {"title": "builtin-doors", "module": "tai42_skeleton.tools.builtin.doors"},
+            *_MEDIA_CONVERSION_TOOL_ENTRIES,
         ],
         "api_tools": _PROJECTED_API_TOOLS,
         # notify_user projects via ``api_tools``: the bridge suite drives it for the whatsapp
@@ -323,6 +328,23 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
         origin_allowlist_env_keys=["CONNECTORS_REDIRECT_URI_ALLOWLIST"],
     )
     return with_accounts_sign_in(config)
+
+
+def build_bridge_publishing_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The bridge profile that publishes: the publications router over the publish domain ``PUBLIC_HOST``, its own
+    public address being an IP address, and the limits router, whose door gives a person the grant to publish without
+    going live."""
+    base = build_bridge_stack(res, variants)
+    manifest = {
+        **base.manifest,
+        "routers_modules": [
+            *base.manifest["routers_modules"],
+            "tai42_skeleton.routers.publications",
+            "tai42_skeleton.routers.limits",
+        ],
+    }
+    env = {**base.env, "TAI_PUBLICATIONS_DOMAIN": PUBLIC_HOST}
+    return dataclasses.replace(base, name="bridge-publishing", manifest=manifest, env=env)
 
 
 def build_whatsapp_bare_stack(res: StackResources, variants: Variants) -> StackConfig:

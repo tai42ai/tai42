@@ -2,6 +2,7 @@ import { act, cleanup, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { ChatApiError } from '@/api';
 import { question, renderCard } from '@/question-card.test-support';
 
 afterEach(() => {
@@ -21,7 +22,7 @@ function refusableAnswer() {
     onAnswer,
     refuse: () =>
       act(async () => {
-        reject(new Error('That answer was not accepted.'));
+        reject(new ChatApiError('That answer was not accepted.', 400, null));
       }),
   };
 }

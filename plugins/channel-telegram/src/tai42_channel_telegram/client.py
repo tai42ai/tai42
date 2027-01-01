@@ -14,7 +14,7 @@ from typing import Any, NamedTuple
 
 import httpx
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.net.transient_http import is_transient_status
 
@@ -163,6 +163,26 @@ async def get_file(token: str, file_id: str) -> str:
 async def send_chat_action(token: str, chat_id: int, action: str) -> None:
     """Show ``chat_id`` a status indicator (``sendChatAction``); a failure raises as :func:`call_method` does."""
     await call_method(token, "sendChatAction", {"chat_id": chat_id, "action": action}, context=f"chat {chat_id}")
+
+
+# The descriptions of the Bot API's refusals of an emoji itself: one Telegram does not take as a
+# reaction, and a text that is no emoji reaction at all.
+_EMOJI_REFUSALS = frozenset({"Bad Request: REACTION_INVALID", "Bad Request: invalid reaction type specified"})
+
+
+async def set_message_reaction(token: str, chat_id: int, message_id: int, emoji: str) -> None:
+    """Put ``emoji`` on the message ``message_id`` of ``chat_id`` as the bot's reaction (``setMessageReaction``).
+
+    An emoji Telegram refuses raises :class:`~tai42_contract.channels.ChannelInputError` with its
+    ``description``; any other failure raises as :func:`call_method` does.
+    """
+    payload = {"chat_id": chat_id, "message_id": message_id, "reaction": [{"type": "emoji", "emoji": emoji}]}
+    try:
+        await call_method(token, "setMessageReaction", payload, context=f"message {message_id} of chat {chat_id}")
+    except TelegramRefusedError as exc:
+        if exc.description in _EMOJI_REFUSALS:
+            raise ChannelInputError(f"telegram refused the emoji {emoji!r}: {exc.description}") from exc
+        raise
 
 
 async def answer_callback_query(token: str, callback_query_id: str) -> None:

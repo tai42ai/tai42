@@ -4,7 +4,8 @@ Proves the ends of a turn's loop against the ACTUAL functions the doors run: the
 (``target._target_outcome``) starts the loop for the intake record once a target will run, so a
 queued turn and a manual-mode thread show nothing; the turn's end stops it on every outcome, and
 ``_deliver_channel`` stops it the instant the answer is about to send. The sign of a message a session took runs from
-the handing of the session's turn to the turn's end or its take-back, the record owing no reply from there.
+the opened turn's own step to the turn's end or its take-back, the record owing no reply from there; the handing
+starts none.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
+from tai42_skeleton.sessions.route_turn import OpenedRouteTurn
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .conftest import (
@@ -291,8 +293,8 @@ async def test_the_turns_end_stops_its_working_signal_on_every_outcome(outcome, 
     assert stopped == ["m-turn"]
 
 
-async def _session_turn_handed(conversations_env, monkeypatch) -> _SignalChannel:
-    """A session's turn handed the message ``m1`` of its route, the indicator shown."""
+async def _session_turn_signalling(conversations_env, monkeypatch) -> tuple[_SignalChannel, OpenedRouteTurn]:
+    """A session's turn opened on the message ``m1`` of its route, its sign started and the indicator shown."""
     conversations_env.seed_route("line")
     wire_session_route(monkeypatch, session_route())
     signal_channel = _SignalChannel()
@@ -301,15 +303,15 @@ async def _session_turn_handed(conversations_env, monkeypatch) -> _SignalChannel
     opened = await opened_route_turn(turn_opening("m1"))
     assert not working_signal.has_loop("m1")
 
-    await opened.hand()
+    opened.start_sign()
 
     await wait_reached(signal_channel.asserted, "the session's turn shown")
-    return signal_channel
+    return signal_channel, opened
 
 
-async def test_a_session_s_turn_on_a_route_with_the_indicator_off_shows_nothing(conversations_env, monkeypatch):
+async def test_handing_a_session_s_turn_starts_no_indicator(conversations_env, monkeypatch):
     conversations_env.seed_route("line")
-    wire_session_route(monkeypatch, session_route().model_copy(update={"working_signal_max_seconds": 0}))
+    wire_session_route(monkeypatch, session_route())
     signal_channel = _SignalChannel()
     monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
     await seed(delivered_message("m1", THREAD_BASE_EPOCH))
@@ -322,11 +324,42 @@ async def test_a_session_s_turn_on_a_route_with_the_indicator_off_shows_nothing(
     assert signal_channel.calls == []
 
 
+async def test_handing_a_session_s_turn_leaves_its_running_indicator_as_it_is(conversations_env, monkeypatch):
+    signal_channel, opened = await _session_turn_signalling(conversations_env, monkeypatch)
+    running = working_signal._SIGNALS["m1"]
+
+    await opened.hand()
+
+    assert working_signal._SIGNALS["m1"] is running
+    await _settle()
+    assert [active for active, _, _ in signal_channel.calls] == [True]
+    working_signal.stop("m1")
+    await wait_reached(signal_channel.cleared, "the indicator cleared")
+
+
+async def test_a_session_s_turn_on_a_route_with_the_indicator_off_shows_nothing(conversations_env, monkeypatch):
+    conversations_env.seed_route("line")
+    wire_session_route(monkeypatch, session_route().model_copy(update={"working_signal_max_seconds": 0}))
+    signal_channel = _SignalChannel()
+    monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
+    await seed(delivered_message("m1", THREAD_BASE_EPOCH))
+    opened = await opened_route_turn(turn_opening("m1"))
+
+    opened.start_sign()
+
+    assert not working_signal.has_loop("m1")
+    await _settle()
+    assert signal_channel.calls == []
+
+
+@pytest.mark.parametrize("handed", [True, False], ids=["handed", "not handed"])
 @pytest.mark.parametrize("end", ["settled", "taken back"])
 async def test_the_working_signal_runs_while_the_session_s_turn_on_the_message_does(
-    conversations_env, monkeypatch, end
+    conversations_env, monkeypatch, end, handed
 ):
-    signal_channel = await _session_turn_handed(conversations_env, monkeypatch)
+    signal_channel, opened = await _session_turn_signalling(conversations_env, monkeypatch)
+    if handed:
+        await opened.hand()
     assert working_signal.has_loop("m1")
     assert (await stored_record("m1")).reply_pending is True
 

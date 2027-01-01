@@ -66,6 +66,7 @@ from tai42_skeleton.app.admission import EpochAdmissionApp
 from tai42_skeleton.app.stream_shutdown_watch import start_stream_shutdown_watch
 from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
 from tai42_skeleton.config.config_mode import config_mode
+from tai42_skeleton.publications.surface import PublishedSurface
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp
@@ -140,8 +141,8 @@ def _release_app_token(manifest_path: str | None, saved_manifest_env: str | None
         _active_manifest_marker = ""
 
 
-def _build_inner_app(app, transport: Transport, stateless_http: bool):
-    """Build the inner serving app for the selected transport."""
+def _build_platform_app(app, transport: Transport, stateless_http: bool):
+    """Build the platform's own serving app for the selected transport."""
     if transport == "sse":
         logger.info("Initializing Legacy SSE App")
         return app.sse_app()
@@ -150,6 +151,11 @@ def _build_inner_app(app, transport: Transport, stateless_http: bool):
         return app.http_app(stateless_http=True)
     logger.info("Initializing Streamable HTTP App")
     return app.http_app()
+
+
+def _build_inner_app(app, transport: Transport, stateless_http: bool) -> ASGIApp:
+    """Build the inner serving app: the published surface before the platform's own app."""
+    return PublishedSurface(_build_platform_app(app, transport, stateless_http))
 
 
 async def _enter_boot_serving_app(

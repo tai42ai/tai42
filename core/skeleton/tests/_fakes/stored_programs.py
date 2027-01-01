@@ -37,6 +37,7 @@ from .bus import FakeBus
 from .jq_library_archive import archived_library
 from .jq_library_rows import install_library_rows
 from .memory_storage import InMemoryBytesStorage
+from .served_references import no_media_of_this_deployment, unread_served_media
 from .stored_file_ownership import install_held_stored_files
 from .stored_use import EveryStoredIdUsable
 from .template_holders import app_held_templates, fresh_referees
@@ -61,6 +62,8 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
         stored_ids_starting_with=stored_ids_starting_with,
     )
     install_held_stored_files(monkeypatch, store)

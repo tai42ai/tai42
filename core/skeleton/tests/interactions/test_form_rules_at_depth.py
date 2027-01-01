@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 import re
 from types import SimpleNamespace
@@ -297,8 +298,8 @@ def test_named_choices_are_judged_by_their_values_in_a_version_without_const(dep
 def _said(schema: dict[str, Any], answer: dict[str, Any], **sent: Any) -> str:
     with pytest.raises(AnswerMismatchError) as refused:
         check_answer(_question(schema), answer)
-    request = SimpleNamespace(answer_format=AnswerFormat.FORM, format_payload={"schema": schema, **sent})
-    return _mismatch_text(refused.value, cast("Any", request))
+    request = SimpleNamespace(channel=None, answer_format=AnswerFormat.FORM, format_payload={"schema": schema, **sent})
+    return asyncio.run(_mismatch_text(refused.value, cast("Any", request)))
 
 
 @pytest.mark.parametrize("depth", list(_DEPTHS))

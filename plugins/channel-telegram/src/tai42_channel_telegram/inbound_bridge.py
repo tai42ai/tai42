@@ -1,10 +1,11 @@
-"""The reply-correlation and conversation-bridge seam shared by the text door and the media path.
+"""The reply-correlation and conversation-bridge seam of the inbound door.
 
 Both an inbound text message and an inbound media member route the same way: a reply quoting
 the message of a pending ask resolves that ask through the ONE shared ladder; every other
 message bridges as a fresh turn keyed by the bot's id and the chat id. That routing, the opaque
 entry-params it carries, the sender-locale hint, and the ack helper live here so both callers
-share one implementation.
+share one implementation. A person's emoji on a message bridges under the same key, through the
+bridge's reaction door, and never reaches the ladder.
 """
 
 from __future__ import annotations
@@ -13,7 +14,8 @@ import logging
 
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import InboundAnswerOutcome, InboundBridge
+from tai42_contract.channels import InboundAnswerOutcome, InboundBridge, MessageReactionIn
+from tai42_contract.conversations import ReactionRateLimitedError
 from tai42_contract.interactions import MediaItem
 from tai42_contract.locale import InvalidLocaleError, normalize_optional_locale
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params, put_entry_param
@@ -65,7 +67,7 @@ def _provider_message_id(bot: Bot, update: dict[str, object]) -> str:
 
 
 def _message_medium_id(message: dict[str, object]) -> str | None:
-    """The message's own ``message_id`` as the id a quote names, or ``None`` when it carries no integer one."""
+    """The ``message_id`` of a message, or of a reaction's message, as a quote names it; ``None`` for no integer."""
     message_id = message.get("message_id")
     return str(message_id) if isinstance(message_id, int) else None
 
@@ -182,6 +184,7 @@ async def _resolve_answer(
             bridge_text=text,
             # Opaque enrichment; the ladder hands it to the claim and onto a bridged turn.
             params=bound_entry_params(params, mode=OverBoundParamsMode.DROP, door=CHANNEL_DOOR_NAME),
+            locale=_inbound_locale(update),
         ),
     )
     if result.outcome is InboundAnswerOutcome.NO_CORRELATION:
@@ -237,6 +240,39 @@ async def _bridge(
         # (-> 500) so Telegram redelivers rather than dropping the message.
         logger.warning("telegram inbound: no conversation route for chat_id=%s; ignoring", chat_id)
         return _ignored("no conversation route for this message")
+    return JSONResponse({"data": {"status": "accepted"}}, status_code=200)
+
+
+async def _bridge_reactions(bot: Bot, chat_id: int, reactions: list[MessageReactionIn]) -> Response:
+    """Hand the reactions of one update to the conversation bridge, each on its own.
+
+    One over the route's rate cap is logged and lost, and the others still go in. No route
+    bound, or no thread of the chat -> ack + log; any other failure propagates (500), and Telegram's
+    repeat hands every reaction over again under the same ``event_id``.
+    """
+    for reaction in reactions:
+        try:
+            await tai42_app.conversations.accept_reaction(
+                channel="telegram",
+                our_identity=bot.id,
+                client_address=str(chat_id),
+                # The provider attests the chat id, so it is both the conversation identity
+                # and the party the reaction cap holds accountable.
+                cap_key=str(chat_id),
+                reaction=reaction,
+            )
+        except LookupError:
+            logger.warning(
+                "telegram inbound: no conversation route or thread for the reaction of chat_id=%s; ignoring", chat_id
+            )
+            return _ignored("no conversation route or thread for this reaction")
+        except ReactionRateLimitedError as exc:
+            logger.warning(
+                "telegram inbound: reaction %s of chat_id=%s is over the rate cap and is lost: %s",
+                reaction.event_id,
+                chat_id,
+                exc,
+            )
     return JSONResponse({"data": {"status": "accepted"}}, status_code=200)
 
 

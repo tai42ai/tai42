@@ -19,8 +19,6 @@ describe('applyFrame carries a send wording onto the entry', () => {
           decline: 'Reject',
           submit: null,
           replyHint: null,
-          rejected: null,
-          rejectedFinal: null,
         },
       },
     });

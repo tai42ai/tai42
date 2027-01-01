@@ -193,6 +193,7 @@ def _hold_the_accounts(monkeypatch: pytest.MonkeyPatch) -> _AccountRows:
     monkeypatch.setattr(principal_lifecycle, "person_limits_store", lambda: limits)
     monkeypatch.setattr(policy_version, "bump_policy_version", AsyncMock())
     monkeypatch.setattr(principal_lifecycle, "revoke_owned_keys", AsyncMock())
+    monkeypatch.setattr(principal_lifecycle, "remove_conversions_of", AsyncMock())
     admin = SimpleNamespace(caller_id="admin", is_admin=True)
     for module in (principals_ops, member_actions_ops):
         monkeypatch.setattr(module, "resolve_caller", AsyncMock(return_value=admin))

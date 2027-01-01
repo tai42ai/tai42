@@ -180,7 +180,7 @@ def _raw_target(template: str) -> str:
 
 async def test_every_raw_path_door_serves_an_encoded_slash_key_under_its_door(principal: str) -> None:
     raw_doors = [meta for meta in route_registry.live_routes() if meta.raw_path_matched]
-    assert len(raw_doors) == 31
+    assert len(raw_doors) == 35
 
     async def deposited_door(_request: Request) -> Response:
         context = current_state_context()

@@ -10,8 +10,8 @@ leaves is admitted as the input act admits one, claiming no media. The reply win
 only for a start program. The handing is the route record's: from it the record reads ``target_action`` ``"started"``,
 so the session's next turn stops there. The binding's updates apply at the turn's end under the context stored with the
 input, whichever holder ends it; what they hold for the reply's outcome is settled on the replies that name the turn.
-The message's working sign runs from the handing to the turn's end or its take-back, from which its record owes no
-reply.
+The message's working sign runs from the opened turn's own step to the turn's end or its take-back, from which its
+record owes no reply. The route's conversion lines and its owner are read with the route; the opening converts nothing.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from tai42_contract.conversations import ConversationRoute, Person, door_channel
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.states import StateContext
 from tai42_kit.interactions.door_contract import parked_entries_for_jq
 from tai42_kit.interactions.start_program import evaluate_start_program, raised_as_start_program_error
@@ -45,7 +46,11 @@ from tai42_skeleton.sessions.route_turn import RouteTurnOpening
 
 
 class _OpenedRouteTurn:
-    """A route's turn opened on a session's turn: the input it shaped, the binding it runs under, the lines it read."""
+    """A route's turn opened on a session's turn.
+
+    It holds the input it shaped, the binding it runs under, the thread's lines it read, and the route's conversion
+    lines and owner.
+    """
 
     def __init__(
         self,
@@ -76,9 +81,23 @@ class _OpenedRouteTurn:
     def binding(self) -> InputBinding | None:
         return self._binding
 
+    @property
+    def route_name(self) -> str:
+        return self._route.route_name
+
+    @property
+    def conversions(self) -> Sequence[ConversionLine]:
+        return self._route.conversions
+
+    @property
+    def route_owner(self) -> str:
+        return self._route.owner
+
+    def start_sign(self) -> None:
+        working_signal.start_turn(self._record, self._route)
+
     async def hand(self) -> None:
         await hand_turn(self._record.message_id, self._unseen, self._unseen.waiting)
-        working_signal.start_turn(self._record, self._route)
 
 
 async def _end_answering(message_id: str) -> None:

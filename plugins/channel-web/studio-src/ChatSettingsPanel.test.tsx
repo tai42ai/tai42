@@ -11,7 +11,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import { renderSettingsPanel, scopedProjection } from './test-utils';
+import { renderSettingsPanel, scopedProjection, withFailedRoll } from './test-utils';
 
 function apiError(message: string, status: number): Error {
   return Object.assign(new Error(message), { name: 'ApiError', status });
@@ -78,6 +78,23 @@ describe('ChatSettingsPanel — loading', () => {
     expect(screen.getByRole('button', { name: 'Save settings' })).toBeDisabled();
   });
 
+  it('shows a skeleton while the settings load', async () => {
+    renderSettingsPanel({ getSettings: vi.fn().mockReturnValue(new Promise(() => undefined)) });
+    await screen.findByRole('heading', { name: 'Settings' });
+    expect(document.querySelector('.tai-skeleton')).not.toBeNull();
+  });
+
+  it('shows a 401 on the settings read at once, with no retry', async () => {
+    const unauthorized = Object.assign(new Error('unauthorized'), {
+      name: 'ApiUnauthorizedError',
+      status: 401,
+    });
+    const getSettings = vi.fn().mockRejectedValue(unauthorized);
+    renderSettingsPanel({ getSettings });
+    expect(await screen.findByRole('alert')).toHaveTextContent('unauthorized');
+    expect(getSettings).toHaveBeenCalledTimes(1);
+  });
+
   it('raises a read failure loudly and retries', async () => {
     const user = userEvent.setup();
     const getSettings = vi
@@ -100,6 +117,48 @@ describe('ChatSettingsPanel — loading', () => {
 });
 
 describe('ChatSettingsPanel — saving', () => {
+  it('says "Settings saved." in a region that stands before it', async () => {
+    const user = userEvent.setup();
+    renderSettingsPanel({
+      getSettings: vi.fn().mockResolvedValue(OWN_SETTINGS),
+      replaceSettings: vi.fn().mockResolvedValue(OWN_SETTINGS),
+    });
+
+    const save = await screen.findByRole('button', { name: 'Save settings' });
+    const standing = screen.getAllByRole('status');
+    for (const region of standing) expect(region).toBeEmptyDOMElement();
+
+    await user.click(save);
+    expect(standing).toContain(await screen.findByText('Settings saved.'));
+  });
+
+  it('keeps the focus on "Save settings" while the save runs and after a refusal', async () => {
+    const user = userEvent.setup();
+    let refuse = (_error: Error): void => {};
+    const replaceSettings = vi.fn(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    renderSettingsPanel({ getSettings: vi.fn().mockResolvedValue(OWN_SETTINGS), replaceSettings });
+
+    const save = await screen.findByRole('button', { name: 'Save settings' });
+    await user.click(save);
+    await waitFor(() => expect(save).toHaveTextContent('Saving…'));
+    expect(save).toHaveFocus();
+    expect(save).not.toBeDisabled();
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    await user.keyboard('{Enter}');
+    expect(replaceSettings).toHaveBeenCalledTimes(1);
+
+    refuse(apiError('settings write boom', 500));
+    expect(await screen.findByRole('alert')).toHaveTextContent('settings write boom');
+    expect(save).toHaveFocus();
+    expect(save).toHaveTextContent('Save settings');
+    expect(save).not.toHaveAttribute('aria-disabled');
+  });
+
   it('saves the set inputs, each as its own kind of value, and leaves an emptied one unset', async () => {
     const user = userEvent.setup();
     const saved = {
@@ -382,6 +441,19 @@ describe('ChatSettingsPanel — clearing', () => {
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('clear boom');
     expect(screen.getByLabelText('Page title')).toHaveValue('Acme chat');
+  });
+
+  it('names the write in a failed clear whose reply carries a roll', async () => {
+    const user = userEvent.setup();
+    const clearSettings = vi.fn().mockRejectedValue(withFailedRoll(apiError('clear boom', 500)));
+    renderSettingsPanel({ getSettings: vi.fn().mockResolvedValue(OWN_SETTINGS), clearSettings });
+
+    await user.click(await screen.findByRole('button', { name: 'Clear settings' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Clear settings' }));
+
+    expect(await within(dialog).findByText('clear boom')).toBeInTheDocument();
+    expect(within(dialog).getByText('clear settings')).toBeInTheDocument();
   });
 });
 

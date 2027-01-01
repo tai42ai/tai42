@@ -222,7 +222,7 @@ describe('new conversation', () => {
     expect(api.rotateSession).toHaveBeenCalledTimes(1);
 
     await act(async () => {
-      refuse(new Error('Try again.'));
+      refuse(new ChatApiError('Try again.', 500, null));
     });
     expect(screen.getByRole('alert')).toHaveTextContent('Try again.');
     expect(start).toHaveFocus();

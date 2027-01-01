@@ -5,6 +5,8 @@ import { act } from '@testing-library/react';
 import type { Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { mountPageRoot } from '@/page-root.test-support';
+
 vi.mock('@/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api')>()),
   openChatStream: vi.fn().mockRejectedValue(new Error('no stream in this test')),
@@ -30,10 +32,8 @@ vi.mock('react-dom/client', async (importOriginal) => {
 });
 
 function shell(attributes: Record<string, string>): void {
-  const root = document.createElement('div');
-  root.id = 'root';
+  const root = mountPageRoot();
   for (const [name, value] of Object.entries(attributes)) root.setAttribute(name, value);
-  document.body.append(root);
 }
 
 beforeEach(() => {

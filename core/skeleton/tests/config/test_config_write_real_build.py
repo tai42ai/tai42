@@ -6,6 +6,7 @@ unstored write leaves behind in the process is the discard's own work.
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from collections.abc import Awaitable, Iterator, Mapping
@@ -14,7 +15,8 @@ from typing import Any
 
 import pytest
 import yaml
-from tai42_kit.settings import owned_env_prefixes
+from tai42_kit.logging import redaction_registrations, restore_redaction_registrations
+from tai42_kit.settings import owned_env_prefixes, reset_all_settings
 from tai42_kit.settings import registry as settings_registry
 from tai42_kit.transport import stdio_launch as stdio_launch_module
 from tests._fakes.plugin_environment_dists import install_fake_dist
@@ -99,6 +101,60 @@ async def test_a_refused_plugin_leaves_the_next_writes_free_and_loads_once_its_c
         assert store.manifest["tools"] == [_PLUGIN_ROW]
         # Its settings module stayed imported from the refused build; its group is registered again.
         assert _OWNED_PREFIX in owned_env_prefixes()
+
+
+_CALLED = "zzcallplug"
+_CALLED_MANIFEST: dict[str, Any] = {**_BASE, "tools": [{"title": "called", "module": f"{_CALLED}.provider"}]}
+
+
+@pytest.fixture
+def call_time_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """A plugin whose tool imports its own module at each call, by its path and from its package."""
+    package = tmp_path / _CALLED
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "provider.py").write_text(
+        "from tai42_contract.app import tai42_app\n"
+        "OWN = object()\n"
+        "@tai42_app.tools.tool\n"
+        "async def zz_finds_its_own() -> list[bool]:\n"
+        '    """Whether each import finds the module this tool was defined in."""\n'
+        f"    from {_CALLED} import provider\n"
+        f"    from {_CALLED}.provider import OWN as by_path\n"
+        "    return [by_path is OWN, provider.OWN is OWN]\n"
+    )
+    (tmp_path / "zzbroken.py").write_text("raise RuntimeError('refused')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    with settings_registry.registrations_kept():
+        yield
+    for name in [name for name in sys.modules if name.partition(".")[0] == _CALLED]:
+        del sys.modules[name]
+
+
+@pytest.mark.usefixtures("door_context", "as_the_platform", "call_time_plugin")
+@pytest.mark.parametrize(
+    "refused_change",
+    [
+        pytest.param({"lifecycle_modules": ["zzbroken"]}, id="before-the-plugin-imports-again"),
+        pytest.param({"agents": [{"title": "broken", "module": "zzbroken"}]}, id="after-the-plugin-imported-again"),
+    ],
+)
+async def test_a_refused_write_leaves_the_live_plugin_the_modules_it_imports_at_call_time(
+    monkeypatch: pytest.MonkeyPatch, refused_change: dict[str, Any]
+) -> None:
+    disable_bus(monkeypatch)
+    store = FakeConfigStore(manifest=dict(_CALLED_MANIFEST), env={})
+    async with app.app_context(Manifest.model_validate(_CALLED_MANIFEST)):
+        monkeypatch.setattr(app, "_config_manager", store)
+        assert await app.tools.run_tool("zz_finds_its_own", {}) == [True, True]
+
+        with pytest.raises(UnstartableConfigError, match="zzbroken"):
+            await ConfigService.from_app().apply_change(lambda document: document.update(refused_change))
+
+        assert await app.tools.run_tool("zz_finds_its_own", {}) == [True, True]
+
+        await ConfigService.from_app().apply_change(lambda document: document.update(mcp=[]))
+        assert await app.tools.run_tool("zz_finds_its_own", {}) == [True, True]
 
 
 def _file_store(directory: Path, env: str) -> FileConfigManager:
@@ -281,3 +337,88 @@ async def test_a_write_the_store_refuses_under_a_changed_layer_build_leaves_the_
 
         assert await _layer_versions() == "1.0.0 1.0.0"
         assert activate_module._ACTIVE.target == activated
+
+
+_UPGRADED = "zzupgradeplug"
+_UPGRADED_MANIFEST: dict[str, Any] = {**_BASE, "tools": [{"title": "upgraded", "module": f"{_UPGRADED}.provider"}]}
+
+
+def _upgraded_build(
+    plugins_dir: Path, build_id: str, version: str, *, field: str, value: int, marker: str, importable: bool = True
+) -> None:
+    """A layer build holding the plugin's version whose settings have ``field`` and whose log rule masks ``marker``."""
+    package = install_fake_dist(layer_dir(plugins_dir).build(build_id), _UPGRADED, version) / _UPGRADED
+    (package / "settings.py").write_text(
+        "from tai42_kit.logging import register_transport_redaction\n"
+        "from tai42_kit.settings import TaiBaseSettings, register_settings_reset, settings_cache\n"
+        "class UpgradedSettings(TaiBaseSettings):\n"
+        "    model_config = {'env_prefix': 'ZZUPGRADEPLUG_'}\n"
+        f"    {field}: int = {value}\n"
+        "@settings_cache\n"
+        "def upgraded_settings() -> UpgradedSettings:\n"
+        "    return UpgradedSettings()\n"
+        "RESETS = []\n"
+        "@register_settings_reset\n"
+        "def count_reset() -> None:\n"
+        "    RESETS.append(1)\n"
+        f"register_transport_redaction('{_UPGRADED}', markers=('{marker}',), redact=lambda _text: 'masked')\n"
+    )
+    (package / "provider.py").write_text(
+        "from tai42_contract.app import tai42_app\n"
+        f"from {_UPGRADED}.settings import upgraded_settings\n"
+        + ("" if importable else "raise RuntimeError('refused')\n")
+        + "@tai42_app.tools.tool\n"
+        "async def zz_upgraded_limit() -> int:\n"
+        '    """The limit the plugin\'s settings give."""\n'
+        f"    return upgraded_settings().{field}\n"
+    )
+
+
+@pytest.fixture
+def upgraded_plugin(plugins_dir: Path) -> Iterator[Path]:
+    """The plugins directory whose current build ``b1`` holds the plugin's first version."""
+    _upgraded_build(plugins_dir, "b1", "1.0.0", field="limit", value=7, marker="zzone-")
+    redaction = redaction_registrations()
+    yield plugins_dir
+    restore_redaction_registrations(redaction)
+    for name in [name for name in sys.modules if name.partition(".")[0] == _UPGRADED]:
+        del sys.modules[name]
+
+
+def _disk_full(*_args: object, **_kwargs: object) -> None:
+    raise OSError(28, "No space left on device")
+
+
+@pytest.mark.usefixtures("door_context", "as_the_platform")
+@pytest.mark.parametrize("refused_by", ["the-new-version", "the-store"])
+async def test_a_plugin_upgrade_given_up_leaves_the_live_version_its_own_registrations(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, upgraded_plugin: Path, refused_by: str
+) -> None:
+    disable_bus(monkeypatch)
+    by_the_store = refused_by == "the-store"
+    _upgraded_build(upgraded_plugin, "b2", "2.0.0", field="ceiling", value=9, marker="zztwo-", importable=by_the_store)
+    store = FakeConfigStore(manifest=dict(_UPGRADED_MANIFEST), env={})
+    async with app.app_context(Manifest.model_validate(_UPGRADED_MANIFEST)):
+        monkeypatch.setattr(app, "_config_manager", store)
+        assert await app.tools.run_tool("zz_upgraded_limit", {}) == 7
+        live, serving = sys.modules[f"{_UPGRADED}.settings"], current_epoch()
+        point_current(layer_dir(upgraded_plugin), "b2")
+
+        with monkeypatch.context() as patched:
+            if by_the_store:
+                patched.setattr(store, "mutate_manifest", _disk_full)
+            with pytest.raises(OSError if by_the_store else UnstartableConfigError):
+                await ConfigService.from_app().apply_change(lambda document: document.update(mcp=[]))
+
+        assert current_epoch() is serving
+        assert await app.tools.run_tool("zz_upgraded_limit", {}) == 7
+        live.RESETS.clear()
+        reset_all_settings()
+        assert live.RESETS == [1]
+        caplog.clear()
+        logging.getLogger("httpx").warning("zzone-secret")
+        assert [record.getMessage() for record in caplog.records if record.name == "httpx"] == ["masked"]
+
+        point_current(layer_dir(upgraded_plugin), "b1")
+        await ConfigService.from_app().apply_change(lambda document: document.update(mcp=[]))
+        assert await app.tools.run_tool("zz_upgraded_limit", {}) == 7

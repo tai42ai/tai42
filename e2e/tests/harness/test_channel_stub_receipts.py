@@ -1,7 +1,8 @@
 """Harness self-tests for the twilio and whatsapp stubs' automatic delivery receipts: each accepted
-send is followed by the genuinely signed ``delivered`` status the stub's own ``build_status`` makes,
-posted by whatsapp to the door a test sets and by twilio to the address the send named; a withheld
-send gets none; a receipt the deployment refuses is kept as a failure until drained."""
+send but a whatsapp reaction is followed by the genuinely signed ``delivered`` status the stub's own
+``build_status`` makes, posted by whatsapp to the door a test sets and by twilio to the address the
+send named; a withheld send gets none; a receipt the deployment refuses is kept as a failure until
+drained."""
 
 from __future__ import annotations
 

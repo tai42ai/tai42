@@ -3,7 +3,7 @@
  * supplies — the SDK's `ApiProvider` fed a stub client and the theme, plus (for the
  * panels, which ask what the caller may write) a signed-in `AuthProvider` and the
  * `CapabilityProvider` over the stub's projection. The stub's authed
- * `request` routes each gate, words and settings door (by path and method under the mount base) to
+ * `request` routes each gate and settings door (by path and method under the mount base) to
  * a per-door spy with the door's own arguments, and parses the spy's answer with the
  * caller's schema, as the host does.
  */
@@ -24,7 +24,6 @@ import type { z } from 'zod';
 import { ChatSettingsPanel } from './ChatSettingsPanel';
 import { EntryGatePanel } from './EntryGatePanel';
 import { setMountBase } from './mount-base';
-import { WordsPanel } from './WordsPanel';
 
 export const MOUNT_BASE = '/api/channels/web';
 
@@ -36,13 +35,6 @@ export interface GateDoors {
   readonly revokeCode?: Mock;
 }
 
-/** The three words doors as spies with the door's own arguments. */
-export interface WordsDoors {
-  readonly getWords?: Mock;
-  readonly replaceWords?: Mock;
-  readonly clearWords?: Mock;
-}
-
 /** The three settings doors as spies with the door's own arguments. */
 export interface SettingsDoors {
   readonly getSettings?: Mock;
@@ -50,7 +42,7 @@ export interface SettingsDoors {
   readonly clearSettings?: Mock;
 }
 
-type PanelDoors = GateDoors & WordsDoors & SettingsDoors;
+type PanelDoors = GateDoors & SettingsDoors;
 
 interface RequestOptions {
   method?: string;
@@ -102,14 +94,9 @@ async function gateAnswer(
   throw new Error(`unexpected ${method} ${path}`);
 }
 
-/** A stub authed `request` dispatching to the gate, words and settings door spies under `base`. */
+/** A stub authed `request` dispatching to the gate and settings door spies under `base`. */
 export function doorRequest(doors: PanelDoors, base = MOUNT_BASE) {
   const records: Readonly<Record<string, RecordDoors>> = {
-    [`${base}/words/`]: {
-      read: doors.getWords,
-      replace: doors.replaceWords,
-      clear: doors.clearWords,
-    },
     [`${base}/settings/`]: {
       read: doors.getSettings,
       replace: doors.replaceSettings,
@@ -290,15 +277,6 @@ function renderRoutePanel(
 export function renderPanel(doors: GateDoors, options: PanelOptions = {}) {
   return renderRoutePanel(
     <EntryGatePanel pluginId="tai42_channel_web" route={webRoute()} />,
-    doors,
-    options,
-  );
-}
-
-/** Render the words panel for the default web route. */
-export function renderWordsPanel(doors: WordsDoors, options: PanelOptions = {}) {
-  return renderRoutePanel(
-    <WordsPanel pluginId="tai42_channel_web" route={webRoute()} />,
     doors,
     options,
   );

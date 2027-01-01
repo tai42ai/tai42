@@ -13,7 +13,6 @@ from pydantic import SecretStr
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError, ChannelNotification
 from tai42_contract.interactions.models import (
     AnswerMismatchPolicy,
-    AnswerWording,
     FormWording,
     LocationElement,
     MediaItem,
@@ -49,6 +48,7 @@ from .conftest import (
     _flow_schema_cache_key,
     _published,
     _seed_flow_cache,
+    _StubApp,
     expected_flow_name,
     flow_list_page,
     form_delivery,
@@ -92,7 +92,7 @@ async def test_form_cache_miss_creates_publishes_then_sends(fake_redis: FakeRedi
         "flow_json": json.dumps(flow_json),
     }
     assert fake_httpx.calls[1]["json"] == {}  # publish carries no body
-    # send_flow: exact interactive-flow payload, flow_token = the interaction id.
+    # send_flow: exact interactive-flow payload, flow_token = the conversation and the interaction id.
     send = fake_httpx.calls[2]["json"]
     assert send == {
         "messaging_product": "whatsapp",
@@ -105,7 +105,7 @@ async def test_form_cache_miss_creates_publishes_then_sends(fake_redis: FakeRedi
                 "name": "flow",
                 "parameters": {
                     "flow_message_version": "3",
-                    "flow_token": "int-1",
+                    "flow_token": f"tai42-f:{PHONE_NUMBER_ID}:{ALLOWED_A}:int-1",
                     "flow_id": "flow-1",
                     "flow_cta": "Fill form",
                     "flow_action": "navigate",
@@ -386,52 +386,51 @@ async def test_form_submit_over_cap_refused_before_any_send(fake_redis: FakeRedi
     assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
 
 
-async def test_form_rejected_template_over_cap_refused_before_any_reserve_or_send(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+def _route_texts(stub_app: _StubApp, **texts: str) -> None:
+    """Have the route of the default number set ``texts``, by code, in English."""
+    stub_app.conversations.routes[PHONE_NUMBER_ID] = {code: {"en": text} for code, text in texts.items()}
+
+
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        # The reason (up to 500 characters) fills each ``{reason}``: 525 + 500 is over the Flow body's 1024.
+        ("answer_rejected", "x" * 525 + "{reason}"),
+        ("answer_rejected", "x" * 25 + "{reason}{reason}"),
+        # The closing text message takes 4096: 1597 + 5 * 500 is one over.
+        ("answer_rejected_final", "x" * 1597 + "{reason}" * 5),
+        # Each stands for the reason, bounded at 500.
+        ("no_reason_retry", "x" * 501),
+        ("no_reason_final", "x" * 501),
+    ],
+)
+async def test_a_route_text_too_long_for_a_refused_form_is_refused_before_any_reserve_or_send(
+    stub_app: _StubApp, fake_redis: FakeRedis, fake_httpx: FakeHttpx, code: str, text: str
 ):
-    # The caller's refusal sentence, with its one ``{reason}`` token filled by the door reason (up to
-    # 500 chars), must fit the 1024-char Flow body: a one-token template whose fixed text exceeds
-    # 1024 - 500 = 524 overflows on the re-send and is refused at deliver.
-    over = "x" * 525 + "{reason}"
-    with pytest.raises(ChannelInputError, match=r"wording\.answer\.rejected"):
-        await WhatsAppChannel().deliver(
-            form_delivery(_TWO_FIELD_FORM_SCHEMA, wording=Wording(answer=AnswerWording(rejected=over)))
-        )
+    _route_texts(stub_app, **{code: text})
+    with pytest.raises(ChannelInputError, match=f"reply text '{code}'"):
+        await WhatsAppChannel().deliver(form_delivery(_TWO_FIELD_FORM_SCHEMA))
 
     assert fake_httpx.calls == []
     assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
 
 
-async def test_form_rejected_template_with_repeated_reason_token_bounded_by_worst_case(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+async def test_route_texts_at_the_bounds_of_a_refused_form_are_accepted(
+    stub_app: _StubApp, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    # Each ``{reason}`` token is filled, so the cap bounds the WORST-CASE expansion, not a single
-    # stripping: a template whose fixed text fits alone but whose two filled tokens push the body past
-    # 1024 (520 + 2*500 = 1520) is refused at deliver, never stranding the participant on the re-send.
-    two_tokens = "x" * 520 + "{reason}{reason}"
-    with pytest.raises(ChannelInputError, match=r"wording\.answer\.rejected"):
-        await WhatsAppChannel().deliver(
-            form_delivery(_TWO_FIELD_FORM_SCHEMA, wording=Wording(answer=AnswerWording(rejected=two_tokens)))
-        )
-
-    assert fake_httpx.calls == []
-    assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
-
-
-async def test_form_rejected_template_at_cap_boundary_is_accepted(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    import json
-
-    # Exactly the worst-case boundary passes: 524 fixed chars + one filled {reason} (500) = 1024.
     _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(_accepted("wamid.FORM"))
-
-    template = "x" * 524 + "{reason}"
-    await WhatsAppChannel().deliver(
-        form_delivery(_TWO_FIELD_FORM_SCHEMA, wording=Wording(answer=AnswerWording(rejected=template)))
+    _route_texts(
+        stub_app,
+        answer_rejected="x" * 524 + "{reason}",
+        answer_rejected_final="x" * 1596 + "{reason}" * 5,
+        no_reason_retry="x" * 500,
+        no_reason_final="x" * 500,
     )
 
-    stored = json.loads(fake_redis.store[f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"])
-    assert stored["wording"]["answer"]["rejected"] == template
+    await WhatsAppChannel().deliver(form_delivery(_TWO_FIELD_FORM_SCHEMA))
+
+    assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" in fake_redis.store
 
 
 async def test_form_reservation_carries_on_mismatch_and_wording(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -446,14 +445,13 @@ async def test_form_reservation_carries_on_mismatch_and_wording(fake_redis: Fake
         form_delivery(
             _TWO_FIELD_FORM_SCHEMA,
             on_mismatch=AnswerMismatchPolicy.BRIDGE,
-            wording=Wording(form=FormWording(open="Begin"), answer=AnswerWording(rejected="Nope: {reason}")),
+            wording=Wording(form=FormWording(open="Begin")),
         )
     )
 
     stored = json.loads(fake_redis.store[f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"])
     assert stored["on_mismatch"] == "bridge"
     assert stored["wording"]["form"]["open"] == "Begin"
-    assert stored["wording"]["answer"]["rejected"] == "Nope: {reason}"
 
 
 async def test_notify_form_open_label_draws_the_flow_cta(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -766,10 +764,9 @@ async def test_channel_advertises_form_delivery_capability():
 
 # --- Ask-less form notifications (notify with schema) -------------------------
 
-# The wire-visible token namespace for an ask-less form's flow token, pinned as a
-# LITERAL: inbound routing branches on this prefix, so changing it orphans every
-# form already sitting in a chat.
-_NF_PREFIX = "tai42-nf:"
+# What an ask-less form's flow token opens with for the default pair, as a LITERAL: a form
+# already sitting in a chat carries it, so changing it orphans that form.
+_NF_PREFIX = f"tai42-nf:{PHONE_NUMBER_ID}:{ALLOWED_A}:"
 
 
 def _form_notification(**overrides):
@@ -817,7 +814,7 @@ async def test_notify_form_sends_media_prelude_then_flow_last_no_reservation(
     assert send["type"] == "interactive"
     assert send["interactive"]["body"]["text"] == "Please fill this in."
     assert send["interactive"]["action"]["parameters"]["flow_id"] == "flow-cached"
-    # The token is namespaced: prefix + schema hash + a random suffix.
+    # The token names its kind, the conversation and the schema hash, with a random suffix.
     token = send["interactive"]["action"]["parameters"]["flow_token"]
     assert token.startswith(f"{_NF_PREFIX}{schema_hash}:")
     assert len(token) > len(f"{_NF_PREFIX}{schema_hash}:")
@@ -885,9 +882,9 @@ async def test_notify_form_cache_miss_creates_publishes_then_sends(fake_redis: F
     assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-new"
 
 
-async def test_notify_form_tag_rides_the_token_as_the_fourth_segment(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # A caller-set form_tag is appended as the token's 4th ``:``-delimited segment
-    # (prefix:hash:nonce:tag); it rides the token only, never the Flow or the cache key.
+async def test_notify_form_tag_rides_the_token_as_its_last_segment(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    # A caller-set form_tag is appended as the token's last ``:``-delimited segment;
+    # it rides the token only, never the Flow or the cache key.
     schema_hash = _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(_accepted("wamid.FLOW"))
 
@@ -895,27 +892,23 @@ async def test_notify_form_tag_rides_the_token_as_the_fourth_segment(fake_redis:
 
     assert outcome.message_ids == ["wamid.FLOW"]
     token = fake_httpx.calls[-1]["json"]["interactive"]["action"]["parameters"]["flow_token"]
-    segments = token.split(":")
-    assert len(segments) == 4  # prefix, hash, nonce, tag
-    assert f"{segments[0]}:" == _NF_PREFIX
-    assert segments[1] == schema_hash
-    assert segments[3] == "ref-42"
+    assert token.startswith(f"{_NF_PREFIX}{schema_hash}:")
+    nonce, tag = token.removeprefix(f"{_NF_PREFIX}{schema_hash}:").split(":")
+    assert (len(nonce), tag) == (32, "ref-42")
 
 
-async def test_notify_form_without_a_tag_mints_a_three_segment_token(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # A tag-less notify-form token stays prefix:hash:nonce — no empty 4th segment.
-    _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
+async def test_notify_form_without_a_tag_ends_its_token_at_the_nonce(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    schema_hash = _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(_accepted("wamid.FLOW"))
 
     await WhatsAppChannel().notify(_form_notification())
 
     token = fake_httpx.calls[-1]["json"]["interactive"]["action"]["parameters"]["flow_token"]
-    assert len(token.split(":")) == 3
+    assert len(token.removeprefix(f"{_NF_PREFIX}{schema_hash}:")) == 32
 
 
 async def test_notify_form_token_disjoint_from_ask_flow_tokens(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    # Both directions of the namespace fence: an ask's flow token is its interaction id
-    # verbatim (no prefix), a notification's is always prefixed — and two notifications
+    # An ask's flow token and a notification's open with kinds of their own, and two notifications
     # for the SAME schema still mint distinct tokens (the random suffix).
     # The ask and the ask-less form build the SAME per-send Flow (keyed on the
     # (schema, pages, option_fields) triple), so for one schema+layout they REUSE one
@@ -931,10 +924,9 @@ async def test_notify_form_token_disjoint_from_ask_flow_tokens(fake_redis: FakeR
 
     tokens = [call["json"]["interactive"]["action"]["parameters"]["flow_token"] for call in fake_httpx.calls]
     ask_token, notify_one, notify_two = tokens
-    assert ask_token == "int-1"  # the delivery's interaction id, verbatim
-    assert not ask_token.startswith(_NF_PREFIX)
-    assert notify_one.startswith(_NF_PREFIX)
-    assert notify_two.startswith(_NF_PREFIX)
+    assert ask_token == f"tai42-f:{PHONE_NUMBER_ID}:{ALLOWED_A}:int-1"
+    assert notify_one.startswith(f"tai42-nf:{PHONE_NUMBER_ID}:{ALLOWED_B}:")
+    assert notify_two.startswith(f"tai42-nf:{PHONE_NUMBER_ID}:{ALLOWED_B}:")
     assert notify_one != notify_two  # replay-distinct per send
     assert ask_token not in (notify_one, notify_two)
 
@@ -949,7 +941,7 @@ async def test_a_notify_form_goes_out_under_its_numbers_account_and_token_to_the
     fake_httpx.responses.append(_accepted("wamid.FLOW"))
 
     media = [MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/a.jpg")]
-    await send_form_notification(_other_number(), "+1 555-123-0001", _form_notification(media=media))
+    await send_form_notification(_other_number(), "15551230001", "+1 555-123-0001", _form_notification(media=media))
 
     assert _http_order(fake_httpx) == [
         ("post", f"{_GRAPH}/10000000000002/messages"),
@@ -962,6 +954,20 @@ async def test_a_notify_form_goes_out_under_its_numbers_account_and_token_to_the
         "Bearer other-token"
     }
     assert [call["json"]["to"] for call in fake_httpx.calls if "to" in call["json"]] == ["+1 555-123-0001"] * 2
+    token = fake_httpx.calls[-1]["json"]["interactive"]["action"]["parameters"]["flow_token"]
+    assert token.startswith("tai42-nf:10000000000002:15551230001:")
+
+
+async def test_a_notify_form_to_a_number_as_typed_carries_the_persons_canonical_address(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
+    fake_httpx.responses.append(_accepted("wamid.FLOW"))
+
+    await WhatsAppChannel().notify(_form_notification(recipient="+1 555-123-0001"))
+
+    token = fake_httpx.calls[-1]["json"]["interactive"]["action"]["parameters"]["flow_token"]
+    assert token.startswith(f"tai42-nf:{PHONE_NUMBER_ID}:15551230001:")
 
 
 async def test_notify_form_prefill_and_pages_reach_send_flow(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -1347,7 +1353,6 @@ async def test_a_shape_checked_ask_publishes_endpoint_driven_and_caches_its_side
         "option_fields": [],
         "invalid": {"email": "Use your work address"},
         "required": {},
-        "lines": {},
     }
 
 
@@ -1384,7 +1389,7 @@ async def test_a_notify_form_carries_the_callers_sentence_of_a_plain_number_and_
     assert "note__invalid" not in data
 
 
-async def test_a_shape_checked_ask_caches_the_callers_required_sentences_and_form_lines(
+async def test_a_shape_checked_ask_caches_the_callers_required_sentences(
     reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
@@ -1393,8 +1398,6 @@ async def test_a_shape_checked_ask_caches_the_callers_required_sentences_and_for
 
     wording = Wording(
         form=FormWording(
-            error_line="Please check the form",
-            update_failed="Not refreshed: {reason}",
             fields={"email": FieldWording(invalid="Use your work address", required="We need your email")},
         )
     )
@@ -1407,61 +1410,37 @@ async def test_a_shape_checked_ask_caches_the_callers_required_sentences_and_for
 
     sidecar = json.loads(fake_redis.store["channel:whatsapp:endpoint-form:int-1"])
     assert sidecar["required"] == {"email": "We need your email"}
-    assert sidecar["lines"] == {"error_line": "Please check the form", "update_failed": "Not refreshed: {reason}"}
 
 
-async def test_an_ask_error_line_too_long_for_the_resent_body_is_refused_before_any_reservation(
-    reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+@pytest.mark.parametrize("send", ["ask", "notify"])
+async def test_a_route_text_over_its_controls_error_cap_is_refused_before_any_send(
+    reacting_env, stub_app: _StubApp, fake_redis: FakeRedis, fake_httpx: FakeHttpx, send: str
 ):
-    from tai42_contract.interactions.models import FormWording, Wording
-
-    # The error line also fills the re-sent Flow's body in place of the door's reason, which is
-    # bounded at 500 characters.
-    wording = Wording(form=FormWording(error_line="x" * 501))
-    with pytest.raises(ChannelInputError, match=r"wording\.form\.error_line is 501 characters"):
-        await WhatsAppChannel().deliver(_shaped_delivery(wording=wording))
+    _route_texts(stub_app, control_required="x" * 31)
+    channel = WhatsAppChannel()
+    sending = (
+        channel.deliver(_shaped_delivery())
+        if send == "ask"
+        else channel.notify(_form_notification(schema=_SHAPED_SCHEMA))
+    )
+    with pytest.raises(ChannelInputError, match="reply text 'control_required' is 31 characters"):
+        await sending
     assert fake_httpx.calls == []
     assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
 
 
-async def test_an_ask_error_line_at_the_resent_body_bound_is_accepted(
-    reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+async def test_a_form_no_endpoint_checks_takes_a_control_text_of_any_length(
+    stub_app: _StubApp, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    from tai42_contract.interactions.models import FormWording, Wording
-
-    fake_httpx.get_responses.append(flow_list_page())
-    fake_httpx.responses.append(_flow_created("flow-shaped"))
-    fake_httpx.responses.append(_published())
-    fake_httpx.responses.append(_accepted("wamid.S"))
-    await WhatsAppChannel().deliver(_shaped_delivery(wording=Wording(form=FormWording(error_line="x" * 500))))
-    assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" in fake_redis.store
-
-
-async def test_a_rejected_final_template_too_long_for_a_text_message_is_refused_at_deliver(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
-    # The closing sentence rides a text message (Meta caps a text body at 4096) with the door's line
-    # (up to 500 characters) in each ``{reason}``: 1597 + 5 * 500 = 4097 is one over.
-    over = "x" * 1597 + "{reason}" * 5
-    with pytest.raises(ChannelInputError, match=r"wording\.answer\.rejected_final"):
-        await WhatsAppChannel().deliver(
-            form_delivery(_TWO_FIELD_FORM_SCHEMA, wording=Wording(answer=AnswerWording(rejected_final=over)))
-        )
-    assert fake_httpx.calls == []
-    assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" not in fake_redis.store
-
-
-async def test_a_rejected_final_template_at_the_text_cap_is_accepted(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    # Meta checks this form's controls itself and never shows the channel's text.
     _seed_flow_cache(fake_redis, _TWO_FIELD_FORM_SCHEMA)
     fake_httpx.responses.append(_accepted("wamid.FORM"))
-    at_cap = "x" * 1596 + "{reason}" * 5
-    await WhatsAppChannel().deliver(
-        form_delivery(_TWO_FIELD_FORM_SCHEMA, wording=Wording(answer=AnswerWording(rejected_final=at_cap)))
-    )
-    assert f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}" in fake_redis.store
+    _route_texts(stub_app, control_required="x" * 31)
+    outcome = await WhatsAppChannel().notify(_form_notification())
+    assert outcome.message_ids == ["wamid.FORM"]
 
 
-async def test_a_shape_checked_notify_form_carries_its_lines_and_required_sentences(
+async def test_a_shape_checked_notify_form_carries_its_required_sentences(
     reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     import json
@@ -1470,7 +1449,6 @@ async def test_a_shape_checked_notify_form_carries_its_lines_and_required_senten
 
     wording = Wording(
         form=FormWording(
-            error_line="Please check the form",
             fields={"email": FieldWording(required="We need your email")},
         )
     )
@@ -1483,30 +1461,12 @@ async def test_a_shape_checked_notify_form_carries_its_lines_and_required_senten
 
     flow = json.loads(fake_httpx.calls[0]["json"]["flow_json"])
     declared = flow["screens"][0]["data"]
-    for key in ("tai42_error_line", "tai42_update_failed", "email__required"):
-        assert declared[key]["type"] == "string"
+    assert declared["email__required"]["type"] == "string"
     # Only a field the shape check can report missing carries a required sentence.
     assert "on__required" not in declared
     send = next(call["json"] for call in fake_httpx.calls if (call.get("json") or {}).get("type") == "interactive")
     data = send["interactive"]["action"]["parameters"]["flow_action_payload"]["data"]
-    assert data["tai42_error_line"] == "Please check the form"
-    assert data["tai42_update_failed"] == ""
     assert data["email__required"] == "We need your email"
-
-
-async def test_an_ask_less_error_line_is_not_bound_by_the_resent_body(
-    reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
-    from tai42_contract.interactions.models import FormWording, Wording
-
-    # An ask-less form is never re-sent, so its error line takes no body bound.
-    fake_httpx.get_responses.append(flow_list_page())
-    fake_httpx.responses.append(_flow_created("flow-nf"))
-    fake_httpx.responses.append(_published())
-    fake_httpx.responses.append(_accepted("wamid.NF"))
-    wording = Wording(form=FormWording(error_line="x" * 600))
-    outcome = await WhatsAppChannel().notify(_form_notification(schema=_SHAPED_SCHEMA, wording=wording))
-    assert outcome.message_ids == ["wamid.NF"]
 
 
 @pytest.mark.parametrize("send", ["ask", "notify"])
@@ -1625,14 +1585,14 @@ async def test_a_sent_list_stays_on_the_review_page_only_when_it_names_its_choic
     assert drawn["type"] == ("Dropdown" if listed else "TextBody")
 
 
-async def test_a_bad_word_property_name_collides_with_a_form_line_carrier(
+async def test_a_property_named_like_a_reaction_key_is_refused(
     reacting_env, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     schema = {
         **_SHAPED_SCHEMA,
-        "properties": {**_SHAPED_SCHEMA["properties"], "tai42_update_failed": {"type": "string"}},
+        "properties": {**_SHAPED_SCHEMA["properties"], "tai42_event": {"type": "string"}},
     }
-    with pytest.raises(ChannelInputError, match="tai42_update_failed"):
+    with pytest.raises(ChannelInputError, match="tai42_event"):
         await WhatsAppChannel().deliver(_shaped_delivery(schema=schema))
     assert fake_httpx.calls == []
 

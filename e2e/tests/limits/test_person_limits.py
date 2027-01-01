@@ -32,6 +32,10 @@ _DEFAULTS = {
     "network_reach": "open",
     "environment_reach": "custom",
     "share_with_everyone": True,
+    "max_publications": 20,
+    "max_apps": 5,
+    "max_publication_version_bytes": 268435456,
+    "publish_not_live": False,
 }
 
 
@@ -92,6 +96,10 @@ async def test_my_limits_are_my_person_s_with_its_network_reach(
         "network_reach": "tools-only",
         "environment_reach": "custom",
         "share_with_everyone": True,
+        "max_publications": {"limit": 20, "used": 0},
+        "max_apps": {"limit": 5, "used": 0},
+        "max_publication_version_bytes": 268435456,
+        "publish_not_live": False,
     }
     as_c = await _key_of(limits_stack, root, uniq, "e2e-lim-pc")
     assert (await as_c.get("/api/me/limits"))["network_reach"] == "open"
@@ -179,6 +187,10 @@ async def test_the_cli_sets_an_override_clears_it_with_default_and_prints_the_pe
         "network_reach": "tools-only",
         "environment_reach": "base",
         "share_with_everyone": "false",
+        "max_publications": "0 of 20",
+        "max_apps": "0 of 5",
+        "max_publication_version_bytes": "268435456",
+        "publish_not_live": "false",
     }
 
     cleared = [
@@ -197,6 +209,10 @@ async def test_the_cli_sets_an_override_clears_it_with_default_and_prints_the_pe
         "network_reach": "open",
         "environment_reach": "custom",
         "share_with_everyone": "true",
+        "max_publications": "0 of 20",
+        "max_apps": "0 of 5",
+        "max_publication_version_bytes": "268435456",
+        "publish_not_live": "false",
     }
 
 
@@ -248,6 +264,11 @@ async def test_a_service_principal_and_the_deployment_are_no_person_s(
         ({"network_reach": "closed"}, "network_reach must be open or tools-only"),
         ({"environment_reach": "open"}, "environment_reach must be base or custom"),
         ({"share_with_everyone": "off"}, "share_with_everyone must be true or false"),
+        (
+            {"max_publication_version_bytes": 268435457},
+            "max_publication_version_bytes must be at most 268435456, the deployment's largest version",
+        ),
+        ({"publish_not_live": "on"}, "publish_not_live must be true or false"),
     ],
 )
 async def test_a_write_the_settings_do_not_admit_is_refused(

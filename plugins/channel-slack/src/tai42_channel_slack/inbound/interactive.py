@@ -22,10 +22,10 @@ from tai42_channel_slack.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_slack.connection import SlackBot, bot_for_workspace
 from tai42_channel_slack.correlation import get_view
 from tai42_channel_slack.form_blocks import FIELD_ACTION_ID
-from tai42_channel_slack.form_views import unavailable_view
 from tai42_channel_slack.forms import BACK_ACTION_ID, FORM_OPEN_ACTION_ID, FORM_SUBMIT_CALLBACK_ID
 from tai42_channel_slack.inbound.form_acts import back_pressed, field_changed
 from tai42_channel_slack.inbound.form_open import open_form
+from tai42_channel_slack.inbound.form_paint import gone
 from tai42_channel_slack.inbound.form_submit import form_submitted
 from tai42_channel_slack.inbound.option_tap import option_tapped
 from tai42_channel_slack.inbound.verification import InboundRejectedError, read_verified_body
@@ -123,7 +123,9 @@ async def _handle_view_submission(payload: dict[str, Any]) -> Response:
         return JSONResponse({"status": "ignored"})
     record = await get_view(view["id"])
     if record is None:
-        return JSONResponse({"response_action": "update", "view": unavailable_view(view)})
+        team = payload.get("team")
+        over = await gone(None if team is None else team["id"], view)
+        return JSONResponse({"response_action": "update", "view": over.modal})
     bot = await bot_for_workspace(record.workspace_id)
     if bot is None:
         return JSONResponse({"status": "ignored"})

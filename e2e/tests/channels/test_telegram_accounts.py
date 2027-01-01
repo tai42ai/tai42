@@ -89,7 +89,7 @@ def _own_door(stack: TaiStack, bot_id: str, token: str) -> dict[str, Any]:
         "token": token,
         "url": f"{stack.origin(stack.port_b)}{telegram_inbound_path(bot_id)}",
         "secret_token": stack.config.env["CHANNEL_TELEGRAM_WEBHOOK_SECRET"],
-        "allowed_updates": ["message", "callback_query"],
+        "allowed_updates": ["message", "callback_query", "message_reaction"],
     }
 
 

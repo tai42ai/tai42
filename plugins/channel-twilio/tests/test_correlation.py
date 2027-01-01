@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
-from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, Wording
+from tai42_contract.interactions.models import AnswerMismatchPolicy
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 from tai42_kit.settings import NotConfiguredError
@@ -98,9 +98,7 @@ async def test_release_frees_the_pair_and_is_idempotent(fake_redis: FakeRedis):
 
 async def test_reserve_stores_the_correlation_record(fake_redis: FakeRedis):
     timeout_at = _deadline()
-    await reserve_pending(
-        _TWILIO, _HUMAN, _CALLBACK, "int-42", timeout_at, on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
-    )
+    await reserve_pending(_TWILIO, _HUMAN, _CALLBACK, "int-42", timeout_at, on_mismatch=AnswerMismatchPolicy.RETRY)
 
     got = await twilio_correlation_store.get_correlation(_KEY)
     assert got is not None
@@ -108,41 +106,29 @@ async def test_reserve_stores_the_correlation_record(fake_redis: FakeRedis):
     assert got.interaction_id == "int-42"  # the interaction id is stored (additive)
 
 
-async def test_reserve_carries_on_mismatch_and_wording_onto_the_record(fake_redis: FakeRedis):
-    # The deliver path copies the ask's digression policy and per-send wording onto the
-    # parked record, so the shared answer ladder draws the caller's refusal sentence and
-    # honours the policy when a typed reply is rejected. Both survive the store's
-    # JSON dump/validate round-trip.
-    wording = Wording(answer=AnswerWording(rejected="Please answer yes or no. {reason}"))
-    await reserve_pending(
-        _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.BRIDGE, wording=wording
-    )
+async def test_reserve_carries_on_mismatch_onto_the_record(fake_redis: FakeRedis):
+    # The deliver path copies the ask's digression policy onto the parked record,
+    # so the shared answer ladder honours it when a typed reply is rejected. It survives the
+    # store's JSON dump/validate round-trip.
+    await reserve_pending(_TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.BRIDGE)
 
     got = await twilio_correlation_store.get_correlation(_KEY)
     assert got is not None
     assert got.on_mismatch is AnswerMismatchPolicy.BRIDGE
-    assert got.wording is not None
-    assert got.wording.answer is not None
-    assert got.wording.answer.rejected == "Please answer yes or no. {reason}"
 
 
-async def test_reserve_without_wording_stores_the_default_policy_and_no_wording(fake_redis: FakeRedis):
-    await reserve_pending(
-        _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
-    )
+async def test_reserve_stores_the_default_policy(fake_redis: FakeRedis):
+    await reserve_pending(_TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY)
 
     got = await twilio_correlation_store.get_correlation(_KEY)
     assert got is not None
     assert got.on_mismatch is AnswerMismatchPolicy.RETRY
-    assert got.wording is None
 
 
 async def test_reservation_ttl_is_remaining_budget(fake_redis: FakeRedis):
     before = datetime.now(UTC)
     timeout_at = _deadline(120)
-    await reserve_pending(
-        _TWILIO, _HUMAN, _CALLBACK, "int-1", timeout_at, on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
-    )
+    await reserve_pending(_TWILIO, _HUMAN, _CALLBACK, "int-1", timeout_at, on_mismatch=AnswerMismatchPolicy.RETRY)
     after = datetime.now(UTC)
 
     ttl = fake_redis.ttls[_REDIS_KEY]
@@ -150,9 +136,7 @@ async def test_reservation_ttl_is_remaining_budget(fake_redis: FakeRedis):
 
 
 async def test_double_reserve_rejected(fake_redis: FakeRedis):
-    await reserve_pending(
-        _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
-    )
+    await reserve_pending(_TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY)
 
     with pytest.raises(PendingReplyExistsError, match="already pending"):
         await reserve_pending(
@@ -162,23 +146,20 @@ async def test_double_reserve_rejected(fake_redis: FakeRedis):
             "int-2",
             _deadline(),
             on_mismatch=AnswerMismatchPolicy.RETRY,
-            wording=None,
         )
 
 
 async def test_reserve_past_deadline_raises_and_stores_nothing(fake_redis: FakeRedis):
     with pytest.raises(ChannelDeliveryError, match="already passed"):
         await reserve_pending(
-            _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(-1), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
+            _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(-1), on_mismatch=AnswerMismatchPolicy.RETRY
         )
 
     assert not fake_redis.store  # nothing reserved for an expired budget
 
 
 async def test_release_pending_frees_the_pair(fake_redis: FakeRedis):
-    await reserve_pending(
-        _TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
-    )
+    await reserve_pending(_TWILIO, _HUMAN, _CALLBACK, "int-1", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY)
     await release_pending(_TWILIO, _HUMAN)
 
     # Freed — a fresh reservation for the pair succeeds.
@@ -189,7 +170,6 @@ async def test_release_pending_frees_the_pair(fake_redis: FakeRedis):
         "int-2",
         _deadline(),
         on_mismatch=AnswerMismatchPolicy.RETRY,
-        wording=None,
     )
 
 
@@ -238,9 +218,7 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
 async def test_release_pending_for_drops_the_pair_only_for_its_own_ask(fake_redis: FakeRedis):
     from tai42_channel_twilio.correlation import release_pending_for
 
-    await reserve_pending(
-        _TWILIO, _HUMAN, _CALLBACK, "int-A", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY, wording=None
-    )
+    await reserve_pending(_TWILIO, _HUMAN, _CALLBACK, "int-A", _deadline(), on_mismatch=AnswerMismatchPolicy.RETRY)
 
     # A different ask's id leaves the hold in place.
     assert await release_pending_for(_TWILIO, _HUMAN, "int-X") is False

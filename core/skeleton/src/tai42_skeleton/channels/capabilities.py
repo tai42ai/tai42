@@ -6,16 +6,18 @@ channel does not advertise, and the conversation delivery executor refuses an an
 needs one; both read this table. ``header``/``footer`` ride an already-gated choice surface and
 ``data``/``pages`` ride the form, so none of them carries a gate of its own.
 
+:func:`message_reactor` is the gate of a message reaction, which is no part of a send.
+
 :func:`check_channel_part` is the per-part check that follows the capability gate: the channel's
 own template and form checks, run by ``notify_user`` and by the conversation send admission.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from typing import Any, Final
 
-from tai42_contract.channels import Channel, ChannelTemplate
+from tai42_contract.channels import Channel, ChannelTemplate, MessageReaction
 
 from tai42_skeleton.interactions.form_schema import check_channel_form
 
@@ -41,6 +43,16 @@ def unsupported_capability(channel: Channel, values: Mapping[str, Any]) -> tuple
         if values.get(field) is not None and not getattr(channel, flag, False):
             return label, word
     return None
+
+
+def message_reactor(channel_obj: Any, channel: str) -> Callable[[MessageReaction], Awaitable[None]]:
+    """The method the channel ``channel_obj``, registered as ``channel``, puts a message reaction with.
+
+    Raises ``NotImplementedError`` naming the channel where it does not advertise ``supports_message_reactions``.
+    """
+    if not getattr(channel_obj, "supports_message_reactions", False):
+        raise NotImplementedError(f"channel {channel!r} does not support message reactions")
+    return channel_obj.react_to_message
 
 
 def check_channel_part(

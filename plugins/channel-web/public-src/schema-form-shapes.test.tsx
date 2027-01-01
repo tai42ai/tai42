@@ -89,7 +89,7 @@ describe.each<[string, JsonSchema, string]>([
       const address = screen.getByLabelText(/Address/);
       await press(user, 'Answer');
 
-      expect(await screen.findByText('"address" is required')).toBeInTheDocument();
+      expect(await screen.findByText('This field is required')).toBeInTheDocument();
       expect(onAnswer).not.toHaveBeenCalled();
 
       await user.type(address, 'a@b.c');
@@ -105,7 +105,7 @@ describe.each<[string, JsonSchema, string]>([
       await choose(user, 'mail');
       await press(user, 'Next');
 
-      expect(await screen.findByText('"address" is required')).toBeInTheDocument();
+      expect(await screen.findByText('This field is required')).toBeInTheDocument();
       expect(screen.getByLabelText(/Address/)).toBeInTheDocument();
     });
 
@@ -123,7 +123,7 @@ describe.each<[string, JsonSchema, string]>([
       await waitFor(() => expect(fetched).toHaveBeenCalledOnce());
       await press(user, 'Answer');
 
-      expect(await screen.findByText('"address" is required')).toBeInTheDocument();
+      expect(await screen.findByText('This field is required')).toBeInTheDocument();
       expect(onAnswer).not.toHaveBeenCalled();
     });
 

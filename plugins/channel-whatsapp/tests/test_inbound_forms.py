@@ -1,5 +1,5 @@
 """Flow-form replies (``nfm_reply``) — coercion, forward, door-rejection recovery,
-and the ask-less ``tai42-nf:`` notify-form namespace."""
+and the ask-less notify form."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from tai42_contract.channels import AnswerForwardError, ChannelDeliveryError, InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
-from tai42_contract.interactions.models import AnswerWording, FormWording, Wording
+from tai42_contract.interactions.models import FormWording, Wording
 from tai42_kit.clients.testing import queued_response
 from tai42_kit.interactions import form_with_times_written
 
@@ -24,10 +24,7 @@ from tai42_channel_whatsapp.flows_components import payload_labels
 from tai42_channel_whatsapp.flows_date_time import split_schema
 from tai42_channel_whatsapp.flows_send_data import build_flow_data
 from tai42_channel_whatsapp.inbound.forms import (
-    _FORM_REJECTION_LEAD,
-    _FORM_UNPROCESSABLE,
     _MAX_FORM_REJECTIONS,
-    _REJECTION_WITHOUT_REASON,
     _coerce_form_answer,
     coerce_value,
 )
@@ -54,6 +51,7 @@ from .conftest import (
     _seed_flow_cache,
     _seed_pending_form,
     _set_stored_rejections,
+    ask_token,
     expected_flow_name,
     flow_list_page,
     form_reply_payload,
@@ -61,6 +59,7 @@ from .conftest import (
     listed_flow,
     make_delivery,
     message_payload,
+    notice_token,
     signed_request,
 )
 
@@ -123,6 +122,11 @@ def test_merged_range_object_splits_onto_the_two_date_keys():
     assert _coerce_form_answer(response, schema, labels) == {"start": "2026-05-01", "end": "2026-05-04"}
 
 
+def _refusal(reason: str) -> str:
+    """The built-in refusal of an answer that may be given again."""
+    return f"Sorry, that didn't match what the question expects. {reason} Please try again."
+
+
 def _stored_rejections(fake_redis: FakeRedis) -> int:
     """The pending form record's current rejection counter."""
     return json.loads(fake_redis.store[_PENDING_KEY])["rejections"]
@@ -135,7 +139,7 @@ async def test_form_reply_forwards_coerced_answer_dict(handler, channels, fake_r
     result = await handler(
         signed_request(
             form_reply_payload(
-                {"flow_token": "int-1", "note": "looks good", "level": "7", "ratio": "3.5", "agree": True}
+                {"flow_token": ask_token("int-1"), "note": "looks good", "level": "7", "ratio": "3.5", "agree": True}
             )
         )
     )
@@ -153,7 +157,7 @@ async def test_form_reply_coerces_string_boolean(handler, channels, fake_redis: 
     await _seed_pending_form()
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "agree": "true"})))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x", "agree": "true"})))
 
     assert channels.inbound_calls[0].answer == {"note": "x", "agree": True}
 
@@ -172,13 +176,14 @@ async def test_form_reply_bad_coercion_forwards_raw_then_re_sends_flow(
     channels.inbound_retry_field = "level"
     fake_httpx.responses.append(_flow_accepted())
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "level": "3.5"})))
+    reply = {"flow_token": ask_token("int-1"), "note": "x", "level": "3.5"}
+    result = await handler(signed_request(form_reply_payload(reply)))
 
     assert result.status_code == 200
     assert channels.inbound_calls[0].answer == {"note": "x", "level": "3.5"}  # raw, uncoerced, handed to the ladder
     resend = fake_httpx.calls[0]["json"]  # the ONLY send now — the answer forward is the ladder's
     assert resend["interactive"]["type"] == "flow"
-    assert resend["interactive"]["action"]["parameters"]["flow_token"] == "int-1"
+    assert resend["interactive"]["action"]["parameters"]["flow_token"] == ask_token("int-1")
     assert resend["interactive"]["action"]["parameters"]["flow_id"] == "flow-cached"
     body = resend["interactive"]["body"]["text"]
     assert _FORM_QUESTION in body  # the question is repeated
@@ -199,7 +204,7 @@ async def test_form_reply_non_finite_number_forwarded_raw(
     fake_httpx.responses.append(_flow_accepted())
 
     result = await handler(
-        signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "ratio": raw_number}))
+        signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x", "ratio": raw_number}))
     )
 
     assert result.status_code == 200
@@ -219,7 +224,7 @@ async def test_form_retry_kept_re_sends_fresh_flow(handler, channels, fake_redis
     channels.inbound_retry_reason = "note: must not be blank"
     fake_httpx.responses.append(_flow_accepted())
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert result.status_code == 200
     assert len(fake_httpx.calls) == 1  # the fresh Flow send only — the answer forward is the ladder's
@@ -227,12 +232,10 @@ async def test_form_retry_kept_re_sends_fresh_flow(handler, channels, fake_redis
     resend = fake_httpx.calls[0]["json"]
     assert resend["interactive"]["type"] == "flow"
     params = resend["interactive"]["action"]["parameters"]
-    assert params["flow_token"] == "int-1"  # same interaction — reply matching unchanged
+    assert params["flow_token"] == ask_token("int-1")  # same interaction — reply matching unchanged
     assert params["flow_id"] == "flow-cached"  # reuses the cached flow id
     # The door's OWN reason rides the body (restored parity), not a generic line.
-    assert resend["interactive"]["body"]["text"] == (
-        f"{_FORM_QUESTION}\n\n{_FORM_REJECTION_LEAD} note: must not be blank"
-    )
+    assert resend["interactive"]["body"]["text"] == (f"{_FORM_QUESTION}\n\n{_refusal('note: must not be blank')}")
     assert _stored_rejections(fake_redis) == 1  # counter incremented
     assert await _pending_intact(fake_redis)  # pending kept
     assert _SEEN_KEY in fake_redis.store
@@ -260,65 +263,93 @@ async def test_form_rejection_resend_reuses_the_same_open_label(
     channels.inbound_retry_reason = "note: must not be blank"
     fake_httpx.responses.append(_flow_accepted())
 
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     params = fake_httpx.calls[0]["json"]["interactive"]["action"]["parameters"]
     assert params["flow_cta"] == "Start now"
 
 
-async def test_form_rejection_resend_draws_the_caller_rejected_sentence(
-    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+_ROUTE_REFUSALS = {
+    "answer_rejected": {"en": "We couldn't accept that: {reason}", "he": "לא התקבל: {reason}"},
+    "answer_rejected_final": {"en": "Closed. {reason}", "he": "השאלה נסגרה. {reason}"},
+    "no_reason_retry": {"en": "Look it over.", "he": "נא לבדוק."},
+    "no_reason_final": {"en": "It did not fit.", "he": "זה לא התאים."},
+}
+
+
+@pytest.mark.parametrize(
+    ("language", "reason", "tail"),
+    [
+        ("en", "note: must not be blank", "We couldn't accept that: note: must not be blank"),
+        ("en", None, "We couldn't accept that: Look it over."),
+        ("he", "note: must not be blank", "לא התקבל: note: must not be blank"),
+        ("he", None, "לא התקבל: נא לבדוק."),
+        # The route sets nothing for this language: the built-in text.
+        ("fr", "note: must not be blank", _refusal("note: must not be blank")),
+    ],
+)
+async def test_a_form_sent_again_carries_the_routes_refusal_in_the_persons_language(
+    stub_app,
+    handler,
+    channels,
+    fake_redis: FakeRedis,
+    fake_httpx: FakeHttpx,
+    language: str,
+    reason: str | None,
+    tail: str,
 ):
-    # The channel owns the form's retry notice: the re-sent Flow body is the caller's
-    # ``wording.answer.rejected`` with the door's own reason substituted for ``{reason}``.
-    delivery = make_delivery()
-    await reserve_pending(
-        PHONE_NUMBER_ID,
-        WA_ID,
-        delivery.callback_url,
-        delivery.timeout_at,
-        interaction_id="int-1",
-        schema=_FORM_SCHEMA,
-        question=_FORM_QUESTION,
-        form_names={label: key for key, label in payload_labels(_FORM_SCHEMA["properties"]).items()},
-        wording=Wording(answer=AnswerWording(rejected="We couldn't accept that: {reason}")),
-    )
+    stub_app.conversations.routes[PHONE_NUMBER_ID] = _ROUTE_REFUSALS
+    stub_app.conversations.languages[WA_ID] = language
+    await _seed_pending_form()
     _seed_flow_cache(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
-    channels.inbound_retry_reason = "note: must not be blank"
+    channels.inbound_retry_reason = reason
     fake_httpx.responses.append(_flow_accepted())
 
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
-    assert body == f"{_FORM_QUESTION}\n\nWe couldn't accept that: note: must not be blank"
+    assert body == f"{_FORM_QUESTION}\n\n{tail}"
 
 
-async def test_form_rejection_resend_draws_caller_rejected_sentence_verbatim_without_token(
-    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+@pytest.mark.parametrize(
+    ("language", "reason", "closing"),
+    [
+        ("en", "note: must not be blank", "Closed. note: must not be blank"),
+        ("en", None, "Closed. It did not fit."),
+        ("he", None, "השאלה נסגרה. זה לא התאים."),
+        # The route sets nothing for this language: the built-in text.
+        (
+            "fr",
+            "note: must not be blank",
+            "Sorry, that answer wasn't accepted and this question is now closed. note: must not be blank",
+        ),
+    ],
+)
+async def test_the_last_refusal_of_a_form_closes_it_in_the_routes_text(
+    stub_app,
+    handler,
+    channels,
+    fake_redis: FakeRedis,
+    fake_httpx: FakeHttpx,
+    language: str,
+    reason: str | None,
+    closing: str,
 ):
-    # A caller sentence with no ``{reason}`` token rides verbatim — the door's reason is not appended.
-    delivery = make_delivery()
-    await reserve_pending(
-        PHONE_NUMBER_ID,
-        WA_ID,
-        delivery.callback_url,
-        delivery.timeout_at,
-        interaction_id="int-1",
-        schema=_FORM_SCHEMA,
-        question=_FORM_QUESTION,
-        form_names={label: key for key, label in payload_labels(_FORM_SCHEMA["properties"]).items()},
-        wording=Wording(answer=AnswerWording(rejected="Please check your entries and try again.")),
-    )
-    _seed_flow_cache(fake_redis)
+    stub_app.conversations.routes[PHONE_NUMBER_ID] = _ROUTE_REFUSALS
+    stub_app.conversations.languages[WA_ID] = language
+    await _seed_pending_form()
+    _set_stored_rejections(fake_redis, _MAX_FORM_REJECTIONS)
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
-    channels.inbound_retry_reason = "note: must not be blank"
-    fake_httpx.responses.append(_flow_accepted())
+    channels.inbound_retry_reason = reason
+    fake_httpx.responses.append(_flow_accepted("wamid.FINAL"))
 
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
-    body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
-    assert body == f"{_FORM_QUESTION}\n\nPlease check your entries and try again."
+    final = fake_httpx.calls[-1]["json"]
+    assert final["type"] == "text"
+    assert final["text"]["body"] == closing
+    assert not await _pending_intact(fake_redis)
 
 
 async def test_form_rejection_resend_reuses_the_submit_and_title(
@@ -345,7 +376,7 @@ async def test_form_rejection_resend_reuses_the_submit_and_title(
     fake_httpx.responses.append(queued_response(200, json={"success": True}))
     fake_httpx.responses.append(_flow_accepted())
 
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     create = fake_httpx.calls[0]["json"]
     screen = json.loads(create["flow_json"])["screens"][0]
@@ -364,11 +395,11 @@ async def test_form_retry_kept_without_reason_uses_opaque_line(
     channels.inbound_retry_reason = None
     fake_httpx.responses.append(_flow_accepted())
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert result.status_code == 200
     body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
-    assert body == f"{_FORM_QUESTION}\n\n{_FORM_REJECTION_LEAD} {_REJECTION_WITHOUT_REASON}"
+    assert body == f"{_FORM_QUESTION}\n\n{_refusal("The answer wasn't in the expected format.")}"
 
 
 async def test_form_rejection_long_question_drops_question_keeps_error(
@@ -376,7 +407,7 @@ async def test_form_rejection_long_question_drops_question_keeps_error(
 ):
     # A question long enough to overflow Meta's 1024-char interactive.body.text cap is
     # dropped WHOLE from the re-sent Flow body (never a mid-string ellipsis): the fresh
-    # Flow re-presents the fields, so the body carries only the bounded lead+error tail
+    # Flow re-presents the fields, so the body carries only the bounded refusal
     # — which always fits — and the send succeeds with counter/pending unchanged.
     long_question = "Q" * (FLOW_BODY_MAX_CHARS + 100)
     await _seed_pending_form(question=long_question)
@@ -385,11 +416,11 @@ async def test_form_rejection_long_question_drops_question_keeps_error(
     channels.inbound_retry_reason = "note: must not be blank"
     fake_httpx.responses.append(_flow_accepted())
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert result.status_code == 200
     body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
-    assert body == f"{_FORM_REJECTION_LEAD} note: must not be blank"  # tail only — the question is gone
+    assert body == _refusal("note: must not be blank")  # tail only — the question is gone
     assert long_question not in body  # no question
     assert not body.startswith("Q")  # not even a chopped prefix of it
     assert "…" not in body  # no ellipsis
@@ -406,7 +437,7 @@ async def test_form_rejection_body_at_cap_boundary_keeps_question(
     # The cap is inclusive: a body whose length is EXACTLY the cap keeps the question,
     # and one char more would drop it. Pins the <= boundary against the constant.
     error = "note: must not be blank"
-    tail = f"{_FORM_REJECTION_LEAD} {error}"
+    tail = _refusal(error)
     question = "Q" * (FLOW_BODY_MAX_CHARS - len(tail) - len("\n\n"))
     await _seed_pending_form(question=question)
     _seed_flow_cache(fake_redis)
@@ -414,7 +445,7 @@ async def test_form_rejection_body_at_cap_boundary_keeps_question(
     channels.inbound_retry_reason = error
     fake_httpx.responses.append(_flow_accepted())
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert result.status_code == 200
     body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
@@ -442,13 +473,13 @@ async def test_form_rejection_cap_stops_re_send_and_bridges(
 
     # First rejection: under the cap → re-send, counter +1.
     fake_httpx.responses.append(_flow_accepted("wamid.RS1"))
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"}, wamid="wamid.R1")))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"}, wamid="wamid.R1")))
     assert fake_httpx.calls[-1]["json"]["interactive"]["type"] == "flow"
     assert _stored_rejections(fake_redis) == _MAX_FORM_REJECTIONS - 1
 
     # Second rejection: still under the cap → second re-send, now at the cap.
     fake_httpx.responses.append(_flow_accepted("wamid.RS2"))
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"}, wamid="wamid.R2")))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"}, wamid="wamid.R2")))
     assert fake_httpx.calls[-1]["json"]["interactive"]["type"] == "flow"
     assert _stored_rejections(fake_redis) == _MAX_FORM_REJECTIONS
 
@@ -456,13 +487,15 @@ async def test_form_rejection_cap_stops_re_send_and_bridges(
     fake_httpx.responses.append(_flow_accepted("wamid.FINAL"))
     with caplog.at_level("ERROR"):
         result = await handler(
-            signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"}, wamid="wamid.R3"))
+            signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"}, wamid="wamid.R3"))
         )
 
     assert result.status_code == 200
     final = fake_httpx.calls[-1]["json"]
     assert final["type"] == "text"  # a plain message, never another flow
-    assert final["text"]["body"] == _FORM_UNPROCESSABLE
+    assert final["text"]["body"] == (
+        "Sorry, that answer wasn't accepted and this question is now closed. The answer wasn't accepted."
+    )
     assert not await _pending_intact(fake_redis)  # released, not re-sent
     assert any(f"cap {_MAX_FORM_REJECTIONS}" in record.message for record in caplog.records)
 
@@ -484,7 +517,7 @@ async def test_form_rejection_re_send_failure_raises_and_keeps_pending(
     fake_httpx.responses.append(queued_response(500, text="graph down"))  # the re-send itself fails
 
     with pytest.raises(ChannelDeliveryError, match="HTTP 500"):
-        await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+        await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert await _pending_intact(fake_redis)  # kept for the redelivery
     assert _stored_rejections(fake_redis) == 0  # a failed re-send does not spend the cap
@@ -504,7 +537,7 @@ async def test_form_rejection_cache_miss_recreates_flow_and_re_sends(
     fake_httpx.responses.append(_published())
     fake_httpx.responses.append(_flow_accepted())
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert result.status_code == 200
     assert [call["url"] for call in fake_httpx.get_calls] == [f"https://graph.facebook.com/v23.0/{WABA_ID}/flows"]
@@ -517,7 +550,7 @@ async def test_form_rejection_cache_miss_recreates_flow_and_re_sends(
     assert send["interactive"]["type"] == "flow"
     params = send["interactive"]["action"]["parameters"]
     assert params["flow_id"] == "flow-remade"
-    assert params["flow_token"] == "int-1"
+    assert params["flow_token"] == ask_token("int-1")
     assert params["flow_action_payload"]["screen"] == "SCREEN_A"
     assert await _pending_intact(fake_redis)
     assert _stored_rejections(fake_redis) == 1
@@ -540,7 +573,7 @@ async def test_form_rejection_cache_miss_finds_published_flow_by_name(
     )
     fake_httpx.responses.append(_flow_accepted())
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert result.status_code == 200
     assert [call["url"] for call in fake_httpx.get_calls] == [f"https://graph.facebook.com/v23.0/{WABA_ID}/flows"]
@@ -582,7 +615,7 @@ async def test_form_deliver_then_rejection_reuses_the_same_flow_through_the_real
     # Rejection: cache hit → send only, the SAME Flow reproduced from the pending inputs.
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     fake_httpx.responses.append(_flow_accepted("wamid.RESENT"))
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert result.status_code == 200
     resend = fake_httpx.calls[-1]["json"]["interactive"]["action"]["parameters"]
@@ -601,7 +634,7 @@ async def test_form_reply_flow_token_mismatch_bridges_the_values_and_keeps_pendi
     pending_before = fake_redis.store[_PENDING_KEY]
 
     result = await handler(
-        signed_request(form_reply_payload({"flow_token": "int-999", "Full name": "Alice", "Count": 7}))
+        signed_request(form_reply_payload({"flow_token": ask_token("int-999"), "Full name": "Alice", "Count": 7}))
     )
 
     assert result.status_code == 200
@@ -621,7 +654,7 @@ async def test_form_reply_without_any_pending_ask_bridges_the_values(
 ):
     # No ask is pending on the pair at all (the ask lapsed or was answered): the late form
     # bridges the same way, so the conversation reads what the participant filled in.
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-gone", "note": "late"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-gone"), "note": "late"})))
 
     assert result.status_code == 200
     assert channels.inbound_calls == []
@@ -637,7 +670,7 @@ async def test_form_reply_without_a_pending_ask_merges_the_referral_params_with_
 ):
     # The message-level entry params (here a click-to-WhatsApp referral) ride on the bridged
     # turn beside the stale token, as on any other bridged message.
-    payload = form_reply_payload({"flow_token": "int-gone", "note": "late"})
+    payload = form_reply_payload({"flow_token": ask_token("int-gone"), "note": "late"})
     payload["entry"][0]["changes"][0]["value"]["messages"][0]["referral"] = {
         "source_url": "https://fb.me/ad/123",
         "source_id": "ad-123",
@@ -677,7 +710,7 @@ async def test_form_reply_with_a_non_string_flow_token_bridges_the_values_withou
 async def test_form_reply_with_only_a_stale_token_bridges_a_non_blank_text(handler, stub_app, fake_redis: FakeRedis):
     # A submitted form with no values beyond its token still bridges a non-blank text
     # (the intake refuses a blank one), with an empty form and the token under params.
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-gone"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-gone")})))
 
     assert result.status_code == 200
     [turn] = stub_app.conversations.accept_calls
@@ -741,27 +774,43 @@ async def test_a_redelivered_unreadable_form_reply_sends_no_second_notice(
     assert len(stub_app.conversations.rejected_calls) == 1
 
 
+async def test_a_form_record_without_its_labels_fails_naming_the_question_and_not_the_person(
+    handler, fake_redis: FakeRedis
+):
+    delivery = make_delivery(question=_FORM_QUESTION)
+    await reserve_pending(
+        PHONE_NUMBER_ID,
+        WA_ID,
+        delivery.callback_url,
+        delivery.timeout_at,
+        interaction_id="int-1",
+        schema=_FORM_SCHEMA,
+        question=delivery.question,
+    )
+
+    with pytest.raises(AnswerForwardError, match="question int-1 is missing its payload-label map") as raised:
+        await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
+
+    assert WA_ID not in str(raised.value)
+
+
 async def test_form_reply_door_5xx_raises_and_keeps_pending(handler, channels, fake_redis: FakeRedis):
     await _seed_pending_form()
     channels.inbound_error = AnswerForwardError("the question's submit check failed: boom")
 
     with pytest.raises(AnswerForwardError, match="submit check failed"):
-        await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+        await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert await _pending_intact(fake_redis)  # kept — Meta's retry re-resolves
     assert _SEEN_KEY not in fake_redis.store
 
 
-# --- Ask-less form (notify) replies: the tai42-nf: token namespace ------------
-
-# Pinned as a LITERAL (not the module constant): this prefix is wire-visible in
-# every already-delivered form's token, so changing it orphans those forms.
-_NF_PREFIX = "tai42-nf:"
+# --- Ask-less form (notify) replies -------------------------------------------
 
 
-def _nf_token(suffix: str = "cafef00d") -> str:
+def _nf_token(*rest: str) -> str:
     _, schema_hash = build_form_flow(_FORM_SCHEMA)
-    return f"{_NF_PREFIX}{schema_hash}:{suffix}"
+    return notice_token(schema_hash, *rest)
 
 
 def _seed_schema_cache(fake_redis: FakeRedis, schema: dict[str, Any] = _FORM_SCHEMA) -> str:
@@ -810,7 +859,7 @@ async def test_notify_form_reply_accepts_coerced_form_and_rendered_text(
             "form": {"note": "looks good", "level": 7, "ratio": 3.5, "agree": True},
             "attachments": None,
             "location": None,
-            # A 3-segment token carries no tag.
+            # A token without the tag segment carries none.
             "form_tag": None,
         }
     ]
@@ -818,11 +867,10 @@ async def test_notify_form_reply_accepts_coerced_form_and_rendered_text(
 
 
 async def test_notify_form_reply_returns_the_caller_set_form_tag(handler, stub_app, channels, fake_redis: FakeRedis):
-    # A 4-segment token (prefix:hash:nonce:tag) hands the caller-set opaque tag back to the
+    # A token with a tag segment hands the caller-set opaque tag back to the
     # bridge beside the form, so the submission round-trips the correlation.
     _seed_schema_cache(fake_redis)
-    _, schema_hash = build_form_flow(_FORM_SCHEMA)
-    token = f"{_NF_PREFIX}{schema_hash}:cafef00d:ref-42"
+    token = _nf_token("cafef00d", "ref-42")
 
     result = await handler(signed_request(form_reply_payload({"flow_token": token, "note": "looks good"})))
 
@@ -867,7 +915,8 @@ async def test_notify_form_reply_leaves_pending_ask_untouched(handler, stub_app,
 
     # The ask is still answerable: a genuine (non-prefixed) form reply resolves it.
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "the answer"}, wamid="wamid.ASK")))
+    reply = {"flow_token": ask_token("int-1"), "note": "the answer"}
+    await handler(signed_request(form_reply_payload(reply, wamid="wamid.ASK")))
     assert channels.inbound_calls[0].answer == {"note": "the answer"}
 
 
@@ -916,7 +965,8 @@ async def test_non_prefixed_form_reply_takes_the_ask_path_unchanged(handler, stu
     await _seed_pending_form()
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x", "level": "7"})))
+    reply = {"flow_token": ask_token("int-1"), "note": "x", "level": "7"}
+    result = await handler(signed_request(form_reply_payload(reply)))
 
     assert result.status_code == 200
     assert channels.inbound_calls[0].answer == {"note": "x", "level": 7}
@@ -962,7 +1012,7 @@ async def test_form_reply_maps_payload_labels_back_to_schema_keys(handler, chann
     await _seed_pending_odd_form()
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
     labels = payload_labels(_ODD_SCHEMA["properties"])
-    response = {"flow_token": "int-1", labels["a.b=/c/4:d"]: "7", labels["note"]: "hi"}
+    response = {"flow_token": ask_token("int-1"), labels["a.b=/c/4:d"]: "7", labels["note"]: "hi"}
 
     result = await handler(signed_request(form_reply_payload(response)))
 
@@ -979,7 +1029,7 @@ async def test_form_reply_unknown_payload_label_forwarded_under_its_own_key(
     await _seed_pending_odd_form()
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
     labels = payload_labels(_ODD_SCHEMA["properties"])
-    response = {"flow_token": "int-1", labels["note"]: "hi", "ghost_field": "x"}
+    response = {"flow_token": ask_token("int-1"), labels["note"]: "hi", "ghost_field": "x"}
 
     with caplog.at_level(logging.WARNING):
         result = await handler(signed_request(form_reply_payload(response)))
@@ -1013,7 +1063,7 @@ async def test_form_reply_payload_label_equal_to_flow_token_round_trips(handler,
         form_names={label: key for key, label in plabels.items()},
     )
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
-    response = {"flow_token": "int-1", plabels["when"]: "2026-05-01", plabels["note"]: "hi"}
+    response = {"flow_token": ask_token("int-1"), plabels["when"]: "2026-05-01", plabels["note"]: "hi"}
 
     result = await handler(signed_request(form_reply_payload(response)))
 
@@ -1027,7 +1077,7 @@ async def test_notify_form_reply_maps_payload_labels_back_to_schema_keys(
     # The ask-less notify path decodes the same way: the sidecar carries the schema and the
     # reverse map, and the reply's label-keyed answers resolve to schema keys.
     schema_hash = _seed_schema_cache(fake_redis, _ODD_SCHEMA)
-    token = f"{_NF_PREFIX}{schema_hash}:cafef00d"
+    token = notice_token(schema_hash)
     plabels = payload_labels(_ODD_SCHEMA["properties"])
     response = {"flow_token": token, plabels["a.b=/c/4:d"]: "7", plabels["note"]: "hi"}
 
@@ -1065,13 +1115,13 @@ async def test_form_rejection_resend_names_the_refused_field_by_its_label(
     channels.inbound_retry_field = "email"
     fake_httpx.responses.append(_flow_accepted())
 
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "Email address": "dhdhdh"})))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "Email address": "dhdhdh"})))
 
     body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
-    assert body == f"{_FORM_QUESTION}\n\n{_FORM_REJECTION_LEAD} Email address: This value is not in the expected form"
+    assert body == f"{_FORM_QUESTION}\n\n{_refusal('Email address: This value is not in the expected form')}"
 
 
-# --- the caller's error line, closing sentence and boolean words on the re-send path ------------
+# --- the caller's boolean words on the re-send path ------------
 
 
 async def _reserve_worded(fake_redis: FakeRedis, wording: Wording, pages: list | None = None) -> None:
@@ -1088,82 +1138,6 @@ async def _reserve_worded(fake_redis: FakeRedis, wording: Wording, pages: list |
         form_names={label: key for key, label in payload_labels(_FORM_SCHEMA["properties"]).items()},
         wording=wording,
     )
-
-
-@pytest.mark.parametrize(
-    ("form", "reason", "expected"),
-    [
-        (None, "note: must not be blank", "Closed. note: must not be blank."),
-        (None, None, "Closed. ."),
-        (FormWording(error_line="Please check the form"), "note: must not be blank", "Closed. Please check the form."),
-        (FormWording(error_line="Please check the form"), None, "Closed. Please check the form."),
-    ],
-)
-async def test_at_the_cap_the_closing_message_is_the_callers_rejected_final(
-    handler,
-    channels,
-    fake_redis: FakeRedis,
-    fake_httpx: FakeHttpx,
-    form: FormWording | None,
-    reason: str | None,
-    expected: str,
-):
-    wording = Wording(form=form, answer=AnswerWording(rejected_final="Closed. {reason}."))
-    await _reserve_worded(fake_redis, wording)
-    _set_stored_rejections(fake_redis, _MAX_FORM_REJECTIONS)
-    channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
-    channels.inbound_retry_reason = reason
-    fake_httpx.responses.append(_flow_accepted("wamid.FINAL"))
-
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
-
-    final = fake_httpx.calls[-1]["json"]
-    assert final["type"] == "text"
-    assert final["text"]["body"] == expected
-    assert not await _pending_intact(fake_redis)
-
-
-async def test_a_resend_with_a_caller_rejected_and_no_door_reason_leaves_the_token_empty(
-    handler, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
-):
-    await _reserve_worded(fake_redis, Wording(answer=AnswerWording(rejected="Not accepted: [{reason}]")))
-    _seed_flow_cache(fake_redis)
-    channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
-    channels.inbound_retry_reason = None
-    fake_httpx.responses.append(_flow_accepted())
-
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
-
-    body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
-    assert body == f"{_FORM_QUESTION}\n\nNot accepted: []"
-    assert _REJECTION_WITHOUT_REASON not in body
-
-
-@pytest.mark.parametrize(
-    ("answer", "tail"),
-    [
-        (AnswerWording(rejected="Not accepted: {reason}"), "Not accepted: Please check the form"),
-        (None, f"{_FORM_REJECTION_LEAD} Please check the form"),
-    ],
-)
-async def test_a_resend_puts_the_callers_error_line_in_place_of_the_doors_reason(
-    handler,
-    channels,
-    fake_redis: FakeRedis,
-    fake_httpx: FakeHttpx,
-    answer: AnswerWording | None,
-    tail: str,
-):
-    await _reserve_worded(fake_redis, Wording(form=FormWording(error_line="Please check the form"), answer=answer))
-    _seed_flow_cache(fake_redis)
-    channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
-    channels.inbound_retry_reason = "note: must not be blank"
-    fake_httpx.responses.append(_flow_accepted())
-
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
-
-    body = fake_httpx.calls[0]["json"]["interactive"]["body"]["text"]
-    assert body == f"{_FORM_QUESTION}\n\n{tail}"
 
 
 async def test_a_resend_reproduces_the_first_sends_boolean_words(
@@ -1192,7 +1166,7 @@ async def test_a_resend_reproduces_the_first_sends_boolean_words(
     channels.inbound_retry_reason = "note: must not be blank"
     fake_httpx.responses.append(_flow_accepted())
 
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     # The re-send resolves the SAME published Flow from the cache: no lookup, no create.
     assert [call["json"]["type"] for call in fake_httpx.calls] == ["interactive"]
@@ -1218,7 +1192,7 @@ async def test_a_form_reply_answering_its_ask_hands_the_ladder_bridge_the_flow_m
     await _seed_pending_form()
     channels.inbound_outcome = outcome
 
-    await handler(signed_request(_quoting_form_reply({"flow_token": "int-1", "note": "x"})))
+    await handler(signed_request(_quoting_form_reply({"flow_token": ask_token("int-1"), "note": "x"})))
 
     (call,) = channels.inbound_calls
     assert call.bridge.reply_to_medium_message_id == _QUOTED_FLOW_MESSAGE
@@ -1227,7 +1201,7 @@ async def test_a_form_reply_answering_its_ask_hands_the_ladder_bridge_the_flow_m
 async def test_a_form_reply_for_another_ask_bridges_with_the_flow_message_id(handler, stub_app, fake_redis: FakeRedis):
     await _seed_pending_form(interaction_id="int-1")
 
-    await handler(signed_request(_quoting_form_reply({"flow_token": "int-999", "note": "x"})))
+    await handler(signed_request(_quoting_form_reply({"flow_token": ask_token("int-999"), "note": "x"})))
 
     (call,) = stub_app.conversations.accept_calls
     assert call["reply_to_medium_message_id"] == _QUOTED_FLOW_MESSAGE
@@ -1274,7 +1248,7 @@ async def test_a_correction_re_send_reuses_the_embedded_picture_without_fetching
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = "note: must not be blank"
     fake_httpx.responses.append(_flow_accepted())
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert result.status_code == 200
     resend = fake_httpx.calls[-1]["json"]["interactive"]["action"]["parameters"]
@@ -1315,7 +1289,7 @@ async def test_a_correction_re_send_reuses_the_embedded_stored_picture_without_r
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = "note: must not be blank"
     fake_httpx.responses.append(_flow_accepted())
-    result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    result = await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     assert result.status_code == 200
     resend = fake_httpx.calls[-1]["json"]["interactive"]["action"]["parameters"]
@@ -1351,7 +1325,7 @@ async def test_an_asks_date_and_time_is_answered_as_the_instant_in_its_zone(hand
     )
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    reply = {"flow_token": "int-1", **_split_reply(at__date="2026-07-01", at__time="9:30")}
+    reply = {"flow_token": ask_token("int-1"), **_split_reply(at__date="2026-07-01", at__time="9:30")}
     await handler(signed_request(form_reply_payload(reply)))
 
     (call,) = channels.inbound_calls
@@ -1384,7 +1358,7 @@ async def test_an_asks_date_and_time_left_empty_is_not_answered_and_a_half_one_i
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     filled = {"at__date": "2026-07-01", "at__time": "9:30", "note": "", **until}
-    reply = {"flow_token": "int-1", **{labels[name]: value for name, value in filled.items()}}
+    reply = {"flow_token": ask_token("int-1"), **{labels[name]: value for name, value in filled.items()}}
     await handler(signed_request(form_reply_payload(reply)))
 
     (call,) = channels.inbound_calls
@@ -1394,7 +1368,7 @@ async def test_an_asks_date_and_time_left_empty_is_not_answered_and_a_half_one_i
 async def test_a_notify_forms_date_and_time_is_accepted_as_the_instant_in_its_zone(
     handler, stub_app, channels, fake_redis: FakeRedis
 ):
-    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, _SPLIT_SCHEMA)}:cafef00d"
+    token = notice_token(_seed_schema_cache(fake_redis, _SPLIT_SCHEMA))
     reply = {"flow_token": token, **_split_reply(at__date="2026-07-01", at__time="09:30")}
     await handler(signed_request(form_reply_payload(reply)))
 
@@ -1407,7 +1381,7 @@ async def test_a_notify_forms_typed_time_is_accepted_with_two_hour_digits(
     handler, stub_app, channels, fake_redis: FakeRedis
 ):
     schema = {"type": "object", "properties": {"at": {"type": "string", "format": "time", "title": "At"}}}
-    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, schema)}:cafef00d"
+    token = notice_token(_seed_schema_cache(fake_redis, schema))
     await handler(signed_request(form_reply_payload({"flow_token": token, "At": "9:30"})))
 
     (call,) = stub_app.conversations.accept_calls
@@ -1437,7 +1411,7 @@ async def test_a_notify_forms_hidden_field_is_neither_in_its_values_nor_in_its_t
     schema = _owner_form(
         team={"type": "string", "title": "Team", **shown}, agree={"type": "boolean", "title": "Agree", **shown}
     )
-    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, schema)}:cafef00d"
+    token = notice_token(_seed_schema_cache(fake_redis, schema))
     values = {"owner": owner, "team": "blue", "agree": False}
     labels = payload_labels(schema["properties"])
     reply = {"flow_token": token, **{labels[name]: value for name, value in values.items()}}
@@ -1472,7 +1446,7 @@ async def test_a_notify_forms_date_and_time_is_hidden_and_shows_a_field_as_one_f
         (),
         "Asia/Jerusalem",
     )
-    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, schema)}:cafef00d"
+    token = notice_token(_seed_schema_cache(fake_redis, schema))
     labels = payload_labels(schema["properties"])
     values = {"owner": owner, "note": note, **at}
     reply = {"flow_token": token, **{labels[name]: value for name, value in values.items()}}
@@ -1506,7 +1480,7 @@ async def test_a_listed_time_is_drawn_in_its_words_and_submitted_in_its_one_spel
     assert option["id"] == written
     assert listed.startswith(option["title"].rstrip("…"))
 
-    token = f"{_NF_PREFIX}{_seed_schema_cache(fake_redis, schema)}:cafef00d"
+    token = notice_token(_seed_schema_cache(fake_redis, schema))
     labels = payload_labels(schema["properties"])
     await handler(
         signed_request(form_reply_payload({"flow_token": token, labels["at"]: option["id"], labels["note"]: "x"}))

@@ -25,6 +25,7 @@ from ._harness import _async_park, make_request
 
 _RUN = "rd-later"
 _WITHDRAWN = "ask q1 was withdrawn (a later call on the thread went on before the answer came)"
+_UNAVAILABLE = "This question is no longer available."
 
 
 @pytest.fixture
@@ -63,22 +64,30 @@ async def _cancel(iid: str) -> Any:
 _DOORS = pytest.mark.parametrize("act", [_answer, _callback, _cancel], ids=["answer", "callback", "cancel"])
 
 
-@_DOORS
-async def test_an_act_after_the_takedown_is_told_the_question_was_withdrawn_and_why(run, act):
+@pytest.mark.parametrize(
+    ("act", "told"),
+    [(_answer, _WITHDRAWN), (_callback, _UNAVAILABLE), (_cancel, _WITHDRAWN)],
+    ids=["answer", "callback", "cancel"],
+)
+async def test_an_act_after_the_takedown_is_told_the_question_was_withdrawn(run, act, told):
     await _ask(run)
     assert await _a_later_call_goes_on() is True
 
     resp = await act("q1")
 
-    assert (resp.status_code, response_error(resp)) == (409, _WITHDRAWN)
+    assert (resp.status_code, response_error(resp)) == (409, told)
 
 
 @pytest.mark.parametrize(
-    ("act", "claim"),
-    [(_answer, "record_answer"), (_callback, "record_answer"), (_cancel, "read_kill_target")],
+    ("act", "claim", "told"),
+    [
+        (_answer, "record_answer", _WITHDRAWN),
+        (_callback, "record_answer", _UNAVAILABLE),
+        (_cancel, "read_kill_target", _WITHDRAWN),
+    ],
     ids=["answer", "callback", "cancel"],
 )
-async def test_an_act_the_takedown_overtakes_before_its_claim_is_told_why(run, monkeypatch, act, claim):
+async def test_an_act_the_takedown_overtakes_before_its_claim_is_told_so(run, monkeypatch, act, claim, told):
     await _ask(run)
     claims = getattr(InteractionStore, claim)
 
@@ -91,7 +100,7 @@ async def test_an_act_the_takedown_overtakes_before_its_claim_is_told_why(run, m
 
     resp = await act("q1")
 
-    assert (resp.status_code, response_error(resp)) == (409, _WITHDRAWN)
+    assert (resp.status_code, response_error(resp)) == (409, told)
 
 
 async def test_the_mark_stands_until_the_question_s_deadline(run):

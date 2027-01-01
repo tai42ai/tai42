@@ -48,7 +48,7 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control.role_gate import RoleGrants, role_reach
 from tai42_skeleton.access_control.roles import EDITOR_ROLE, StoredRole, role_store
-from tai42_skeleton.app.route_registry import GenerationView, RouteMetadata, route_registry
+from tai42_skeleton.app.route_registry import GenerationView, RouteMetadata, method_to_action, route_registry
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 
 # The methods a viewer's read-only ceiling admits on any surface.
@@ -85,16 +85,33 @@ def _grantable_feature_tags_of(routes: Iterable[RouteMetadata]) -> frozenset[str
     return frozenset(tag for meta in routes if role_reach(meta) == "level" for tag in meta.tags)
 
 
+def _open_read_feature_tags_of(routes: Iterable[RouteMetadata]) -> frozenset[str]:
+    """Every feature-group tag of ``routes`` that carries a read and whose every read is self-service.
+
+    A read an admin alone reaches, or one a role's level opens, keeps its tag out.
+    """
+    opens: dict[str, bool] = {}
+    for meta in routes:
+        if any(method_to_action(method) == "read" for method in meta.methods):
+            self_service = role_reach(meta) == "self_service"
+            for tag in meta.tags:
+                opens[tag] = opens.get(tag, True) and self_service
+    return frozenset(tag for tag, is_open in opens.items() if is_open)
+
+
 def _tier_grants_of(routes: Iterable[RouteMetadata]) -> dict[str, RoleGrants]:
     """Per base tier of ``_TIER_LEVEL``, the grant map giving its level to every grantable tag of ``routes``."""
     grantable = sorted(_grantable_feature_tags_of(routes))
     return {tier: dict.fromkeys(grantable, level) for tier, level in _TIER_LEVEL.items()}
 
 
-# The grantable tags and the tiers' grant maps of the committed generation — the routes the
-# epoch serves — which every request-time reader takes.
+# The grantable tags, the tags whose every read is self-service and the tiers' grant maps of the
+# committed generation — the routes the epoch serves — which every request-time reader takes.
 _served_grantable_feature_tags: GenerationView[frozenset[str]] = GenerationView(
     route_registry, _grantable_feature_tags_of
+)
+_served_open_read_feature_tags: GenerationView[frozenset[str]] = GenerationView(
+    route_registry, _open_read_feature_tags_of
 )
 _served_tier_grants: GenerationView[dict[str, RoleGrants]] = GenerationView(route_registry, _tier_grants_of)
 
@@ -102,6 +119,11 @@ _served_tier_grants: GenerationView[dict[str, RoleGrants]] = GenerationView(rout
 def grantable_feature_tags() -> frozenset[str]:
     """The tags a role's per-tag level can open on the committed generation."""
     return _served_grantable_feature_tags.current()
+
+
+def open_read_feature_tags() -> frozenset[str]:
+    """The tags whose every read on the committed generation is open to everyone signed in, whatever the role."""
+    return _served_open_read_feature_tags.current()
 
 
 def served_grants(role: StoredRole) -> RoleGrants:

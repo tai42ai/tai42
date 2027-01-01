@@ -98,6 +98,10 @@ def limits(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 network_reach="open",
                 environment_reach=figures["environment_reach"],
                 share_with_everyone=True,
+                max_publications=20,
+                max_apps=5,
+                max_publication_version_bytes=268435456,
+                publish_not_live=False,
             ),
         )
 

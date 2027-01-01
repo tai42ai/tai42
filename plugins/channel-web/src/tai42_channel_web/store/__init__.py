@@ -1,4 +1,4 @@
-"""The plugin-owned Redis store: the chats' records, and each web route's entry gate, entry codes, words and settings.
+"""The plugin-owned Redis store: the chats' records, and each web route's entry gate, entry codes and settings.
 
 The store is split by the record family it owns, each submodule reaching Redis
 through the shared connection helpers in :mod:`connection`:
@@ -22,8 +22,6 @@ through the shared connection helpers in :mod:`connection`:
 * :mod:`entry_gate` — the route entry gate: the explicit gate flag, the hashed
   multi-use entry codes, and the per-client guess throttle. A route with no flag is
   ungated, so clearing the store opens every gated page.
-* :mod:`words` — a route's own words, the string key ``channel:web:words:{identity}``;
-  a route with none is drawn in the built-in ones.
 * :mod:`transcript` — the browser-replay transcript, one Redis STREAM per
   conversation keyed by the pair ``(identity, address)``. Each entry holds one
   ready-to-emit SSE frame: an ``event`` name and a ``data`` field already
@@ -32,9 +30,10 @@ through the shared connection helpers in :mod:`connection`:
   exactly the chat's ``transcript_max_entries`` and every append refreshes the key's TTL (one
   pipeline) — the durable record of a turn is the conversation bridge's; this stream
   is a bounded replay buffer only. ``transcript_order`` is the write-order gate: the
-  message door holds a conversation's lock from ``accept`` until the visitor's own
-  frame is written, and every agent-side append takes it, so a reply the accepted turn
-  spawns can never precede the message that caused it.
+  message door and the reaction door hold a conversation's lock from the bridge's accept
+  until the visitor's own frame is written, and every agent-side append takes it, so a
+  reply the accepted turn spawns can never precede the message or the reaction that
+  caused it.
 * :mod:`questions` — a pending-question record, the plugin's hold per delivered
   question: the string key ``channel:web:question:{id}`` holding the delivery's
   ``callback_url`` (``None`` for an ``external`` question, never answered here) plus

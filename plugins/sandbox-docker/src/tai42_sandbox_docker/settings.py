@@ -44,7 +44,8 @@ class DockerSandboxSettings(SandboxDispatchSettings):
     netfilter_image: str = Field(
         description=(
             "Image of the one-shot container that programs the engine's packet filter: the engine's own image, "
-            "carrying iptables and ip6tables, pinned by digest. Read at each run of that container. Required."
+            "carrying iptables, ip6tables and ebtables-nft, pinned by digest. Read at each run of that container. "
+            "Required."
         )
     )
 

@@ -1,5 +1,6 @@
-"""``ChannelDelivery`` — one question handed to a channel — and what a channel send reports.
+"""What a channel is handed to send, and what a send reports.
 
+``ChannelDelivery`` is one question and ``MessageReaction`` one emoji for a participant's message;
 ``SendOutcome`` is what a completed ``notify`` or ``deliver`` reports about itself;
 ``ChannelAddress`` is where a channel would send before it sends.
 """
@@ -96,7 +97,7 @@ with warnings.catch_warnings():
         # a reaction for each trigger.
         reactions: FormReactions | None = None
         # The caller's words for this send's platform-drawn texts (buttons, headings, message
-        # lines, answer-page sentences, refusal sentences, status copy), grouped by what each
+        # lines, answer-page sentences, status copy), grouped by what each
         # decorates (:class:`~tai42_contract.interactions.models.wording.Wording`). Each member is
         # admitted only on a send that draws it, re-checked against ``answer_format`` here as the
         # ask REQUEST checked it, so the delivery frame is bounded exactly as the ask that produced
@@ -267,3 +268,26 @@ class SendOutcome(BaseModel):
     @classmethod
     def _bounded(cls, value: str) -> str:
         return _check_address(value)
+
+
+class MessageReaction(BaseModel):
+    """One emoji a channel puts on a participant's message.
+
+    ``recipient`` is the participant's address and ``sender_identity`` the identity the reaction
+    goes from. ``medium_message_id`` is the medium's id of the message reacted to. ``emoji`` is in
+    the medium's own form: a character, or a name where the medium names its emoji.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    recipient: str
+    sender_identity: str
+    medium_message_id: str
+    emoji: str
+
+    @field_validator("recipient", "sender_identity", "medium_message_id", "emoji")
+    @classmethod
+    def _non_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must be non-blank")
+        return value

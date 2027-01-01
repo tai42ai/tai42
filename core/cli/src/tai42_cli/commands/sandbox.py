@@ -197,7 +197,7 @@ def edit_sandbox_profile(
 @profiles_app.command("delete")
 @covers(("DELETE", "/api/sandbox/profiles/{name}"))
 def delete_sandbox_profile(ctx: typer.Context, name: _Profile) -> None:
-    """Delete a sandbox profile of yours; an agent or connector naming it fails at its next open or start.
+    """Delete a sandbox profile of yours; what names it fails at its next open or start.
 
     Example: ``tai sandbox profiles delete small``
     """

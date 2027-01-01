@@ -17,6 +17,7 @@ from tai42_contract.conversations import (
     PairCodeOwnConversationError,
     Person,
     PersonAddress,
+    ResolvedReplyTexts,
 )
 from tai42_contract.states import PERSON_KIND, THREAD_KIND
 from tai42_kit.utils.error_text import error_text
@@ -25,6 +26,7 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.pairing import Link, Redeem, Unlink, mint_on_route
 from tai42_skeleton.conversations.person_thread import written_threads
 from tai42_skeleton.conversations.persons import PairingTarget, PersonErasingError
+from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.conversations.turn.outcome import (
     _FailedOutcome,
@@ -35,7 +37,6 @@ from tai42_skeleton.conversations.turn.outcome import (
     _text_part,
     _tool_error,
     _ToolOutcome,
-    reply_text,
 )
 from tai42_skeleton.conversations.turn.routing import _Multichannel
 
@@ -43,23 +44,6 @@ logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
 #: A freshly minted pair code and its expiry, as :meth:`ConversationPairCodeStore.mint` returns.
 _MintedCode = tuple[str, datetime]
-
-# Fixed, generic pairing-turn replies — no channel names, no links (operators who want
-# richer wording compose it from the pairing tool + their own tools).
-_LINKED_TEXT = "Done — this conversation is now linked to your other one."
-_UNLINKED_TEXT = "Done — this conversation is no longer linked."
-_NOT_LINKED_TEXT = "This conversation is not linked to anything, so there is nothing to unlink."
-# The UNIFORM redeem refusal: an unknown/expired/already-redeemed code, a cross-target code,
-# or a throttled attempt all read the same, so the reply reveals no oracle.
-_INVALID_CODE_TEXT = "That pairing code is not valid. It may have expired or already been used."
-_OWN_CODE_TEXT = "This code was sent to you here. Send it from your other conversation to link the two."
-# A person on either side is being erased: the redeem already consumed the code, so a new one is
-# needed, minted in the other conversation.
-_LINK_UNAVAILABLE_TEXT = (
-    "This conversation can't be linked right now. "
-    "Please try again in a moment with a new code: send /link in your other conversation."
-)
-_UNLINK_UNAVAILABLE_TEXT = "This conversation can't be unlinked right now. Please try again in a moment."
 
 
 def _template_references_code(template: str) -> bool:
@@ -206,30 +190,31 @@ async def _run_pairing_turn(
     the platform's standard client-safe ``error`` outcome, so an infra fault never
     masquerades as an invalid code.
     """
+    replies = resolved_reply_texts(route, locales)
     try:
         if isinstance(action, Link):
             code, expires_at = greeting_code or await mint_on_route(route, multichannel.minting_conversation())
-            return _pairing_reply(_link_reply(code, expires_at, route, locales))
+            return _pairing_reply(_link_reply(code, expires_at, replies))
         if isinstance(action, Unlink):
             await _unlink(multichannel, person)
-            return _pairing_reply(reply_text(route, "pairing_unlinked", _UNLINKED_TEXT, locales))
-        return await _redeem_turn(multichannel, person, action, route, locales)
+            return _pairing_reply(replies.text("pairing_unlinked"))
+        return await _redeem_turn(multichannel, person, action, replies)
     except PersonErasingError as exc:
         logger.warning(
             "conversations: pairing turn on route %r met a person being erased: %s", multichannel.route_name, exc
         )
         if isinstance(action, Unlink):
-            return _pairing_reply(reply_text(route, "pairing_unlink_unavailable", _UNLINK_UNAVAILABLE_TEXT, locales))
-        return _pairing_reply(reply_text(route, "pairing_link_unavailable", _LINK_UNAVAILABLE_TEXT, locales))
+            return _pairing_reply(replies.text("pairing_unlink_unavailable"))
+        return _pairing_reply(replies.text("pairing_link_unavailable"))
     except NotLinkedError as exc:
         logger.info("conversations: /unlink refused on route %r: %s", multichannel.route_name, exc)
-        return _pairing_reply(reply_text(route, "pairing_not_linked", _NOT_LINKED_TEXT, locales))
+        return _pairing_reply(replies.text("pairing_not_linked"))
     except PairCodeOwnConversationError as exc:
         logger.info("conversations: pairing refused on route %r: %s", multichannel.route_name, exc)
-        return _pairing_reply(reply_text(route, "pairing_code_own_conversation", _OWN_CODE_TEXT, locales))
+        return _pairing_reply(replies.text("pairing_code_own_conversation"))
     except (PairCodeInvalidError, CrossTargetMergeError) as exc:
         logger.info("conversations: pairing refused on route %r: %s", multichannel.route_name, exc)
-        return _pairing_reply(reply_text(route, "pairing_code_invalid", _INVALID_CODE_TEXT, locales))
+        return _pairing_reply(replies.text("pairing_code_invalid"))
     except Exception as exc:
         logger.exception("conversations: pairing turn on route %r failed", multichannel.route_name, exc_info=exc)
         return _tool_error(f"pairing turn error: {error_text(exc)}")
@@ -263,7 +248,7 @@ def _taken_over(multichannel: _Multichannel, redeeming: Person, minting: Person)
 
 
 async def _redeem_turn(
-    multichannel: _Multichannel, person: Person, action: Redeem, route: ConversationRoute, locales: tuple[str, ...]
+    multichannel: _Multichannel, person: Person, action: Redeem, replies: ResolvedReplyTexts
 ) -> _ToolOutcome:
     """Redeem a pair code and merge the two persons — behind the brute-force throttle.
 
@@ -281,12 +266,12 @@ async def _redeem_turn(
     throttle = manager.redeem_throttle
     source = multichannel.throttle_source_key()
     if await throttle.is_locked(multichannel.target, source):
-        return _pairing_reply(reply_text(route, "pairing_code_invalid", _INVALID_CODE_TEXT, locales))
+        return _pairing_reply(replies.text("pairing_code_invalid"))
     try:
         minting = await manager.pair_codes.redeem(action.code, multichannel.minting_conversation())
     except PairCodeInvalidError:
         await throttle.record_failure(multichannel.target, source)
-        return _pairing_reply(reply_text(route, "pairing_code_invalid", _INVALID_CODE_TEXT, locales))
+        return _pairing_reply(replies.text("pairing_code_invalid"))
     await throttle.clear(multichannel.target, source)
     minting_person, _created = await manager.persons.ensure_provisional(
         PairingTarget(target_kind=minting.target_kind, target_name=minting.target_name),
@@ -314,20 +299,9 @@ async def _redeem_turn(
                 (THREAD_KIND, person_thread_id(absorbed_id), person_thread_id(survivor.person_id)),
             ]
         )
-    return _pairing_reply(reply_text(route, "pairing_linked", _LINKED_TEXT, locales))
+    return _pairing_reply(replies.text("pairing_linked"))
 
 
-def _link_reply(code: str, expires_at: datetime, route: ConversationRoute, locales: tuple[str, ...]) -> str:
-    """The ``/link`` reply carrying the fresh code and its expiry.
-
-    The route's ``reply_texts.pairing_code`` template rendered with the code and the expiry's
-    ISO-8601 text when it holds one of ``locales`` (its fields are checked at the route write), else the
-    fixed neutral sentence.
-    """
-    template = route.reply_texts.text("pairing_code", locales) if route.reply_texts is not None else None
-    if template is not None:
-        return template.format(pairing_code=code, expires_at=expires_at.isoformat())
-    return (
-        f"Your pairing code is {code}. Send it from your other conversation to link the two. "
-        f"It expires at {expires_at.isoformat()}."
-    )
+def _link_reply(code: str, expires_at: datetime, replies: ResolvedReplyTexts) -> str:
+    """The ``/link`` reply carrying the fresh code and its expiry's ISO-8601 text."""
+    return replies.text("pairing_code", pairing_code=code, expires_at=expires_at.isoformat())

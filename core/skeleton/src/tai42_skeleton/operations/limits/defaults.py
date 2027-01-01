@@ -1,4 +1,4 @@
-"""The deployment defaults of the per-person settings: the three limits and the two reaches.
+"""The deployment defaults of the per-person settings: the limits, the reaches and publishing without going live.
 
 Sharing with everyone is on for every person with no override of it, whatever the deployment.
 """
@@ -53,6 +53,23 @@ class PersonSettingsDefaults(TaiBaseSettings):
             "What a person's agents may ask of their environment: `custom` packages or one of the deployment's "
             "images, `base` the kind's base image as it is."
         ),
+    )
+    publications_max_per_person: int = Field(
+        default=20, gt=0, description="The most publications a person may own, of every kind."
+    )
+    publications_max_apps_per_person: int = Field(
+        default=5, gt=0, description="The most publications of the kind `app` a person may own."
+    )
+    publications_max_version_bytes: int = Field(
+        default=268435456,
+        gt=0,
+        description=(
+            "The most bytes the files of one version of a publication may hold: the deployment's largest version, "
+            "which no person's own limit may pass."
+        ),
+    )
+    publications_not_live_per_person: bool = Field(
+        default=False, description="Whether a person may publish a version without going live with it."
     )
 
 

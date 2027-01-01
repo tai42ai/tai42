@@ -22,6 +22,10 @@ platform hands the channel a :class:`ChannelSettlement` through the channel's op
 ``settle`` member, so the channel releases what it kept for that question and settles what its
 medium shows of it.
 
+A channel whose medium has emoji reactions hands a participant's one over as a
+:class:`MessageReactionIn`, and puts a :class:`MessageReaction` on a participant's message through
+its optional ``react_to_message`` member.
+
 A channel whose medium limits free-form replies to a window after the client's last message
 reports that window as a :class:`ReplyWindow` through its optional ``reply_window`` member.
 """
@@ -30,7 +34,7 @@ from __future__ import annotations
 
 from tai42_contract.channels.composition import check_interactive_composition
 from tai42_contract.channels.correlation import Correlation, CorrelationStore
-from tai42_contract.channels.delivery import ChannelAddress, ChannelDelivery, SendOutcome
+from tai42_contract.channels.delivery import ChannelAddress, ChannelDelivery, MessageReaction, SendOutcome
 from tai42_contract.channels.errors import (
     AnswerForwardError,
     ChannelAddressError,
@@ -43,6 +47,7 @@ from tai42_contract.channels.inbound import (
     InboundAnswerOutcome,
     InboundAnswerResult,
     InboundBridge,
+    MessageReactionIn,
     ReactionClaim,
 )
 
@@ -94,6 +99,8 @@ __all__ = [
     "InboundAnswerResult",
     "InboundBridge",
     "LinkOption",
+    "MessageReaction",
+    "MessageReactionIn",
     "Option",
     "OptionSection",
     "ReactionClaim",

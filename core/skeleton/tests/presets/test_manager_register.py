@@ -7,9 +7,11 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_contract.media_formats import ConversionLine
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
@@ -180,5 +182,27 @@ def test_versioned_preset_runnable_and_typed_schema(versioning_pg: FakeVersionin
             props = tool.parameters.get("properties", {})
             assert "units" not in props
             assert props["city"]["type"] == "string"
+
+    asyncio.run(run())
+
+
+def test_the_live_tool_holds_the_conversions_of_the_active_version(versioning_pg: FakeVersioningPg):
+    lines = [ConversionLine(from_format="application/pdf", to_format="text/plain")]
+
+    async def held() -> list[ConversionLine]:
+        tool = await app.tools.get_tool("paris")
+        assert isinstance(tool, PresetTool)
+        return tool.conversions
+
+    async def run():
+        async with app.app_context(_manifest()):
+            await _create_versioned("paris", "weather", {}, [])
+            assert await held() == []
+            await app.presets.store.save_version("paris", conversions=lines)
+            await app.preset_manager.reload("paris")
+            assert await held() == lines
+            await app.preset_manager.remove("paris")
+            await app.preset_manager.register("paris", "weather", {}, [], conversions=lines)
+            assert await held() == lines
 
     asyncio.run(run())

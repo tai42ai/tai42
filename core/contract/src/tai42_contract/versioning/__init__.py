@@ -48,10 +48,9 @@ class VersionedStore(Protocol):
     generic per-version grouping label (see :class:`DocumentVersion`), distinct from any
     categorization a ``kind``'s body may carry.
 
-    A write method (:meth:`create`, :meth:`save_version`, :meth:`delete`,
-    :meth:`rollback`, :meth:`rename`) accepts an optional ``tx`` — the handle from an open
-    :meth:`transaction`. Passed, the write runs WITHIN that unit of work and commits
-    or rolls back with it; omitted, the write is self-contained and atomic on its own.
+    A write method accepts an optional ``tx`` — the handle from an open :meth:`transaction`.
+    Passed, the write runs WITHIN that unit of work and commits or rolls back with it;
+    omitted, the write is self-contained and atomic on its own.
     """
 
     def transaction(self) -> AbstractAsyncContextManager[VersionedStoreTransaction]:
@@ -94,8 +93,11 @@ class VersionedStore(Protocol):
         *,
         tx: VersionedStoreTransaction | None = None,
         checked: ActiveVersion[Any] | None = None,
+        make_active: bool = True,
     ) -> DocumentVersion:
         """Append a new version and bump the active pointer to it, one transaction.
+
+        With ``make_active`` false the pointer stays where it is.
 
         ``new_version = max(version) + 1``, NOT ``active_version + 1``. A partial failure rolls
         the whole save back — no orphan version, no half-bumped pointer. ``checked`` holds the
@@ -174,11 +176,18 @@ class VersionedStore(Protocol):
         """
         ...
 
-    async def set_ownership(self, kind: str, name: str, ownership: dict[str, Any]) -> None:
+    async def set_ownership(
+        self,
+        kind: str,
+        name: str,
+        ownership: dict[str, Any],
+        *,
+        tx: VersionedStoreTransaction | None = None,
+    ) -> None:
         """Replace the ownership fields of the active document ``(kind, name)`` with ``ownership``.
 
         No version is written and the active pointer stays. Raise :class:`DocumentNotFoundError`
-        if there is no active row.
+        if there is no active row. Runs within ``tx`` when one is supplied.
         """
         ...
 

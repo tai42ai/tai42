@@ -28,6 +28,7 @@ from tai42_contract.conversations import (
     door_channel,
 )
 from tai42_contract.interactions import DoorCancelExpr, DoorExtrasExpr, DoorResumeExpr
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import (
     LockRecords,
     OwnedKindRegistration,
@@ -49,8 +50,10 @@ from tai42_skeleton.conversations.route_writes import (
     routed_identity,
     write_route,
 )
+from tai42_skeleton.conversations.target_validators import runs_model_call
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.conversations.turn.completion_delivery import asked_on_route
+from tai42_skeleton.media_formats.places import ConversionPlaceKind, ConversionPlaceRecord
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
@@ -74,7 +77,7 @@ from tai42_skeleton.operations.response_models.conversations import (
 )
 from tai42_skeleton.ownership import acting_owns, check_act, owners_write, records_in_reach
 
-from .backend import _require_backend
+from .backend import _record_not_found, _require_backend, _route_record
 from .record_reach import reads_route, record_view
 from .target_reference import assert_session_target_owned, conversation_target_reference
 
@@ -231,25 +234,27 @@ async def _rewrite_route(route: ConversationRoute) -> None:
         raise RecordOutOfReachError(ROUTE_KIND, route.route_name)
 
 
-def route_registration() -> OwnedKindRegistration:
-    """The conversation route kind's ownership registration, over the conversations manager.
+async def _stored_routes() -> list[tuple[str, ConversationRoute]]:
+    """Every stored route under its name; one whose row cannot be read raises.
 
     A deployment with no durable conversations backend stores no route (every route write is
-    refused), so the kind holds none there. A stored route whose row cannot be read raises.
+    refused), so there are none there.
     """
+    manager = _pkg.get_conversations_manager()
+    if not manager.durable:
+        return []
+    routes, unreadable = await manager.list_routes()
+    if unreadable:
+        raise RuntimeError(f"{unreadable} stored conversation route(s) could not be read")
+    return list(routes.items())
 
-    async def read_all() -> list[tuple[str, ConversationRoute]]:
-        manager = _pkg.get_conversations_manager()
-        if not manager.durable:
-            return []
-        routes, unreadable = await manager.list_routes()
-        if unreadable:
-            raise RuntimeError(f"{unreadable} stored conversation route(s) could not be read")
-        return list(routes.items())
+
+def route_registration() -> OwnedKindRegistration:
+    """The conversation route kind's ownership registration, over :func:`_stored_routes`."""
 
     async def remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
         manager = _require_backend()
-        leaving = records_to_remove(owner, names, await read_all())
+        leaving = records_to_remove(owner, names, await _stored_routes())
         for name in leaving:
             # One whose row is gone may still own its thread indexes, which nothing but its name finds.
             await _remove_route(name, manager)
@@ -264,16 +269,51 @@ def route_registration() -> OwnedKindRegistration:
         # No route is written, so none is locked.
         if removed.kind.key != CONNECTION_KIND.key:
             return
-        for connection_id, route in routes_naming_connections(dict(await read_all()), removed.names):
+        for connection_id, route in routes_naming_connections(dict(await _stored_routes()), removed.names):
             await tell_connection_gone(route, connection_id)
 
     return whole_store_registration(
         ROUTE_KIND,
-        read_all=read_all,
+        read_all=_stored_routes,
         rewrite=rewrite,
         remove_with_owner=remove_with_owner,
         told=told,
         share_route="/api/conversations/{route_name}/share",
+    )
+
+
+def route_place_kind() -> ConversionPlaceKind:
+    """The conversation route as a kind of place: every route hands its files to its target."""
+    return ConversionPlaceKind(
+        kind=ROUTE_KIND,
+        list_operation=list_conversation_routes,
+        save_operation=create_conversation_route,
+        save_name_argument="route_name",
+        list_in_reach=_places_in_reach,
+        write_lines=_write_lines,
+    )
+
+
+async def _places_in_reach() -> list[ConversionPlaceRecord]:
+    return [await _place_record(route) for _, route in await records_in_reach(await _stored_routes())]
+
+
+async def _write_lines(route_name: str, lines: Sequence[ConversionLine]) -> ConversionPlaceRecord:
+    """Rewrite the stored route with ``lines``; its callback secret and its connection stay as they stand."""
+    async with owners_write(ROUTE_KIND, route_name, OwnershipAct.EDIT, read=lambda: _route_named(route_name)) as route:
+        written = route.model_copy(update={"conversions": list(lines)})
+        await _rewrite_route(written)
+    return await _place_record(written)
+
+
+async def _place_record(route: ConversationRoute) -> ConversionPlaceRecord:
+    """``route`` as a place, its target's kind ``model`` for a tool that starts a model call."""
+    model_call = route.target_kind == "tool" and await runs_model_call(route.target_name)
+    return ConversionPlaceRecord(
+        name=route.route_name,
+        ownership=route,
+        conversions=route.conversions,
+        target="model" if model_call else route.target_kind,
     )
 
 
@@ -318,6 +358,7 @@ async def create_conversation_route(
     reply_texts: ReplyTexts | None = None,
     locale: str | None = None,
     overlap: OverlapPolicy | None = None,
+    conversions: list[ConversionLine] | None = None,
     retry: ToolRetry = RetryLevel.NEVER_REACHED,
 ) -> dict[str, Any]:
     """Create a conversation route from its flat parameters — an UPSERT (create AND edit path).
@@ -356,11 +397,12 @@ async def create_conversation_route(
     ``max_outbound_chunks``, ``pair_code_ttl_seconds`` and ``owed_greeting_ttl_seconds`` are the
     route's own values over the installation's settings of the same names, ``None`` running the
     route at the installation's value.
-    A ``reply_texts`` catalogue carries the route's own words for the platform's fixed
-    participant replies (a failed turn, the line a session-kind route's refused or dropped message
-    gets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),
-    each a text per language keyed by BCP 47 tag; ``None``, an unset member or one holding none of
-    the conversation's languages sends the built-in English reply.
+    A ``reply_texts`` catalogue carries the route's own words for the replies a person reads that
+    neither the agent nor the target wrote: by reply code, then by BCP 47 language tag, a text, or for
+    a reply that counts its plural forms by CLDR category. The codes the ``door`` admits, each with its
+    built-in text and the ``{token}`` marks its texts may carry, are listed at
+    ``GET /api/conversation-reply-codes``; any other code or mark is refused. ``None``, an unset code or
+    one holding none of the conversation's languages sends the built-in English text.
     A ``locale`` is the conversation's language of last resort, stored canonicalized: it is tried
     after the one the conversation's run stated, the person's stored one and the message's own hint.
     A route with none leaves a participant of unknown language the built-in English replies, even
@@ -368,6 +410,8 @@ async def create_conversation_route(
     An ``overlap`` policy governs how a running turn treats the newer participant messages that
     overlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),
     which runs one turn per message and leaves the payload unchanged.
+    ``conversions`` are the conversions of the files the route's turn hands on, one line per from-format
+    (two of one are a 400); ``None`` stores an empty list, which converts nothing.
     ``retry`` is a tool target's choice, which each turn's call is made at.
     Returns ``{"created", "route_name", "route", "callback_secret"}``.
     """
@@ -399,6 +443,7 @@ async def create_conversation_route(
         "reply_texts": reply_texts,
         "locale": locale,
         "overlap": overlap,
+        "conversions": conversions,
         "retry": retry,
     }
     create = validate_body(
@@ -431,7 +476,7 @@ async def create_conversation_route(
             except RouteWriteRefusedError as exc:
                 raise BadRequestError(str(exc), extra=exc.extra) from exc
         route = ConversationRouteBody.model_validate(fields).root
-        # The write service runs the route's save rules (bind check, expressions, identity claim), mints
+        # The write service runs the route's save rules (bind check, lines, expressions, identity claim), mints
         # the callback secret and stores the row; each refusal keeps its own status here.
         with definition_door("conversation route"):
             try:
@@ -474,11 +519,10 @@ async def get_conversation_message(route_name: str, message_id: str) -> dict[str
     """
     _validate_route_name(route_name)
     route = await _route_named(route_name)
-    stored = await _require_backend().records.get_record(message_id)
-    record = stored if stored is not None and stored.route_name == route_name else None
+    record = await _route_record(_require_backend(), route_name, message_id)
     await reads_route(route, [] if record is None else [record.client_address])
     if record is None:
-        raise NotFoundError(f"conversation record not found: {message_id!r}")
+        raise _record_not_found(message_id)
     return record_view(record, route, delivers=True)
 
 

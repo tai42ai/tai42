@@ -227,3 +227,42 @@ def test_a_resolved_attachment_carries_the_platform_s_media_kind() -> None:
     assert attachment.kind is MediaKind.IMAGE
     with pytest.raises(ValidationError):
         ResolvedAttachment.model_validate({"path": ".inbox/1/a.png", "media_type": "image/png"})
+
+
+def test_a_resolved_attachment_carries_its_conversion_s_result_as_an_attachment_of_its_own() -> None:
+    attachment = ResolvedAttachment.model_validate(
+        {
+            "path": ".inbox/1/report.pdf",
+            "media_type": "application/pdf",
+            "kind": "document",
+            "converted": {"path": ".inbox/1/report.txt", "media_type": "text/plain", "kind": "document"},
+        }
+    )
+    assert attachment.converted == ResolvedAttachment(
+        path=".inbox/1/report.txt", media_type="text/plain", kind=MediaKind.DOCUMENT
+    )
+    assert attachment.conversion_error is None
+    with pytest.raises(ValidationError):
+        ResolvedAttachment.model_validate(
+            {
+                "path": ".inbox/1/report.pdf",
+                "media_type": "application/pdf",
+                "kind": "document",
+                "converted": {"path": ".inbox/1/report.txt"},
+            }
+        )
+
+
+def test_a_resolved_attachment_carries_why_its_file_could_not_be_converted() -> None:
+    attachment = ResolvedAttachment(
+        path=".inbox/1/report.pdf",
+        media_type="application/pdf",
+        kind=MediaKind.DOCUMENT,
+        conversion_error="the file holds no text",
+    )
+    assert (attachment.converted, attachment.conversion_error) == (None, "the file holds no text")
+
+
+def test_a_resolved_attachment_no_conversion_was_asked_for_carries_neither_result_nor_error() -> None:
+    attachment = ResolvedAttachment(path=".inbox/1/a.png", media_type="image/png", kind=MediaKind.IMAGE)
+    assert (attachment.converted, attachment.conversion_error) == (None, None)

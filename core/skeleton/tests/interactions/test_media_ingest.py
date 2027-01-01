@@ -7,6 +7,7 @@ promote are exercised end to end.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import io
 import logging
@@ -27,23 +28,32 @@ from tai42_contract.interactions.models.media_errors import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
+from tai42_contract.states import StateContext
 from tai42_kit.conversations.inbound_media import build_inbound_media_params
 from tai42_kit.interactions import MediaIngestOwn, media_ingest_settings
+from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations import media_meta as meta_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import media_ingest
+from tai42_skeleton.interactions.media_claims import MediaRefusedError
 from tai42_skeleton.interactions.media_ingest import (
     MediaTypeDisagreesError,
     MediaTypeRefusedError,
     _sniff_isobmff,
     bind_media,
+    bind_run_upload,
     ingest_media,
+    run_upload_origin,
+    store_made_media,
 )
+from tai42_skeleton.interactions.served_reference import deployment_media_id, deployment_media_url
+from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 
+from .._deployment_settings import set_public_base_url
 from .._fakes.memory_storage import InMemoryBytesStorage
 from ..conversations.conftest import media_meta_on_fakeredis
 
@@ -165,8 +175,6 @@ async def test_ingests_image_returns_served_item(provider, meta, client):
     assert result.item.url == f"{MEDIA_ROUTE_PREFIX}{result.media_id}"
     assert result.mime == "image/png"
     assert result.size == len(_PNG)
-    import hashlib
-
     assert result.sha256 == hashlib.sha256(_PNG).hexdigest()
     assert provider.items[f"inbound-media/{result.media_id}"] == _PNG
     # The meta hash carries NO Redis TTL; the durable index member is scored at the record horizon.
@@ -970,7 +978,7 @@ async def test_ingest_writes_the_exact_path_the_reaper_deletes(provider, meta, m
     )
     assert list(provider.items) == [meta_module.inbound_media_blob_path(result.media_id)]
 
-    await _reap_one_media(resource_manager, meta, result.media_id)
+    await _reap_one_media(resource_manager, meta, result.media_id, result_ids=())
 
     assert provider.items == {}
     assert await meta.get(result.media_id) is None
@@ -1038,6 +1046,53 @@ async def test_a_visitor_s_pending_media_is_refused_to_a_principal(provider, met
     assert (stored.pending, stored.bound_record_id) == (True, None)
 
 
+# -- a principal's own upload bound to a run --------------------------------------
+
+
+def _run_origin(principal: str, run: str | None = "run-1") -> PrincipalMediaOrigin:
+    with state_context(StateContext(door="api:test", candidates=None, thread=None, run=run)):
+        return run_upload_origin(principal)
+
+
+async def test_a_principal_s_own_upload_is_bound_to_the_run(provider, meta):
+    media_id = await _principal_png()
+    await bind_run_upload(media_id, origin=_run_origin("alice"))
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id) == (False, "run-1")
+
+
+async def test_an_upload_a_record_took_meanwhile_stays_that_record_s(provider, meta):
+    media_id = await _principal_png()
+    origin = _run_origin("alice")
+    await bind_media(media_id, origin=PrincipalMediaOrigin(principal="alice", record_id="r-1"))
+    await bind_run_upload(media_id, origin=origin)
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id) == (False, "r-1")
+
+
+async def test_another_principal_s_upload_is_refused_to_the_run_and_stays_pending(provider, meta):
+    media_id = await _principal_png("bob")
+    with pytest.raises(MediaRefusedError, match=f"media {media_id} is unknown, expired or not yours"):
+        await bind_run_upload(media_id, origin=_run_origin("alice"))
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id) == (True, None)
+
+
+async def test_an_upload_expired_before_its_bind_is_refused_to_the_run(provider, meta):
+    media_id = await _principal_png()
+    await meta.make_due(media_id, now=time.time() - 1)
+    with pytest.raises(MediaRefusedError):
+        await bind_run_upload(media_id, origin=_run_origin("alice"))
+
+
+def test_a_run_with_no_row_has_no_origin_for_an_upload():
+    with pytest.raises(OperationFailedError, match="this run has none"):
+        _run_origin("alice", run=None)
+
+
 async def test_the_refusals_carry_the_cap_and_the_refused_type(provider):
     with pytest.raises(media_ingest.MediaOverCapError) as over:
         await media_ingest.ingest_principal_media(
@@ -1049,3 +1104,45 @@ async def test_the_refusals_carry_the_cap_and_the_refused_type(provider):
             source=_gen(_HTML), declared_mime="text/html", filename=None, declared_size=None, principal="alice"
         )
     assert refused.value.mime == "text/html"
+
+
+# -- a media a tool of the deployment made ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "mime", "kind", "filename"),
+    [
+        pytest.param(_TXT, "text/plain", MediaKind.DOCUMENT, "document.txt", id="a type the deployment does not admit"),
+        pytest.param(_PDF, "text/plain", MediaKind.DOCUMENT, "document.txt", id="a text that begins like a PDF"),
+        pytest.param(b"", "text/plain", MediaKind.DOCUMENT, "document.txt", id="an empty text"),
+        pytest.param(_PNG, "image/png", MediaKind.IMAGE, "image.png", id="a picture"),
+    ],
+)
+async def test_a_made_media_is_stored_as_the_type_given_without_the_inbound_check(
+    provider, meta, events, monkeypatch, content, mime, kind, filename
+):
+    monkeypatch.setenv("MEDIA_INGEST_DOCUMENT_MIME_ALLOWLIST", '["application/pdf"]')
+    monkeypatch.setenv("MEDIA_INGEST_DOCUMENT_NONE_SNIFF_MIME_ALLOWLIST", "[]")
+    media_ingest_settings.cache_clear()
+    made = await store_made_media(content, mime=mime, principal="alice")
+
+    assert (made.mime, made.size, made.pending) == (mime, len(content), True)
+    assert made.sha256 == hashlib.sha256(content).hexdigest()
+    assert (made.item.kind, made.item.url) == (kind, f"{MEDIA_ROUTE_PREFIX}{made.media_id}")
+    stored = await meta.get(made.media_id)
+    assert stored is not None
+    assert (stored.mime, stored.kind, stored.filename) == (mime, kind, filename)
+    assert (stored.pending, stored.owner_principal, stored.bound_record_id) == (True, "alice", None)
+    assert provider.items[stored.storage_path] == content
+    assert events == {"ingested": [], "rejected": []}
+
+
+@pytest.mark.parametrize(
+    ("base", "head"), [("https://box.example/tai/", "https://box.example/tai"), (None, "")], ids=["public", "no base"]
+)
+async def test_a_stored_media_s_served_reference_is_the_full_link_or_the_path(provider, monkeypatch, base, head):
+    set_public_base_url(monkeypatch, base)
+    media_id = (await store_made_media(_TXT, mime="text/plain", principal="alice")).media_id
+    url = deployment_media_url(media_id)
+    assert url == f"{head}{MEDIA_ROUTE_PREFIX}{media_id}"
+    assert deployment_media_id(url) == media_id

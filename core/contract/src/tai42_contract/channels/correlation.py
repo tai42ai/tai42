@@ -35,10 +35,8 @@ class Correlation(BaseModel):
     # fresh turn, no notice). A channel copies it from the ``ChannelDelivery`` it delivered;
     # a channel that does not set it keeps the safe default.
     on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY
-    # The parked ask's per-send ``wording`` catalogue, carried from the ``ChannelDelivery`` the
-    # channel delivered, so the shared answer ladder draws the caller's refusal sentence
-    # (``wording.answer.rejected`` / ``rejected_final``) when it notifies. ``None`` -> the built-in
-    # sentence.
+    # The parked ask's per-send ``wording`` catalogue, kept by a channel that draws the ask's
+    # surface again off this record. ``None`` -> no words were set, or the channel draws none again.
     wording: Wording | None = None
 
     @field_validator("ttl_deadline")

@@ -20,12 +20,20 @@ def test_the_base_carries_its_reason_as_the_message():
     assert str(error) == "the form could not refresh"
 
 
-@pytest.mark.parametrize("cls", [FormReactionClosedError, FormReactionRequestError, FormReactionHandlerError])
+@pytest.mark.parametrize("cls", [FormReactionClosedError, FormReactionRequestError])
 def test_each_door_error_is_a_reaction_error_carrying_its_reason(cls: type[FormReactionError]):
-    error = cls("reaction handler 'x' failed")
+    error = cls("this form is not open")
     assert isinstance(error, FormReactionError)
-    assert error.reason == "reaction handler 'x' failed"
-    assert str(error) == "reaction handler 'x' failed"
+    assert error.reason == "this form is not open"
+    assert str(error) == "this form is not open"
+
+
+def test_a_failed_handler_s_error_says_how_it_failed_and_tells_the_person_nothing(caplog: pytest.LogCaptureFixture):
+    failure = "reaction handler 'x' failed: " + "y" * FORM_REACTION_REASON_MAX_CHARS
+    error = FormReactionHandlerError(failure)
+    assert isinstance(error, FormReactionError)
+    assert (str(error), error.reason) == (failure, "")
+    assert caplog.records == []
 
 
 @pytest.mark.parametrize(
@@ -44,7 +52,7 @@ def test_the_family_is_exported_from_the_interactions_package(name: str):
 
 def test_a_reason_at_the_bound_is_kept_whole():
     reason = "r" * FORM_REACTION_REASON_MAX_CHARS
-    error = FormReactionHandlerError(reason)
+    error = FormReactionRequestError(reason)
     assert error.reason == reason
     assert str(error) == reason
 
@@ -52,10 +60,10 @@ def test_a_reason_at_the_bound_is_kept_whole():
 def test_a_reason_past_the_bound_is_shortened_for_the_person_and_logged_whole(caplog: pytest.LogCaptureFixture):
     reason = "x" * (FORM_REACTION_REASON_MAX_CHARS + 50)
     with caplog.at_level("WARNING", logger="tai42_contract.interactions.models.reaction_errors"):
-        error = FormReactionHandlerError(reason)
+        error = FormReactionRequestError(reason)
     assert len(error.reason) == FORM_REACTION_REASON_MAX_CHARS
     assert error.reason == "x" * (FORM_REACTION_REASON_MAX_CHARS - 1) + "\u2026"
     assert str(error) == reason
     (record,) = caplog.records
     assert reason in record.getMessage()
-    assert "FormReactionHandlerError" in record.getMessage()
+    assert "FormReactionRequestError" in record.getMessage()

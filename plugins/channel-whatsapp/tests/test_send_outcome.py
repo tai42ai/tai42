@@ -27,7 +27,7 @@ import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-ef
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 from tai42_channel_whatsapp.client import SentMessage, send_outcome
 from tai42_channel_whatsapp.connection import SendingNumber
-from tai42_channel_whatsapp.inbound.forms import _FORM_REJECTION_LEAD, _FORM_UNPROCESSABLE, _MAX_FORM_REJECTIONS
+from tai42_channel_whatsapp.inbound.forms import _MAX_FORM_REJECTIONS
 
 from .conftest import (
     _FORM_QUESTION,
@@ -45,6 +45,7 @@ from .conftest import (
     _seed_pending,
     _seed_pending_form,
     _set_stored_rejections,
+    ask_token,
     form_reply_payload,
     make_connection,
     make_delivery,
@@ -250,10 +251,11 @@ async def test_a_form_re_send_goes_through_the_recorded_send(
     channels.inbound_retry_reason = "note: must not be blank"
     fake_httpx.responses.append(_flow_accepted("wamid.RESEND"))
 
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     (call,) = stub_app.conversations.send_recorded_calls
-    body = f"{_FORM_QUESTION}\n\n{_FORM_REJECTION_LEAD} note: must not be blank"
+    refusal = "Sorry, that didn't match what the question expects. note: must not be blank Please try again."
+    body = f"{_FORM_QUESTION}\n\n{refusal}"
     assert (call["channel"], call["our_identity"], call["client_address"]) == ("whatsapp", PHONE_NUMBER_ID, WA_ID)
     assert call["content"] == AnswerPart(message=body)
     outcome = call["outcome"]
@@ -272,11 +274,12 @@ async def test_the_closing_message_at_the_rejection_cap_goes_through_the_recorde
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     fake_httpx.responses.append(_flow_accepted("wamid.FINAL"))
 
-    await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+    await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     (call,) = stub_app.conversations.send_recorded_calls
     assert (call["our_identity"], call["client_address"]) == (PHONE_NUMBER_ID, WA_ID)
-    assert call["content"] == AnswerPart(message=_FORM_UNPROCESSABLE)
+    closing = "Sorry, that answer wasn't accepted and this question is now closed. The answer wasn't accepted."
+    assert call["content"] == AnswerPart(message=closing)
     assert call["outcome"].message_ids == ["wamid.FINAL"]
 
 
@@ -293,7 +296,7 @@ async def test_a_failed_form_re_send_raises_through_the_recorded_send(
     fake_httpx.responses.append(httpx.Response(500, text="graph down", request=httpx.Request("POST", "https://x/")))
 
     with pytest.raises(ChannelDeliveryError, match="HTTP 500"):
-        await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
+        await handler(signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "x"})))
 
     (call,) = stub_app.conversations.send_recorded_calls
     assert isinstance(call["error"], ChannelDeliveryError)

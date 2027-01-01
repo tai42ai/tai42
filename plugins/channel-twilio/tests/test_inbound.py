@@ -75,7 +75,6 @@ async def _seed_pending(callback_url: str = _CALLBACK) -> None:
         delivery.interaction_id,
         delivery.timeout_at,
         on_mismatch=delivery.on_mismatch,
-        wording=delivery.wording,
     )
 
 

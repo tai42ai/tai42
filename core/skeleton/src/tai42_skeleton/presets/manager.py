@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.chosen_name import chosen_name_refusal
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PRESET_NAME_PATTERN, PresetBody
 from tai42_contract.presets.errors import PresetExistsError, PresetNameConflictError, PresetNotFoundError
 from tai42_contract.states.binding import StateBinding
@@ -287,6 +288,7 @@ class PresetManager:
         input_map: TemplatedText | str | None = None,
         output_map: TemplatedText | str | None = None,
         state_binding: StateBinding | None = None,
+        conversions: Sequence[ConversionLine] | None = None,
         version: int = 1,
         record_id: int | None = None,
     ) -> None:
@@ -315,6 +317,7 @@ class PresetManager:
             input_map=input_map,
             output_map=output_map,
             state_binding=state_binding,
+            conversions=list(conversions or ()),
         )
         async with self._locks[name]:
             await self._register(name, PresetRecord(record_id=record_id, version=version, body=body))
@@ -351,6 +354,7 @@ class PresetManager:
             input_schema=body.input_schema,
             input_map=body.input_map,
             output_map=body.output_map,
+            conversions=body.conversions,
         )
 
     def _commit_registration(self, name: str, tool_obj: Tool, record: PresetRecord) -> None:

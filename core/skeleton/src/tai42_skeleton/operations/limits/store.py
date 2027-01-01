@@ -32,13 +32,18 @@ class PersonLimitsOverride(BaseModel):
     network_reach: NetworkReach | None = None
     environment_reach: EnvironmentReach | None = None
     share_with_everyone: bool | None = None
+    max_publications: int | None = Field(default=None, gt=0, le=LIMIT_VALUE_MAX)
+    max_apps: int | None = Field(default=None, gt=0, le=LIMIT_VALUE_MAX)
+    max_publication_version_bytes: int | None = Field(default=None, gt=0, le=LIMIT_VALUE_MAX)
+    publish_not_live: bool | None = None
 
 
 #: The override's fields, in the order the statements below name the table's columns.
 OVERRIDE_FIELDS: Final = tuple(PersonLimitsOverride.model_fields)
 
 _COLUMNS: Final = (
-    "max_open_sessions, max_agents, max_lifetime_seconds, network_reach, environment_reach, share_with_everyone"
+    "max_open_sessions, max_agents, max_lifetime_seconds, network_reach, environment_reach, share_with_everyone, "
+    "max_publications, max_apps, max_publication_version_bytes, publish_not_live"
 )
 
 _SELECT_ROW: Final = f"SELECT {_COLUMNS} FROM person_limits WHERE person = %s"  # noqa: S608 constant column list, not user input
@@ -113,7 +118,8 @@ class _PostgresHeldPersonLimits:
             return
         await self._cur.execute(
             "UPDATE person_limits SET max_open_sessions = %s, max_agents = %s, max_lifetime_seconds = %s, "
-            "network_reach = %s, environment_reach = %s, share_with_everyone = %s WHERE person = %s",
+            "network_reach = %s, environment_reach = %s, share_with_everyone = %s, max_publications = %s, "
+            "max_apps = %s, max_publication_version_bytes = %s, publish_not_live = %s WHERE person = %s",
             (*(values[field] for field in OVERRIDE_FIELDS), self._person),
         )
 

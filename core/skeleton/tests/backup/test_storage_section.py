@@ -35,6 +35,7 @@ from tai42_skeleton.template import ResourceManager
 
 from .._fakes.caller_reach import bound_caller
 from .._fakes.memory_storage import InMemoryBytesStorage, InMemoryTextStorage
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_file_ownership import (
     FailingClaimOrHoldLandings,
     HeldMemoryRecords,
@@ -69,6 +70,8 @@ def _manager(store: Storage, evictions: list[TemplateEviction] | None = None) ->
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
 
 

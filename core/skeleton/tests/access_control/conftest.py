@@ -10,8 +10,9 @@ Two stand-ins, no real backends:
   prefix, snapshots/restores the tables on a transaction rollback, enforces the
   ``UNIQUE`` constraints, and takes an injectable ``fault``. It answers the statements that settle
   an owned record's cut transfers from the rows :meth:`FakeAccessControlPg.add_cut_transfer` seeds,
-  no principal's end on record. Installed as both of the store's pools, and as the pool of the
-  skeleton's own transactions, by :func:`install_access_control_pg`.
+  no principal's end on record, and the delete of an owner's own media conversions. Installed as
+  both of the store's pools, and as the pool of the skeleton's own transactions, by
+  :func:`install_access_control_pg`.
 """
 
 from __future__ import annotations
@@ -411,7 +412,7 @@ class _PgTxn:
 
     def __init__(self, pg: FakeAccessControlPg) -> None:
         self._pg = pg
-        self._snapshot: tuple[list[dict], list[dict], list[dict], list[dict]] | None = None
+        self._snapshot: tuple[list[dict], list[dict], list[dict], list[dict], list[dict]] | None = None
 
     async def __aenter__(self) -> _PgTxn:
         self._snapshot = (
@@ -419,6 +420,7 @@ class _PgTxn:
             copy.deepcopy(self._pg.routes),
             copy.deepcopy(self._pg.principals),
             copy.deepcopy(self._pg.transfers),
+            copy.deepcopy(self._pg.conversions),
         )
         self._pg.open_transactions += 1
         self._pg.transactions_opened += 1
@@ -427,7 +429,13 @@ class _PgTxn:
     async def __aexit__(self, exc_type, exc, tb) -> bool:
         self._pg.open_transactions -= 1
         if exc_type is not None and self._snapshot is not None:
-            self._pg.policies, self._pg.routes, self._pg.principals, self._pg.transfers = self._snapshot
+            (
+                self._pg.policies,
+                self._pg.routes,
+                self._pg.principals,
+                self._pg.transfers,
+                self._pg.conversions,
+            ) = self._snapshot
         return False
 
 
@@ -693,6 +701,11 @@ class _PgCursor:
             before = len(pg.principals)
             pg.principals = [pr for pr in pg.principals if pr["user_id"] != user_id]
             self.rowcount = before - len(pg.principals)
+        elif norm == "DELETE FROM media_conversions WHERE owner = %s":
+            (owner,) = params
+            before = len(pg.conversions)
+            pg.conversions = [row for row in pg.conversions if row["owner"] != owner]
+            self.rowcount = before - len(pg.conversions)
         elif norm == UNLANDED_TRANSFERS_SQL:
             named = cast("dict[str, Any]", params)
             self._all = [
@@ -750,14 +763,15 @@ class _PgConn:
 
 
 class FakeAccessControlPg:
-    """In-memory stand-in for the access-control policies, routes and principals tables, and the owned records'
-    transfers."""
+    """In-memory stand-in for the access-control policies, routes and principals tables, the owned records'
+    transfers and the media conversions."""
 
     def __init__(self) -> None:
         self.policies: list[dict] = []
         self.routes: list[dict] = []
         self.principals: list[dict] = []
         self.transfers: list[dict] = []
+        self.conversions: list[dict] = []
         self.session_owners: set[str] = set()
         self.executed: list[str] = []
         self.open_transactions = 0
@@ -823,6 +837,12 @@ class FakeAccessControlPg:
                 "disabled": disabled,
                 "created_at": datetime.now(UTC),
             }
+        )
+
+    def add_conversion(self, owner: str | None, tool: str) -> None:
+        """A conversion of PDF to Text by ``tool`` in ``owner``'s own list, ``None`` the list for everyone."""
+        self.conversions.append(
+            {"owner": owner, "from_format": "application/pdf", "to_format": "text/plain", "tool": tool}
         )
 
     def add_cut_transfer(self, kind: str, name: str, *, former_owner: str, owner: str, transferred_at: datetime) -> str:

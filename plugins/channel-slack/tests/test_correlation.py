@@ -19,7 +19,6 @@ from tai42_channel_slack.correlation import (
     ViewLine,
     ViewRecord,
     claim_delivery,
-    complete_question,
     get_question,
     get_view,
     mark_waiting,
@@ -61,8 +60,6 @@ def _question(interaction_id: str = "int-9", *, timeout_at: datetime | None = No
         display={"full_name": {"label": "Name"}},
         time_zone="Asia/Tokyo",
         timeout_at=timeout_at or _deadline(),
-        conversation=None,
-        thread_key=None,
     )
     return replace(record, **changes)
 
@@ -80,6 +77,7 @@ def _view(view_id: str = "V1", interaction_id: str = "int-9", **changes: Any) ->
     record = ViewRecord(
         view_id=view_id,
         workspace_id="T0WORKSPACE",
+        conversation="C1",
         interaction_id=interaction_id,
         stage="fields",
         values={"full_name": "Alice"},
@@ -112,33 +110,27 @@ async def test_thread_set_get_round_trip(fake_redis):
     assert await slack_thread_correlation_store.get_correlation("11.22") is not None
 
 
-async def test_thread_round_trip_carries_on_mismatch_and_wording(fake_redis):
-    # The ask's digression policy and per-send catalogue ride the thread record so the shared
-    # answer ladder, reading it on a threaded reply, honours the policy and the caller's words.
-    wording = Wording.model_validate({"answer": {"rejected": "Please answer yes or no: {reason}"}})
+async def test_thread_round_trip_carries_on_mismatch(fake_redis):
+    # The ask's digression policy rides the thread record, and the shared answer ladder, reading it
+    # on a threaded reply, honours it.
     entry = Correlation(
         callback_url=_CALLBACK,
         interaction_id="int-9",
         ttl_deadline=_deadline(),
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
-        wording=wording,
     )
     await slack_thread_correlation_store.set_correlation("11.22", entry, ttl_seconds=60)
 
     got = await slack_thread_correlation_store.get_correlation("11.22")
     assert got is not None
     assert got.on_mismatch is AnswerMismatchPolicy.BRIDGE
-    assert got.wording is not None
-    assert got.wording.answer is not None
-    assert got.wording.answer.rejected == "Please answer yes or no: {reason}"
 
 
-async def test_thread_round_trip_defaults_policy_and_wording_when_unset(fake_redis):
+async def test_thread_round_trip_defaults_the_policy_when_unset(fake_redis):
     await slack_thread_correlation_store.set_correlation("11.22", _corr(), ttl_seconds=60)
     got = await slack_thread_correlation_store.get_correlation("11.22")
     assert got is not None
     assert got.on_mismatch is AnswerMismatchPolicy.RETRY
-    assert got.wording is None
 
 
 async def test_thread_get_unknown_returns_none(fake_redis):
@@ -187,9 +179,8 @@ async def test_store_correlation_writes_record_and_positive_ttl(fake_redis):
     assert 0 < ttl <= 120
 
 
-async def test_store_correlation_carries_on_mismatch_and_wording(fake_redis):
+async def test_store_correlation_carries_on_mismatch(fake_redis):
     timeout_at = datetime.now(UTC) + timedelta(seconds=120)
-    wording = Wording.model_validate({"lines": {"reply": "Reply below."}})
 
     await store_correlation(
         "11.22",
@@ -197,12 +188,10 @@ async def test_store_correlation_carries_on_mismatch_and_wording(fake_redis):
         "int-9",
         timeout_at,
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
-        wording=wording,
     )
 
     record = Correlation.model_validate_json(fake_redis.store["channel:slack:corr:11.22"])
     assert record.on_mismatch == AnswerMismatchPolicy.BRIDGE
-    assert record.wording == wording
 
 
 async def test_store_correlation_expired_budget_raises_and_writes_nothing(fake_redis):
@@ -261,7 +250,7 @@ async def test_a_questions_wording_is_its_entrys(fake_redis):
 
 
 async def test_the_form_port_reads_the_correlation_beside_the_question(fake_redis):
-    wording = Wording.model_validate({"answer": {"rejected": "No: {reason}"}})
+    wording = Wording.model_validate({"answer": {"reply_hint": "Yes or no"}})
     await _reserve(_question(), wording=wording, on_mismatch=AnswerMismatchPolicy.BRIDGE)
 
     got = await slack_form_correlation_store.get_correlation("int-9")
@@ -289,22 +278,6 @@ async def test_a_question_already_held_is_refused_and_kept(fake_redis):
     held = await get_question("int-9")
     assert held is not None
     assert held.question == "first"
-
-
-async def test_a_posted_question_names_where_it_stands_and_keeps_its_deadline(fake_redis):
-    record = _question(timeout_at=_deadline(120))
-    await _reserve(record)
-
-    await complete_question("int-9", conversation="C1", thread_key="T1:C1:11.22")
-
-    assert await get_question("int-9") == replace(record, conversation="C1", thread_key="T1:C1:11.22")
-    assert 0 < fake_redis.ttls["channel:slack:form:int-9"] <= 120
-
-
-async def test_a_question_that_ended_before_its_post_answered_is_not_written_back(fake_redis):
-    await complete_question("int-9", conversation="C1", thread_key="T1:C1:11.22")
-
-    assert fake_redis.store == {}
 
 
 # -- the views open on a question --------------------------------------------
@@ -454,7 +427,6 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
         slack_form_correlation_store.release_correlation("int-9"),
         store_correlation("11.22", _CALLBACK, "int-9", _deadline()),
         _reserve(_question()),
-        complete_question("int-9", conversation="C1", thread_key="T1:C1:11.22"),
         get_question("int-9"),
         open_view(_view()),
         get_view("V1"),

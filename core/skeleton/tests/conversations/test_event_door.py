@@ -1,35 +1,43 @@
-"""The event door ``submit_event``: the turn/event payload, per-door delivery, idempotency, and guards."""
+"""The doors of an event, ``submit_event`` and ``accept_reaction``: the payload, delivery, idempotency and guards."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
 from fastmcp.tools import Tool
 from tai42_contract.app import TaiApp
+from tai42_contract.channels import MessageReactionIn
 from tai42_contract.conversations import (
     ConversationEvent,
     ConversationEventSubmission,
     Person,
     PersonAddress,
+    ReactionRateLimitedError,
     TargetConversationConfig,
+    ThreadQueueOverflowError,
 )
+from tai42_contract.errors import ServerReloadingError
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
+from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.caps import AddressAdmission
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
 from tai42_skeleton.conversations.turn import accessors as accessors_module
+from tai42_skeleton.conversations.turn import admission as admission_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 from tai42_skeleton.conversations.turn import target as target_module
@@ -112,11 +120,14 @@ def _event_submission(
     )
 
 
-async def _seed_channel_thread(monkeypatch, fake, channel: FakeChannel, *, seed_result: object = "seed") -> str:
+async def _seed_channel_thread(
+    monkeypatch, fake, channel: FakeChannel, *, seed_result: object = "seed", medium_message_id: str | None = None
+) -> str:
     """Open the ``tool-line`` channel thread with one ordinary message turn, returning its
     id. The caller re-wires its own tool afterwards (monkeypatch replaces the seed tool).
     ``seed_result`` is the seed tool's result; a route whose ``reply_expr`` reads into the
-    result passes one it maps, so the seed turn answers. ``fake`` is the record redis: its
+    result passes one it maps, so the seed turn answers. ``medium_message_id`` is the id the
+    medium gave the seed message. ``fake`` is the record redis: its
     routing row must exist for the create to index the thread (the same row the real
     conversations manager plants at route create)."""
     fake.seed_route("tool-line")
@@ -128,7 +139,7 @@ async def _seed_channel_thread(monkeypatch, fake, channel: FakeChannel, *, seed_
         "+15550002222",
         "hello",
         "SEED",
-        medium_message_id=None,
+        medium_message_id=medium_message_id,
         reply_to_medium_message_id=None,
     )
     await _settle()
@@ -856,3 +867,232 @@ async def test_event_with_no_caller_principal_is_refused(conversations_env, monk
         await turn_module.submit_event(
             "tool-line", _event_submission(address="x", event=_event()), None, client_connected=_connected
         )
+
+
+_THREAD = "bridge:tool-line:+15550002222"
+
+
+def _reaction(
+    event_id: str = "react-1", *, emoji: str | None = "👍", removed: bool = False, on: str = "M-seed"
+) -> MessageReactionIn:
+    return MessageReactionIn(event_id=event_id, emoji=emoji, removed=removed, participant="alice", medium_message_id=on)
+
+
+async def _react(reaction: MessageReactionIn, *, address: str = "+15550002222", cap_key: str = "+15550002222") -> None:
+    await turn_module.accept_reaction("twilio", "+15550001111", address, cap_key, reaction)
+
+
+async def _message(text: str, provider_message_id: str) -> str:
+    return await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        text,
+        provider_message_id,
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+    )
+
+
+async def _reaction_record(event_id: str = "react-1"):
+    owner = await _store().get_event_owner("tool-line", event_id)
+    assert owner is not None
+    record = await _store().get_record(owner)
+    assert record is not None
+    return record
+
+
+async def _record_ids() -> list[str]:
+    return [record.message_id async for record in _store().iter_thread_records(["tool-line"], _THREAD)]
+
+
+async def _open_reaction_thread(monkeypatch, fake) -> SimpleNamespace:
+    """The ``tool-line`` thread holding one message the medium names ``M-seed``, its target answering "noted".
+
+    It reads the settings, which stay cached: a limit a test names is set before it. The seed message's place under
+    the cap is given back.
+    """
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
+    await _seed_channel_thread(monkeypatch, fake, channel, medium_message_id="M-seed")
+    caps_module._CAPS_CACHE.clear()
+    tools = _wire_tool(monkeypatch, lambda kw: "noted")
+    return SimpleNamespace(channel=channel, tools=tools)
+
+
+@pytest.fixture
+async def reaction_thread(conversations_env, monkeypatch) -> SimpleNamespace:
+    """The thread of :func:`_open_reaction_thread`, under the default limits."""
+    return await _open_reaction_thread(monkeypatch, conversations_env)
+
+
+async def test_a_reaction_is_an_event_turn_on_the_participants_thread(reaction_thread):
+    await turn_module.accept_reaction("twilio", " +15550001111 ", " +15550002222 ", " +15550002222 ", _reaction())
+    await _settle()
+
+    payload = {
+        "emoji": "👍",
+        "removed": False,
+        "participant": "alice",
+        "message": {"message_id": "M-seed", "status": "found", "text": "hello"},
+    }
+    (call,) = reaction_thread.tools.calls
+    assert call["arguments"]["event"] == {"id": "react-1", "kind": "reaction", "payload": payload}
+    assert call["arguments"]["message"] is None
+    record = await _reaction_record()
+    assert record.thread_id == _THREAD
+    assert record.client_address == "+15550002222"
+    assert record.inbound_kind == "event"
+    assert record.inbound_event == {"event_id": "react-1", "kind": "reaction", "payload": payload}
+    assert record.submitted_by is None
+    assert record.caller_principal is None
+    # The answer goes to the participant as any answer does.
+    assert record.delivery_status is DeliveryStatus.DELIVERED
+    assert [(n.recipient, n.message) for n in reaction_thread.channel.sends] == [("+15550002222", "noted")]
+
+
+async def test_a_reaction_on_the_platforms_own_message_carries_the_text_it_sent(conversations_env, monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel, seed_result="the answer")
+    tools = _wire_tool(monkeypatch, lambda kw: "noted")
+
+    await _react(_reaction(on="out-1"))
+    await _settle()
+
+    assert tools.calls[-1]["arguments"]["event"]["payload"]["message"] == {
+        "message_id": "out-1",
+        "status": "found",
+        "text": "the answer",
+    }
+
+
+async def test_a_removal_on_a_message_the_thread_does_not_hold_names_the_message(reaction_thread):
+    await _react(_reaction(emoji=None, removed=True, on="M-unknown"))
+    await _settle()
+
+    (call,) = reaction_thread.tools.calls
+    assert call["arguments"]["event"]["payload"] == {
+        "emoji": None,
+        "removed": True,
+        "participant": "alice",
+        "message": {"message_id": "M-unknown", "status": "not_found", "text": None},
+    }
+
+
+async def test_a_reaction_delivered_again_runs_one_turn_and_takes_no_place_under_the_cap(
+    conversations_env, monkeypatch
+):
+    monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
+    reaction_thread = await _open_reaction_thread(monkeypatch, conversations_env)
+    await _react(_reaction())
+    await _settle()
+    await _react(_reaction())
+    await _settle()
+
+    assert len(reaction_thread.tools.calls) == 1
+
+
+async def test_a_reaction_over_the_cap_leaves_no_record_no_word_and_its_event_id_free(conversations_env, monkeypatch):
+    monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
+    reaction_thread = await _open_reaction_thread(monkeypatch, conversations_env)
+    await _react(_reaction("react-1"))
+    await _settle()
+    reaction_thread.channel.sends.clear()
+    held = await _record_ids()
+
+    for _ in range(2):
+        with pytest.raises(ReactionRateLimitedError, match="1/hour"):
+            await _react(_reaction("react-2"))
+    await _settle()
+
+    assert await _record_ids() == held
+    assert await _store().get_event_owner("tool-line", "react-2") is None
+    assert reaction_thread.channel.sends == []
+    assert len(reaction_thread.tools.calls) == 1
+
+    caps_module._CAPS_CACHE.clear()
+    await _react(_reaction("react-2"))
+    await _settle()
+    assert (await _reaction_record("react-2")).answer == "noted"
+
+
+async def test_reactions_over_the_cap_leave_the_messages_their_places_and_their_notice(conversations_env, monkeypatch):
+    monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
+    await _open_reaction_thread(monkeypatch, conversations_env)
+    await _react(_reaction("react-1"))
+    with pytest.raises(ReactionRateLimitedError):
+        await _react(_reaction("react-2"))
+
+    admitted = await _message("one", "PID1")
+    shed = await _message("two", "PID2")
+    await _settle()
+
+    admitted_record = await _store().get_record(admitted)
+    assert admitted_record is not None
+    assert admitted_record.answer == "noted"
+    shed_record = await _store().get_record(shed)
+    assert shed_record is not None
+    assert shed_record.answer == built_in_text("slow_down")
+
+
+async def test_the_reaction_cap_counts_the_party_the_channel_names_at_the_routes_rate(conversations_env, monkeypatch):
+    channel = FakeChannel()
+    route = _tool_channel_route().model_copy(update={"turns_per_hour_override": 1})
+    _wire(monkeypatch, FakeManager(route), channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
+
+    await _react(_reaction("react-1"), cap_key="bucket-1")
+    with pytest.raises(ReactionRateLimitedError, match="1/hour"):
+        await _react(_reaction("react-2"), cap_key="bucket-1")
+    await _react(_reaction("react-3"), cap_key="bucket-2")
+    await _settle()
+
+
+async def test_a_reaction_on_a_full_thread_queue_leaves_its_event_id_free(conversations_env, monkeypatch):
+    monkeypatch.setenv("CONVERSATIONS_THREAD_QUEUE_DEPTH", "1")
+    await _open_reaction_thread(monkeypatch, conversations_env)
+    caps = caps_module.get_turn_caps()
+    caps.reserve_thread_slot(_THREAD)
+    with pytest.raises(ThreadQueueOverflowError):
+        await _react(_reaction())
+    assert await _store().get_event_owner("tool-line", "react-1") is None
+    caps.release_thread_slot(_THREAD)
+
+
+async def test_a_reaction_from_an_address_with_no_thread_makes_none(reaction_thread):
+    with pytest.raises(turn_module.ThreadNotFoundError):
+        await _react(_reaction(), address="+15559998888")
+
+    assert not await _store().thread_exists("tool-line", "bridge:tool-line:+15559998888")
+    assert await _store().get_event_owner("tool-line", "react-1") is None
+    assert reaction_thread.tools.calls == []
+
+
+async def test_a_linked_persons_reaction_enters_the_person_thread_with_no_record_in_it(conversations_env, monkeypatch):
+    _wire(monkeypatch, FakeManager(_tool_channel_route(start_expr=".")), FakeChannel())
+    _seed_multichannel_linked_person(monkeypatch, conversations_env)
+    tools = _wire_tool(monkeypatch, lambda kw: "ok")
+
+    await _react(_reaction())
+    await _settle()
+
+    assert tools.calls[-1]["arguments"]["person_id"] == "person-xyz"
+    assert (await _reaction_record()).thread_id.startswith(PERSON_THREAD_PREFIX)
+
+
+async def test_a_reaction_to_an_identity_no_route_serves_is_refused(reaction_thread):
+    with pytest.raises(turn_module.ConversationRouteResolutionError):
+        await turn_module.accept_reaction("twilio", "+15550009999", "+15550002222", "+15550002222", _reaction())
+
+
+async def test_a_reaction_is_refused_while_a_config_reload_holds_the_gate(reaction_thread, monkeypatch):
+    def _untouchable():
+        raise AssertionError("a refused reaction must read or write nothing")
+
+    monkeypatch.setattr(admission_module, "reload_gate", SimpleNamespace(reloading=True))
+    monkeypatch.setattr(cache_module, "get_conversations_manager", _untouchable)
+    with pytest.raises(ServerReloadingError):
+        await _react(_reaction())
+    assert await _store().get_event_owner("tool-line", "react-1") is None

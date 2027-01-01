@@ -57,7 +57,7 @@ class TargetServer:
 
         @app.get("/doc.txt")
         async def doc(request: Request, body: str = "target-document") -> PlainTextResponse:
-            # A text document the file_loader tool fetches and extracts. The ``.txt``
+            # A text document the document_link_to_text tool fetches and extracts. The ``.txt``
             # suffix gives the loader a type hint, and ``body`` lets a caller inject a
             # unique marker so the extracted text is asserted against what was served.
             self.records.append(RequestRecord(path="/doc.txt", headers=dict(request.headers)))

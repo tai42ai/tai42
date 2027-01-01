@@ -726,6 +726,29 @@ async def test_spa_check_passes_on_offline_whole_package_surface(whole_package_b
     await check_spa_shell_public()  # no raise: every whole-package GET route buckets cleanly
 
 
+async def test_spa_check_refuses_the_authorization_server_document_unacknowledged(
+    monkeypatch: pytest.MonkeyPatch, whole_package_building: None
+) -> None:
+    path = "/.well-known/oauth-authorization-server"
+    reset_all_settings()
+    settings = startup.access_control_settings()
+    others = tuple(entry for entry in settings.acknowledged_public_routes if entry != path)
+    replaced = settings.model_copy(update={"acknowledged_public_routes": others})
+    monkeypatch.setattr(startup, "access_control_settings", lambda: replaced)
+    with pytest.raises(AccessControlStartError, match=path):
+        await check_spa_shell_public()
+
+
+async def test_spa_check_passes_with_the_published_surface_no_route_of_it(whole_package_building: None) -> None:
+    # The published surface answers its hosts outside the route table, so the audit has nothing of it to judge.
+    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.publications import surface
+
+    reset_all_settings()
+    await check_spa_shell_public()
+    assert not [route.path for route in rr.route_registry.pending_routes() if surface._RESERVED_PREFIX in route.path]
+
+
 # -- fenced-route resolvability boot guarantee -------------------------------
 
 

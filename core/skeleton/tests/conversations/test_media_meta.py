@@ -7,13 +7,20 @@ each carries and the bind ownership/expiry/bound-state checks are exercised, not
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 
 import pytest
 from fakeredis import aioredis
 from redis.exceptions import ResponseError
 from tai42_contract.interactions.models import MediaKind
 
-from tai42_skeleton.conversations.media_meta import _MEDIA_PUT_LUA, InboundMediaMetaStore
+from tai42_skeleton.conversations.media_meta import (
+    _MEDIA_PUT_LUA,
+    ConversionOutcome,
+    InboundMediaMetaStore,
+    OutcomeWrite,
+    file_names_result,
+)
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.utils.redis_typing import eval_script
 
@@ -200,3 +207,86 @@ async def test_bind_codes_for_unknown_expired_notowned(store: InboundMediaMetaSt
         )
         == -1
     )
+
+
+# -- the outcomes of a file's conversions ----------------------------------------------------------
+
+_AT = datetime(2026, 5, 1, 12, 0, tzinfo=UTC)
+
+
+def _result(media_id: str, tool: str = "reader") -> ConversionOutcome:
+    return ConversionOutcome(tool=tool, at=_AT, media_id=media_id)
+
+
+def _failure(error: str) -> ConversionOutcome:
+    return ConversionOutcome(tool="reader", at=_AT, error=error)
+
+
+async def _file(store: InboundMediaMetaStore, media_id: str = "file") -> None:
+    await put_media_meta(store, media_id, pending=False, bound_record_id="msg-1", expiry_at=5000.0)
+
+
+async def _converted(store: InboundMediaMetaStore, media_id: str = "file") -> dict[str, ConversionOutcome]:
+    meta = await store.get(media_id)
+    assert meta is not None
+    return meta.converted
+
+
+async def test_a_file_holds_one_outcome_per_format_and_none_replaces_another_format_s(store: InboundMediaMetaStore):
+    await _file(store)
+    assert await _converted(store) == {}
+
+    text, picture = _result("text-1"), _failure("the reader said no")
+    assert await store.write_outcome("file", to_format="text/plain", outcome=text) is OutcomeWrite.WRITTEN
+    assert await store.write_outcome("file", to_format="image/png", outcome=picture) is OutcomeWrite.WRITTEN
+
+    assert await _converted(store) == {"text/plain": text, "image/png": picture}
+    # The write leaves the file's own life as it was.
+    assert await store.score("file") == 5000.0
+
+
+@pytest.mark.parametrize("later", [_result("text-2", tool="other"), _failure("the reader said no")])
+async def test_a_result_that_stands_is_replaced_by_nothing(store: InboundMediaMetaStore, later: ConversionOutcome):
+    await _file(store)
+    first = _result("text-1")
+    await store.write_outcome("file", to_format="text/plain", outcome=first)
+
+    assert await store.write_outcome("file", to_format="text/plain", outcome=later) is OutcomeWrite.RESULT_STANDS
+
+    assert await _converted(store) == {"text/plain": first}
+
+
+@pytest.mark.parametrize("later", [_result("text-2"), _failure("a second time")])
+async def test_a_failure_gives_way_to_what_the_next_run_gives(store: InboundMediaMetaStore, later: ConversionOutcome):
+    await _file(store)
+    await store.write_outcome("file", to_format="text/plain", outcome=_failure("a first time"))
+
+    assert await store.write_outcome("file", to_format="text/plain", outcome=later) is OutcomeWrite.WRITTEN
+
+    assert await _converted(store) == {"text/plain": later}
+
+
+async def test_no_outcome_is_written_on_a_file_that_is_gone_or_being_removed(
+    store: InboundMediaMetaStore, lua_redis: aioredis.FakeRedis
+):
+    outcome = _result("text-1")
+    assert await store.write_outcome("gone", to_format="text/plain", outcome=outcome) is OutcomeWrite.FILE_GONE
+    assert await lua_redis.exists(store.meta_key("gone")) == 0
+
+    await put_media_meta(store, "leaving", pending=True, bound_record_id=None, expiry_at=1000.0)
+    assert await store.retire("leaving", read_score=1000.0) is True
+    assert await store.write_outcome("leaving", to_format="text/plain", outcome=outcome) is OutcomeWrite.FILE_GONE
+    assert await _converted(store, "leaving") == {}
+
+
+async def test_a_file_names_the_results_of_its_outcomes_and_its_delete_gives_them_back(store: InboundMediaMetaStore):
+    await _file(store)
+    await store.write_outcome("file", to_format="text/plain", outcome=_result("text-1"))
+    await store.write_outcome("file", to_format="image/png", outcome=_failure("the reader said no"))
+
+    assert await file_names_result("file", "text-1") is True
+    assert await file_names_result("file", "text-2") is False
+
+    assert await store.delete("file") == ("text-1",)
+    assert await file_names_result("file", "text-1") is False
+    assert await store.delete("file") == ()

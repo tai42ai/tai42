@@ -187,9 +187,9 @@ class RouteMetadata:
     # ``max_body_bytes``, mirrored from the route's
     # :attr:`DeclaredRouteMetadata.resolve_max_body_bytes`; ``None`` = not resolved per request.
     resolve_max_body_bytes: Callable[[Mapping[str, str]], Awaitable[int]] | None = None
-    # The media types the request body is published under, mirrored from the route's
-    # :attr:`DeclaredRouteMetadata.request_media_types`; ``None`` = ``application/json``.
-    request_media_types: tuple[str, ...] | None = None
+    # The model of each request body read as another media type than JSON, by that media type,
+    # mirrored from the route's :attr:`DeclaredRouteMetadata.request_models_by_media_type`.
+    request_models_by_media_type: Mapping[str, type[BaseModel]] = field(default_factory=dict[str, type[BaseModel]])
     # The ``413`` text ``BodyLimitMiddleware`` answers past the route's own bound, mirrored from its
     # :attr:`DeclaredRouteMetadata.max_body_refusal`; ``None`` = the middleware's own text.
     max_body_refusal: str | None = None

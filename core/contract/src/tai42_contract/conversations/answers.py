@@ -30,6 +30,7 @@ from tai42_contract.interactions.models import (
     check_form_tag,
     check_form_wording_fields,
     check_media_list,
+    media_as_sent,
 )
 from tai42_contract.time_zone import normalize_optional_time_zone
 
@@ -153,6 +154,7 @@ with warnings.catch_warnings():
         def _check_media(cls, value: list[MediaItem] | None) -> list[MediaItem] | None:
             if value is not None:
                 check_media_list(value)
+                return [media_as_sent(item) for item in value]
             return value
 
         @field_validator("options")

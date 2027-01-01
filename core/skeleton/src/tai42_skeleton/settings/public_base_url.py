@@ -2,11 +2,8 @@
 
 The URL at which callers reach this deployment from outside: scheme, host, optional
 port, and the path prefix when the app is mounted under one. It is read wherever the
-deployment hands out an absolute URL of its own: the callback URL mint and the pin
-that checks a stored callback URL, the absolute served-media URL a channel delivery
-carries, the MCP door's advertised resource and protected-resource metadata URLs, and
-a channel plugin's webhook registration (through ``tai42_app.http.public_base_url()``).
-Nothing is ever derived from a request's own host or scheme.
+deployment hands out an absolute URL of its own. Nothing is ever derived from a
+request's own host or scheme.
 
 Stored normalised the way an MCP client normalises the value it sends back as
 ``resource``: scheme and host lower-cased, a default port dropped, a trailing slash
@@ -14,7 +11,8 @@ stripped, the path kept as typed.
 """
 
 import re
-from typing import ClassVar
+from dataclasses import dataclass
+from typing import ClassVar, cast
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
@@ -100,3 +98,25 @@ class PublicBaseUrlSettings(TaiBaseSettings):
 def public_base_url_settings() -> PublicBaseUrlSettings:
     """The cached :class:`PublicBaseUrlSettings`, re-read on a settings reload."""
     return PublicBaseUrlSettings()
+
+
+@dataclass(frozen=True)
+class PlatformAddress:
+    """The scheme, the host and the port of the deployment's public address.
+
+    ``host`` is lower-case and an IPv6 address has no brackets; ``port`` is ``None`` for the scheme's own.
+    """
+
+    scheme: str
+    host: str
+    port: int | None
+
+
+def platform_address() -> PlatformAddress | None:
+    """Where the platform itself is reached, ``None`` while ``TAI_PUBLIC_BASE_URL`` is unset."""
+    base_url = public_base_url_settings().base_url
+    if base_url is None:
+        return None
+    parts = urlsplit(base_url)
+    # A stored base URL always has a host.
+    return PlatformAddress(scheme=parts.scheme, host=cast("str", parts.hostname), port=parts.port)

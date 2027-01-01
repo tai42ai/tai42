@@ -16,10 +16,10 @@ read from that number's connection; where none is served it is logged and droppe
 reply matching a pending question is claimed as its answer: the text verbatim (outer
 whitespace stripped) for a text reply, the resolved option for an interactive tap, or
 the schema-coerced dict for a completed Flow form (``nfm_reply``); on a correlation
-miss the message enters the conversation bridge instead. An ``nfm_reply`` whose flow token rides the
-``tai42-nf:`` namespace is an ASK-LESS form (a ``notify`` Flow): it has no
+miss the message enters the conversation bridge instead. An ``nfm_reply`` whose flow token
+is an ASK-LESS form's (a ``notify`` Flow) has no
 reservation and enters the bridge as a structured participant message, routed by its
-token prefix before any pending-question lookup.
+token before any pending-question lookup.
 
 Importing this package registers the webhook route AND the Flow data endpoint as
 side-effects (via ``.webhook`` and ``.flow_data``); the modules below hold the door

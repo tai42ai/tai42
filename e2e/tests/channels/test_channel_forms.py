@@ -35,6 +35,7 @@ from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
 from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.probe_records import first_record
 from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.route_reply_texts import QUESTION_UNAVAILABLE_TEXT, answer_rejected_text
 from tai42_e2e.stack import TaiStack
 
 from ._slack_support import SLACK_NEEDS, SlackModal, asked_id, open_button
@@ -318,23 +319,13 @@ async def test_form_over_telegram_callback_page_draws_the_caller_chrome_and_sent
                         "title": "Tom & Jerry <sign>",
                         "submit": "Send answers",
                         "back": "Go back",
-                        "error_line": "Please check the form",
-                        "update_failed": "Could not refresh: {reason}",
                         "fields": {
                             "label": {"required": "Write a label"},
                             "size": {"choice_label": "Choose a size"},
                         },
                     },
-                    "answer": {"rejected": "We could not accept that: {reason}"},
-                    "status": {"unavailable": "This form is closed."},
                     "answer_page": {
                         "submitted": {"heading": "All set", "text": "Thanks for answering."},
-                        "form": {
-                            "failed": "That did not send.",
-                            "network_error": "No connection — try again.",
-                            "choose_one": "Pick at least one.",
-                            "date_unavailable": "That date is taken.",
-                        },
                     },
                 },
             },
@@ -350,19 +341,12 @@ async def test_form_over_telegram_callback_page_draws_the_caller_chrome_and_sent
         # A page-less form's single step carries the caller's submit label; the Back button its text.
         assert 'data-button-label="Send answers"' in page.text
         assert ">Go back</button>" in page.text
-        # The refusal, the page's own validation/error sentences, and the submitted-state copy ride
-        # escaped data-* attributes the submit script reads; each is present only when set.
+        # The caller's words the submit script draws ride escaped data-* attributes, each present only when set.
         # The long-enum field renders a <select> whose empty-state prompt is the caller's choice_label.
         assert '<option value="">Choose a size</option>' in page.text
         # The required field's control carries the caller's sentence, which the page pins under it
         # when the step is sent empty.
         assert 'data-required="Write a label"' in page.text
-        assert 'data-text-rejected="We could not accept that: {reason}"' in page.text
-        assert 'data-text-failed="That did not send."' in page.text
-        assert 'data-text-network_error="No connection — try again."' in page.text
-        assert 'data-text-update_failed="Could not refresh: {reason}"' in page.text
-        assert 'data-text-choose_one="Pick at least one."' in page.text
-        assert 'data-text-date_unavailable="That date is taken."' in page.text
         assert 'data-submitted-heading="All set"' in page.text
         assert 'data-submitted-text="Thanks for answering."' in page.text
     finally:
@@ -590,22 +574,22 @@ async def test_form_over_slack_review_page_draws_the_caller_empty_line(
 
 
 @pytest.mark.needs(*SLACK_NEEDS)
-async def test_form_over_slack_rejected_submission_shows_the_caller_inline_error(
+async def test_form_over_slack_rejected_submission_shows_the_reason_at_its_field(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_reject_q")
     label = uniq("slack_reject_label")
 
-    ask_task = _ask_task(stack, question, schema=_FORM_SCHEMA, wording={"answer": {"rejected": "Rejected: {reason}"}})
+    ask_task = _ask_task(stack, question, schema=_FORM_SCHEMA)
     try:
         modal = await SlackModal.open(stack, fake_slack, await wait_one_send(fake_slack, question))
         # An amount that is no integer is refused by the answer door and re-answerable: the fields
-        # are drawn again, every entry kept, with the caller's wording.answer.rejected under the
-        # refused field, its {reason} token taking the door's own reason.
+        # are drawn again, every entry kept, with the refused answer's text under the refused field,
+        # the door's own reason in it.
         _fill(modal, {"label": label, "amount": "not-a-number", "contact": "alice@example.com", "code": "007"})
         await modal.submit()
-        assert modal.under("amount") == ":warning: Rejected: Enter a whole number"
+        assert modal.under("amount") == f":warning: {answer_rejected_text('Enter a whole number')}"
         assert [modal.under(name) for name in ("label", "contact", "code")] == [None, None, None]
         assert modal.entry("label") == label
 
@@ -619,25 +603,23 @@ async def test_form_over_slack_rejected_submission_shows_the_caller_inline_error
 
 
 @pytest.mark.needs(*SLACK_NEEDS)
-async def test_form_over_slack_submit_after_the_record_is_gone_shows_the_caller_unavailable_line(
+async def test_form_over_slack_submit_after_the_record_is_gone_says_the_question_is_over(
     channel_stack: TaiStack, fake_slack: FakeSlack, uniq: Callable[[str], str]
 ) -> None:
     stack = channel_stack
     question = uniq("slack_gone_q")
-    unavailable = "This form is closed now."
 
-    ask_task = _ask_task(stack, question, schema=_FORM_SCHEMA, wording={"status": {"unavailable": unavailable}})
+    ask_task = _ask_task(stack, question, schema=_FORM_SCHEMA)
     try:
         post = await wait_one_send(fake_slack, question)
         modal = await SlackModal.open(stack, fake_slack, post)
         # The form record lapses while the modal is open: the submit can no longer reach the
-        # question, and the modal reads the caller's status.unavailable line, which the open view
-        # carries itself.
+        # question, and the modal says it is over.
         with redis_lib.Redis.from_url(stack.resources.redis_url) as store:
             assert store.delete(f"channel:slack:form:{asked_id(post)}") == 1
         _fill(modal, {"label": "x", "amount": "5", "contact": "alice@example.com", "code": "007"})
         await modal.submit()
-        assert modal.drawn == [unavailable]
+        assert modal.drawn == [QUESTION_UNAVAILABLE_TEXT]
         assert "submit" not in modal.view
     finally:
         await cancel_and_wait(ask_task)

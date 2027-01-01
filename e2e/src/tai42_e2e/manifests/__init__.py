@@ -48,6 +48,7 @@ from tai42_e2e.manifests.bridge import (
     BRIDGE_WHATSAPP_LISTED_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID_B,
     BRIDGE_WHATSAPP_PHONE_ID_C,
+    build_bridge_publishing_stack,
     build_bridge_stack,
     build_media_bridge_no_store_stack,
     build_media_bridge_stack,
@@ -141,6 +142,7 @@ from tai42_e2e.manifests.doors import (
 from tai42_e2e.manifests.extensions import build_extensions_stack
 from tai42_e2e.manifests.feature_env import (
     PUBLIC_BASE_URL,
+    PUBLICATIONS_DOMAIN,
     _base_env,
     _llm_env,
     _memory_checkpoint_env,
@@ -299,6 +301,7 @@ __all__ = [
     "POSTGRES_MCP_PROBE_TABLE",
     "POSTGRES_MCP_TITLE",
     "PROBE_TOOLS_TITLE",
+    "PUBLICATIONS_DOMAIN",
     "PUBLIC_BASE_URL",
     "REPLICAS_MCP_TITLE",
     "RESILIENCE_MCP_TITLE",
@@ -353,6 +356,7 @@ __all__ = [
     "build_async_park_stack",
     "build_auth_stack",
     "build_bare_stack",
+    "build_bridge_publishing_stack",
     "build_bridge_stack",
     "build_caller_cap_stack",
     "build_caller_stack",

@@ -3671,23 +3671,23 @@ _LINED_PAGES = [
 ]
 
 
-def test_an_ask_less_endpoint_form_declares_the_line_and_required_carriers_on_every_screen():
+def test_an_ask_less_endpoint_form_declares_the_required_carriers_on_every_screen():
     flow_json, _ = build_form_flow(_LINED_SCHEMA, _LINED_PAGES, askless=True)
     assert flow_json.get("data_api_version")
     for screen in flow_json["screens"]:
         declared = screen["data"]
-        for key in ("tai42_error_line", "tai42_update_failed", "email__required", "on__required"):
+        for key in ("email__required", "on__required"):
             assert declared[key]["type"] == "string", (screen["id"], key)
         assert "code__required" not in declared
 
 
-def test_an_ask_endpoint_form_declares_no_line_or_required_carrier():
+def test_an_ask_endpoint_form_declares_no_required_carrier():
     flow_json, _ = build_form_flow(_LINED_SCHEMA, _LINED_PAGES)
     for screen in flow_json["screens"]:
-        assert not any(key.startswith("tai42_") or key.endswith("__required") for key in screen["data"])
+        assert not any(key.endswith("__required") for key in screen["data"])
 
 
-def test_build_flow_data_fills_the_line_and_required_carriers_of_an_ask_less_endpoint_form():
+def test_build_flow_data_fills_the_required_carriers_of_an_ask_less_endpoint_form():
     data = build_flow_data(
         _LINED_SCHEMA,
         None,
@@ -3695,24 +3695,19 @@ def test_build_flow_data_fills_the_line_and_required_carriers_of_an_ask_less_end
         _LINED_PAGES,
         askless=True,
         field_required={"email": "We need your email"},
-        form_lines={"error_line": "Please check the form"},
     )
-    assert data["tai42_error_line"] == "Please check the form"
-    assert data["tai42_update_failed"] == ""
     assert data["email__required"] == "We need your email"
     assert data["on__required"] == ""
     assert "code__required" not in data
 
 
-def test_build_flow_data_carries_no_line_or_required_carrier_outside_an_ask_less_form():
-    data = build_flow_data(
-        _LINED_SCHEMA, None, None, _LINED_PAGES, field_required={"email": "x"}, form_lines={"error_line": "y"}
-    )
-    assert not any(key.startswith("tai42_") or key.endswith("__required") for key in data)
+def test_build_flow_data_carries_no_required_carrier_outside_an_ask_less_form():
+    data = build_flow_data(_LINED_SCHEMA, None, None, _LINED_PAGES, field_required={"email": "x"})
+    assert not any(key.endswith("__required") for key in data)
 
 
-@pytest.mark.parametrize("carrier", ["tai42_error_line", "tai42_update_failed", "email__required"])
-def test_an_endpoint_form_property_named_like_a_line_or_required_carrier_is_refused(carrier: str):
+def test_an_endpoint_form_property_named_like_a_required_carrier_is_refused():
+    carrier = "email__required"
     schema = {**_LINED_SCHEMA, "properties": {**_LINED_SCHEMA["properties"], carrier: {"type": "string"}}}
     with pytest.raises(ChannelInputError, match=carrier):
         build_form_flow(schema, _LINED_PAGES)

@@ -1,6 +1,6 @@
 """The inbound-message doors — message bridging (locale, address, retry-key dedup,
-the shed-reply write-order gate) and ask-less form submission (rendered text, the
-no-trust values contract, and the uniform not-found)."""
+the shed-reply write-order gate), ask-less form submission (rendered text, the
+no-trust values contract, and the uniform not-found), and the visitor's emoji on a message."""
 
 from __future__ import annotations
 
@@ -10,9 +10,15 @@ import json
 from typing import Any
 
 import pytest
+from starlette.requests import Request
 from starlette.responses import StreamingResponse
-from tai42_contract.channels import SendOutcome
-from tai42_contract.conversations import INBOUND_FORM_MAX_BYTES, BlankInboundTextError, ThreadQueueOverflowError
+from tai42_contract.channels import MessageReactionIn, SendOutcome
+from tai42_contract.conversations import (
+    INBOUND_FORM_MAX_BYTES,
+    BlankInboundTextError,
+    ReactionRateLimitedError,
+    ThreadQueueOverflowError,
+)
 from tai42_contract.interactions import MediaKind, MediaNotFoundError
 from tai42_kit.conversations.inbound_media import inbound_media_placeholder
 from tai42_kit.interactions import form_with_times_written
@@ -99,7 +105,14 @@ async def test_messages_bridges_and_appends_inbound(web_env, stub_app, registere
     assert len(call["provider_message_id"]) == 32
     # The inbound entry is appended only after accept, reusing the turn id.
     payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
-    assert payload == {"id": "turn-42", "direction": "in", "text": "ship it", "ts": payload["ts"]}
+    assert payload == {
+        "id": "turn-42",
+        "direction": "in",
+        "text": "ship it",
+        "ts": payload["ts"],
+        # The id the medium names the message by, as ``accept`` was given it.
+        "medium_message_id": call["medium_message_id"],
+    }
 
 
 async def test_the_turn_cap_keys_on_the_network_bucket_not_the_resettable_visitor_id(
@@ -900,7 +913,13 @@ async def test_forms_bridges_values_with_rendered_text_and_appends_inbound(
     assert call["params"] is None
     assert len(call["provider_message_id"]) == 32
     payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
-    assert payload == {"id": "turn-77", "direction": "in", "text": "Name: Ada\nage: 42", "ts": payload["ts"]}
+    assert payload == {
+        "id": "turn-77",
+        "direction": "in",
+        "text": "Name: Ada\nage: 42",
+        "ts": payload["ts"],
+        "medium_message_id": call["medium_message_id"],
+    }
 
 
 async def test_forms_write_a_time_and_its_text_in_the_one_spelling(web_env, stub_app, registered_session: FakeRedis):
@@ -1213,5 +1232,148 @@ async def test_a_chat_s_own_attachment_cap_and_transcript_life_hold_on_one_setti
     registered_session.events.clear()
     sent = await handler(build_request(json_body={"identity": IDENTITY, "text": "x"}, token=SESSION_TOKEN))
     assert sent.status_code == 200
+    assert registered_session.ttls[TRANSCRIPT_KEY] == 3600
+    assert len(_settings_reads(registered_session)) == 1
+
+
+# -- POST /messages/{message_id}/reaction ----------------------------------------
+
+_REACTION = "/messages/{message_id}/reaction"
+
+
+def _reaction_request(message_id: str = "entry-1", *, drop: str | None = None, **kwargs: Any) -> Request:
+    body = {"identity": IDENTITY, "emoji": "👍", "removed": False, **kwargs.pop("body", {})}
+    body.pop(drop, None)
+    if "raw_body" not in kwargs:
+        kwargs["json_body"] = body
+    return build_request(path_params={"message_id": message_id}, **{"token": SESSION_TOKEN, **kwargs})
+
+
+@pytest.mark.parametrize("removed", [False, True])
+async def test_a_reaction_is_handed_to_the_platform_and_appended(
+    web_env, stub_app, registered_session: FakeRedis, removed: bool
+):
+    resp = await _handler(stub_app, _REACTION)(_reaction_request(body={"removed": removed}))
+
+    assert resp.status_code == 200
+    assert _body(resp) == {"data": {"reacted": True, "visitor_id": VISITOR_ID}}
+    (call,) = stub_app.conversations.accept_reaction_calls
+    reaction = call.pop("reaction")
+    assert call == {
+        "channel": "web",
+        "our_identity": IDENTITY,
+        "client_address": VISITOR_ID,
+        "cap_key": CLIENT_HOST,
+    }
+    assert reaction == MessageReactionIn(
+        event_id=reaction.event_id, emoji="👍", removed=removed, participant=VISITOR_ID, medium_message_id="entry-1"
+    )
+    assert len(reaction.event_id) == 32
+    ((_, fields),) = registered_session.streams[TRANSCRIPT_KEY]
+    assert fields["event"] == "chat.message_reaction"
+    payload = json.loads(fields["data"])
+    assert payload == {
+        "id": payload["id"],
+        "ts": payload["ts"],
+        "message_id": "entry-1",
+        "direction": "in",
+        "emoji": "👍",
+        "removed": removed,
+    }
+
+
+async def test_each_reaction_mints_its_own_event_id(web_env, stub_app, registered_session: FakeRedis):
+    handler = _handler(stub_app, _REACTION)
+    await handler(_reaction_request())
+    await handler(_reaction_request())
+    first, second = stub_app.conversations.accept_reaction_calls
+    assert first["reaction"].event_id != second["reaction"].event_id
+
+
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (LookupError("no web route matches"), 404),
+        (ReactionRateLimitedError("over the rate cap"), 503),
+        (ThreadQueueOverflowError("thread queue full"), 503),
+    ],
+)
+async def test_a_reaction_the_platform_refuses_answers_its_status_and_shows_nothing(
+    web_env, stub_app, registered_session: FakeRedis, error: Exception, status: int
+):
+    stub_app.conversations.accept_reaction_error = error
+    resp = await _handler(stub_app, _REACTION)(_reaction_request())
+    assert resp.status_code == status
+    assert _body(resp) == {"error": str(error)}
+    assert not registered_session.streams
+
+
+async def test_a_reaction_s_unexpected_error_propagates_and_shows_nothing(
+    web_env, stub_app, registered_session: FakeRedis
+):
+    stub_app.conversations.accept_reaction_error = RuntimeError("boom")
+    with pytest.raises(RuntimeError, match="boom"):
+        await _handler(stub_app, _REACTION)(_reaction_request())
+    assert not registered_session.streams
+
+
+async def test_an_answer_to_a_reaction_can_never_precede_it(web_env, stub_app, registered_session: FakeRedis):
+    spawned: list[asyncio.Task[SendOutcome]] = []
+
+    class _AnsweringConversations:
+        async def accept_reaction(self, *args: Any) -> None:
+            spawned.append(asyncio.create_task(WebChannel().notify(make_notification(message="Noted."))))
+            await asyncio.sleep(0)
+
+    stub_app.conversations = _AnsweringConversations()
+    resp = await _handler(stub_app, _REACTION)(_reaction_request())
+    await asyncio.gather(*spawned)
+
+    assert resp.status_code == 200
+    events = [fields["event"] for _, fields in registered_session.streams[TRANSCRIPT_KEY]]
+    assert events == ["chat.message_reaction", "chat.message"]
+
+
+@pytest.mark.parametrize(
+    ("request_kwargs", "status", "code"),
+    [
+        ({"extra_headers": _FOREIGN_ORIGIN}, 403, "origin_mismatch"),
+        ({"token": None}, 401, "session_missing"),
+        ({"token": "NOBODY-visitor_session-token-0123456789"}, 401, "session_missing"),
+        ({"raw_body": b"{not json"}, 400, None),
+        ({"raw_body": b" " * 300_000}, 413, None),
+        ({"drop": "emoji"}, 422, None),
+        ({"drop": "removed"}, 422, None),
+        ({"drop": "identity"}, 422, None),
+        ({"body": {"emoji": None}}, 422, None),
+        ({"body": {"emoji": "  "}}, 422, None),
+        ({"body": {"identity": "site:alpha"}}, 422, None),
+        ({"message_id": " "}, 422, None),
+    ],
+)
+async def test_a_reaction_takes_the_message_door_s_refusals(
+    web_env, stub_app, registered_session: FakeRedis, request_kwargs: dict[str, Any], status: int, code: str | None
+):
+    resp = await _handler(stub_app, _REACTION)(_reaction_request(**request_kwargs))
+    assert resp.status_code == status
+    assert _body(resp).get("code") == code
+    assert stub_app.conversations.accept_reaction_calls == []
+    assert not registered_session.streams
+
+
+async def test_a_reaction_with_no_store_is_501(no_web_env, stub_app):
+    resp = await _handler(stub_app, _REACTION)(_reaction_request())
+    assert resp.status_code == 501
+    assert _body(resp)["code"] == "web_transcript_store_off"
+    assert stub_app.conversations.accept_reaction_calls == []
+
+
+async def test_a_reaction_keeps_the_chat_s_own_transcript_life_on_one_settings_read(
+    web_env, stub_app, registered_session: FakeRedis
+):
+    await _set_own(transcript_ttl_seconds=3600)
+    registered_session.events.clear()
+    resp = await _handler(stub_app, _REACTION)(_reaction_request())
+    assert resp.status_code == 200
     assert registered_session.ttls[TRANSCRIPT_KEY] == 3600
     assert len(_settings_reads(registered_session)) == 1

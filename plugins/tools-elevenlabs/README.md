@@ -53,12 +53,18 @@ before any request. A key restricted to some endpoints must allow speech to text
 
 ## Transcribing a file
 
-`source` is an `http(s)` URL, a `data:` URI, or a bare storage resource id — the same
-addresses the built-in `file_loader` tool takes:
+`source` is an `http(s)` URL, a `data:` URI, a bare storage resource id, or the served
+reference of a file sent to the deployment — the same addresses the built-in
+`document_link_to_text` tool takes:
 
 ```json
 { "source": "https://app.example/recordings/note.mp3" }
 ```
+
+A served reference is the address an attachment carries: the path
+`/api/interactions/media/{media_id}`, or the full link where the deployment has a public
+address (`TAI_PUBLIC_BASE_URL`). The platform opens both forms in its own process, so
+the tool needs no public address to read such a file.
 
 The platform reads the file and the tool sends its bytes to ElevenLabs' `scribe_v3`
 model, which detects the language itself. The result is the transcript as plain text;
@@ -68,7 +74,7 @@ ElevenLabs takes the common audio formats (AAC, AIFF, FLAC, M4A, MP3, OGG, OPUS,
 WebM), and the sound of a video file, of at least 100 milliseconds, up to 15 hours and
 under 5 GB; its
 [speech-to-text page](https://elevenlabs.io/docs/overview/capabilities/speech-to-text)
-holds the current list. The platform's own limit on a file read from a URL is lower:
+holds the current list. The platform's own limit on a file fetched from a URL is lower:
 `TAI_URL_GUARD_MAX_RESPONSE_BYTES`, 100 MiB by default.
 
 An address the platform refuses or cannot read raises before anything is sent to

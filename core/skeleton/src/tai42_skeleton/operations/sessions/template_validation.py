@@ -10,8 +10,8 @@ naming an image or a package beyond the acting person's environment reach, and a
 deployment's images; a stored folder's name is one path segment, one per template member; a stored
 folder carries none of the members a save resolves, a skill names exactly one of its ``source`` or
 an installed skill's ``item``, and a kind folder names its ``source`` and no ``item``;
-``kind_settings`` is validated by the kind's schema and stored as given; then every stored folder
-is resolved and pinned.
+``kind_settings`` is validated by the kind's schema and stored as given; the ``conversions`` pass
+the one check of a place's lines; then every stored folder is resolved and pinned.
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from tai42_contract.sessions import (
 from tai42_contract.storage import is_name_segment
 from tai42_kit.model_refusals import refusals_text
 
+from tai42_skeleton.media_formats.lines import ConversionLinesRefusedError, check_lines
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
 from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, effective_limits
 from tai42_skeleton.operations.reference_check import tools_a_write_may_name
@@ -101,6 +102,13 @@ def _refuse_kind_settings(installed: InstalledKind, body: AgentTemplateBody) -> 
         ) from exc
 
 
+def _refuse_conversions(body: AgentTemplateBody) -> None:
+    try:
+        check_lines(body.conversions)
+    except ConversionLinesRefusedError as exc:
+        raise BadRequestError(str(exc), extra={"field": "conversions"}) from exc
+
+
 async def refuse_environment_beyond_acting_reach(kind: str, environment: TemplateEnvironment) -> None:
     """Refuse an ``environment`` the acting person may not set on a template of ``kind`` now, naming ``environment``.
 
@@ -141,6 +149,7 @@ async def checked_template(body: AgentTemplateBody, *, owner: str | None = None)
     _refuse_folder_names(body)
     _refuse_folder_members(body)
     _refuse_kind_settings(installed, body)
+    _refuse_conversions(body)
     return await pinned_template(body)
 
 

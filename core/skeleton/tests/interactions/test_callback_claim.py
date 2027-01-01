@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -18,6 +19,7 @@ from tai42_contract.interactions import (
 
 from tai42_skeleton.channels import inbound
 from tai42_skeleton.conversations import cache as conversations_cache
+from tai42_skeleton.conversations.drawn_replies import DrawnReplies
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.interactions import callback_claim, reaction, reaction_failed
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
@@ -79,8 +81,8 @@ async def _reacting_form(wired: SimpleNamespace) -> None:
 async def _claim(answer: Any = "yes", **beside: Any) -> AnswerClaim:
     resolved = await callback_claim.resolve_claim("TKT")
     assert resolved is not None
-    given = {"params": None, "medium_message_id": None, "reply_to_medium_message_id": None, **beside}
-    return await callback_claim.claim_typed_answer(*resolved, answer, ticket="TKT", **given)
+    given = {"params": None, "medium_message_id": None, "reply_to_medium_message_id": None, "replies": DrawnReplies()}
+    return await callback_claim.claim_typed_answer(*resolved, answer, ticket="TKT", **{**given, **beside})
 
 
 async def _ends(wired: SimpleNamespace, answered_by: str = "alice") -> None:
@@ -156,7 +158,13 @@ async def test_a_claim_lost_after_its_state_was_read_is_told_how_the_question_en
     await _ends(wired)
 
     claim = await callback_claim.claim_typed_answer(
-        *resolved, "yes", ticket="TKT", params=None, medium_message_id=None, reply_to_medium_message_id=None
+        *resolved,
+        "yes",
+        ticket="TKT",
+        params=None,
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+        replies=DrawnReplies(),
     )
 
     assert claim == AnswerClaim(AnswerClaimOutcome.ALREADY_ANSWERED)
@@ -171,20 +179,25 @@ async def test_an_expired_question_is_gone(wired):
     assert await _claim() == AnswerClaim(AnswerClaimOutcome.GONE)
 
 
+_WITHDRAWN = AnswerClaim(AnswerClaimOutcome.WITHDRAWN, reason="This question is no longer available.")
+
+
 async def test_a_question_no_state_is_held_of_is_gone_or_withdrawn_as_its_mark_says(wired):
     await _ask(wired)
     await wired.store.prune_pending(wired.fake, "q", "g")
     assert await _claim() == AnswerClaim(AnswerClaimOutcome.GONE)
 
     await wired.fake.set(wired.store.withdrawn_key("q"), "stopped")
-    assert await _claim() == AnswerClaim(AnswerClaimOutcome.WITHDRAWN, reason=ask_withdrawn_text("q", "stopped"))
+    assert await _claim() == _WITHDRAWN
 
 
-async def test_a_withdrawn_question_names_its_cause(wired):
+async def test_a_withdrawn_question_logs_its_cause_and_does_not_tell_it(wired, caplog):
     await _ask(wired)
     await _withdrawn(wired)
 
-    assert await _claim() == AnswerClaim(AnswerClaimOutcome.WITHDRAWN, reason=ask_withdrawn_text("q", "stopped"))
+    with caplog.at_level(logging.INFO, logger=callback_claim.logger.name):
+        assert await _claim() == _WITHDRAWN
+    assert ask_withdrawn_text("q", "stopped") in caplog.text
 
 
 async def test_a_caller_ask_is_never_answered_with_a_ticket(wired):
@@ -243,11 +256,12 @@ async def test_the_submit_check_s_errors_refuse_the_answer_field_by_field(wired,
 
 
 async def test_a_submit_check_that_fails_is_the_handler_s_failure(wired, monkeypatch):
-    failure = FormReactionHandlerError("the handler failed")
-    _submit_check(monkeypatch, raises=failure)
+    _submit_check(monkeypatch, raises=FormReactionHandlerError("the handler failed"))
     await _reacting_form(wired)
 
-    assert await _claim({"slot": "9am"}) == AnswerClaim(AnswerClaimOutcome.HANDLER_FAILED, reason=failure.reason)
+    assert await _claim({"slot": "9am"}) == AnswerClaim(
+        AnswerClaimOutcome.HANDLER_FAILED, reason="Submission failed, please try again."
+    )
     assert (await wired.store.get_state(wired.fake, "q")).status == "pending"
 
 
@@ -258,7 +272,7 @@ async def test_a_pending_form_closed_to_reactions_is_closed(wired, monkeypatch):
     monkeypatch.setattr(callback_claim, "enforce_submitted_check", _closed)
     await _reacting_form(wired)
 
-    closed = AnswerClaim(AnswerClaimOutcome.CLOSED, reason="interaction is not a reacting form")
+    closed = AnswerClaim(AnswerClaimOutcome.CLOSED, reason="This question is no longer available.")
     assert await _claim({"slot": "9am"}) == closed
 
 

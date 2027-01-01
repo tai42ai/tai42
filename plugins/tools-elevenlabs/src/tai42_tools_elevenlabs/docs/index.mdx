@@ -32,14 +32,20 @@ reach another host. A connection with no key raises, naming the connection.
 
 ## create_elevenlabs_transcript
 
-Takes `source`, the sound file's address — an `http(s)` URL, a `data:` URI, or a bare storage
-resource id, as the built-in `file_loader` tool takes — and returns the transcript as plain
-text. The language is detected, and sounds that are not speech are left out.
+Takes `source`, the sound file's address — an `http(s)` URL, a `data:` URI, a bare storage
+resource id, or the served reference of a file sent to the deployment, as the built-in
+`document_link_to_text` tool takes — and returns the transcript as plain text. The language is
+detected, and sounds that are not speech are left out.
+
+A served reference is the address an attachment carries: the path
+`/api/interactions/media/{media_id}`, or the full link where the deployment has a public
+address (`TAI_PUBLIC_BASE_URL`). The platform opens both forms in its own process, so the tool
+needs no public address to read such a file.
 
 The file is sent to ElevenLabs' `scribe_v3` model, which takes the common audio formats and
 the sound of a video file, of at least 100 milliseconds, up to 15 hours and under 5 GB
 ([current list](https://elevenlabs.io/docs/overview/capabilities/speech-to-text)). A file
-read from a URL is also held to the platform's `TAI_URL_GUARD_MAX_RESPONSE_BYTES`, 100 MiB
+fetched from a URL is also held to the platform's `TAI_URL_GUARD_MAX_RESPONSE_BYTES`, 100 MiB
 by default.
 
 An address the platform refuses or cannot read raises before anything is sent, and an

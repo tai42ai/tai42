@@ -4,8 +4,8 @@ Boots the app through the real ``app.app_context`` harness with an ``api_tools``
 manifest that loads no management tool modules and enables projection, then
 asserts the projected surface end-to-end:
 
-1. the projected tool surface is exactly the expected op surface — the 267
-   default-projected ops (325 total - 54 tier-2 default-excluded - 4 tier-1
+1. the projected tool surface is exactly the expected op surface — the 293
+   default-projected ops (351 total - 54 tier-2 default-excluded - 4 tier-1
    hardcode-blocked);
 2. ``destructiveHint`` is present on destructive ops (a DELETE, a mutating POST)
    and absent on reads (a GET);
@@ -171,7 +171,7 @@ def _manifest(**api_tools: object) -> Manifest:
     )
 
 
-# -- the projected surface is exactly the 267 default ops ---------
+# -- the projected surface is exactly the 293 default ops ---------
 
 
 def test_projected_surface_is_the_expected_op_count():
@@ -184,8 +184,8 @@ def test_projected_surface_is_the_expected_op_count():
             tier2 = sorted(op.name for op in ops if is_tier2(op) and not is_tier1(op))
 
             # The registered surface decomposes by projection tier (each asserted below):
-            # 325 total = 4 tier-1 (hardcode-blocked from projection) + 54 tier-2
-            # (default-excluded, includable) + 267 tier-0 (default-projected). A destructive
+            # 351 total = 4 tier-1 (hardcode-blocked from projection) + 54 tier-2
+            # (default-excluded, includable) + 293 tier-0 (default-projected). A destructive
             # tier-0 op is still default-projected under ``expose_destructive`` — a data write
             # or purge (``delete_*``, ``erase_*``, ``prune_runs``, ``prune_state_retention``)
             # is destructive but not authority_changing, so it stays tier-0 like
@@ -199,7 +199,7 @@ def test_projected_surface_is_the_expected_op_count():
             # tier-0 CRUD over the states service, and the three hook-run doors (``list_hook_runs``,
             # ``retry_hook_run``, ``discard_hook_run``) and the four jq library doors are tier-0 like
             # them.
-            assert total == 325, total
+            assert total == 351, total
             # Tier-1 (never projectable): the three meta-executors, each running a
             # caller-named tool, plus ``get_me`` (``caller_context=True``).
             assert tier1 == ["create_schedule", "get_me", "run_tool", "submit_run"], tier1
@@ -225,24 +225,24 @@ def test_projected_surface_is_the_expected_op_count():
             # all. ``get_me`` is tier-1 hardcode-blocked, not tier-2.
             assert set(tier2) == _TIER2_OPS, tier2
 
-            # The default-projected surface = 267 (every op that is neither tier-1 nor
+            # The default-projected surface = 293 (every op that is neither tier-1 nor
             # tier-2, destructive tier-0 ops included under the default ``expose_destructive``),
             # measured two ways.
             recorder = SimpleNamespace(tools=ProjectedToolsRecorder())
             projected = project_operations(recorder, ApiToolsConfig(), registry=reg)
-            assert len(projected) == 267, len(projected)
-            assert total - len(tier2) - len(tier1) == 267
+            assert len(projected) == 293, len(projected)
+            assert total - len(tier2) - len(tier1) == 293
 
-            # The LIVE booted tool surface is the 267 projected ops PLUS the four
+            # The LIVE booted tool surface is the 293 projected ops PLUS the four
             # force-registered hidden mechanism tools installed at startup: the conversations
             # router's ``deliver_tool_completion`` (a parked TOOL turn's terminal, mapped via
             # reply_expr), the sessions' ``session_answer`` (a session ask's end put on its
             # session's queue), and the model call's ``model_call_resume`` (an answer to a paused
             # model call's question) and ``model_call_deliver_chained`` (a nested run's end), each
             # fired through ``run_tool`` by the resumer. None is an api_tools projection
-            # (``projected`` stays 267) — they are mandatory mechanisms registered independently
+            # (``projected`` stays 293) — they are mandatory mechanisms registered independently
             # of the api_tools toggle and carried on the live surface like any hidden tool, so
-            # the live count is 271.
+            # the live count is 297.
             hidden_bridges = {
                 "deliver_tool_completion",
                 "session_answer",
@@ -253,7 +253,7 @@ def test_projected_surface_is_the_expected_op_count():
             assert set(live) == set(projected) | hidden_bridges
             for name in hidden_bridges:
                 assert (live[name].meta or {}).get("tai42/hidden") is True
-            assert len(live) == 271
+            assert len(live) == 297
 
             # Tier-1 and default tier-2 never appear on the live surface.
             assert "run_tool" not in live
@@ -531,14 +531,14 @@ def test_user_tools_curation_coexists_with_api_tools():
             }
         )
         async with app.app_context(manifest):
-            # api_tools projected the surface: the 267 projected ops plus the four
+            # api_tools projected the surface: the 293 projected ops plus the four
             # force-registered hidden mechanisms installed at startup (``deliver_tool_completion``,
-            # ``session_answer``, ``model_call_resume`` and ``model_call_deliver_chained``), so 271
+            # ``session_answer``, ``model_call_resume`` and ``model_call_deliver_chained``), so 297
             # live.
             live = await app.tools.get_tools()
             assert "remove_tool" in live
             assert "list_hooks" in live
-            assert len(live) == 271
+            assert len(live) == 297
 
             # user_tools curation is preserved and surfaced to the tool-picking surface (the
             # read-time view over the registered set). It lives on the LIVE in-process
@@ -692,5 +692,77 @@ def test_create_conversation_route_tool_refuses_an_unregistered_channel(monkeypa
                     },
                 )
             assert isinstance(refused.value.__cause__, BadRequestError)
+
+    asyncio.run(run())
+
+
+# -- the message-reaction tool ---
+
+
+def test_the_reaction_operation_is_listed_as_send_conversation_reaction_alone():
+    async def run():
+        async with app.app_context(_manifest()):
+            live = await app.tools.get_tools()
+            assert "react_to_message" not in live
+            assert sorted(live["send_conversation_reaction"].parameters["properties"]) == [
+                "emoji",
+                "message_id",
+                "route_name",
+            ]
+
+    asyncio.run(run())
+
+
+def test_the_reaction_tool_is_decided_on_the_reaction_route_and_answers_a_refusal_in_its_words(monkeypatch):
+    """A run whose key the reaction route is not open to is refused before the operation; one whose key it is
+    open to meets the operation, whose refusal reaches it in its own words."""
+    from fastmcp.exceptions import ToolError
+    from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
+
+    import tai42_skeleton.operations.conversations as conversations_ops
+    from tai42_skeleton.access_control import role_grants
+    from tai42_skeleton.access_control.role_gate import reset_route_index
+    from tai42_skeleton.authz.execution import bind_execution_identity
+    from tai42_skeleton.operations.errors import NotFoundError, PermissionDeniedError
+
+    from .._fakes.access_control_gate import set_access_control
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
+
+    class _NoRoute:
+        durable = True
+
+        async def get_route(self, _name: str) -> None:
+            return None
+
+    set_access_control(monkeypatch, enable=True)
+    pg = FakeAccessControlPg()
+    pg.add_route("/api/conversations/line/messages/m-1/reaction", "reactions")
+    pg.add_policy("k-open", scopes=["reactions"], policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
+    pg.add_policy("k-narrow", scopes=["other"], policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
+    reset_route_index()
+    role_grants.reset_role_grants_cache()
+    monkeypatch.setattr(conversations_ops, "get_conversations_manager", _NoRoute)
+    manifest = Manifest.model_validate(
+        {
+            "api_tools": {"enabled": True},
+            "routers_modules": ["tai42_skeleton.routers.conversations"],
+            "default_routers": "none",
+        }
+    )
+
+    async def react_as(key: str) -> None:
+        async with bind_execution_identity(key, bound_fingerprint="fp", door="schedule", owner=None):
+            await app.tools.run_tool(
+                "send_conversation_reaction", {"route_name": "line", "message_id": "m-1", "emoji": "👍"}
+            )
+
+    async def run():
+        async with app.app_context(manifest):
+            with pytest.raises(PermissionDeniedError, match="insufficient scope"):
+                await react_as("k-narrow")
+            with pytest.raises(ToolError, match=r"^conversation route not found: 'line'$") as refused:
+                await react_as("k-open")
+            assert isinstance(refused.value.__cause__, NotFoundError)
 
     asyncio.run(run())

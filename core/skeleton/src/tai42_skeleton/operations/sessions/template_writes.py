@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Final
 
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import OwnershipAct, OwnerUnboundError
 from tai42_contract.presets import PRESET_NAME_PATTERN
 from tai42_contract.sessions import (
@@ -100,6 +101,7 @@ def _body(
     retention_seconds: int | None,
     kind_settings: dict[str, Any] | None,
     retry: RetryLevel,
+    conversions: list[ConversionLine] | None,
 ) -> AgentTemplateBody:
     """The template body a write's fields give; one the model refuses is a 422 naming the fields."""
     return validate_body(
@@ -116,6 +118,7 @@ def _body(
             "retention_seconds": retention_seconds,
             "kind_settings": kind_settings if kind_settings is not None else {},
             "retry": retry,
+            "conversions": conversions if conversions is not None else [],
         },
         "agent",
         error=ValidationRejectedError,
@@ -163,6 +166,7 @@ async def create_agent(
     retention_seconds: int | None = None,
     kind_settings: dict[str, Any] | None = None,
     retry: ToolRetry = RetryLevel.NEVER_REACHED,
+    conversions: list[ConversionLine] | None = None,
 ) -> dict[str, Any]:
     """Create version 1 of the agent template ``name``, owned by the acting principal and private."""
     _refuse_name(name, "name")
@@ -178,6 +182,7 @@ async def create_agent(
         retention_seconds,
         kind_settings,
         retry,
+        conversions,
     )
     require_versioned_store()
     checked = await checked_template(body)
@@ -207,6 +212,7 @@ async def save_agent_version(
     retention_seconds: int | None = None,
     kind_settings: dict[str, Any] | None = None,
     retry: ToolRetry = RetryLevel.NEVER_REACHED,
+    conversions: list[ConversionLine] | None = None,
 ) -> dict[str, Any]:
     """Add a version of the agent template ``name`` — the whole document — and make it the active one."""
     body = _body(
@@ -221,6 +227,7 @@ async def save_agent_version(
         retention_seconds,
         kind_settings,
         retry,
+        conversions,
     )
     require_versioned_store()
     ownership = await reached_template(name, OwnershipAct.NEW_VERSION)
@@ -253,6 +260,7 @@ async def validate_agent(
     retention_seconds: int | None = None,
     kind_settings: dict[str, Any] | None = None,
     retry: ToolRetry = RetryLevel.NEVER_REACHED,
+    conversions: list[ConversionLine] | None = None,
 ) -> dict[str, Any]:
     """Check a draft against every refusal a create or a new version makes; writes nothing."""
     body = _body(
@@ -267,6 +275,7 @@ async def validate_agent(
         retention_seconds,
         kind_settings,
         retry,
+        conversions,
     )
     await checked_template(body)
     await _refuse_beyond_calling_session(body)

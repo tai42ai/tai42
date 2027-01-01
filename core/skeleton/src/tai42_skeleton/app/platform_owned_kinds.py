@@ -20,6 +20,7 @@ def register_platform_owned_kinds() -> None:
     from tai42_skeleton.operations.presets import preset_registration
     from tai42_skeleton.operations.sessions import agent_template_registration
     from tai42_skeleton.operations.trigger_links import trigger_link_registration
+    from tai42_skeleton.publications.ownership import publication_registration
     from tai42_skeleton.sandbox_profiles.ownership import sandbox_profile_registration
     from tai42_skeleton.sessions.ownership import session_registration
     from tai42_skeleton.states.ownership import state_registration, state_template_registration
@@ -37,6 +38,7 @@ def register_platform_owned_kinds() -> None:
         connection_registration(),
         session_registration(),
         sandbox_profile_registration(),
+        publication_registration(),
         variable_registration(),
         state_registration(),
         state_template_registration(),

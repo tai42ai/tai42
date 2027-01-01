@@ -769,20 +769,35 @@ JUMPS_LISTING = (
     "-A INPUT -i tai-sbx-egr0 -j TAI-SBX-EGR-IN\n"
 )
 
+# The bridge family's rules a helper reads where its jump and every tier bridge's drop stand.
+BRIDGES_LISTING = (
+    "*filter\n:FORWARD ACCEPT\n:TAI-SBX-BRIDGES RETURN\n-A FORWARD -j TAI-SBX-BRIDGES\n"
+    "-A TAI-SBX-BRIDGES --logical-in tai-sbx-none0 -j DROP\n-A TAI-SBX-BRIDGES --logical-in tai-sbx-int0 -j DROP\n"
+    "-A TAI-SBX-BRIDGES --logical-in tai-sbx-egr0 -j DROP\n"
+)
+
 # A helper container's run: its exit code, stdout and stderr.
 type HelperAnswer = tuple[int, str, str]
 
 
 def answer_helper(script: str) -> HelperAnswer:
-    """The answer to a helper script of an engine whose filter stands: its resolver file, its jumps, or a clean exit."""
+    """The answer to a helper script of an engine whose filter stands: its resolver file, its rules, or a clean exit."""
     from tai42_sandbox_docker.netfilter import JUMPS_SCRIPT, RESOLVERS_SCRIPT  # imported after the stub app binds
 
-    printed = {RESOLVERS_SCRIPT: HELPER_RESOLV_CONF, JUMPS_SCRIPT: f"{JUMPS_LISTING}--\n{JUMPS_LISTING}"}
+    printed = {
+        RESOLVERS_SCRIPT: HELPER_RESOLV_CONF,
+        JUMPS_SCRIPT: f"{JUMPS_LISTING}--\n{JUMPS_LISTING}--\n{BRIDGES_LISTING}",
+    }
     return (0, printed.get(script, ""), "")
 
 
 def answer_helper_of_a_restarted_engine() -> Callable[[str], HelperAnswer]:
     """The answers of an engine that restarted: no jump stands until an install's script ran."""
+    return answer_helper_until_installed("-N DOCKER-USER\n--\n-N DOCKER-USER\n--\n")
+
+
+def answer_helper_until_installed(listing: str) -> Callable[[str], HelperAnswer]:
+    """The answers of an engine whose filter reads as ``listing`` until an install's script ran, and stands after."""
     from tai42_sandbox_docker.netfilter import JUMPS_SCRIPT, RESOLVERS_SCRIPT  # imported after the stub app binds
 
     installed = False
@@ -790,7 +805,7 @@ def answer_helper_of_a_restarted_engine() -> Callable[[str], HelperAnswer]:
     def answer(script: str) -> HelperAnswer:
         nonlocal installed
         if script == JUMPS_SCRIPT and not installed:
-            return (0, "-N DOCKER-USER\n--\n-N DOCKER-USER\n", "")
+            return (0, listing, "")
         installed = installed or script not in (JUMPS_SCRIPT, RESOLVERS_SCRIPT)
         return answer_helper(script)
 

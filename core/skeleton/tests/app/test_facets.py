@@ -7,7 +7,8 @@ property delegates to the right target with the right arguments.
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -15,6 +16,7 @@ from tai42_contract.app import DeclaredRouteMetadata
 from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome, ReactionClaim
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.interactions import FormReactionClosedError, FormReactionHandlerError, FormReactionRequestError
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetBody
 from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.tools import RetryLevel
@@ -217,15 +219,24 @@ async def test_presets_facet_forwarding():
         input_schema=None,
         input_map=None,
         output_map=None,
+        conversions=None,
     )
 
 
-async def test_presets_facet_bind_threads_input_schema_and_maps():
+async def test_presets_facet_bind_threads_input_schema_maps_and_conversions():
     app = _app()
     app._preset_bind = AsyncMock(return_value="bound")
     f = PresetsFacet(app)
+    lines = [ConversionLine(from_format="application/pdf", to_format="text/plain")]
     await f.bind(
-        "base", {}, name="p", description="d", input_schema={"type": "object"}, input_map="{x: .y}", output_map="."
+        "base",
+        {},
+        name="p",
+        description="d",
+        input_schema={"type": "object"},
+        input_map="{x: .y}",
+        output_map=".",
+        conversions=lines,
     )
     app._preset_bind.assert_awaited_once_with(
         "base",
@@ -236,6 +247,7 @@ async def test_presets_facet_bind_threads_input_schema_and_maps():
         input_schema={"type": "object"},
         input_map="{x: .y}",
         output_map=".",
+        conversions=lines,
     )
 
 
@@ -872,14 +884,14 @@ def _resolving(monkeypatch: pytest.MonkeyPatch, resolved: tuple[str, object] | N
 
 
 async def test_channels_facet_claims_an_answer_with_the_url_s_ticket(monkeypatch: pytest.MonkeyPatch):
-    state = object()
+    state = SimpleNamespace(request=SimpleNamespace(channel=None))
     resolve = _resolving(monkeypatch, ("i-1", state))
     claimed = AnswerClaim(AnswerClaimOutcome.ANSWERED)
     claim = AsyncMock(return_value=claimed)
     monkeypatch.setattr(callback_claim, "claim_typed_answer", claim)
 
     given = await ChannelsFacet(_app()).claim_answer(
-        _CALLBACK_URL, "yes", medium_message_id="m-1", params={"reply_id": "r"}
+        _CALLBACK_URL, "yes", medium_message_id="m-1", params={"reply_id": "r"}, locale=None
     )
 
     assert given is claimed
@@ -892,6 +904,7 @@ async def test_channels_facet_claims_an_answer_with_the_url_s_ticket(monkeypatch
         params={"reply_id": "r"},
         medium_message_id="m-1",
         reply_to_medium_message_id=None,
+        replies=ANY,
     )
 
 
@@ -899,10 +912,10 @@ async def test_channels_facet_finds_a_ticket_of_nothing_gone(monkeypatch: pytest
     _resolving(monkeypatch, None)
     facet = ChannelsFacet(_app())
 
-    claim = await facet.claim_answer(_CALLBACK_URL, "yes", medium_message_id=None, params=None)
+    claim = await facet.claim_answer(_CALLBACK_URL, "yes", medium_message_id=None, params=None, locale=None)
 
     assert claim == AnswerClaim(AnswerClaimOutcome.GONE)
-    assert await facet.react(_CALLBACK_URL, {"kind": "field"}, {}) == ReactionClaim(gone=True)
+    assert await facet.react(_CALLBACK_URL, {"kind": "field"}, {}, locale=None) == ReactionClaim(gone=True)
 
 
 @pytest.mark.parametrize(
@@ -911,25 +924,28 @@ async def test_channels_facet_finds_a_ticket_of_nothing_gone(monkeypatch: pytest
         ({"return_value": {"values": {"a": 1}}}, ReactionClaim(update={"values": {"a": 1}})),
         ({"side_effect": FormReactionClosedError("not open")}, ReactionClaim(gone=True)),
         ({"side_effect": FormReactionRequestError("bad event")}, ReactionClaim(refused="bad event")),
-        ({"side_effect": FormReactionHandlerError("timed out")}, ReactionClaim(refused="timed out")),
+        (
+            {"side_effect": FormReactionHandlerError("timed out")},
+            ReactionClaim(failed="Sorry, this form could not be updated right now. Please try again."),
+        ),
     ],
 )
 async def test_channels_facet_says_how_a_reaction_ended(monkeypatch: pytest.MonkeyPatch, ending, claim):
-    _resolving(monkeypatch, ("i-1", object()))
+    _resolving(monkeypatch, ("i-1", SimpleNamespace(request=SimpleNamespace(channel=None))))
     react = AsyncMock(**ending)
     monkeypatch.setattr(reaction, "react", react)
 
-    assert await ChannelsFacet(_app()).react(_CALLBACK_URL, {"kind": "field"}, {"a": 0}) == claim
+    assert await ChannelsFacet(_app()).react(_CALLBACK_URL, {"kind": "field"}, {"a": 0}, locale=None) == claim
 
-    react.assert_awaited_once_with("i-1", {"kind": "field"}, {"a": 0}, log_invalid_update=True)
+    react.assert_awaited_once_with("i-1", {"kind": "field"}, {"a": 0}, log_invalid_update=True, locale=None)
 
 
 async def test_channels_facet_logs_a_reaction_handler_s_failure(monkeypatch: pytest.MonkeyPatch, caplog):
-    _resolving(monkeypatch, ("i-1", object()))
+    _resolving(monkeypatch, ("i-1", SimpleNamespace(request=SimpleNamespace(channel=None))))
     failure = FormReactionHandlerError("timed out")
     monkeypatch.setattr(reaction, "react", AsyncMock(side_effect=failure))
 
-    await ChannelsFacet(_app()).react(_CALLBACK_URL, {"kind": "field"}, {"a": 0})
+    await ChannelsFacet(_app()).react(_CALLBACK_URL, {"kind": "field"}, {"a": 0}, locale=None)
 
     [record] = [record for record in caplog.records if record.name == "tai42_skeleton.app.channels_facet"]
     assert record.levelname == "ERROR"

@@ -1,20 +1,29 @@
-"""Derives a callable's presented input/output JSON schema and its concrete-annotation signature."""
+"""Derives a callable's presented input/output JSON schema and its concrete-annotation signature.
+
+Reads the files a call gives where an input schema marks them.
+"""
 
 import functools
 import inspect
 import keyword
-from collections.abc import Callable, Mapping
-from typing import Annotated, Any
+from collections.abc import Callable, Iterator, Mapping
+from typing import Annotated, Any, Final
 
 from fastmcp.server.dependencies import without_injected_parameters
 from fastmcp.tools.function_parsing import ParsedFunction
 from fastmcp.utilities.types import get_cached_typeadapter
 from pydantic import WithJsonSchema
+from tai42_contract.interactions import MEDIA_ID_RE
+from tai42_kit.interactions.form_fields import FormFields
 from tai42_kit.utils.lc import resolved_type_hints
 from tai42_kit.utils.unset import UNSET
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
+from tai42_skeleton.interactions.served_reference import deployment_media_id
 from tai42_skeleton.tools.binding.errors import SchemaSignatureError
+
+#: The key a JSON schema carries where a file stands, so a schema form knows the field for the attach control.
+ATTACHMENT_ANNOTATION_KEY: Final = "x-tai42-attachment"
 
 _VAR_PARAM_KINDS = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
 
@@ -215,3 +224,40 @@ def _resolved_signature(func: Callable[..., Any]) -> inspect.Signature:
     # FastMCP takes a tool's return from its signature, and from its hints only where that is a string.
     returned = hints.get("return", declared) if isinstance(declared, str) else declared
     return signature.replace(parameters=parameters, return_annotation=returned)
+
+
+def marks_a_file(schema: dict[str, Any]) -> bool:
+    """Whether the input ``schema`` marks a file at any place of the arguments."""
+    return any(map(_is_marked, FormFields(schema).reach([schema])))
+
+
+def marked_references(schema: dict[str, Any], arguments: Mapping[str, Any]) -> dict[str, str]:
+    """The files ``arguments`` give where the input ``schema`` marks one: each reference as written, with its media id.
+
+    A reference is a string that is a media id or a served reference of this deployment; any other value
+    at a marked place is passed over.
+    """
+    references: dict[str, str] = {}
+    for value in _marked_strings(FormFields(schema), [schema], arguments):
+        media_id = value if MEDIA_ID_RE.fullmatch(value) else deployment_media_id(value)
+        if media_id is not None:
+            references[value] = media_id
+    return references
+
+
+def _marked_strings(fields: FormFields, schemas: list[Any], value: Any) -> Iterator[str]:
+    """Every string in ``value``, which ``schemas`` describe, that stands at a marked place."""
+    parts = fields.parts(schemas)
+    if isinstance(value, str):
+        if any(map(_is_marked, parts)):
+            yield value
+    elif isinstance(value, Mapping):
+        for name, member in value.items():
+            yield from _marked_strings(fields, fields.within(parts, name), member)
+    elif isinstance(value, (list, tuple)):
+        for place, item in enumerate(value):
+            yield from _marked_strings(fields, fields.within(parts, place), item)
+
+
+def _is_marked(node: Mapping[str, Any]) -> bool:
+    return node.get(ATTACHMENT_ANNOTATION_KEY) is True

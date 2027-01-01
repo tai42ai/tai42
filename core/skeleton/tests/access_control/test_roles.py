@@ -155,7 +155,8 @@ def test_the_grantable_tags_follow_the_committed_generation(route_registry_resto
 # admin (allow_all) governing policy skips the pass and reaches them: the admin-only
 # mutation set (all four marketplace mutators, upgrade-all fenced no weaker than the
 # per-plugin install it batches/backup/run-tool/tool+config+fleet reload/
-# manifest-replace/MCP section writes/MCP server reload, re-probe and deregister/env write).
+# manifest-replace/MCP section writes/MCP server reload, re-probe and deregister/the media conversions
+# for everyone/env write).
 _PRIVILEGED_MUTATIONS = [
     ("/api/marketplace/install", "POST"),
     ("/api/marketplace/uninstall", "POST"),
@@ -163,6 +164,8 @@ _PRIVILEGED_MUTATIONS = [
     ("/api/marketplace/upgrade-all", "POST"),
     ("/api/backup/import", "POST"),
     ("/api/backup/export", "POST"),
+    ("/api/backup/publication-files", "GET"),
+    ("/api/backup/publication-files", "POST"),
     ("/api/run-tool", "POST"),
     ("/api/tools/reload", "POST"),
     ("/api/tools/remove", "POST"),
@@ -177,6 +180,9 @@ _PRIVILEGED_MUTATIONS = [
     ("/api/mcp-config/entries/acme", "DELETE"),
     ("/api/mcp-config/entries/acme/tool-filter", "PUT"),
     ("/api/mcp-config/entries/acme/settings", "PUT"),
+    ("/api/media-formats/conversions", "POST"),
+    ("/api/media-formats/conversions/application%2Fpdf/text%2Fplain/default", "PUT"),
+    ("/api/media-formats/conversions/application%2Fpdf/text%2Fplain/acme_ocr", "DELETE"),
     ("/api/config/env", "POST"),  # write_env — rewrites arbitrary env + fleet reload
 ]
 
@@ -404,6 +410,12 @@ async def test_supply_chain_tags_remain_grantable_feature_groups(mem: MemoryVers
     # maps cover.
     grantable = grantable_feature_tags()
     assert {"tool-runs", "sub-mcp", "manifest", "schedules", "extensions", "hooks"} <= grantable
+
+
+def test_the_media_formats_are_no_row_of_the_role_editor():
+    from tai42_skeleton.access_control.role_surface import grantable_feature_tags
+
+    assert "media-formats" not in grantable_feature_tags()
 
 
 # -- seed idempotence --------------------------------------------------------

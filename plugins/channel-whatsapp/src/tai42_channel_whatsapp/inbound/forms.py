@@ -1,11 +1,11 @@
 """Flow-form reply handling and door-rejection recovery.
 
 A completed WhatsApp Flow form arrives as an ``nfm_reply``. A reply whose flow
-token matches a pending ask is coerced to the schema's types and resolved through
-the shared ladder; a token in the ``tai42-nf:`` namespace is an ASK-LESS form (a
-``notify`` Flow) that enters the conversation as a structured participant message;
-a token that names no pending ask bridges the submitted values as a fresh turn.
-A door-rejected answer is recovered by re-sending a fresh Flow, bounded by a cap.
+token names a pending ask is coerced to the schema's types and resolved through
+the shared ladder; an ASK-LESS form's token (a ``notify`` Flow) makes it enter the
+conversation as a structured participant message; a token that names no pending ask bridges the
+submitted values as a fresh turn. A door-rejected answer is recovered by re-sending a fresh Flow,
+bounded by a cap.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import AnswerForwardError, SendOutcome
-from tai42_contract.conversations import AnswerPart, InboundRejectionReason
+from tai42_contract.conversations import AnswerPart, InboundRejectionReason, refused_answer_text
 from tai42_kit.conversations.entry_params import put_entry_param
 from tai42_kit.interactions import entered_form
 
@@ -25,13 +25,13 @@ from tai42_channel_whatsapp.channel import send_form_ask_flow
 from tai42_channel_whatsapp.channel.forms import (
     DOOR_REJECTION_MAX_CHARS,
     FLOW_BODY_MAX_CHARS,
-    NOTIFY_FORM_TOKEN_PREFIX,
     form_boolean_words,
     form_field_words,
 )
 from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_whatsapp.client import send_message, send_outcome
 from tai42_channel_whatsapp.connection import SendingNumber
+from tai42_channel_whatsapp.conversation_texts import conversation_texts
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     bump_rejections,
@@ -39,6 +39,7 @@ from tai42_channel_whatsapp.correlation import (
     release_pending,
 )
 from tai42_channel_whatsapp.flow_form_sidecar import get_cached_flow_form
+from tai42_channel_whatsapp.flow_token import AskFormToken, NoticeFormToken, read_flow_token
 from tai42_channel_whatsapp.flows_choices import chips_single_pick
 from tai42_channel_whatsapp.flows_components import split_range_values
 from tai42_channel_whatsapp.flows_date_time import joined_schema, joined_values, split_parts
@@ -52,19 +53,6 @@ logger = logging.getLogger(__name__)
 # Flow before the participant is told it could not be processed and the ask is left to
 # time out.
 _MAX_FORM_REJECTIONS = 5
-
-# The lead-in prefixed to the door's own rejection message in a re-sent Flow body.
-_FORM_REJECTION_LEAD = "Your last answer could not be accepted:"
-# Shown once when the re-send cap is spent — the ask then times out on its side.
-_FORM_UNPROCESSABLE = "Sorry, your form could not be processed."
-# Shown where the refusal carries no reason.
-_REJECTION_WITHOUT_REASON = "the answer could not be accepted"
-# The lead + bounded door line alone always fit the cap, so the overflow fallback
-# (drop the whole question) is guaranteed deliverable — verified, not assumed. The door line
-# is bounded at ``DOOR_REJECTION_MAX_CHARS`` and the Flow body cap is ``FLOW_BODY_MAX_CHARS``
-# (both owned beside the deliver-time rejection-template guard in ``channel.forms``).
-if len(_FORM_REJECTION_LEAD) + 1 + DOOR_REJECTION_MAX_CHARS > FLOW_BODY_MAX_CHARS:
-    raise AssertionError
 
 
 def _extract_form_response(interactive: dict[str, Any]) -> dict[str, Any] | None:
@@ -197,13 +185,14 @@ async def handle_form_reply(
 ) -> None:
     """A completed Flow form (``nfm_reply``): answer the pending form question, else bridge it; refuse a malformed one.
 
-    The reply matches ONLY when its ``flow_token`` equals the pending ask's
+    The reply matches ONLY when its ``flow_token`` carries the pending ask's
     ``interaction_id``. A reply whose token names no pending ask of the pair (a
     withdrawn, lapsed or already-answered ask, another ask's token, or no ask at all)
     is still the participant's completed form: it bridges as a fresh turn carrying the
     submitted values — as readable text (one ``label: value`` line per value; a form that
     carried only its token reads ``{}``), as the turn's ``form`` and, when the token is a
-    string, under the ``flow_token`` entry parameter, the way a stale tap carries
+    string, the question's id it carries under the ``flow_token`` entry parameter (a token this
+    channel did not make, as it is), the way a stale tap carries
     ``reply_id`` — so the conversation decides what the late form means. The
     values ride keyed as the Flow submitted them: the schema that would map them back to
     the ask's property names is gone with the ask. A ``response_json`` that is not a JSON
@@ -215,9 +204,8 @@ async def handle_form_reply(
     is peeked before the destructive pop so a non-answer never claims a live ask a concurrent
     genuine reply could still answer.
 
-    A token in the ``tai42-nf:`` namespace is an ASK-LESS form (a ``notify``
-    Flow) and branches out BEFORE any pending peek: it has no reservation and
-    must never answer — or disturb — a question pending on the same pair.
+    An ASK-LESS form's token (a ``notify`` Flow) branches out BEFORE any pending peek: it has no
+    reservation and must never answer — or disturb — a question pending on the same pair.
     """
     response = _extract_form_response(interactive)
     if response is None:
@@ -230,10 +218,11 @@ async def handle_form_reply(
         return
 
     flow_token = response.get("flow_token")
-    if isinstance(flow_token, str) and flow_token.startswith(NOTIFY_FORM_TOKEN_PREFIX):
+    token = read_flow_token(flow_token)
+    if isinstance(token, NoticeFormToken):
         await _handle_notify_form_reply(
             response,
-            flow_token,
+            token,
             number,
             wa_id,
             wamid,
@@ -243,10 +232,11 @@ async def handle_form_reply(
         return
 
     pending = await peek_pending(number.phone_number_id, wa_id)
-    if pending is None or not isinstance(flow_token, str) or flow_token != pending.correlation.interaction_id:
+    if pending is None or token is None or token.interaction_id != pending.correlation.interaction_id:
         entered = entered_form(_submitted_values(response), None, None)
         form_params: dict[str, str] = {}
-        put_entry_param(form_params, "flow_token", flow_token, door=CHANNEL_DOOR_NAME)
+        named = flow_token if token is None else token.interaction_id
+        put_entry_param(form_params, "flow_token", named, door=CHANNEL_DOOR_NAME)
         await bridge_inbound(
             number.phone_number_id,
             wa_id,
@@ -265,8 +255,8 @@ async def handle_form_reply(
     # corruption, raised loudly (never a silent identity map).
     if pending.form_names is None:
         raise AnswerForwardError(
-            f"cannot decode the form reply for {wamid}: the pending record for "
-            f"({number.phone_number_id}, {wa_id}) is missing its payload-label map"
+            f"cannot decode the form reply for {wamid}: the pending record for question "
+            f"{token.interaction_id} is missing its payload-label map"
         )
     answer = _coerce_form_answer(response, pending.schema, pending.form_names)
     await resolve_answer(
@@ -282,7 +272,7 @@ async def handle_form_reply(
 
 async def _handle_notify_form_reply(
     response: dict[str, Any],
-    flow_token: str,
+    token: NoticeFormToken,
     number: SendingNumber,
     wa_id: str,
     wamid: str,
@@ -292,7 +282,6 @@ async def _handle_notify_form_reply(
 ) -> None:
     """A completed ASK-LESS form (a ``notify`` Flow) entered into the conversation as a structured message.
 
-    The token sits in the ``tai42-nf:`` namespace.
     No reservation exists for it — the token itself carries the schema hash, which
     resolves the answer schema AND its payload-label reverse map from the durable
     sidecar. On a hit the response's label-keyed answers are mapped back to the schema
@@ -303,13 +292,12 @@ async def _handle_notify_form_reply(
     rides beside it through the bridge's ``form`` seam, ``params`` carry any
     message-level referral entries and ``reply_to_medium_message_id`` the ``wamid`` it quotes.
     """
-    schema_hash, form_tag = parse_notify_form_token(flow_token)
-    cached = await get_cached_flow_form(schema_hash)
+    cached = await get_cached_flow_form(token.schema_hash)
     if cached is None:
         logger.warning(
             "no cached answer schema for whatsapp notify-form reply %s (hash %s); forwarding raw values",
             wamid,
-            schema_hash,
+            token.name,
         )
         schema = None
         form = _submitted_values(response)
@@ -326,26 +314,12 @@ async def _handle_notify_form_reply(
         form=entered.form,
         params=params or None,
         reply_to_medium_message_id=reply_to_medium_message_id,
-        form_tag=form_tag,
+        form_tag=token.form_tag,
     )
 
 
-def parse_notify_form_token(flow_token: str) -> tuple[str, str | None]:
-    """The schema hash and OPTIONAL caller-set form tag carried by a notify-form flow token.
-
-    The token is ``tai42-nf:{schema_hash}:{nonce}[:{form_tag}]`` — the hash is the first segment
-    after the ``tai42-nf:`` prefix, the nonce the second, and the caller-set tag (charset excludes
-    ``:``, so always one segment) the OPTIONAL 4th. A 3-segment token (no tag) returns ``None`` for
-    the tag; the tag is read back verbatim, never interpreted.
-    """
-    parts = flow_token[len(NOTIFY_FORM_TOKEN_PREFIX) :].split(":")
-    schema_hash = parts[0]
-    form_tag = parts[2] if len(parts) >= 3 else None
-    return schema_hash, form_tag
-
-
 def _door_error_line(retry_reason: str | None, retry_field: str | None, pending: PendingQuestion) -> str | None:
-    """The door's own error line for the re-sent Flow, used when the caller set no ``form.error_line``.
+    """The door's own error line, the reason a refused form is re-sent or closed with.
 
     The door's OWN reason — the plain sentence for the refused field — led by that field's label
     (``"Label: sentence"``, the label the person saw on the field, read through the pending record's
@@ -381,21 +355,19 @@ async def recover_form_rejection(
     The shared ladder returned RETRY_KEPT: it KEPT the reservation and — because this
     channel owns the retry notice — sent NO participant message, so the fresh Flow is the
     participant's single correction message (no double-messaging). ``retry_reason`` is the
-    door's own (already-truncated) sentence and ``retry_field`` the field it refused. The line the
-    re-sent Flow's body carries is the caller's ``form.error_line`` when set, else the door's own
-    reason led by the field label (``"Label: sentence"``, :func:`_door_error_line`); it fills each
-    ``{reason}`` of the caller's ``answer.rejected`` (empty when there is no line), else follows the
-    default lead (a fixed opaque line when there is none). Ordering is
+    door's own (already-truncated) sentence and ``retry_field`` the field it refused. The reason
+    is that sentence led by the field's label (``"Label: sentence"``, :func:`_door_error_line`), or,
+    where the door gave none, the conversation's text for that; it fills the ``{reason}`` of the
+    conversation's refusal. Ordering is
     load-bearing for Meta's redelivery:
 
-    * Under the cap — re-send a fresh Flow (same ``flow_token`` = ``interaction_id``,
+    * Under the cap — re-send a fresh Flow (a token of the same ``interaction_id``,
       the SAME published Flow reproduced from the pending record's inputs, re-created if
       the cache was lost), then count the rejection on the STILL-HELD record. A re-send that
       itself fails leaves the counter unchanged and raises, releasing the wamid's claim — so
       Meta's redelivery re-runs the ladder, is refused again, and re-enters this path (the
       counter is spent only by a re-send that reached the participant).
-    * At the cap — tell the participant once the form could not be processed (the caller's
-      ``answer.rejected_final`` with the same line in each ``{reason}``, else the default sentence);
+    * At the cap — tell the participant once that the answer was refused and the question is closed;
       the ask times out on its side.
     """
     if pending.schema is None or pending.question is None:
@@ -404,15 +376,11 @@ async def recover_form_rejection(
         )
     interaction_id, schema = pending.correlation.interaction_id, pending.schema
     # Reproduce every per-send text from the stored wording catalogue: the form chapter's open
-    # button, screen title, submit label and readback words so the re-sent Flow looks identical, the
-    # caller's error line in place of the door's reason, and the caller's refusal sentences
-    # (``wording.answer.rejected`` / ``rejected_final``) carrying that line.
+    # button, screen title, submit label and readback words so the re-sent Flow looks identical.
     wording = pending.correlation.wording
     form = wording.form if wording is not None else None
-    answer = wording.answer if wording is not None else None
-    door_line = form.error_line if form is not None and form.error_line is not None else None
-    if door_line is None:
-        door_line = _door_error_line(retry_reason, retry_field, pending)
+    texts = await conversation_texts(number.phone_number_id, wa_id)
+    door_line = _door_error_line(retry_reason, retry_field, pending)
     if pending.rejections >= _MAX_FORM_REJECTIONS:
         logger.error(
             "form answer for %s rejected %d times (cap %d); not re-sending — telling the participant and "
@@ -424,10 +392,7 @@ async def recover_form_rejection(
         # Release the reservation the ladder kept: no re-Flow surface remains, so a
         # later inbound must bridge (not re-answer) while the ask times out server-side.
         await release_pending(number.phone_number_id, wa_id)
-        final_template = answer.rejected_final if answer is not None else None
-        final = (
-            final_template.replace("{reason}", door_line or "") if final_template is not None else _FORM_UNPROCESSABLE
-        )
+        final = refused_answer_text(texts, door_line, closed=True)
 
         async def send_final() -> SendOutcome:
             sent = await send_message(number, to=wa_id, body=final)
@@ -442,13 +407,8 @@ async def recover_form_rejection(
         )
         return
 
-    rejected_template = answer.rejected if answer is not None else None
-    tail = (
-        rejected_template.replace("{reason}", door_line or "")
-        if rejected_template is not None
-        else f"{_FORM_REJECTION_LEAD} {door_line or _REJECTION_WITHOUT_REASON}"
-    )
-    body_text = _rejection_body(pending.question, tail)
+    refusal = refused_answer_text(texts, door_line, closed=False)
+    body_text = _rejection_body(pending.question, refusal)
 
     # A re-send that fails must NOT count the rejection:
     # the record is still held (the ladder kept it), so letting the error propagate is
@@ -461,7 +421,7 @@ async def recover_form_rejection(
             number,
             to=wa_id,
             body_text=body_text,
-            flow_token=interaction_id,
+            token=AskFormToken(number.phone_number_id, wa_id, interaction_id),
             schema=schema,
             pages=pending.form_pages,
             values=pending.form_values or {},
@@ -490,11 +450,9 @@ def _rejection_body(question: str, tail: str) -> str:
 
     When the composed body would exceed ``FLOW_BODY_MAX_CHARS`` the question is
     dropped WHOLE — the fresh Flow re-presents the fields, so a mid-string ellipsis
-    (forbidden by the no-silent-truncation posture) is never needed. ``tail`` is the refusal
-    sentence (the caller's ``wording.answer.rejected`` with the door's reason substituted, else the
-    generic lead + reason); its reason is bounded by :func:`_door_error_line` to
-    ``DOOR_REJECTION_MAX_CHARS`` and a caller template is capped at deliver, so the tail always
-    fits the cap even when the question is dropped.
+    (forbidden by the no-silent-truncation posture) is never needed. ``tail`` is the
+    conversation's refusal; its reason is bounded by :func:`_door_error_line` to
+    ``DOOR_REJECTION_MAX_CHARS`` and its text is measured with that at deliver.
     """
     full = f"{question}\n\n{tail}"
     return full if len(full) <= FLOW_BODY_MAX_CHARS else tail

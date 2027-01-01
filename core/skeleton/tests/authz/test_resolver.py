@@ -4,7 +4,7 @@ operation surface from reading as "capability"."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -18,7 +18,7 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError, resolve_dispatch
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.tools.binding.preset_tool import PresetTool
+from tai42_skeleton.tools.binding.preset_tool import AuthoredArguments, PresetTool
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from .._operation_faces import faced_operation
@@ -45,9 +45,6 @@ class _FakePresetManager:
         return self._specs[name]
 
 
-type _Made = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
-
-
 class _FakeTools:
     """The live tool surface: the tool ``wipe``, the ``branches`` over a base, and a live tool per preset of ``specs``.
 
@@ -60,7 +57,7 @@ class _FakeTools:
         *,
         specs: dict[str, _Body] | None = None,
         refs: dict[str, ToolRefsExtractor] | None = None,
-        authored: dict[str, _Made] | None = None,
+        authored: dict[str, AuthoredArguments] | None = None,
     ) -> None:
         self._branches = branches or {}
         self._specs = specs or {}
@@ -87,7 +84,7 @@ class _FakeTools:
         return tool
 
 
-async def _never_made(_given: dict[str, Any]) -> dict[str, Any]:
+async def _never_made(_given: dict[str, Any], _converted: Mapping[str, Any], _owner: str | None) -> dict[str, Any]:
     raise AssertionError("the preset's arguments were made")
 
 
@@ -109,7 +106,7 @@ async def _calls(
     branches: dict[str, str] | None = None,
     specs: dict[str, _Body] | None = None,
     refs: dict[str, ToolRefsExtractor] | None = None,
-    authored: dict[str, _Made] | None = None,
+    authored: dict[str, AuthoredArguments] | None = None,
     detached: bool = False,
 ) -> list[dict[str, Any]]:
     """The calls of ``wipe`` a dispatch of ``name`` with ``arguments`` is decided on."""
@@ -161,7 +158,7 @@ async def test_layered_presets_bake_along_the_whole_chain():
     assert await _calls("outer", {}, specs=specs, detached=True) == [{"mark": "m", "target": "prod"}]
 
 
-async def _swapped(given: dict[str, Any]) -> dict[str, Any]:
+async def _swapped(given: dict[str, Any], _converted: Mapping[str, Any], _owner: str | None) -> dict[str, Any]:
     return {"target": given["where"], "mark": given["target"]}
 
 
@@ -181,7 +178,7 @@ async def test_a_preset_that_rearranges_its_inputs_is_decided_on_the_arguments_i
 
 
 async def test_a_call_whose_preset_cannot_make_its_arguments_is_decided_on_what_was_given():
-    async def refuses_b(given: dict[str, Any]) -> dict[str, Any]:
+    async def refuses_b(given: dict[str, Any], _converted: Mapping[str, Any], _owner: str | None) -> dict[str, Any]:
         if given["target"] == "b":
             raise ToolArgumentsRefusedError("p", "target: not b")
         return {**given, "mark": "made"}
@@ -195,6 +192,18 @@ async def test_a_call_whose_preset_cannot_make_its_arguments_is_decided_on_what_
         refs={"p_each": _each_item("p")},
     )
     assert calls == [{"target": "a", "mark": "made"}, {"target": "b", "mark": "fixed"}]
+
+
+async def test_a_decision_converts_no_file_and_makes_the_arguments_with_none():
+    seen: list[Mapping[str, Any]] = []
+
+    async def reads(given: dict[str, Any], converted: Mapping[str, Any], _owner: str | None) -> dict[str, Any]:
+        seen.append(converted)
+        return given
+
+    given = {"target": "a", "mark": "m"}
+    assert await _calls("p", given, specs={"p": _Body("wipe")}, authored={"p": reads}, detached=True) == [given]
+    assert seen == [{}]
 
 
 async def test_the_call_arguments_handed_in_are_never_mutated():

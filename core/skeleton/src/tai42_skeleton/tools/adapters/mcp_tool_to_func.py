@@ -1,10 +1,12 @@
 """Adapt an MCP tool descriptor into a callable that dispatches through the connector-aware auth path."""
 
 import contextlib
+import copy
 import functools
 import keyword
 import logging
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from inspect import Parameter, Signature
 from typing import Annotated, Any, Final, NamedTuple, cast
 
@@ -18,7 +20,7 @@ from tai42_contract.errors import ClientDisconnectedError, ClientRequestNotRunEr
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 from tai42_contract.secrets import SecretValue, contains_secrets
-from tai42_contract.tools import FailureState, failure_state, note_failure_state
+from tai42_contract.tools import FailureState, current_extras, failure_state, note_failure_state
 from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.data.argument_schema import ArgumentSchema
@@ -144,7 +146,7 @@ def _wraps_result_envelope(output_schema_dict: dict[str, Any]) -> bool:
     structurally (an object schema that merely has a ``result`` property) would
     false-fire on a genuine object-returning tool with a ``result`` field and
     wrongly strip its sibling fields / unwrap its value. The mount strips the
-    wrapper from BOTH the forwarded schema (:func:`_build_output_schema`) and —
+    wrapper from BOTH the forwarded schema (:func:`build_output_schema`) and —
     symmetrically — the forwarded value (:func:`_unwrap_result_envelope`), so
     this server's own FastMCP re-wrap produces a single, schema-matching envelope
     instead of a double ``{"result": {"result": ...}}`` the strict-client
@@ -170,7 +172,8 @@ def _unwrap_result_envelope(output: Any) -> Any:
     return output
 
 
-def _build_output_schema(tool):
+def build_output_schema(tool):
+    """The output schema the MCP ``tool`` states, out of the ``result`` envelope; empty where it states none."""
     output_schema_dict = tool.outputSchema or {}
     if _wraps_result_envelope(output_schema_dict):
         # Copy the nested schema before annotating it — writing ``$defs`` onto the
@@ -244,6 +247,33 @@ def _remark(sent: Any, given: Any) -> Any:
     return sent
 
 
+# -- The answer as it was sent ------------------------------------------------
+
+SENT_ANSWER: Final = "tai42/sent_answer"
+"""The key of a call's ``extras`` a :class:`SentAnswer` travels under."""
+
+
+@dataclass
+class SentAnswer:
+    """A mounted tool's answer as its server sent it, held for a caller that hands an empty one in the call's extras.
+
+    ``content`` is ``None`` while no mounted tool has answered. ``value`` is what the adapter returned for that
+    content, as it was then: a copy, so whoever changes the returned value in place leaves this one.
+    A failed call's error result is held the same way, the platform's own for a server it did not reach among them.
+    """
+
+    content: list[mcp.types.ContentBlock] | None = None
+    value: Any = None
+
+
+def _hold_sent_answer(response: mcp.types.CallToolResult, value: Any) -> None:
+    """Put the answer and the ``value`` returned for it into the holder the call brought, where it brought one."""
+    holder: SentAnswer | None = current_extras().get(SENT_ANSWER)
+    if holder is not None:
+        holder.content = response.content
+        holder.value = copy.deepcopy(value)
+
+
 # -- Call wrapper -------------------------------------------------------------
 
 
@@ -296,6 +326,7 @@ async def mcp_tool_call_wrapper(
     *,
     advertised_schema: ArgumentSchema,
     connection: str | None = None,
+    wraps_result: bool = False,
 ):
     """Pre-flight, dispatch, and the call's span holding the wire arguments.
 
@@ -313,6 +344,10 @@ async def mcp_tool_call_wrapper(
     connection — there is no single stable config to pin at this level.
 
     ``connection`` is the id of the connection the call names, which the managed request acts as.
+
+    ``wraps_result`` says the server advertised its output under the ``result`` wrapper
+    (:func:`_wraps_result_envelope`): the returned value is then without it, the span's output as it came.
+    A :class:`SentAnswer` among the call's extras is filled.
     """
     mcp_client = FastMCPClient()
     arguments, recorded = _build_input_value(tool_input_model, tool_name, tool_arguments)
@@ -335,7 +370,9 @@ async def mcp_tool_call_wrapper(
     if reported is not None:
         get_monitoring().writer.update_current_span(level=MonitoringLevel.ERROR, status_message=reported)
 
-    return output
+    value = _unwrap_result_envelope(output) if wraps_result else output
+    _hold_sent_answer(response, value)
+    return value
 
 
 @contextlib.contextmanager
@@ -463,7 +500,7 @@ def mcp_tool_to_func(
     tool_name = tool.name
     tool_input_model = _build_input_model(tool, depth)
     advertised_schema = ArgumentSchema(tool.inputSchema)
-    inner_output_schema = _build_output_schema(tool)
+    inner_output_schema = build_output_schema(tool)
     sig = _build_signature(
         input_root(tool_input_model, tool_name), inner_output_schema, depth, connection_parameter=connection_parameter
     )
@@ -475,15 +512,15 @@ def mcp_tool_to_func(
 
     async def func_impl(**kwargs):
         connection = None if connection_parameter is None else kwargs.pop(connection_parameter.name, None)
-        output = await mcp_tool_call_wrapper(
+        return await mcp_tool_call_wrapper(
             config,
             tool_name,
             tool_input_model,
             without_unset(kwargs),
             advertised_schema=advertised_schema,
             connection=connection,
+            wraps_result=wraps_result,
         )
-        return _unwrap_result_envelope(output) if wraps_result else output
 
     safe_name = makefun_func_name(name)
     return create_function(

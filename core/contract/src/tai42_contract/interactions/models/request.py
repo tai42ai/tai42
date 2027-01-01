@@ -28,7 +28,7 @@ from tai42_contract.interactions.models.forms import (
     check_form_reactions,
     check_form_wording_fields,
 )
-from tai42_contract.interactions.models.media import MediaItem, check_media_list
+from tai42_contract.interactions.models.media import MediaItem, check_media_list, media_as_sent
 from tai42_contract.interactions.models.wording import Wording, check_wording_for_ask
 from tai42_contract.ownership.record_frame import RecordFrame
 from tai42_contract.preset_stages import PresetParkStages
@@ -248,7 +248,7 @@ class InteractionRequest(BaseModel):
     # zero-behavior-change for every existing ask.
     on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY
     # The caller's words for this send's platform-drawn texts (buttons, headings, message lines,
-    # answer-page sentences, refusal sentences, status copy), grouped by what each decorates
+    # answer-page sentences, status copy), grouped by what each decorates
     # (:class:`~tai42_contract.interactions.models.wording.Wording`). Each member is admitted only
     # on a send that draws it (the admission table), cross-checked against ``answer_format`` by the
     # model validator. None -> every surface shows its own word.
@@ -408,6 +408,7 @@ class InteractionRequest(BaseModel):
     def _check_media(cls, value: list[MediaItem] | None) -> list[MediaItem] | None:
         if value is not None:
             check_media_list(value)
+            return [media_as_sent(item) for item in value]
         return value
 
     @field_validator("reaction_tool")

@@ -10,14 +10,13 @@ from starlette.responses import JSONResponse, Response
 from tai42_channel_slack.blocks import authored_mrkdwn, text_section
 from tai42_channel_slack.client import post_ephemeral
 from tai42_channel_slack.connection import SlackBot
-from tai42_channel_slack.form_views import UNAVAILABLE_LINE
+from tai42_channel_slack.replies import conversation_replies
 
 
-async def tell_late_tap(bot: SlackBot, payload: Mapping[str, Any], line: str | None) -> Response:
-    """Show the person who tapped, alone and in the tapped message's conversation, that the question is over.
-
-    ``line`` is the caller's own; the platform's stands where they set none.
-    """
-    text = authored_mrkdwn(line if line is not None else UNAVAILABLE_LINE)
-    await post_ephemeral(bot, payload["container"]["channel_id"], payload["user"]["id"], text, text_section(text))
+async def tell_late_tap(bot: SlackBot, payload: Mapping[str, Any]) -> Response:
+    """Show the person who tapped, alone and in the tapped message's conversation, that the question is over."""
+    conversation = payload["container"]["channel_id"]
+    replies = await conversation_replies(bot.workspace_id, conversation)
+    text = authored_mrkdwn(replies.text("question_unavailable"))
+    await post_ephemeral(bot, conversation, payload["user"]["id"], text, text_section(text))
     return JSONResponse({"status": "unavailable"})

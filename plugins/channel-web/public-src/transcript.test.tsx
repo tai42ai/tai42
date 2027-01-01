@@ -38,6 +38,7 @@ function said(
     text,
     ts: new Date(at).toISOString(),
     media: null,
+    reactions: [],
     status: null,
     error: null,
     retryId: null,
@@ -57,6 +58,7 @@ function saidWithMedia(key: string, media: readonly MediaItem[], text = ''): Tra
     text,
     ts: new Date(NOW).toISOString(),
     media,
+    reactions: [],
     status: null,
     error: null,
     retryId: null,
@@ -190,6 +192,7 @@ function transcript(
       onRetry={noop}
       onSend={noop}
       onSubmitForm={answer}
+      onReact={answer}
       pinToken={0}
       {...overrides}
     />
@@ -252,6 +255,7 @@ function asked(key: string, interactionId: string): TranscriptEntry {
     kind: 'question',
     key,
     ts: new Date(NOW).toISOString(),
+    reactions: [],
     question: {
       kind: 'question',
       id: key,
@@ -484,6 +488,7 @@ describe('Transcript', () => {
           text: 'hello',
           ts: new Date(NOW).toISOString(),
           media: null,
+          reactions: [],
           status: 'failed',
           error: 'That did not send.',
           retryId: 'local-1',
@@ -504,6 +509,7 @@ describe('Transcript', () => {
       kind: 'media',
       key: 'md1',
       ts: new Date(NOW).toISOString(),
+      reactions: [],
       item: {
         kind: 'media',
         id: 'md1',
@@ -535,6 +541,7 @@ describe('Transcript', () => {
       kind: 'form',
       key: 'f1',
       ts: new Date(NOW).toISOString(),
+      reactions: [],
       item: {
         kind: 'form',
         id: 'f1',
@@ -579,6 +586,7 @@ describe('Transcript', () => {
       kind: 'media',
       key: 'md1',
       ts: new Date(NOW).toISOString(),
+      reactions: [],
       item: {
         kind: 'media',
         id: 'md1',
@@ -665,6 +673,7 @@ describe('Transcript', () => {
             filename: null,
           },
         ],
+        reactions: [],
         status: null,
         error: null,
         retryId: null,
@@ -703,6 +712,7 @@ describe('Transcript', () => {
               filename: null,
             },
           ],
+          reactions: [],
           status: 'failed',
           error: 'That did not send.',
           retryId: 'local-1',
@@ -736,6 +746,7 @@ describe('Transcript', () => {
             filename: null,
           },
         ],
+        reactions: [],
         status: 'sending',
         error: null,
         retryId: null,

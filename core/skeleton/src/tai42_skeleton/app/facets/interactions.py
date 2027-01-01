@@ -111,11 +111,12 @@ class InteractionsFacet(_Facet):
         ``reaction_tool`` under its stored identity with a deadline, validates the returned form
         update, and returns it. STATELESS — nothing durable is recorded or resolved. Raises a
         :class:`~tai42_contract.interactions.FormReactionError` subclass on a closed
-        interaction, a malformed request, or a handler failure; its ``reason`` is the door's sentence.
+        interaction, a malformed request, or a handler failure; its ``reason`` tells the
+        person why, empty for a handler failure.
         """
         from tai42_skeleton.interactions.reaction import react
 
-        return await react(interaction_id, event, partial_values)
+        return await react(interaction_id, event, partial_values, locale=None)
 
     async def assert_resume_authorized(self, interaction_id: str) -> None:
         """Authorise the caller to resume/deliver-for ``interaction_id``'s run — or raise.

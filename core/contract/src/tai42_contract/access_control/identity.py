@@ -6,6 +6,8 @@ from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from typing import Any, NamedTuple, Protocol, runtime_checkable
 
+from pydantic import BaseModel, ConfigDict
+
 
 class AuthIdentity(NamedTuple):
     """An authenticated caller: their ``user_id`` and the claims on their record."""
@@ -32,6 +34,26 @@ class ReadinessTarget(NamedTuple):
     name: str
     client: type
     settings: Any
+
+
+class AuthorizationServerMetadata(BaseModel):
+    """What an OAuth client reads about the authorization server a provider itself runs at the deployment's address.
+
+    The fields are those of RFC 8414 under its names; ``authorization_endpoint`` and
+    ``token_endpoint`` are absolute URLs. ``client_id_metadata_document_supported`` says that a
+    ``client_id`` may be the URL of the client's own metadata document. The ``issuer`` is not
+    here: it is the deployment's public address, which the application adds.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    authorization_endpoint: str
+    token_endpoint: str
+    response_types_supported: list[str]
+    grant_types_supported: list[str]
+    code_challenge_methods_supported: list[str]
+    token_endpoint_auth_methods_supported: list[str]
+    client_id_metadata_document_supported: bool
 
 
 OWNER_USER_ID_CLAIM = "owner_user_id"
@@ -140,6 +162,18 @@ class IdentityProvider(ABC):
         """
         return ()
 
+    def authorization_server_metadata(self) -> AuthorizationServerMetadata | None:
+        """The metadata of the authorization server this provider itself runs at the deployment's address.
+
+        Synchronous, cheap and free of I/O: it is read on refused requests. The application
+        publishes the answer of the first active provider that gives one, with the deployment's
+        public address as its ``issuer``, and advertises that address to MCP clients after the
+        servers the providers declare.
+
+        Default: ``None`` — the provider runs no authorization server.
+        """
+        return None
+
 
 class ApiKeyIdentityProvider(IdentityProvider):
     """Provisioning interface for key-MINTING identity providers.
@@ -231,6 +265,7 @@ __all__ = [
     "OWNER_USER_ID_CLAIM",
     "ApiKeyIdentityProvider",
     "AuthIdentity",
+    "AuthorizationServerMetadata",
     "IdentityProvider",
     "IdentityProviderSettings",
     "ReadinessTarget",

@@ -19,13 +19,13 @@ class Channel(Protocol):
     human's reply through ``tai42_app.channels`` (``handle_inbound_answer`` or
     ``claim_answer``) by the delivery's ``callback_url``, or sends the human that URL.
 
-    A channel MAY advertise richer support with eight OPTIONAL, class-level
+    A channel MAY advertise richer support with OPTIONAL, class-level
     capability flags — ``supports_media_notifications``,
     ``supports_template_notifications``, ``supports_interactive_notifications``,
     ``supports_location_notifications``, ``supports_form_notifications`` (all
     five for ``notify``), ``supports_form_delivery``,
-    ``supports_form_reaction`` and ``supports_form_date_time`` (all three for ``deliver``) — set
-    as plain class
+    ``supports_form_reaction`` and ``supports_form_date_time`` (all three for ``deliver``), and
+    ``supports_message_reactions`` (for ``react_to_message``) — set as plain class
     attributes. They are a documented convention, NOT Protocol members: a
     channel that supports the richer form sets the matching attribute to
     ``True``; a channel that omits it advertises no support (absent =
@@ -144,6 +144,15 @@ class Channel(Protocol):
     channel offers no hint. A declared value must be a non-blank string; registering a channel
     that declares anything else is refused.
 
+    A channel MAY also declare an OPTIONAL ``ClassVar reply_texts: tuple[ReplyTextDeclaration, ...]``
+    — the replies only its own medium has a moment for, each a
+    :class:`~tai42_contract.conversations.ReplyTextDeclaration` with its built-in text. The same
+    documented-member convention, NOT a Protocol member, read with ``getattr(channel, "reply_texts",
+    ())``. A route on the channel's door may set a text of its own for each of them beside the
+    platform's codes, and the channel draws them all from
+    ``tai42_app.conversations.reply_texts`` at the moment it shows one. Registering a channel that
+    declares anything else, one code twice or a code of the platform's is refused.
+
     A channel MAY also declare the OPTIONAL "working-on-it" (typing) signal — the
     same documented-member convention as ``validate_form_schema``
     and the capability flags, NOT Protocol members (so declaring them never tightens
@@ -171,6 +180,15 @@ class Channel(Protocol):
     on ``False``. It is fire-and-forget, carries no reply, and raises
     :class:`ChannelDeliveryError` ONLY on a genuine send failure the caller logs, never
     for a transient it can ignore.
+
+    A channel that advertises ``supports_message_reactions`` MUST also declare the method ``async
+    def react_to_message(self, reaction: MessageReaction) -> None`` — the same documented-member
+    convention, NOT a Protocol method. It puts ``reaction.emoji`` on the participant's message
+    ``reaction.medium_message_id``, in the conversation of ``reaction.recipient`` and
+    ``reaction.sender_identity``. A return means the medium accepted the reaction. An emoji the
+    vendor does not take raises :class:`ChannelInputError` with the vendor's own error in the words;
+    any other failure raises :class:`ChannelDeliveryError`. The platform refuses a reaction to a
+    channel without the flag.
 
     A channel that keeps something per delivered question, or whose medium shows a question's state,
     MAY also declare one OPTIONAL method, ``async def settle(self, settlement: ChannelSettlement) ->

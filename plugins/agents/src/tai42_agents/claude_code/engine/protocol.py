@@ -118,11 +118,17 @@ class AttachFrame:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Attachment:
-    """A file of the input in the turn's inbox."""
+    """A file of the input in the turn's inbox.
+
+    ``converted`` is its conversion's result, a file of its own there; ``conversion_error`` says why it could not be
+    converted.
+    """
 
     path: str
     media_type: str
     kind: str
+    converted: Attachment | Absent = ABSENT
+    conversion_error: str | Absent = ABSENT
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

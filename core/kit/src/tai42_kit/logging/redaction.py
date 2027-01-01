@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Final, Literal, NamedTuple
 
 URL_REDACTION: Final = "***"
@@ -76,6 +76,13 @@ class _Registry:
 
     def register(self, name: str, redactor: _Redactor) -> None:
         self._by_name[name] = redactor
+        self.active = tuple(self._by_name.values())
+
+    def registrations(self) -> dict[str, _Redactor]:
+        return dict(self._by_name)
+
+    def restore(self, before: Mapping[str, _Redactor]) -> None:
+        self._by_name = dict(before)
         self.active = tuple(self._by_name.values())
 
 
@@ -233,6 +240,40 @@ def register_transport_redaction(name: str, *, markers: tuple[str, ...], redact:
             target.addFilter(_TransportRedactionFilter())
 
 
+class RedactionRegistrations:
+    """An opaque token for the redactors registered at one moment.
+
+    Made by :func:`redaction_registrations` and read only by :func:`restore_redaction_registrations`.
+    """
+
+    __slots__ = ("_record", "_transport")
+
+    _record: Mapping[str, _Redactor]
+    _transport: Mapping[str, _Redactor]
+
+    @classmethod
+    def _taken(cls) -> RedactionRegistrations:
+        """A token holding the redactors as they stand now."""
+        token = cls.__new__(cls)
+        token._record = _RECORD_REDACTORS.registrations()
+        token._transport = _TRANSPORT_REDACTORS.registrations()
+        return token
+
+
+def redaction_registrations() -> RedactionRegistrations:
+    """The record and transport redactors registered now, for :func:`restore_redaction_registrations` to put back."""
+    return RedactionRegistrations._taken()
+
+
+def restore_redaction_registrations(registrations: RedactionRegistrations) -> None:
+    """Make the record and transport redactors those ``registrations`` holds; one first registered since is dropped.
+
+    What is installed on the record factory and the transport loggers stays, and so does the record scope.
+    """
+    _RECORD_REDACTORS.restore(registrations._record)
+    _TRANSPORT_REDACTORS.restore(registrations._transport)
+
+
 # A URL in free text, or several joined by a separator. An apostrophe belongs to it, since a
 # password may hold one, except at its end, where it closes a quoted URL. The scheme quantifier
 # is bounded so a long run of scheme-valid characters not followed by ``://`` scans linearly
@@ -328,9 +369,12 @@ __all__ = [
     "TRANSPORT_LOGGERS",
     "URL_REDACTION",
     "RecordScope",
+    "RedactionRegistrations",
     "install_record_redaction",
     "redact_url_userinfo",
     "redact_urls_in_text",
+    "redaction_registrations",
     "register_record_redactor",
     "register_transport_redaction",
+    "restore_redaction_registrations",
 ]

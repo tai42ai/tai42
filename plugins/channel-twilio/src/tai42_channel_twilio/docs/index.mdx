@@ -174,6 +174,14 @@ one *unsupported* notice, the rejection event names its kind (`location` when it
 carries `Latitude`, else `empty`), and the message is acknowledged. A question
 pending for the user stays open, so their next message still answers it.
 
+## Refusals and notices
+
+The channel words no refusal or notice of its own. Each is a [reply of the platform](/reference/conversation-bridge)
+with a code: an answer that does not fit its question reads `answer_rejected`
+(`answer_rejected_final` when the refusal also closes the question), and content that cannot be
+taken reads the `rejected_*` code of its reason. The conversation route's `reply_texts` sets the
+text of each code per language; the built-in text stands where it sets none.
+
 ## Create a bridge route
 
 A Twilio route names the connection it answers from. The connection's number is written on
@@ -237,6 +245,16 @@ default input — the turn's messages and the thread's missed lines as `unseen` 
 When the reply answers a pending question,
 the asker receives the same `reply_to` beside the unchanged answer. An SMS has no reply field, so it quotes nothing, and
 the channel sends no tappable buttons, so no tap arrives.
+
+## Reactions
+
+This channel carries no message reactions, on an SMS number or a WhatsApp sender:
+
+- **In** — none. Twilio's request for an incoming message has no field for a reaction, so no
+  `reaction` event reaches a route from this channel.
+- **Out** — none. Putting an emoji on a participant's message
+  (`POST /api/conversations/{route_name}/messages/{message_id}/reaction`) is answered `501`, and
+  nothing goes to Twilio.
 
 ## Working-on-it signal
 

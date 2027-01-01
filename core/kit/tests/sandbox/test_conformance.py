@@ -180,6 +180,13 @@ async def test_an_item_driven_alone_that_the_config_leaves_out_names_itself_and_
     assert await item.run(sandbox, fake_config(sandbox)) == f"{item.name} left out: the config gives no network probe"
 
 
+async def test_the_item_on_a_session_s_ports_is_left_out_where_the_config_gives_no_network_probe() -> None:
+    [item] = [item for item in SANDBOX_CONFORMANCE_ITEMS if item.name == "check_a_session_s_port_is_its_own"]
+    sandbox = FakeSandbox()
+    assert item.needs == ("network",)
+    assert await item.run(sandbox, fake_config(sandbox)) == f"{item.name} left out: the config gives no network probe"
+
+
 def test_every_check_the_suite_s_modules_define_is_one_of_its_items_once() -> None:
     defined = sorted(
         f"{module.__name__}.{name}"

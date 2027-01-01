@@ -9,6 +9,7 @@ import logging
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets import CarryForward, PresetBody, PresetInputMap, PresetOutputMap
 from tai42_contract.presets.errors import (
@@ -84,11 +85,16 @@ def sent_version_draft(
     fixed_kwargs: dict[str, Any] | None,
     extensions: list[list[ExtensionElement]] | None,
     description: str | None,
+    conversions: list[ConversionLine] | None,
     **clearable: Any,
 ) -> VersionDraft:
     """The draft of a version door's arguments, each ``clearable`` field left out where it holds the door's default."""
     return VersionDraft(
-        fixed_kwargs=fixed_kwargs, extensions=extensions, description=description, **without_unset(clearable)
+        fixed_kwargs=fixed_kwargs,
+        extensions=extensions,
+        description=description,
+        conversions=conversions,
+        **without_unset(clearable),
     )
 
 
@@ -253,6 +259,7 @@ async def _save_version_core(
                     input_map=body.input_map,
                     output_map=body.output_map,
                     state_binding=body.state_binding,
+                    conversions=body.conversions,
                     tags=tags,
                     checked=prior,
                     tx=tx,
@@ -295,11 +302,13 @@ async def save_version(
     input_map: PresetInputMap = LEFT_OUT,
     output_map: PresetOutputMap = LEFT_OUT,
     state_binding: StateBinding | None = LEFT_OUT,
+    conversions: list[ConversionLine] | None = None,
 ) -> dict[str, Any]:
     """Save a new version, then reload and fan out.
 
     A field left out keeps the active version's value. ``null`` clears ``output_schema``,
-    ``input_schema``, ``input_map``, ``output_map`` and ``state_binding``; ``[]`` clears ``extensions``.
+    ``input_schema``, ``input_map``, ``output_map`` and ``state_binding``; ``[]`` clears ``extensions``
+    and ``conversions``.
     A stored credential a read answers masked keeps its value where the mask is sent back in its place.
 
     409 if the record is conflicted or another write replaced the version this one was checked over,
@@ -313,6 +322,7 @@ async def save_version(
             fixed_kwargs=fixed_kwargs,
             extensions=extensions,
             description=description,
+            conversions=conversions,
             output_schema=output_schema,
             input_schema=input_schema,
             input_map=input_map,

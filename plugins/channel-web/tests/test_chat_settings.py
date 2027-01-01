@@ -107,7 +107,7 @@ async def test_list_returns_every_identity_verbatim_glob_characters_included(fak
     identities = ("site*", "site?", "site[a]", "site")
     for identity in identities:
         await set_chat_settings(identity, _own(page_title=identity))
-    fake_redis.store["channel:web:words:site"] = "{}"
+    fake_redis.store["channel:web:other:site"] = "{}"
     assert await list_chat_settings() == {identity: _own(page_title=identity) for identity in identities}
 
 

@@ -1,8 +1,10 @@
 """The fake provider's network: each session's rule list, the probes a session answers from it, and the names resolved.
 
-A session's rule list is its loopback accept and its own way hosts' accepts, then the kit's
-:func:`~tai42_kit.sandbox.network.tier_rules` for its tier over the reach in force, as a rule-list
-provider writes them; a probe walks the list first match wins, as netfilter does. The platform's
+Each session has an address of its own in :data:`SESSIONS_SUBNET`, inside the deployment's private
+network. Its rule list drops that subnet first, then holds its loopback accept and its own way
+hosts' accepts, then the kit's :func:`~tai42_kit.sandbox.network.tier_rules` for its tier over the
+reach in force, as a rule-list provider writes them; a probe walks the list first match wins, as
+netfilter does, but for a dial of the session's own address, which never leaves it. The platform's
 resolver answers an address as itself, :data:`SERVICE_NAME` always, the names :func:`resolving`
 holds, and nothing else.
 """
@@ -10,9 +12,10 @@ holds, and nothing else.
 from __future__ import annotations
 
 import contextlib
+import itertools
 import socket
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from ipaddress import ip_address, ip_network
 
 from tai42_contract.sandbox import ExecResult, SandboxNetwork
@@ -26,12 +29,15 @@ from tai42_kit.sandbox.network import NetfilterRule, ReachPolicy, tier_rules
 FAKE_RESOLVER = "10.1.0.2"
 # The deployment's private network, as ``TAI_SANDBOX_INTERNAL_CIDRS`` states it.
 INTERNAL_CIDRS = ["10.0.0.0/24"]
+# The network the sessions stand on.
+SESSIONS_SUBNET = "10.0.0.128/25"
 
 SERVICE_NAME = "service.conformance.test"
 NETWORK_PROBE = NetworkProbe(
     connect=lambda endpoint: ["probe-connect", endpoint.host, str(endpoint.port)],
     query=lambda resolver, protocol: ["probe-query", resolver, protocol],
     resolve=lambda name: ["probe-resolve", name],
+    listen=lambda port: ["probe-listen", str(port)],
     timeout_seconds=5.0,
     loopback=Endpoint("127.0.0.1", 9),
     resolver=FAKE_RESOLVER,
@@ -63,13 +69,19 @@ def resolving(name: str, address: str) -> Iterator[None]:
 getaddrinfo = lookup_answering(_answers)
 
 
+_session_addresses = itertools.cycle(str(address) for address in ip_network(SESSIONS_SUBNET).hosts())
+
+
 @dataclass
 class FakeSessionNetwork:
-    """A session's tier, the way-host addresses its create resolved, and the rule list its compute holds."""
+    """A session's tier, the way-host addresses its create resolved, the rule list its compute holds, its own
+    address and the ports it listens on there."""
 
     tier: SandboxNetwork
     way_host_addresses: tuple[str, ...]
     rules: list[NetfilterRule]
+    address: str = field(default_factory=lambda: next(_session_addresses))
+    ports: set[int] = field(default_factory=set)
 
 
 def session_rules(
@@ -77,6 +89,7 @@ def session_rules(
 ) -> list[NetfilterRule]:
     """The rule list of a session of ``tier`` with its own ``way_host_addresses`` under ``reach``."""
     own = [
+        NetfilterRule(4, ("-d", SESSIONS_SUBNET, "-j", "DROP")),
         NetfilterRule(4, ("-d", "127.0.0.0/8", "-j", "ACCEPT")),
         NetfilterRule(6, ("-d", "::1/128", "-j", "ACCEPT")),
         *(
@@ -108,6 +121,11 @@ def verdict(rules: Sequence[NetfilterRule], address: str, protocol: str, port: i
 async def answer_probe(network: FakeSessionNetwork, argv: Sequence[str]) -> ExecResult | None:
     """The result of the probe ``argv`` from inside a session of ``network``; ``None`` where ``argv`` is no probe."""
     match list(argv):
+        case ["probe-listen", port]:
+            network.ports.add(int(port))
+            return ExecResult(exit_code=0, stdout=f"{network.address}\n", stderr="")
+        case ["probe-connect", host, port] if host == network.address:
+            return _exit(int(port) in network.ports)
         case ["probe-connect", host, port]:
             return _exit(verdict(network.rules, host, "tcp", int(port)) == "ACCEPT")
         case ["probe-query", resolver, protocol]:

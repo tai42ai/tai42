@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.presets import PresetBody
 from tai42_contract.states.errors import StatesError
@@ -131,6 +132,7 @@ async def _dry_run_bind_error(
     input_schema: TemplatedText | dict[str, Any] | None = None,
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
+    conversions: list[ConversionLine] | None = None,
     extensions: Sequence[Sequence[ExtensionElement]],
 ) -> str | None:
     """Bake the body through the kernel WITHOUT registering, returning a 400 message or ``None`` if it binds.
@@ -154,6 +156,7 @@ async def _dry_run_bind_error(
             input_schema=input_schema,
             input_map=input_map,
             output_map=output_map,
+            conversions=conversions,
         )
     except Exception as exc:
         return f"preset {name!r} cannot bind: {error_text(exc)}"
@@ -196,6 +199,7 @@ async def _assert_body_binds(body: PresetBody, *, name: str) -> None:
         input_schema=body.input_schema,
         input_map=body.input_map,
         output_map=body.output_map,
+        conversions=body.conversions,
         extensions=body.extensions,
     )
     if bind_error is not None:

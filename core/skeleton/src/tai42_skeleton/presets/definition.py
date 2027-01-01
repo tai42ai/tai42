@@ -26,6 +26,7 @@ from tai42_kit.template.stored_names import reads_stored_text, stored_ids_named
 from tai42_kit.utils.data.json_schema_util import InvalidJsonSchemaError, check_json_schema
 from tai42_kit.utils.render import SchemaBodyError, TextBodyError, resolve_schema_body
 
+from tai42_skeleton.media_formats.lines import ConversionLinesRefusedError, check_lines
 from tai42_skeleton.presets.manager import branch_input_schema_error, preset_name_refusal
 from tai42_skeleton.presets.maps import PresetMapError, resolve_preset_maps
 from tai42_skeleton.presets.owner_view import texts_owner
@@ -153,12 +154,12 @@ async def preset_maps_body_error(
 async def check_preset_body(body: PresetBody, *, name: str, description_given: bool = True) -> None:
     """Run the preset document's save rules over ``body`` stored under ``name``, as the writer, writing nothing.
 
-    In order: the non-empty description, the name law, the output-schema body rules, the
-    input-schema body rules, the map rules, whether the extensions can present the input schema,
-    then the state binding when the body carries one, validated as its save would admit it. Each
-    body a field names by stored file is rendered, the writer's use of it. The document rules raise
-    :class:`PresetDefinitionError`; the binding's own errors propagate as the binding validation
-    raises them, for the caller to classify by type. ``description_given=False`` is the
+    In order: the non-empty description, the name law, the form of the conversion lines, the
+    output-schema body rules, the input-schema body rules, the map rules, whether the extensions can
+    present the input schema, then the state binding when the body carries one, validated as its save
+    would admit it. Each body a field names by stored file is rendered, the writer's use of it. The
+    document rules raise :class:`PresetDefinitionError`; the binding's own errors propagate as the
+    binding validation raises them, for the caller to classify by type. ``description_given=False`` is the
     create-mode dry run's statement that the draft omitted ``description``: the description rule
     is then left to the create door.
     """
@@ -249,7 +250,11 @@ async def _check_document(
 async def _check_field_bodies(
     body: PresetBody, *, name: str, rendered: Callable[[Any], bool], restored_owner: str | None
 ) -> None:
-    """The schema and map rules over the fields' bodies; a field ``rendered`` refuses is left to its use."""
+    """The line, schema and map rules over the fields' bodies; a field ``rendered`` refuses is left to its use."""
+    try:
+        check_lines(body.conversions)
+    except ConversionLinesRefusedError as exc:
+        raise PresetDefinitionError(str(exc)) from exc
     if rendered(body.output_schema):
         schema_error = await output_schema_body_error(body.output_schema)
         if schema_error is not None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -127,3 +128,60 @@ def test_a_line_s_image_that_cannot_be_read_is_raised(workspace: Path) -> None:
     turn_input = TurnInput(text="look", attachments=[], unseen=unseen)
     with pytest.raises(FileNotFoundError, match=r"gone\.png"):
         input_message(turn_input, uuid="u", workspace=workspace)
+
+
+REPORT_TEXT = Attachment(path=".inbox/3/b.txt", media_type="text/plain", kind="document")
+LOCKED = "The document is locked."
+
+
+def test_a_converted_file_is_named_with_its_result(workspace: Path) -> None:
+    named = f"{workspace}/.inbox/3/b.pdf (application/pdf), converted to {workspace}/.inbox/3/b.txt (text/plain)"
+    assert _content(workspace, "look", replace(REPORT, converted=REPORT_TEXT)) == [
+        {"type": "text", "text": f"look\nAttached file: {named}"}
+    ]
+
+
+def test_a_file_that_could_not_be_converted_is_named_with_the_reason(workspace: Path) -> None:
+    named = f"{workspace}/.inbox/3/b.pdf (application/pdf), which could not be converted: {LOCKED}"
+    assert _content(workspace, "look", replace(REPORT, conversion_error=LOCKED)) == [
+        {"type": "text", "text": f"look\nAttached file: {named}"}
+    ]
+
+
+def test_a_result_that_is_an_image_is_sent_as_one_and_named(workspace: Path) -> None:
+    named = f"{workspace}/.inbox/3/b.pdf (application/pdf), converted to {workspace}/.inbox/3/a.png (image/png)"
+    assert _content(workspace, "look", replace(REPORT, converted=PICTURE)) == [
+        PICTURE_BLOCK,
+        {"type": "text", "text": f"look\nAttached file: {named}"},
+    ]
+
+
+@pytest.mark.parametrize("outcome", ["converted", "conversion_error"])
+def test_an_image_with_an_outcome_is_sent_as_one_and_named_with_it(workspace: Path, outcome: str) -> None:
+    if outcome == "converted":
+        picture = replace(PICTURE, converted=REPORT_TEXT)
+        said = f"converted to {workspace}/.inbox/3/b.txt (text/plain)"
+    else:
+        picture = replace(PICTURE, conversion_error=LOCKED)
+        said = f"which could not be converted: {LOCKED}"
+    assert _content(workspace, "look", picture) == [
+        PICTURE_BLOCK,
+        {"type": "text", "text": f"look\nAttached file: {workspace}/.inbox/3/a.png (image/png), {said}"},
+    ]
+
+
+def test_a_line_s_files_are_named_with_their_outcomes_and_an_image_result_is_sent(workspace: Path) -> None:
+    files = [replace(LINE_REPORT, converted=PICTURE), replace(REPORT, conversion_error=LOCKED)]
+    unseen = [UnseenLine(role="user", content="see these", attachments=files)]
+    turn_input = TurnInput(text="look", attachments=[], unseen=unseen)
+    content = input_message(turn_input, uuid="u", workspace=workspace)["message"]["content"]
+    named = [
+        f"{workspace}/.inbox/3/d.pdf (application/pdf), converted to {workspace}/.inbox/3/a.png (image/png)",
+        f"{workspace}/.inbox/3/b.pdf (application/pdf), which could not be converted: {LOCKED}",
+    ]
+    entry = json.dumps({"role": "user", "content": "see these", "attachments": named})
+    assert content == [
+        {"type": "text", "text": f"{UNSEEN_HEADING}\n{entry}"},
+        PICTURE_BLOCK,
+        {"type": "text", "text": "look"},
+    ]

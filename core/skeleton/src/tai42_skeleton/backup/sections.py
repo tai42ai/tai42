@@ -168,6 +168,21 @@ async def _import_person_limits(payload: dict[str, Any]) -> BackupSectionReport:
     return await import_person_limits(payload, current_import_mode())
 
 
+# -- media_formats -----------------------------------------------------------
+
+
+async def _export_media_formats() -> list[dict[str, Any]]:
+    from tai42_skeleton.media_formats.backup import export_media_formats
+
+    return await export_media_formats()
+
+
+async def _import_media_formats(payload: list[Any]) -> BackupSectionReport:
+    from tai42_skeleton.media_formats.backup import import_media_formats
+
+    return await import_media_formats(payload, current_import_mode())
+
+
 # -- sub_mcp -----------------------------------------------------------------
 
 
@@ -338,6 +353,21 @@ async def _import_versioned_documents(payload: dict[str, Any]) -> BackupSectionR
     return await import_versioned_documents(payload, current_import_mode())
 
 
+# -- publication_settings ----------------------------------------------------
+
+
+async def _export_publication_settings() -> dict[str, dict[str, Any]]:
+    from tai42_skeleton.publications.backup import export_publication_settings
+
+    return await export_publication_settings()
+
+
+async def _import_publication_settings(payload: dict[str, Any]) -> BackupSectionReport:
+    from tai42_skeleton.publications.backup import import_publication_settings
+
+    return await import_publication_settings(payload, current_import_mode())
+
+
 # -- tool_meta (the folder tree + per-tool organizational overlay) ------------
 
 
@@ -380,6 +410,9 @@ def register_core_sections(registry: Any) -> None:
     # A person's override by the person's key: a principal ``access_control`` restores, or a member the
     # accounts provider's own section restores after every core section; the row is read once the person exists.
     registry.register_section("person_limits", _export_person_limits, _import_person_limits)
+    # The conversions by their owner's key, as a person's override is. A conversion holds its tool by name, whether
+    # the tool stands or not.
+    registry.register_section("media_formats", _export_media_formats, _import_media_formats)
     # The variables before the connectors, whose definitions name them. secret=True: a plain one's value
     # travels in clear.
     registry.register_section("variables", _export_variables, _import_variables, secret=True)
@@ -408,6 +441,8 @@ def register_core_sections(registry: Any) -> None:
     registry.register_section(
         "versioned_documents", _export_versioned_documents, _import_versioned_documents, secret=True
     )
+    # A publication's settings after its document, whose id a row is keyed by here.
+    registry.register_section("publication_settings", _export_publication_settings, _import_publication_settings)
     # AFTER ``access_control`` and ``storage`` (records decided against the live policy
     # store, which those restore) and ``versioned_documents`` (the agents its hooks target).
     # secret=True: the bulk export aggregates hook ``tool_kwargs`` and full token hashes,

@@ -13,10 +13,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome
+from tai42_contract.conversations import refusal_reason
+from tai42_contract.locale import accept_language_locale
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.chat_settings import chat_settings
+from tai42_channel_web.reply_texts import chat_replies
 from tai42_channel_web.routes.callback_pin import pin_stored_callback
 from tai42_channel_web.routes.dtos import AnswerResultResponse, _answer_refusal
 from tai42_channel_web.routes.envelope import _error, _json_body, _ok
@@ -89,7 +92,7 @@ async def _answering_visitor(request: Request, raw: Any) -> tuple[SessionRegistr
 
 
 async def _claim_owned_question(
-    registration: SessionRegistration, interaction_id: str, max_answer_retries: int
+    registration: SessionRegistration, interaction_id: str, max_answer_retries: int, locale: str | None
 ) -> tuple[QuestionRecord, str] | JSONResponse:
     """Take the pending question's record for this caller with its callback URL, or the refusal.
 
@@ -103,7 +106,9 @@ async def _claim_owned_question(
     if answerable is None:
         return question_gone()
     if answerable.record.restores > max_answer_retries:
-        return _error(_ANSWER_RETRIES_SPENT, 400, _ANSWER_RETRIES_SPENT_CODE)
+        replies = await chat_replies(registration.identity, registration.visitor_id, locale)
+        reason = refusal_reason(replies, None, closed=True)
+        return _error(_ANSWER_RETRIES_SPENT, 400, _ANSWER_RETRIES_SPENT_CODE, reason=reason)
     record = await claim_question(interaction_id)
     if record is None:
         return question_gone()
@@ -283,7 +288,8 @@ async def web_answer(request: Request) -> Response:
     except ValueError as exc:
         return _error(str(exc), 422)
 
-    claimed = await _claim_owned_question(registration, interaction_id, settings.max_answer_retries)
+    locale = accept_language_locale(request.headers)
+    claimed = await _claim_owned_question(registration, interaction_id, settings.max_answer_retries, locale)
     if isinstance(claimed, JSONResponse):
         return claimed
     record, callback_url = claimed
@@ -296,7 +302,11 @@ async def web_answer(request: Request) -> Response:
     answered_id = _mint_id()
     try:
         claim = await tai42_app.channels.claim_answer(
-            callback_url, answer, medium_message_id=answered_id, params=params or None
+            callback_url,
+            answer,
+            medium_message_id=answered_id,
+            params=params or None,
+            locale=locale,
         )
     except Exception as exc:
         lost = await _restore_after_lost_claim(interaction_id, record, repr(exc), settings)

@@ -59,7 +59,7 @@ from tai42_skeleton.template.render_locale import (
     with_locale,
 )
 from tai42_skeleton.template.settings import template_cache_settings
-from tai42_skeleton.template.sources import SourceLoader
+from tai42_skeleton.template.sources import DeploymentMediaId, LoadServedMedia, SourceLoader
 from tai42_skeleton.template.store_writes import HeldAlone, StoreWrites
 from tai42_skeleton.template.stored_uses import StoredUses, StoredUsesOf, TextHolder, source_holder
 
@@ -124,6 +124,8 @@ class ResourceManager:
         held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
         held_alone: HeldAlone,
         stored_uses: StoredUsesOf,
+        deployment_media_id: DeploymentMediaId,
+        load_served_media: LoadServedMedia,
         stored_ids_starting_with: StoredIdsStartingWith | None = None,
     ):
         """Wire the sandboxed Jinja environment and the render caches from settings.
@@ -135,6 +137,8 @@ class ResourceManager:
         judges first; ``held_alone`` answers the holders that hold a deleted id alone;
         ``stored_uses`` starts the use check of one render or one read of a stored id as a source, given
         the holder of the text rendered or the source read where a record holds it;
+        ``deployment_media_id`` names the media a source serves on this deployment, ``None`` for any
+        other source, and ``load_served_media`` reads that media;
         ``stored_ids_starting_with`` reads the stored ids the variants are found among, without which a
         delete raises while any stored id is held.
         """
@@ -167,7 +171,7 @@ class ResourceManager:
         self._preloads: set[DependencyPreload] = set()
 
         self._render_cache = RenderCache(self._env, self._load_by_id, template_cache_settings())
-        self._sources = SourceLoader(lambda: self.provider, self._check_source)
+        self._sources = SourceLoader(lambda: self.provider, self._check_source, deployment_media_id, load_served_media)
         self._store_writes = StoreWrites(
             lambda: self.provider,
             held_templates=self._held_templates,
@@ -405,9 +409,11 @@ class ResourceManager:
             raise TemplateNotFoundError(f"Template '{template_id}' not found.") from exc
 
     async def load(self, source: str, *, with_mime: bool = True) -> tuple[bytes, str | None]:
-        """Resolve ``source`` — an ``http(s)`` URL, a ``data:`` URI or a bare storage id — to ``(bytes, mime)``.
+        """Resolve ``source`` to ``(bytes, mime)``.
 
-        The source kind is decided by its scheme, never by a fallback; any other scheme or an
+        ``source`` is a served reference of this deployment, the path or the full link, an ``http(s)`` URL,
+        a ``data:`` URI or a bare storage id. A served reference is asked for first and read in the
+        process; any other source's kind is decided by its scheme, never by a fallback; any other scheme or an
         id containing ``://`` raises. A storage id is root-contained before it reaches the
         provider. ``with_mime=False`` skips the storage mime lookup and returns ``None`` for
         it. See :meth:`SourceLoader.load <tai42_skeleton.template.sources.SourceLoader.load>`.
@@ -424,9 +430,9 @@ class ResourceManager:
     async def load_file(self, source: str) -> str | MediaBlock:
         """Load ``source`` and decode it to extracted text OR a ``MediaBlock``.
 
-        Bytes that cannot be loaded raise :class:`ContentNotLoadableError`; without the
-        ``files`` extra it raises :class:`~tai42_skeleton.template.errors.FilesNotConfiguredError`
-        before any read. See
+        ``source`` is any source :meth:`load` takes. Bytes that cannot be loaded raise
+        :class:`ContentNotLoadableError`; without the ``files`` extra it raises
+        :class:`~tai42_skeleton.template.errors.FilesNotConfiguredError` before any read. See
         :meth:`SourceLoader.load_file <tai42_skeleton.template.sources.SourceLoader.load_file>`.
         """
         return await self._sources.load_file(source)
@@ -434,8 +440,8 @@ class ResourceManager:
     async def resolve_image(self, source: str | bytes) -> ImageReference:
         """Resolve an image reference to an addressable image with its asserted ``image/*`` mime.
 
-        A public URL or a ``data:`` URI passes through; a storage id or raw ``bytes`` becomes a
-        base64 ``data:`` URI. A non-image raises. See
+        A public URL or a ``data:`` URI passes through; a storage id, the path of a served reference or raw
+        ``bytes`` becomes a base64 ``data:`` URI. A non-image raises. See
         :meth:`SourceLoader.resolve_image <tai42_skeleton.template.sources.SourceLoader.resolve_image>`.
         """
         return await self._sources.resolve_image(source)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetBody
 from tai42_contract.states.binding import StateBinding
 
@@ -70,3 +71,22 @@ async def test_a_read_names_the_name_a_record_lost_and_null_on_any_other() -> No
         assert (await preset_ops.get_preset(name="weather"))["displaced_from"] == "weather"
         assert (await _row("weather"))["displaced_from"] == "weather"
         assert (await preset_ops.get_preset(name="p"))["displaced_from"] is None
+
+
+async def test_every_view_gives_the_conversions_as_a_list() -> None:
+    line = ConversionLine(from_format="application/pdf", to_format="text/plain")
+    async with instance.app.app_context(_manifest()):
+        for name, conversions in (("p", [line]), ("q", None)):
+            created = await preset_ops.create_preset(
+                name=name,
+                base_tool="weather",
+                description="d",
+                fixed_kwargs={},
+                extensions=[],
+                output_schema=None,
+                conversions=conversions,
+            )
+            shown = [line.model_dump(mode="json")] if conversions else []
+            assert created["conversions"] == shown
+            assert (await preset_ops.get_preset(name=name))["conversions"] == shown
+            assert (await _row(name))["conversions"] == shown

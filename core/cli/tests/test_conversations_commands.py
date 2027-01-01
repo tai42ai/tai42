@@ -8,7 +8,6 @@ import json
 
 import httpx
 import pytest
-from tai42_contract.conversations.routes import ReplyTexts
 
 from .remote_harness import data_response, error_response, printed_examples, run_cli, visible
 
@@ -397,82 +396,155 @@ def test_conversations_create_sends_only_the_route_s_own_settings_given(
     assert {name: value for name, value in body.items() if name in names} == {name: value for _, name, value in given}
 
 
-_REPLY_FLAGS = [
-    ("--reply-error", "error"),
-    ("--reply-unavailable", "unavailable"),
-    ("--reply-slow-down", "slow_down"),
-    ("--reply-pairing-linked", "pairing_linked"),
-    ("--reply-pairing-unlinked", "pairing_unlinked"),
-    ("--reply-pairing-not-linked", "pairing_not_linked"),
-    ("--reply-pairing-code-invalid", "pairing_code_invalid"),
-    ("--reply-pairing-code-own-conversation", "pairing_code_own_conversation"),
-    ("--reply-pairing-code", "pairing_code"),
-    ("--reply-pairing-link-unavailable", "pairing_link_unavailable"),
-    ("--reply-pairing-unlink-unavailable", "pairing_unlink_unavailable"),
-    ("--reply-rejected-unsupported-type", "rejected_unsupported_type"),
-    ("--reply-rejected-too-large", "rejected_too_large"),
-    ("--reply-rejected-could-not-receive", "rejected_could_not_receive"),
-    ("--reply-rejected-unreadable", "rejected_unreadable"),
-    ("--reply-rejected-choice-unavailable", "rejected_choice_unavailable"),
-]
-
-
-def test_conversations_create_has_a_flag_for_every_reply_text() -> None:
-    assert sorted(member for _, member in _REPLY_FLAGS) == sorted(ReplyTexts.model_fields)
-
-
-@pytest.mark.parametrize(("flag", "member"), _REPLY_FLAGS)
-def test_conversations_create_sets_one_reply_text(monkeypatch: pytest.MonkeyPatch, flag: str, member: str) -> None:
-    text = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
+@pytest.mark.parametrize(
+    ("options", "sent"),
+    [
+        (
+            ["--convert", "application/pdf:text/plain", "--convert", "text/csv:image/png"],
+            {
+                "conversions": [
+                    {"from_format": "application/pdf", "to_format": "text/plain"},
+                    {"from_format": "text/csv", "to_format": "image/png"},
+                ]
+            },
+        ),
+        ([], {}),
+    ],
+    ids=["given", "not-given"],
+)
+def test_conversations_create_sends_the_conversion_lines_where_they_are_given(
+    monkeypatch: pytest.MonkeyPatch, options: list[str], sent: dict[str, list[dict[str, str]]]
+) -> None:
+    bodies: list[dict] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        assert body["reply_texts"] == {member: {"es": text}}
+        bodies.append(json.loads(request.content))
         return data_response({"created": True})
 
-    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, flag, f"es={text}"])
+    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, *options])
     assert result.exit_code == 0, result.output
+    (body,) = bodies
+    assert {name: value for name, value in body.items() if name == "conversions"} == sent
 
 
-def test_conversations_create_packs_every_reply_text(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_conversations_create_refuses_a_convert_of_another_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - the usage error exits before any call
+        raise AssertionError("a usage error must not reach the server")
+
+    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, "--convert", "application/pdf"])
+    assert result.exit_code == 2
+    assert "expected FROM:TO, got 'application/pdf'" in visible(result.output)
+
+
+def test_conversations_create_packs_the_reply_texts_by_code_language_and_plural_form(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bodies: list[dict] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        assert body["reply_texts"] == {member: {"en": f"text for {member}"} for _, member in _REPLY_FLAGS}
+        bodies.append(json.loads(request.content))
         return data_response({"created": True})
 
-    args = [part for flag, member in _REPLY_FLAGS for part in (flag, f"en=text for {member}")]
+    given = [
+        "error.es=Lo sentimos.",
+        "error.pt-BR=a = b",
+        "question_unavailable.de=Diese Frage ist geschlossen.",
+        "field_min_length.en.one=Enter {min} letter",
+        "field_min_length.en.other=Enter {min} letters",
+        "field_min_length.de=Mindestens {min} Zeichen",
+    ]
+    args = [part for text in given for part in ("--reply", text)]
     result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, *args])
     assert result.exit_code == 0, result.output
+    (body,) = bodies
+    assert body["reply_texts"] == {
+        "error": {"es": "Lo sentimos.", "pt-BR": "a = b"},
+        "question_unavailable": {"de": "Diese Frage ist geschlossen."},
+        "field_min_length": {
+            "en": {"one": "Enter {min} letter", "other": "Enter {min} letters"},
+            "de": "Mindestens {min} Zeichen",
+        },
+    }
 
 
-def test_conversations_create_takes_one_reply_text_per_language(monkeypatch: pytest.MonkeyPatch) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        assert body["reply_texts"] == {"error": {"es": "Lo sentimos.", "pt-BR": "a = b"}}
-        return data_response({"created": True})
-
-    args = ["--reply-error", "es=Lo sentimos.", "--reply-error", "pt-BR=a = b"]
-    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, *args])
-    assert result.exit_code == 0, result.output
+_REPLY_FORM = "expected CODE.LOCALE=TEXT or, for a reply that counts, CODE.LOCALE.FORM=TEXT, got"
 
 
 @pytest.mark.parametrize(
     ("given", "refusal"),
     [
-        (["Lo sentimos."], "expected LOCALE=TEXT, got 'Lo sentimos.'"),
-        (["es=Lo sentimos.", "es=Perdón."], "key 'es' was given more than once (via --reply-error)"),
+        (["Lo sentimos."], f"{_REPLY_FORM} 'Lo sentimos.'"),
+        (["error=Lo sentimos."], f"{_REPLY_FORM} 'error'"),
+        (["error.=Lo sentimos."], f"{_REPLY_FORM} 'error.'"),
+        (["error.es.one.more=Lo sentimos."], f"{_REPLY_FORM} 'error.es.one.more'"),
+        (["error.es=Lo sentimos.", "error.es=Perdón."], "key 'error.es' was given more than once (via --reply)"),
+        (["a.en=x", "a.en.other=y"], "a.en was given both one text and its plural forms"),
+        (["a.en.other=y", "a.en=x"], "a.en was given both one text and its plural forms"),
     ],
 )
-def test_conversations_create_refuses_a_reply_text_without_its_language_and_a_language_twice(
+def test_conversations_create_refuses_a_reply_it_cannot_place(
     monkeypatch: pytest.MonkeyPatch, given: list[str], refusal: str
 ) -> None:
     def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - refused before any call
         raise AssertionError("a refused option must not reach the server")
 
-    args = [part for text in given for part in ("--reply-error", text)]
+    args = [part for text in given for part in ("--reply", text)]
     result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, *args])
     assert result.exit_code == 2
     assert refusal in visible(result.output)
+
+
+_REPLY_CODES = {
+    "platform": [
+        {
+            "code": "pairing_code",
+            "description": "The person is given a pairing code.",
+            "default": "Your code is {pairing_code}.",
+            "tokens": ["pairing_code", "expires_at"],
+            "required_tokens": ["pairing_code"],
+            "plural_token": None,
+        },
+    ],
+    "channel": [
+        {
+            "code": "attachments_limit",
+            "description": "Too many files are attached.",
+            "default": {"one": "Attach up to {max} file", "other": "Attach up to {max} files"},
+            "tokens": ["max"],
+            "required_tokens": [],
+            "plural_token": "max",
+        },
+    ],
+}
+
+
+def test_conversations_reply_codes_lists_what_a_door_admits(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert (request.method, request.url.path) == ("GET", "/api/conversation-reply-codes")
+        assert dict(request.url.params) == {"door": "channel:web"}
+        return data_response(_REPLY_CODES)
+
+    result = run_cli(monkeypatch, handler, ["conversations", "reply-codes", "--door", "channel:web"])
+    assert result.exit_code == 0, result.output
+    header, *rows = result.output.splitlines()
+    assert header.split() == ["code", "description", "default", "tokens", "required_tokens", "plural_token"]
+    listed = visible(result.output)
+    assert "Your code is {pairing_code}." in listed
+    assert "Attach up to {max} files" in listed
+    assert [row.split()[0] for row in rows if row.startswith(("pairing_code", "attachments_limit"))] == [
+        "pairing_code",
+        "attachments_limit",
+    ]
+
+
+def test_conversations_reply_codes_prints_the_whole_answer_as_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert dict(request.url.params) == {}
+        return data_response(_REPLY_CODES)
+
+    result = run_cli(monkeypatch, handler, ["conversations", "reply-codes"], json_output=True)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == _REPLY_CODES
 
 
 def test_conversations_create_omits_reply_texts_when_unset(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -491,7 +563,7 @@ def test_conversations_create_surfaces_a_refused_reply_text(monkeypatch: pytest.
         assert body["reply_texts"] == {"error": {"en": " "}}
         return error_response("reply_texts.error.en: must not be blank", 422)
 
-    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, "--reply-error", "en= "])
+    result = run_cli(monkeypatch, handler, [*_CHANNEL_ROUTE_ARGS, "--reply", "error.en= "])
     assert result.exit_code != 0
     assert "reply_texts.error.en: must not be blank" in visible(result.output)
 
@@ -729,18 +801,15 @@ def test_conversations_create_help_lists_the_overlap_options(monkeypatch: pytest
     assert "--overlap-settle-seconds" in text
 
 
-def test_conversations_create_help_says_the_error_reply_yields_to_the_targets_own(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_conversations_create_help_says_where_the_reply_codes_are_listed(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
         raise AssertionError("--help must not reach the server")
 
     result = run_cli(monkeypatch, handler, ["conversations", "create", "--help"])
     assert result.exit_code == 0, result.output
-    assert (
-        "Reply sent when a turn the participant sent fails and the target gave no reply of its own. "
-        "Repeatable, one text per language; none in the conversation's languages sends the built-in English text."
-    ) in visible(result.output)
+    text = visible(result.output)
+    assert "`tai conversations reply-codes` lists the codes" in text
+    assert "none in the conversation's languages sends the built-in English text" in text
 
 
 def test_conversations_create_help_says_the_start_and_reply_programs_shape_a_session_target_too(
@@ -918,6 +987,40 @@ def test_conversations_get_message(monkeypatch: pytest.MonkeyPatch) -> None:
 
     result = run_cli(monkeypatch, handler, ["conversations", "get-message", "chat", "abc"])
     assert result.exit_code == 0, result.output
+
+
+def _react_accepted(request: httpx.Request) -> httpx.Response:
+    assert request.method == "POST"
+    assert request.url.path == "/api/conversations/chat/messages/abc/reaction"
+    assert json.loads(request.content) == {"emoji": "👍"}
+    return data_response({"reacted": True})
+
+
+def test_conversations_react_posts_the_emoji_and_prints_reacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, _react_accepted, ["conversations", "react", "chat", "abc", "👍"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "reacted\n"
+
+
+def test_conversations_react_prints_the_raw_answer_under_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, _react_accepted, ["conversations", "react", "chat", "abc", "👍"], json_output=True)
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"reacted": True}
+
+
+@pytest.mark.parametrize("status", [400, 404, 501])
+def test_conversations_react_prints_the_server_s_refusal_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    refusal = "the reaction was refused"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return error_response(refusal, status)
+
+    result = run_cli(monkeypatch, handler, ["conversations", "react", "chat", "abc", "👍"])
+    assert result.exit_code == 1, result.output
+    assert refusal in result.stderr
+    assert result.stdout == ""
 
 
 def test_conversations_threads(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,7 +1,8 @@
 """The channel stand-ins: the ``channels`` facet records registrations, receipts and inbound
-answers and plays the set ladder outcome, the ``conversations`` facet records what a door bridges
-and applies delivery receipts to seeded records, the correlation-store Redis keeps keys in
-memory and runs the scripts it holds, and the inbound-delivery scripts run on any in-memory store."""
+answers and plays the set ladder outcome, the ``conversations`` facet records what a door bridges,
+applies delivery receipts to seeded records and answers the seeded route reads, the
+correlation-store Redis keeps keys in memory and runs the scripts it holds, and the
+inbound-delivery scripts run on any in-memory store."""
 
 from __future__ import annotations
 
@@ -9,7 +10,13 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.channels import AnswerClaim, AnswerClaimOutcome, InboundAnswerOutcome, ReactionClaim
+from tai42_contract.channels import (
+    AnswerClaim,
+    AnswerClaimOutcome,
+    InboundAnswerOutcome,
+    MessageReactionIn,
+    ReactionClaim,
+)
 from tai42_contract.conversations.receipts import DeliveryReceipt
 
 from tai42_kit.conversations.inbound_claim import _CLAIM_LUA, _COMPLETE_LUA, _RELEASE_LUA
@@ -65,34 +72,40 @@ async def test_an_inbound_answer_plays_the_set_outcome(outcome: InboundAnswerOut
 
 async def test_a_claim_and_a_reaction_are_recorded_and_play_what_a_test_set() -> None:
     channels = StubChannels()
-    claim = await channels.claim_answer("https://h/cb/t1", "yes", medium_message_id="m1", params={"k": "v"})
+    claim = await channels.claim_answer(
+        "https://h/cb/t1", "yes", medium_message_id="m1", params={"k": "v"}, locale="fr"
+    )
     assert claim == AnswerClaim(AnswerClaimOutcome.ANSWERED)
-    assert await channels.react("https://h/cb/t1", {"field": "size"}, {"size": "L"}) == ReactionClaim(update={})
+    assert await channels.react("https://h/cb/t1", {"field": "size"}, {"size": "L"}, locale="fr") == ReactionClaim(
+        update={}
+    )
     call, reaction = channels.claim_calls[0], channels.react_calls[0]
-    assert (call.callback_url, call.answer, call.medium_message_id, call.params) == (
+    assert (call.callback_url, call.answer, call.medium_message_id, call.params, call.locale) == (
         "https://h/cb/t1",
         "yes",
         "m1",
         {"k": "v"},
+        "fr",
     )
-    assert (reaction.callback_url, reaction.event, reaction.values) == (
+    assert (reaction.callback_url, reaction.event, reaction.values, reaction.locale) == (
         "https://h/cb/t1",
         {"field": "size"},
         {"size": "L"},
+        "fr",
     )
     channels.claim_result = AnswerClaim(AnswerClaimOutcome.GONE)
     channels.react_result = ReactionClaim(gone=True)
-    assert (await channels.claim_answer("u", "no", medium_message_id=None, params=None)).outcome == "gone"
-    assert (await channels.react("u", {}, {})).gone is True
+    assert (await channels.claim_answer("u", "no", medium_message_id=None, params=None, locale=None)).outcome == "gone"
+    assert (await channels.react("u", {}, {}, locale=None)).gone is True
 
 
 async def test_a_set_claim_or_reaction_error_is_raised_until_reset() -> None:
     channels = StubChannels()
     channels.claim_error, channels.react_error = RuntimeError("claim down"), RuntimeError("reaction down")
     with pytest.raises(RuntimeError, match="claim down"):
-        await channels.claim_answer("u", "no", medium_message_id=None, params=None)
+        await channels.claim_answer("u", "no", medium_message_id=None, params=None, locale=None)
     with pytest.raises(RuntimeError, match="reaction down"):
-        await channels.react("u", {}, {})
+        await channels.react("u", {}, {}, locale=None)
     channels.probe_interval = 5
     assert channels.probe_interval_seconds() == 5
     channels.reset()
@@ -143,6 +156,28 @@ async def test_an_accept_option_not_named_is_refused() -> None:
     conversations = StubConversations(accept_options=("params",))
     with pytest.raises(TypeError, match=r"\['location'\]"):
         await conversations.accept(**_ACCEPTED, location="here")
+    assert conversations.accept_calls == []
+
+
+async def test_a_message_reaction_is_recorded_and_raises_the_set_error() -> None:
+    conversations = StubConversations(accept_options=())
+    reaction = MessageReactionIn(
+        event_id="ev-1", emoji="👍", removed=False, participant="alice", medium_message_id="m1"
+    )
+    call = {
+        "channel": "chat-line",
+        "our_identity": "us",
+        "client_address": "alice",
+        "cap_key": "alice",
+        "reaction": reaction,
+    }
+    await conversations.accept_reaction(
+        channel="chat-line", our_identity="us", client_address="alice", cap_key="alice", reaction=reaction
+    )
+    conversations.accept_reaction_error = LookupError("no thread")
+    with pytest.raises(LookupError, match="no thread"):
+        await conversations.accept_reaction("chat-line", "us", "alice", "alice", reaction)
+    assert conversations.accept_reaction_calls == [call, call]
     assert conversations.accept_calls == []
 
 
@@ -204,6 +239,15 @@ async def test_a_set_receipt_error_is_raised_after_the_receipt_is_recorded() -> 
     with pytest.raises(LookupError, match="untracked"):
         await conversations.record_delivery_status("chat-line", "m1", DeliveryReceipt.DELIVERED)
     assert [call["provider_message_id"] for call in conversations.status_calls] == ["m1"]
+
+
+async def test_a_route_is_read_by_the_principal_it_is_seeded_for() -> None:
+    conversations = StubConversations(accept_options=())
+    conversations.readable_routes.add(("chat-line", "us", "alice"))
+    assert await conversations.reads_route("chat-line", "us", principal="alice") is True
+    assert await conversations.reads_route("chat-line", "us", principal="bob") is False
+    assert await conversations.reads_route("chat-line", "them", principal="alice") is False
+    assert await conversations.reads_route("relay", "us", principal="alice") is False
 
 
 async def test_the_string_commands_keep_keys_and_their_expiry() -> None:

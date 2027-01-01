@@ -12,6 +12,7 @@ import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.authentication import AuthCredentials, UnauthenticatedUser
 from starlette.types import ASGIApp
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.access_control.context import acting_identity, caller_may_read_secrets, get_current_user_id
 
 from tai42_skeleton.access_control import middleware as middleware_module
@@ -649,6 +650,22 @@ async def test_terminal_deny_unmatched_control_plane(monkeypatch, streamable_htt
     for path in ("/api/does-not-exist", "/mcp/does-not-exist"):
         sent = await _drive(mw, _http_scope(path=path, user=UnauthenticatedUser(), auth=AuthCredentials()))
         assert _status(sent) in (401, 403)
+
+
+@pytest.mark.parametrize(("with_a_row", "status"), [(False, 403), (True, 200)])
+async def test_a_scoped_key_reaches_the_places_save_only_by_a_route_row(monkeypatch, bound_app, with_a_row, status):
+    # The save admits its caller by the place's own kind, so the route's guard is what holds a key to its scopes.
+    path = "/api/media-formats/places/widgets/own"
+    pg = FakeAccessControlPg()
+    pg.add_policy("scoped-key", scopes=["reports"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-scoped-key"})
+    if with_a_row:
+        pg.add_route(path, "reports")
+    user = TaiUser(AccessToken(token="t", client_id="scoped-key", scopes=["reports"], claims={}))
+    sent = await _drive(
+        _real_guard(monkeypatch, pg),
+        _http_scope(path=path, user=user, auth=AuthCredentials(["reports"]), method="PUT"),
+    )
+    assert _status(sent) == status
 
 
 async def test_websocket_deeplink_never_shell_public(monkeypatch):

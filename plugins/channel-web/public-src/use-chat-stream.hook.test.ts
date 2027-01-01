@@ -179,6 +179,32 @@ describe('useChatStream', () => {
     expect(result.current.working).toBeNull();
   });
 
+  it('publishes the emoji on each message, and starts a rotated session with none', async () => {
+    const reaction = {
+      id: 'r1',
+      ts: '2026-08-07T10:00:01+00:00',
+      message_id: 'm1',
+      direction: 'in',
+      emoji: '👍',
+      removed: false,
+    };
+    api.openChatStream.mockResolvedValue(
+      open(HELLO, frame('chat.message_reaction', reaction), BACKLOG_DONE),
+    );
+    const { result, rerender } = renderHook(({ epoch }) => useChatStream('site-alpha', epoch), {
+      initialProps: { epoch: 0 },
+    });
+    await waitFor(() => expect(result.current.backlogLoaded).toBe(true));
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.reactions.get('m1')).toEqual({ in: ['👍'], out: [] });
+
+    api.openChatStream.mockResolvedValue(open(BACKLOG_DONE));
+    rerender({ epoch: 1 });
+
+    await waitFor(() => expect(result.current.backlogLoaded).toBe(true));
+    expect(result.current.reactions.size).toBe(0);
+  });
+
   it('backs off and retries after an ordinary connection failure', async () => {
     api.openChatStream
       .mockRejectedValueOnce(new Error('network down'))

@@ -19,8 +19,8 @@ from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import tool_result as tool_result_module
 from tai42_skeleton.interactions import terminal_failure as terminal_failure_module
 from tai42_skeleton.states.context import current_state_context
@@ -76,8 +76,8 @@ async def test_a_raised_failure_is_an_error_turn(conversations_env, monkeypatch,
     assert record.error is not None
     assert status in record.error
     # ...and the partial payload never reached the participant.
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert record.answer == built_in_text("error")
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
 
 
 async def test_a_raised_failures_payload_is_recorded_whole_and_opaque(conversations_env, monkeypatch):
@@ -121,7 +121,7 @@ async def test_a_raised_failures_payload_is_recorded_whole_and_opaque(conversati
     for fragment in ("task raised at step two", "task_failure", "gamma-call-id", "run-quebec"):
         assert fragment in record.error
     # The partial payload is never delivered to the participant.
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert record.answer == built_in_text("error")
 
 
 async def test_a_raised_failures_payload_is_capped_with_a_truncation_marker(conversations_env, monkeypatch):
@@ -284,7 +284,7 @@ async def test_a_mapping_failure_logs_the_value_free_result_shape(conversations_
     assert record.answer_status == "error"
     assert record.error is not None
     assert "reply_expr" in record.error
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert record.answer == built_in_text("error")
 
     shape_logs = [
         r.getMessage()

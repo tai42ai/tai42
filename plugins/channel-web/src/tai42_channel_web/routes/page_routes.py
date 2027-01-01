@@ -10,6 +10,8 @@ from anyio.to_thread import run_sync
 from starlette.requests import Request
 from starlette.responses import FileResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
+from tai42_contract.conversations import ResolvedReplyTexts
+from tai42_contract.locale import accept_language_locale
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
 from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
@@ -24,6 +26,7 @@ from tai42_channel_web.page import (
     render_page,
     render_refusal,
 )
+from tai42_channel_web.reply_texts import chat_replies, page_replies
 from tai42_channel_web.routes.dtos import _clean_identity
 from tai42_channel_web.routes.entry_admission import _ENTRY_REFUSED_CODE, _entry_gate_outcome
 from tai42_channel_web.routes.envelope import _NO_STORE, _NOSNIFF, _REFERRER_POLICY, _error, _refusal_page
@@ -43,12 +46,13 @@ from tai42_channel_web.session import (
 )
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.registrations import SessionRecordError, resolve_session, update_session_params
-from tai42_channel_web.store.words import get_words
-from tai42_channel_web.words import WebWords, page_refusal
 
 tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
+
+# The chat pages' path under the channel's mount; a page's is one segment below, its identity.
+CHAT_PATH = "/chat"
 
 # The facet answers only while this module imports.
 _SERVED_MOUNT_BASE = tai42_app.http.mount_base()
@@ -66,12 +70,10 @@ _HASHED_ASSET_CACHE = "public, max-age=31536000, immutable"
 _PAGE_UNAVAILABLE = "the chat page is unavailable"
 
 # The page door's refusals, as the pages a browser renders instead of a raw body. Each
-# is drawn from the route's own words where it set them, else the built-in English
-# (``words.DEFAULT_PAGE_WORDS``); the store-off page from the deployment's settings,
-# since with no store there are no route words to read. Every page is byte-constant per
-# route: the prose is the visitor's, the code meta and the log line carry the
-# operator's detail, and no page names anything about the server beyond its own
-# refusal code.
+# is drawn from the conversation's replies; the store-off page from the deployment's
+# settings. Every page is byte-constant per route and language: the prose is the
+# visitor's, the code meta and the log line carry the operator's detail, and no page
+# names anything about the server beyond its own refusal code.
 
 
 @lru_cache(maxsize=8)
@@ -79,9 +81,11 @@ def _store_off_page(title: str, text: str) -> str:
     return render_refusal(title, text, _STORE_OFF_CODE)
 
 
-def _words_page(words: WebWords | None, member: str, code: str | None = None) -> str:
-    heading, text = page_refusal(words, member)
-    return render_refusal(heading, text, code)
+def _reply_page(replies: ResolvedReplyTexts, page: str, status_code: int, code: str | None = None) -> Response:
+    """The refusal page drawn from the two replies of ``page``: its heading and its text."""
+    return _refusal_page(
+        render_refusal(replies.text(f"{page}_heading"), replies.text(f"{page}_text"), code), status_code
+    )
 
 
 # Query names the web door consumes itself and NEVER stores or delivers as params:
@@ -91,14 +95,12 @@ def _words_page(words: WebWords | None, member: str, code: str | None = None) ->
 _RESERVED_QUERY_PARAMS = frozenset({"tai_pair", "tai_entry"})
 
 # The link params carried a value that violates a bound (count, key shape, value
-# length, or total size). One byte-constant page per route; the log names the bound.
+# length, or total size). One byte-constant page per route and language; the log names the bound.
 _LINK_PARAMS_INVALID_CODE = "link_params_invalid"
 
 
-def _read_link_params(
-    request: Request, identity: str, words: WebWords | None
-) -> tuple[dict[str, str], Response | None]:
-    """Parse the navigation's query into the validated link params, or a byte-constant 400 refusal page.
+def _read_link_params(request: Request, identity: str) -> dict[str, str] | None:
+    """Parse the navigation's query into the validated link params, or ``None`` where they violate a bound.
 
     A DUPLICATE key — checked on the RAW query, reserved names included, so ``?tai_pair=a&tai_pair=b`` is a
     400 too — is a bound violation; the reserved names are then stripped before validation. Param VALUES
@@ -109,31 +111,31 @@ def _read_link_params(
     keys = [key for key, _ in pairs]
     if len(keys) != len(set(keys)):
         logger.warning("web chat page refused link params for identity %s: a query parameter is repeated", identity)
-        return {}, _refusal_page(_words_page(words, "link_invalid", _LINK_PARAMS_INVALID_CODE), 400)
+        return None
     candidate = {key: value for key, value in pairs if key not in _RESERVED_QUERY_PARAMS}
     try:
-        return bound_entry_params(candidate, mode=OverBoundParamsMode.REFUSE, door=CHANNEL_DOOR_NAME) or {}, None
+        return bound_entry_params(candidate, mode=OverBoundParamsMode.REFUSE, door=CHANNEL_DOOR_NAME) or {}
     except ValueError as exc:
         logger.warning("web chat page refused link params for identity %s: %s", identity, exc)
-        return {}, _refusal_page(_words_page(words, "link_invalid", _LINK_PARAMS_INVALID_CODE), 400)
+        return None
 
 
 async def _entry_gate_refusal(
-    request: Request, identity: str, entry_code: str | None, words: WebWords | None
+    request: Request, identity: str, entry_code: str | None, replies: ResolvedReplyTexts
 ) -> Response | None:
     """The page door's entry-gate refusal for a mint-needing caller on ``identity``, or ``None`` when open.
 
     ``None`` when the route is ungated or the code is live. Runs AFTER the navigation guard (README door
     order), so a non-navigation never reaches it and no response differs by code validity; a refused entry
-    is the one byte-constant page for the route.
+    is the one byte-constant page for the route and the visitor's language.
     """
     if await _entry_gate_outcome(request, identity, entry_code) is not None:
-        return _refusal_page(_words_page(words, "entry_refused", _ENTRY_REFUSED_CODE), 403)
+        return _reply_page(replies, "page_entry_refused", 403, _ENTRY_REFUSED_CODE)
     return None
 
 
 @tai42_app.http.custom_route(
-    "/chat/{identity}",
+    f"{CHAT_PATH}/{{identity}}",
     door=CHANNEL_DOOR_NAME,
     methods=["GET"],
     summary="Serve the public chat page for a web route",
@@ -174,24 +176,24 @@ async def web_chat_page(request: Request) -> Response:
 
     Every refusal here is an HTML page, not JSON: this door is reached by navigating
     to it, so a JSON body would be rendered as text in the visitor's window. Past the
-    store check the route's own words are read once: each refusal page draws its heading
-    and sentence from them where set, and the served page hands the widget the route's
-    refusal sentences on ``#root``'s ``data-words``. The chat's settings are read once beside them.
+    store check the visitor's replies are resolved once: each refusal page draws its heading
+    and text from them, and the served page carries every reply the widget draws on
+    ``#root``'s ``data-words``.
     """
     if not _store_configured():
         settings = web_settings()
         return _refusal_page(_store_off_page(settings.store_off_title, settings.store_off_text), 501)
     raw_identity = request.path_params["identity"]
     identity = _clean_identity(raw_identity) or raw_identity
-    # The route's own words, read once: every refusal below and the page itself draw them.
-    words = await get_words(identity)
     settings = await chat_settings(identity)
+    locale = accept_language_locale(request.headers)
 
     # Door order (README): parse + strip reserved -> params bounds -> navigation guard
     # -> gate check for mint-needing callers -> mint/refresh with params.
-    params, params_refusal = _read_link_params(request, identity, words)
-    if params_refusal is not None:
-        return params_refusal
+    params = _read_link_params(request, identity)
+    if params is None:
+        replies = await chat_replies(identity, None, locale)
+        return _reply_page(replies, "page_link_invalid", 400, _LINK_PARAMS_INVALID_CODE)
     entry_code = request.query_params.get("tai_entry")
 
     token = session_token(request, settings, identity)
@@ -203,14 +205,16 @@ async def web_chat_page(request: Request) -> Response:
         registration = None
     existing = token if _serves(registration, identity) else None
     navigation = is_document_navigation(request)
+    visitor_id = registration.visitor_id if registration is not None and existing is not None else None
+    replies = await chat_replies(identity, visitor_id, locale)
 
     if existing is None:
         # The navigation guard runs BEFORE the gate check: a non-navigation answers
         # ``not_a_navigation`` regardless of any presented code, so no response ever
         # differs by code validity (no oracle).
         if not navigation:
-            return _refusal_page(_words_page(words, "not_a_navigation", _NOT_A_NAVIGATION_CODE), 403)
-        gate_refusal = await _entry_gate_refusal(request, identity, entry_code, words)
+            return _reply_page(replies, "page_not_a_navigation", 403, _NOT_A_NAVIGATION_CODE)
+        gate_refusal = await _entry_gate_refusal(request, identity, entry_code, replies)
         if gate_refusal is not None:
             return gate_refusal
 
@@ -219,8 +223,8 @@ async def web_chat_page(request: Request) -> Response:
     except PublicBuildError as exc:
         # Surface the actionable build error (path + build step) in the message line for operators.
         logger.exception("web chat page cannot be served: %s", exc)  # noqa: TRY401
-        return _refusal_page(_words_page(words, "page_unavailable"), 500)
-    mount_base = _mount_base(request, "/chat/{identity}")
+        return _reply_page(replies, "page_unavailable", 500)
+    mount_base = _mount_base(request, f"{CHAT_PATH}/{{identity}}")
     response = Response(
         render_page(
             raw_identity,
@@ -229,7 +233,7 @@ async def web_chat_page(request: Request) -> Response:
             mount_base,
             _deployment_root(mount_base, _SERVED_MOUNT_BASE),
             settings.max_attachments_per_message,
-            words.transport_payload() if words else None,
+            page_replies(replies),
         ),
         media_type=HTML_CONTENT_TYPE,
         headers={"content-security-policy": PAGE_CSP, **_NOSNIFF, "cache-control": _NO_STORE, **_REFERRER_POLICY},
@@ -248,7 +252,7 @@ async def web_chat_page(request: Request) -> Response:
 
 
 # A chat's name may hold a ``/``: it travels as ``%2F`` in its one segment.
-tai42_app.http.use_raw_path_key(f"{_SERVED_MOUNT_BASE}/chat")
+tai42_app.http.use_raw_path_key(f"{_SERVED_MOUNT_BASE}{CHAT_PATH}")
 
 
 @tai42_app.http.custom_route(

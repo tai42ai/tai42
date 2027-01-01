@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import pytest
 from tai42_contract.access_control import DISABLED_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.versioning.errors import DocumentNotFoundError
+from tests._route_generations import ProbeRoute, commit_generation
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
 import tai42_skeleton.access_control.role_grants as role_grants_module
@@ -15,6 +16,7 @@ from tai42_skeleton.access_control.feature_reach import principal_readable_featu
 from tai42_skeleton.access_control.role_surface import grantable_feature_tags
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -149,3 +151,65 @@ async def test_a_disabled_caller_is_refused_with_the_standing_reason(policies: F
 async def test_a_named_account_reads_every_asked_tag_with_access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(feature_reach, "access_control_settings", lambda: AccessControlSettings(enable=False))
     assert await principal_readable_feature_tags("stranger", _ASKED) == _ASKED
+
+
+@pytest.fixture
+def probe_tags() -> frozenset[str]:
+    """The tags of a served generation: ``open`` carries self-service reads alone, each other a reason not to be."""
+    commit_generation(
+        route_registry,
+        ProbeRoute("/open", tags=("open",), self_service=True),
+        ProbeRoute("/open/more", tags=("open",), self_service=True),
+        ProbeRoute("/open/all", methods=("POST",), tags=("open",), action="fenced"),
+        ProbeRoute("/fenced-read", tags=("fenced-read",), self_service=True),
+        ProbeRoute("/fenced-read/all", tags=("fenced-read",), action="fenced"),
+        ProbeRoute("/secret-read", tags=("secret-read",), self_service=True),
+        ProbeRoute("/secret-read/all", tags=("secret-read",), action="secret"),
+        ProbeRoute("/admin-read", tags=("admin-read",), self_service=True),
+        ProbeRoute("/api/auth/admin-read", tags=("admin-read",)),
+        ProbeRoute("/graded-read", tags=("graded-read",), self_service=True),
+        ProbeRoute("/graded-read/all", tags=("graded-read",)),
+        ProbeRoute("/no-read", methods=("POST",), tags=("no-read",), action="write", self_service=True),
+    )
+    return frozenset({"open", "fenced-read", "secret-read", "admin-read", "graded-read", "no-read"})
+
+
+async def test_a_role_with_no_level_reads_a_tag_whose_every_read_is_self_service(
+    role_grants: dict[str, dict[str, str]], probe_tags: frozenset[str]
+) -> None:
+    role_grants["member-role"] = {}
+    with _acting("member"):
+        assert await readable_feature_tags(probe_tags) == {"open"}
+    assert await principal_readable_feature_tags("member", probe_tags) == {"open"}
+
+
+async def test_a_tag_whose_every_read_is_self_service_joins_the_tags_a_level_opens(
+    role_grants: dict[str, dict[str, str]], probe_tags: frozenset[str]
+) -> None:
+    role_grants["member-role"] = {"graded-read": "read"}
+    for user_id in ("member", "unroled"):
+        with _acting(user_id):
+            assert await readable_feature_tags(probe_tags) == {"open", "graded-read"}
+
+
+async def test_a_deleted_role_reads_no_tag_whose_every_read_is_self_service(
+    role_grants: dict[str, dict[str, str]], probe_tags: frozenset[str]
+) -> None:
+    with _acting("member"):
+        assert await readable_feature_tags(probe_tags) == frozenset()
+
+
+def test_a_tag_whose_every_read_is_self_service_is_no_grantable_one(probe_tags: frozenset[str]) -> None:
+    assert probe_tags & grantable_feature_tags() == {"graded-read"}
+
+
+async def test_a_tag_stops_being_open_with_the_generation_that_serves_a_further_read(
+    role_grants: dict[str, dict[str, str]],
+) -> None:
+    role_grants["member-role"] = {}
+    open_read = ProbeRoute("/open", tags=("open",), self_service=True)
+    with _acting("member"):
+        commit_generation(route_registry, open_read)
+        assert await readable_feature_tags({"open"}) == {"open"}
+        commit_generation(route_registry, open_read, ProbeRoute("/open/all", tags=("open",), action="secret"))
+        assert await readable_feature_tags({"open"}) == frozenset()

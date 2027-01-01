@@ -18,7 +18,7 @@ from tai42_contract.channels import InboundAnswerOutcome
 from tai42_channel_whatsapp.flows_components import payload_labels
 from tai42_channel_whatsapp.inbound.forms import _coerce_form_answer
 
-from .conftest import _FORM_SCHEMA, FakeRedis, _seed_pending_form, form_reply_payload, signed_request
+from .conftest import _FORM_SCHEMA, FakeRedis, _seed_pending_form, ask_token, form_reply_payload, signed_request
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
@@ -101,11 +101,8 @@ async def test_a_form_with_its_optional_number_fields_left_empty_is_answered_wit
     await _seed_pending_form()
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    result = await handler(
-        signed_request(
-            form_reply_payload({"flow_token": "int-1", "note": "looks good", "level": "", "ratio": "", "agree": False})
-        )
-    )
+    reply = {"flow_token": ask_token("int-1"), "note": "looks good", "level": "", "ratio": "", "agree": False}
+    result = await handler(signed_request(form_reply_payload(reply)))
 
     assert result.status_code == 200
     answer = channels.inbound_calls[0].answer

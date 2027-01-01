@@ -63,6 +63,7 @@ class _StubHttp:
             invite_query_key="invite",
             oauth_callback_path="/oauth-bridge.html",
             connectors_path="/connectors",
+            authorize_path="/authorize",
         )
 
     def custom_route(

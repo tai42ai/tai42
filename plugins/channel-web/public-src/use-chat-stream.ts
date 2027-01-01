@@ -10,7 +10,13 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { applyFrame, type WorkingFrame } from '@/frame-reducer';
-import { type ChatItem, EMPTY_MODEL, type SettledEnd, type StreamModel } from '@/transcript-model';
+import {
+  type ChatItem,
+  EMPTY_MODEL,
+  type MessageReactions,
+  type SettledEnd,
+  type StreamModel,
+} from '@/transcript-model';
 import { streamTranscript, type TranscriptSink } from '@/transcript-subscription';
 
 /** The live state of one visitor's transcript. */
@@ -20,6 +26,8 @@ export interface ChatStreamState {
   readonly visitorId: string | null;
   readonly items: readonly ChatItem[];
   readonly settled: ReadonlyMap<string, SettledEnd>;
+  /** The emoji on each message, by the id a reaction names it by. */
+  readonly reactions: ReadonlyMap<string, MessageReactions>;
   /** The latest `chat.working` frame, or null before one arrives. A fresh object
    * per frame, so a repeated assert is a new value. */
   readonly working: WorkingFrame | null;
@@ -39,6 +47,7 @@ const INITIAL_STATE: ChatStreamState = {
   visitorId: null,
   items: EMPTY_MODEL.items,
   settled: EMPTY_MODEL.settled,
+  reactions: EMPTY_MODEL.reactions,
   working: null,
   connected: false,
   backlogLoaded: false,
@@ -97,6 +106,7 @@ export function useChatStream(identity: string, epoch: number): ChatStreamState 
           ...prev,
           items: outcome.model.items,
           settled: outcome.model.settled,
+          reactions: outcome.model.reactions,
           error: null,
         }));
       },

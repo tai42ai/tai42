@@ -7,7 +7,7 @@ loop here; the raised ``ChannelDeliveryError`` carries ``retryable`` (and Meta's
 raises ``ChannelDeliveryError``.
 
 One builder per message shape (text; interactive buttons / list / cta_url; image,
-document, video, audio, location; template; flow) assembles the payload and hands
+document, video, audio, location; template; flow; reaction) assembles the payload and hands
 it to the single ``_post`` send seam (auth, transport, error mapping, wamid
 extraction); each returns the send's :class:`SentMessage`: its ``wamid``
 (``messages[0].id``) and the recipient as Meta echoes them. The
@@ -38,7 +38,11 @@ from tai42_channel_whatsapp.channel.template_params import (
     parse_template_parameters,
 )
 from tai42_channel_whatsapp.connection import SendingNumber, graph_call
+from tai42_channel_whatsapp.graph import GraphRefusedError
 from tai42_channel_whatsapp.settings import whatsapp_settings
+
+# Meta's ``error.code`` for a request with an invalid parameter value.
+_INVALID_VALUE_CODE = 131009
 
 # Meta's business-scoped user id, which names a person whose number it withholds.
 _VENDOR_ID = re.compile(r"[A-Za-z]{2}\.[A-Za-z0-9]{1,128}")
@@ -299,6 +303,22 @@ async def send_location(
     return await _post(number, to, payload)
 
 
+async def send_reaction(number: SendingNumber, to: str, wamid: str, emoji: str) -> SentMessage:
+    """Put ``emoji`` on the message ``wamid`` of ``to``'s chat; return the reaction's :class:`SentMessage`.
+
+    Meta's refusal of a value of the request raises ``ChannelInputError`` with Meta's error: the emoji is
+    the one value of the request the asker gives, and a message that takes no reaction is refused by a
+    later ``failed`` status, not here.
+    """
+    payload = {"type": "reaction", "reaction": {"message_id": wamid, "emoji": emoji}}
+    try:
+        return await _post(number, to, payload)
+    except GraphRefusedError as refusal:
+        if refusal.code == _INVALID_VALUE_CODE:
+            raise ChannelInputError(str(refusal)) from refusal
+        raise
+
+
 def _template_header_component(header: MediaItem) -> dict[str, Any]:
     """The template ``header`` component for a media header argument, per the template-message API.
 
@@ -382,9 +402,8 @@ async def send_flow(
 ) -> SentMessage:
     """Send an interactive Flow message opening the published ``flow_id``; return its :class:`SentMessage`.
 
-    ``flow_token`` correlates the completed form back to its origin: a form ask
-    passes the delivery's ``interaction_id`` verbatim, an ask-less form
-    notification a token in its own namespace. The send navigates to ``screen`` (the
+    ``flow_token`` correlates the completed form back to its origin
+    (:mod:`~tai42_channel_whatsapp.flow_token`). The send navigates to ``screen`` (the
     flow's entry screen); the human fills it and the completed payload returns
     inbound as an ``nfm_reply`` carrying this token.
 

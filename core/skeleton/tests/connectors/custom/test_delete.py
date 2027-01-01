@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.media_formats import MediaConversionDeclare
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_kit.clients.background_end import wait_for_background_ends
 
@@ -23,6 +24,8 @@ from tai42_skeleton.connectors import fleet
 from tai42_skeleton.connectors.custom import delete, ownership
 from tai42_skeleton.connectors.custom.delete import delete_connector, kept_tool_names
 from tai42_skeleton.connectors.custom.store import read_custom_connector
+from tai42_skeleton.media_formats.referees import media_conversion_referee
+from tai42_skeleton.media_formats.store import conversions_naming, declare_conversion, remove_conversion
 
 from ..._fakes.caller_identity import bound_caller_identity
 from ..._fakes.ownership_check import every_role_reads_every_feature, set_ownership_gate
@@ -111,6 +114,28 @@ async def test_the_overlay_of_a_tool_s_branches_goes_with_the_tool_s(
     await delete_connector(record.connector_id)
 
     assert await run.standing(record) == NOTHING
+
+
+@pytest.mark.integration
+async def test_a_conversion_that_names_a_tool_does_not_hold_the_delete_and_stays(run: ConnectorRun) -> None:
+    record = await run.create()
+    tool = f"{record.name}__send"
+    declared = MediaConversionDeclare(
+        from_format=f"application/x-{record.connector_id}", to_format="text/plain", tool=tool
+    )
+    stored = await declare_conversion(None, declared, file_argument="document", declared_by="root")
+    assert stored is not None
+    instance.app.tools.register_delete_referee(media_conversion_referee)
+    try:
+        assert list(await media_conversion_referee(frozenset({tool}))) == [tool]
+
+        assert await delete_connector(record.connector_id) == 0
+
+        assert await run.standing(record) == NOTHING
+        assert await conversions_naming([tool]) == [stored]
+    finally:
+        instance.app._delete_referee_registry.reset()
+        await remove_conversion(None, declared.from_format, declared.to_format, tool)
 
 
 async def test_a_connector_out_of_the_caller_s_reach_is_not_deleted(monkeypatch: pytest.MonkeyPatch) -> None:

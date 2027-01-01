@@ -67,6 +67,7 @@ _KINDS: dict[str, tuple[str, str, str | None]] = {
     "hooks": ("hook", "hooks", "/api/hooks/{name}/share"),
     "jq-library-files": ("jq library file", "jq library files", "/api/jq-library/files/{key:path}/share"),
     "presets": ("preset", "presets", "/api/presets/{name}/share"),
+    "publications": ("publication", "publications", "/api/publications/{name}/share"),
     "routes": ("route", "routes", "/api/conversations/{route_name}/share"),
     "sandbox-profiles": ("sandbox profile", "sandbox profiles", "/api/sandbox/profiles/{name}/share"),
     "schedules": ("schedule", "schedules", "/api/schedules/{schedule_name}/share"),

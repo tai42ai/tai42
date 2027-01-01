@@ -438,10 +438,18 @@ async def _turn_frame(rt: SessionRuntime, turn_input: ResolvedInput) -> TurnFram
 
 def _frame_attachments(attachments: list[ResolvedAttachment]) -> list[Attachment]:
     """Each file of the input or of a line as the engine's frames name it."""
-    return [
-        Attachment(path=attachment.path, media_type=attachment.media_type, kind=attachment.kind.value)
-        for attachment in attachments
-    ]
+    return [_frame_attachment(attachment) for attachment in attachments]
+
+
+def _frame_attachment(attachment: ResolvedAttachment) -> Attachment:
+    converted, conversion_error = attachment.converted, attachment.conversion_error
+    return Attachment(
+        path=attachment.path,
+        media_type=attachment.media_type,
+        kind=attachment.kind.value,
+        converted=ABSENT if converted is None else _frame_attachment(converted),
+        conversion_error=ABSENT if conversion_error is None else conversion_error,
+    )
 
 
 def _answer_frame(ask_id: str, outcome: AskOutcome) -> AnswerFrame:

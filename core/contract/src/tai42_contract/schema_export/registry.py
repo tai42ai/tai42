@@ -38,7 +38,15 @@ from tai42_contract.hooks.models import HookParams, HookRegister, HookSubject
 from tai42_contract.interactions.models import FormReactionEventBody
 from tai42_contract.interactions.models.form_choices import BOOLEAN_WORDS, RADIO_OPTION_THRESHOLD
 from tai42_contract.interactions.models.media import MEDIA_ID_RE, MEDIA_ROUTE_PREFIX
+from tai42_contract.media_formats import (
+    ConversionPlace,
+    MediaConversion,
+    MediaConversionDeclare,
+    MediaFormat,
+    PlaceConversionsBody,
+)
 from tai42_contract.presets.models import PresetBody, PresetSeed
+from tai42_contract.publications import PublicationSettings, PublicationVersionBody
 from tai42_contract.settings_profiles.names import PreviousProfileName, SettingsProfileName
 from tai42_contract.states.binding import StateAttach, StateBinding, StateInjection, StateUpdate
 from tai42_contract.states.models import PERSON_KIND, THREAD_KIND, StateDeclaration, StateTemplateDocument
@@ -70,8 +78,15 @@ SERVED_DOCUMENTS: dict[str, type[BaseModel]] = {
     "ScheduleListRow": ScheduleListRow,
     "ScheduleRecord": ScheduleRecord,
     "FormReactionEvent": FormReactionEventBody,
+    "MediaFormat": MediaFormat,
+    "MediaConversion": MediaConversion,
+    "MediaConversionDeclare": MediaConversionDeclare,
+    "ConversionPlace": ConversionPlace,
+    "PlaceConversions": PlaceConversionsBody,
     "SettingsProfileName": SettingsProfileName,
     "PreviousProfileName": PreviousProfileName,
+    "PublicationVersionBody": PublicationVersionBody,
+    "PublicationSettings": PublicationSettings,
 }
 
 #: The served constants a consumer reads instead of re-spelling: the person and thread subject kinds,

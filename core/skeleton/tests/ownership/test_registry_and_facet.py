@@ -23,6 +23,7 @@ from tai42_contract.ownership import (
     OwnershipLevel,
     RecordOutOfReachError,
 )
+from tai42_contract.publications import PUBLICATION_KIND
 from tai42_contract.sandbox_profiles import SANDBOX_PROFILE_KIND
 from tai42_contract.sessions import SESSION_KIND
 from tai42_contract.states.ownership import JQ_LIBRARY_FILE_KIND, STATE_KIND, STATE_TEMPLATE_KIND
@@ -168,6 +169,7 @@ def test_the_platform_registers_its_own_kinds(monkeypatch: pytest.MonkeyPatch):
     assert app.ownership.registration(CUSTOM_CONNECTOR_KIND.key).kind is CUSTOM_CONNECTOR_KIND
     assert app.ownership.registration(SESSION_KIND.key).kind is SESSION_KIND
     assert app.ownership.registration(SANDBOX_PROFILE_KIND.key).kind is SANDBOX_PROFILE_KIND
+    assert app.ownership.registration(PUBLICATION_KIND.key).kind is PUBLICATION_KIND
     assert app.ownership.registration(VARIABLE_KIND.key).kind is VARIABLE_KIND
     for kind in (STATE_KIND, STATE_TEMPLATE_KIND, JQ_LIBRARY_FILE_KIND):
         assert app.ownership.registration(kind.key).kind is kind

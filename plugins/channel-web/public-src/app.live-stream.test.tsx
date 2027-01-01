@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -13,7 +13,11 @@ import {
   TS,
 } from '@/stream-driver.test-support';
 
-const api = vi.hoisted(() => ({ openChatStream: vi.fn(), sendMessage: vi.fn() }));
+const api = vi.hoisted(() => ({
+  openChatStream: vi.fn(),
+  reactToMessage: vi.fn(),
+  sendMessage: vi.fn(),
+}));
 
 vi.mock('@/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/api')>()),
@@ -25,6 +29,7 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   api.openChatStream.mockReset();
+  api.reactToMessage.mockReset();
   api.sendMessage.mockReset();
 });
 
@@ -61,6 +66,44 @@ describe('the conversation a send enters', () => {
     await send(user, 'hello');
 
     expect(await screen.findByLabelText('Sent')).toBeInTheDocument();
+    expect(api.openChatStream).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('the conversation a reaction enters', () => {
+  async function tap(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+    await user.click(await screen.findByRole('button', { name: 'React' }));
+    await user.click(screen.getByRole('button', { name: '👍' }));
+  }
+
+  it('is followed when it is not the one the stream is on', async () => {
+    const user = userEvent.setup();
+    api.reactToMessage.mockResolvedValue('v2');
+    api.openChatStream
+      .mockResolvedValueOnce(named(open(HELLO, BACKLOG_DONE).response, 'v1'))
+      .mockResolvedValue(named(open(REPLY, BACKLOG_DONE).response, 'v2'));
+    render(app());
+
+    await tap(user);
+
+    expect(await screen.findByText('the reply')).toBeInTheDocument();
+    expect(screen.queryByText('hi')).not.toBeInTheDocument();
+    expect(api.openChatStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('reopens nothing when it is the one the stream is on', async () => {
+    const user = userEvent.setup();
+    api.reactToMessage.mockResolvedValue('v1');
+    api.openChatStream.mockResolvedValue(named(open(HELLO, BACKLOG_DONE).response, 'v1'));
+    render(app());
+
+    await tap(user);
+
+    expect(api.reactToMessage).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'React' })).not.toHaveAttribute('aria-disabled'),
+    );
+    expect(screen.getByText('hi')).toBeInTheDocument();
     expect(api.openChatStream).toHaveBeenCalledTimes(1);
   });
 });

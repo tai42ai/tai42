@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -142,12 +143,18 @@ class FakeTelegram:
     ) -> SignedInbound:
         """A signed inbound update wrapping ``message`` (its own ``update_id``/``message_id``
         minted unless ``update_id`` is pinned for a redelivery replay)."""
+        content = {"message_id": next(self._ids), "chat": {"id": int(chat_id)}, **message}
+        return self._signed_update(secret=secret, member="message", content=content, update_id=update_id)
+
+    def _signed_update(
+        self, *, secret: str, member: str, content: dict[str, Any], update_id: int | None = None
+    ) -> SignedInbound:
+        """An update whose one ``member`` is ``content``, under the secret header the door compares.
+
+        Its ``update_id`` is minted unless one is given."""
         uid = update_id if update_id is not None else next(self._ids)
-        body = json.dumps(
-            {"update_id": uid, "message": {"message_id": next(self._ids), "chat": {"id": int(chat_id)}, **message}}
-        ).encode()
         headers = {"content-type": "application/json", "X-Telegram-Bot-Api-Secret-Token": secret}
-        return SignedInbound(headers=headers, body=body)
+        return SignedInbound(headers=headers, body=json.dumps({"update_id": uid, member: content}).encode())
 
     def build_inbound_text(self, *, secret: str, chat_id: str, text: str) -> SignedInbound:
         """A genuine plain text update from ``chat_id`` (an uncorrelated bridge message)."""
@@ -221,19 +228,38 @@ class FakeTelegram:
         message: dict[str, Any] = {"message_id": message_id, "chat": {"id": int(chat_id)}}
         if keyboard is not None:
             message["reply_markup"] = {"inline_keyboard": keyboard}
-        body = json.dumps(
-            {
-                "update_id": next(self._ids),
-                "callback_query": {
-                    "id": f"cbq-{next(self._ids)}",
-                    "from": {"id": int(sender_id or chat_id)},
-                    "data": data,
-                    "message": message,
-                },
-            }
-        ).encode()
-        headers = {"content-type": "application/json", "X-Telegram-Bot-Api-Secret-Token": secret}
-        return SignedInbound(headers=headers, body=body)
+        query = {
+            "id": f"cbq-{next(self._ids)}",
+            "from": {"id": int(sender_id or chat_id)},
+            "data": data,
+            "message": message,
+        }
+        return self._signed_update(secret=secret, member="callback_query", content=query)
+
+    def build_message_reaction(
+        self,
+        *,
+        secret: str,
+        chat_id: str,
+        message_id: int,
+        old: list[dict[str, str]],
+        new: list[dict[str, str]],
+        sender_id: str | None = None,
+        update_id: int | None = None,
+    ) -> SignedInbound:
+        """A genuine change of a person's reactions: a ``message_reaction`` update on the message ``message_id`` of
+        chat ``chat_id``. ``old`` and ``new`` are the person's whole lists before and after, each entry a Bot API
+        ``ReactionType``. ``sender_id`` is the member of a group who reacted; omitted, the person the private chat
+        ``chat_id`` is with. ``update_id`` may be pinned, so the ids made from it are known."""
+        reaction = {
+            "chat": {"id": int(chat_id)},
+            "message_id": message_id,
+            "user": {"id": int(sender_id or chat_id)},
+            "date": int(time.time()),
+            "old_reaction": old,
+            "new_reaction": new,
+        }
+        return self._signed_update(secret=secret, member="message_reaction", content=reaction, update_id=update_id)
 
     def build_inbound_poll(self, *, secret: str, chat_id: str, update_id: int | None = None) -> SignedInbound:
         """A genuine inbound POLL update — content Telegram recognises that the channel cannot
@@ -353,6 +379,11 @@ class FakeTelegram:
         async def answer_callback_query(token: str, request: Request) -> JSONResponse:
             payload = await request.json()
             answer = self.calls.take("answerCallbackQuery", token, payload)
+            return answer or JSONResponse({"ok": True, "result": True})
+
+        @app.post("/bot{token}/setMessageReaction")
+        async def set_message_reaction(token: str, request: Request) -> JSONResponse:
+            answer = self.calls.take("setMessageReaction", token, await request.json())
             return answer or JSONResponse({"ok": True, "result": True})
 
         @app.post("/bot{token}/getMe")

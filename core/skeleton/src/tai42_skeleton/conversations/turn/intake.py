@@ -18,6 +18,7 @@ from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
 from tai42_skeleton.conversations.reply_to import resolve_reply_to
 from tai42_skeleton.conversations.turn.admission import refuse_turn_while_reloading
 from tai42_skeleton.conversations.turn.inbound_checks import (
@@ -28,7 +29,7 @@ from tai42_skeleton.conversations.turn.inbound_checks import (
     _checked_params,
 )
 from tai42_skeleton.conversations.turn.keys import _channel_bucket_key
-from tai42_skeleton.conversations.turn.outcome import _ResolvedOutcome, _text_part, reply_text
+from tai42_skeleton.conversations.turn.outcome import _ResolvedOutcome, _text_part
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_record
 from tai42_skeleton.conversations.turn.redrive import _resolve_stranded_intake
 from tai42_skeleton.conversations.turn.routing import (
@@ -40,9 +41,6 @@ from tai42_skeleton.conversations.turn.routing import (
 from tai42_skeleton.conversations.turn.schedule import _schedule_turn, _spawn_intake_resolution
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
-
-# Delivered once per refill window to an address over its rate cap.
-_SLOW_DOWN_TEXT = "You are sending messages faster than I can answer. Please wait a moment and try again."
 
 
 async def accept(
@@ -374,7 +372,7 @@ async def _shed_with_reply(
     locales = await conversation_locales(route, thread_id=thread_id, person=person, inbound_locale=locale)
     completed = _outcome_record(
         intake,
-        _ResolvedOutcome(parts=[_text_part(reply_text(route, "slow_down", _SLOW_DOWN_TEXT, locales))]),
+        _ResolvedOutcome(parts=[_text_part(resolved_reply_texts(route, locales).text("slow_down"))]),
         route,
         locales=locales,
         target_action="none",

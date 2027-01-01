@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import fastmcp
 import pytest
+from fastmcp.server.auth import StaticTokenVerifier
 from fastmcp.tools.function_tool import FunctionTool
 from starlette.routing import Mount
 from starlette.testclient import TestClient
@@ -39,6 +40,8 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware
+from tai42_skeleton.interactions.served_media import load_served_media
+from tai42_skeleton.interactions.served_reference import deployment_media_id
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
@@ -309,6 +312,15 @@ def test_sse_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
     _assert_sub_mcp_mounted(sentinel, a)
     assert isinstance(result, RateLimitMiddleware)
     assert result.app is sentinel
+
+
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_a_pinned_verifier_keeps_the_library_gate_as_the_apps_only_one(transport: str) -> None:
+    a = TaiMCP(name="srv-under-test", auth=StaticTokenVerifier(tokens={"t": {"client_id": "c", "scopes": []}}))
+    path = "/messages/" if transport == "sse" else "/mcp"
+    with TestClient(_built_app(a, transport)) as client:
+        assert client.post(path, json={}).status_code == 401
+        assert client.post(path, json={}, headers={"Authorization": "Bearer t"}).status_code != 401
 
 
 def _built_app(a: TaiMCP, transport: str) -> Any:
@@ -801,11 +813,21 @@ def test_resource_manager_caches_instance():
     rm.assert_called_once()
     args, kwargs = rm.call_args
     assert args == (b._storage_registry.provider,)
-    assert kwargs.keys() == {"on_evicted", "held_templates", "held_alone", "stored_uses", "stored_ids_starting_with"}
+    assert kwargs.keys() == {
+        "on_evicted",
+        "held_templates",
+        "held_alone",
+        "stored_uses",
+        "deployment_media_id",
+        "load_served_media",
+        "stored_ids_starting_with",
+    }
     assert kwargs["on_evicted"] == b._fire_template_evicted
     assert kwargs["held_alone"] is agent_holders_of
     # Every stored id a render or a source load reads is the stored file kind's use check.
     assert kwargs["stored_uses"] is StoredFileUses
+    assert kwargs["deployment_media_id"] is deployment_media_id
+    assert kwargs["load_served_media"] is load_served_media
     assert kwargs["stored_ids_starting_with"] is stored_ids_starting_with
 
     # The held gather reads the registry of the serving epoch current at delete time,

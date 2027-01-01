@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.manifest import ApiToolsConfig
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,
@@ -506,5 +507,29 @@ def test_a_mask_a_read_answered_is_refused_at_a_create_and_nothing_is_stored(ver
             assert "send the value itself" in caught.value.message
             assert not await preset_stored("q")
             assert not instance.app.preset_manager.is_registered("q")
+
+    asyncio.run(run())
+
+
+# -- the conversions a create stores ------------------------------------------
+
+
+def test_create_stores_the_conversions_and_refuses_two_lines_of_one_from_format(versioning_pg) -> None:
+    pdf = ConversionLine(from_format="application/pdf", to_format="text/plain")
+    twice = [pdf, ConversionLine(from_format="application/pdf", to_format="text/csv")]
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("p", conversions=[pdf])
+            assert (await instance.app.presets.store.get_active_body("p")).conversions == [pdf]
+            await _create("plain")
+            assert (await instance.app.presets.store.get_active_body("plain")).conversions == []
+
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await _create("q", conversions=twice)
+            assert caught.value.message == (
+                "application/pdf is converted by two lines: a place has one line per from-format"
+            )
+            assert not await preset_stored("q")
 
     asyncio.run(run())

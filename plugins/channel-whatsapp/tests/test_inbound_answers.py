@@ -24,6 +24,7 @@ from .conftest import (
     _seed_pending,
     _seed_pending_form,
     _seed_pending_select,
+    ask_token,
     form_reply_payload,
     interactive_payload,
     message_payload,
@@ -116,7 +117,7 @@ async def test_bridged_form_renders_readable_fields(handler, channels, fake_redi
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
 
     result = await handler(
-        signed_request(form_reply_payload({"flow_token": "int-1", "note": "looks good", "level": "7"}))
+        signed_request(form_reply_payload({"flow_token": ask_token("int-1"), "note": "looks good", "level": "7"}))
     )
 
     assert result.status_code == 200

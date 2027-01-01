@@ -17,6 +17,7 @@ from tai42_contract.conversations.routes import ROUTE_KIND
 from tai42_contract.hooks.models import HOOK_KIND
 from tai42_contract.ownership import OwnedKind
 from tai42_contract.presets import PRESET_KIND
+from tai42_contract.publications import PUBLICATION_KIND
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND
 from tai42_contract.states.ownership import JQ_LIBRARY_FILE_KIND, STATE_KIND, STATE_TEMPLATE_KIND
 from tai42_contract.tools import ReferenceHolder
@@ -55,6 +56,8 @@ CONVERSATION_ROUTE: Final = _record_holder("conversation route", ROUTE_KIND)
 CONVERSATION_CONFIG: Final = HolderKind("conversation config", "conversations")
 #: An agent template. ``name`` is the agent.
 AGENT: Final = _record_holder("agent", AGENT_TEMPLATE_KIND)
+#: A publication. ``name`` is the publication.
+PUBLICATION: Final = _record_holder("publication", PUBLICATION_KIND)
 #: A sub-MCP app. ``name`` is its slug.
 SUB_MCP_APP: Final = HolderKind("sub-MCP app", "sub-mcp")
 #: Connections of a connector, or a shared one its users go on with. ``name`` is the connector, its connections counted
@@ -72,6 +75,9 @@ ANSWERED_CONTINUATIONS: Final = HolderKind("answered continuations", "interactio
 STATE_RECORDS: Final = HolderKind("state records", "states")
 #: One outstanding pending state save. ``name`` is the save's id; locator ``status``.
 PENDING_SAVE: Final = HolderKind("pending save", "states")
+#: A media conversion by the tool. ``name`` is its pair of formats as a person reads it; locator ``list`` (``own``, the
+#: caller's, or ``everyone``) and ``tool``. Other people's own are one holder: ``name`` is the tool; locator ``count``.
+MEDIA_CONVERSION: Final = HolderKind("media conversion", "media-formats")
 #: A setting that names the tool or the stored template. ``name`` is the setting's environment variable.
 SETTING: Final = HolderKind("setting", "config")
 #: A state declaration. ``name`` is the state.
@@ -97,11 +103,13 @@ __all__ = [
     "CUSTOM_CONNECTOR",
     "HOOK",
     "JQ_LIBRARY_FILE",
+    "MEDIA_CONVERSION",
     "PARKED_INTERACTIONS",
     "PENDING_SAVE",
     "PRESET",
     "PRESET_VERSION",
     "PRINCIPAL",
+    "PUBLICATION",
     "ROLE",
     "SCHEDULE",
     "SETTING",

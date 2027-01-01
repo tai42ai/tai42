@@ -270,13 +270,13 @@ its [settings](/reference/settings#urlguardsettings). A picture outside any slot
 of the published Flow, so a picture that changes from send to send belongs in a slotted
 block: a send whose unslotted picture differs publishes its own Flow. A reaction's
 `display` update may give a link or a stored reference for an image slot too; when its
-picture cannot be fetched or read, the screen shows the `update_failed` line (below). Slotted pictures ride the
+picture cannot be fetched or read, the screen shows the could-not-update line (below). Slotted pictures ride the
 form's data, so a form with picture slots has a size for that data: 1 MB in all, and
 about 720 kB when the form is endpoint-driven (below), which leaves room for the
 person's answers on the way back to the data endpoint. An endpoint-driven form without
 picture slots has that same size for its data, about 720 kB. A send over its size is
-refused, naming both sizes; a reaction's update over it shows the `update_failed`
-line. A form that is neither endpoint-driven nor has picture slots is not measured.
+refused, naming both sizes; a reaction's update over it shows the
+could-not-update line. A form that is neither endpoint-driven nor has picture slots is not measured.
 
 Each picture link has **5 seconds** in all to be fetched — finding the host, connecting,
 any redirects and the download together. A link that takes longer refuses the send with
@@ -284,7 +284,7 @@ a retryable delivery error that names the picture and its host; the form is neve
 without its picture. When a reaction's `display` update gives the link, the picture is
 fetched while WhatsApp waits for the answer (WhatsApp documents that wait as 10 seconds,
 the reaction tool's own time included); a picture that misses the 5 seconds shows the
-form's `update_failed` line.
+could-not-update line.
 
 A string field's `inputMode` hint picks the text field's keyboard: `numeric` and
 `decimal` draw the numeric keypad (it admits a decimal separator), `tel` the phone
@@ -319,16 +319,22 @@ the failing field shows its sentence under the control (Meta's `error-message`) 
 screen shows an error line; a clean step moves on, a clean submit completes the form.
 The field's sentence is the sender's `wording.form.fields[<name>].required` for a missing
 value and `wording.form.fields[<name>].invalid` for any other broken shape (the sender's
-words, in the end user's language) when set, else this channel's own word for the
-broken shape. The error line is the sender's `wording.form.error_line` when set, else a
-*Label: sentence* list carrying each field's sentence or the platform's own sentence
-naming the bound (*Level: Enter a number of at least 1*). Each field sentence is
+words, in the end user's language) when set, else the route's `control_*` text for the
+broken shape ([Texts a route sets](#texts-a-route-sets)). The error line is the route's
+`form_refused` text, its `{fields}` a *Label: sentence* list carrying each field's sentence or
+the route's `field_*` text naming the bound (*Invalid submission, please check your answers.
+Level: Enter a number of at least 1*); the fields a reaction refuses are listed the same way.
+Each field sentence is
 refused at deliver past Meta's `error-message` cap — 30 characters on a text field or
 text area, 80 on a calendar or choice control — naming the field and the member. Meta
 documents no cap on the error line. A shape the control checks itself shows Meta's own
 message on the control. When a reaction cannot update the form, the screen shows the
-sender's `wording.form.update_failed` (its `{reason}` token filled with the reaction
-door's reason, empty when there is none) else this channel's own failure notice.
+could-not-update line, the route's `form_update_failed` text (its `{reason}` token filled with
+the reaction door's reason, empty when there is none).
+
+A person may still have a form open in the chat after its question was answered, expired or
+withdrawn. Its next step shows them the route's `question_unavailable` text (*This question is
+no longer available.*), and WhatsApp disables the form's button.
 
 A `control: chips` choice draws a chip grid (single-pick for a string `enum`,
 multi-pick for an array of strings) for Meta's 2–20 choices, else it degrades to the
@@ -397,12 +403,9 @@ option*, ≤20 characters) with its numbered-text fallback hint reading
 `wording.choice.reply_hint` (else *Reply with the text of one option.*). A non-form `confirm`/`external` ask is a text link whose line
 reads `wording.lines.answer_link` (its `{url}` token filled with the callback link,
 else *Answer here: {url}*); WhatsApp draws no `wording.answer` button. When the platform
-refuses a form answer, the re-sent Flow's body reads `wording.answer.rejected`
-with its `{reason}` token filled with the line: the sender's `wording.form.error_line`
-when set, else the platform's reason led by the field label. The token is empty when there is
-neither. Without `wording.answer.rejected` the body reads a generic lead and the line.
-The template is capped at deliver so the line always fits Meta's message body, and an
-`error_line` longer than 500 characters is refused at deliver too.
+refuses a form answer, the re-sent Flow's body reads the route's
+`answer_rejected` text, its `{reason}` token filled with the platform's reason led by the field
+label, or with the route's `no_reason_retry` text when there is none.
 
 A form that **reacts while open** (its ask declares reaction triggers), carries a
 shape only the data endpoint checks, or draws a field per case (a `visibleWhen` shown for
@@ -434,7 +437,7 @@ withdrawn, lapsed or already answered, or the token is another ask's — is stil
 participant's message: it enters the conversation as a fresh turn whose text is the
 submitted values rendered readably (one `label: value` line per value; a form that
 carried only its token reads `{}`), with the values as the turn's `form` (keyed as the
-Flow submitted them) and the token under the `flow_token` entry parameter (see
+Flow submitted them) and the question's id under the `flow_token` entry parameter (see
 **Inbound entry parameters**).
 
 A completed form whose response the channel cannot read (Meta sent no `response_json`, or
@@ -445,14 +448,13 @@ a redelivery of the same message sends no second notice.
 
 If the platform refuses a submitted answer (a value fails the answer schema
 — a case no in-form check could see), the **same form is re-sent** — same steps,
-same prefill, with the platform's reason shown above it as *Label: sentence* (*Your last
-answer could not be accepted: Email address: Enter a valid email address*) — so the
+same prefill, with the platform's reason shown above it as *Label: sentence* (*Sorry, that didn't
+match what the question expects. Email address: Enter a valid email address Please try
+again.*) — so the
 participant can correct and resubmit. This repeats
-up to a fixed retry cap; past the cap the participant reads the sender's
-`wording.answer.rejected_final` once (its `{reason}` filled with the same line), else
-this plugin's own *the form could not be processed* line, and the ask times out. A
-`rejected_final` that could pass Meta's 4096-character text cap with the line filled
-in is refused at deliver.
+up to a fixed retry cap; past the cap the participant reads the route's
+`answer_rejected_final` text once (its `{reason}` filled with the same line, or with the route's
+`no_reason_final` text when there is none), and the ask times out.
 
 One question is open per participant at a time: a second ask to the same participant
 is refused while the first is pending. When the open question ends anywhere but in the
@@ -460,6 +462,20 @@ chat (answered elsewhere, expired, or withdrawn by a cancel, a route's `cancel_e
 an erase of its thread, route or person), the channel releases the participant at once
 and sends them nothing, so the next ask goes out straight away. The form stays in the
 chat; a late reply to it arrives as a new inbound turn.
+
+## Texts a route sets
+
+Every line this channel draws for a refusal or a failure is a reply of the conversation: the
+route's `reply_texts` in the person's language, else the built-in text. Beside the platform's
+codes this channel declares its own, the `control_*` codes: the short words a form's field
+shows under itself, one for each broken shape (*Use YYYY-MM-DD*, *Too short*). The codes a
+WhatsApp route may set, each with when it shows and its built-in text, are listed by
+`GET /api/conversation-reply-codes?door=<the route's door>`.
+
+A route text that cannot fit its place refuses the form before anything is sent: a `control_*`
+text over 30 characters on an endpoint-driven form, and, on a form ask, a `no_reason_retry` or
+`no_reason_final` text over 500, an `answer_rejected` text that could pass 1024 or an
+`answer_rejected_final` text that could pass 4096 with 500 characters in each `{reason}`.
 
 ## Inbound entry parameters
 
@@ -473,7 +489,7 @@ trust; a consumer opts into the keys it understands:
   id of the button or row.
 - `flow_token` — a completed Flow (`nfm_reply`) that is not an answer to a pending
   ask (the ask was withdrawn, lapsed or already answered, or the token is another
-  ask's) carries the token the Flow held; the submitted values ride as the turn
+  ask's) carries the question's id, which the Flow's token holds; the submitted values ride as the turn
   text and its `form` (see **Form asks**).
 - `button_payload` — a **template quick-reply** tap (`button` message) carries the
   developer payload behind the visible button text.
@@ -484,7 +500,6 @@ trust; a consumer opts into the keys it understands:
   `media_filename` / `media_voice` / `sticker_animated` — an inbound **media**
   message (image/document/audio/video/sticker) bridges with its caption as the
   turn text and its ingested identity in these params (see **Inbound media** below).
-- `reaction_emoji` / `reaction_message_id` — an inbound emoji **reaction**.
 - `contacts_count` / `contacts` — shared **contact** card(s).
 
 Entry params are bounded at the door (at most 16 keys, each value at most 512 characters,
@@ -494,9 +509,9 @@ dropped whole, and the participant's message still bridges or answers. Every dro
 `WARNING` (naming the door and the bound, never a value) and counted on
 `tai_entry_params_dropped_total{door="channel:whatsapp"}`.
 
-Participant **media**, **location**, **contacts**, and **reactions** all bridge as
-turns. An inbound **location** additionally lands as a typed `LocationElement` on
-the turn (not a param).
+Participant **media**, **location** and **contacts** all bridge as turns. An inbound
+**location** additionally lands as a typed `LocationElement` on the turn (not a param).
+An emoji **reaction** carries no entry parameter (see **Reactions** below).
 
 ## Replies
 
@@ -513,8 +528,41 @@ that held the buttons or the Flow, so each is a reply to that message.
 When the reply answers a pending question, the asker receives the same `reply_to` beside
 the unchanged answer, and the reply's button and ad details as `params` (`reply_id`,
 `reply_description`, `button_payload` and the `referral_*` keys; `null` when it carried
-none). A reaction is not a reply: `reaction_message_id` names the message the
-emoji was applied to.
+none). A reaction is not a reply.
+
+## Reactions
+
+An emoji a participant puts on a message, or takes off, reaches the route's target as a
+conversation event of kind `reaction`, not as a message. The app's `messages` subscription
+brings it; nothing more is set up at Meta. The event's `event_id` is the reaction's own
+`wamid`, and its payload holds:
+
+- `emoji` — the character as Meta gives it; `null` on a removal, since Meta names no emoji there;
+- `removed` — `true` when the emoji was taken off;
+- `participant` — the person's number or, where WhatsApp withholds it, their business-scoped
+  user id;
+- `message` — the message reacted to, as `{message_id, status, text}`, the shape of a reply's
+  `reply_to`.
+
+A reaction never answers a pending question. Like every client message, it is marked read, makes
+the person a known contact and moves the reply window. What becomes of one that starts no turn:
+
+- a reaction from an address with no route or no conversation is dropped with a warning in the log;
+- a person's reactions are counted apart from their messages, each at the route's hourly rate. One
+  over the rate is dropped with a warning in the log, and neither the person nor the target learns
+  of it;
+- after any other failure the webhook answers `5xx` and Meta delivers the reaction again; one
+  already handled is skipped.
+
+To put an emoji on a participant's message, call
+`POST /api/conversations/{route_name}/messages/{message_id}/reaction` or the tool
+`send_conversation_reaction` ([Conversation bridge](/reference/conversation-bridge)); this channel
+sends it as Meta's reaction message. A request Meta refuses for an invalid value (error 131009)
+fails with `400` and Meta's error: of the request's values the emoji is the one the caller gives.
+Any other refusal is a delivery error, `503` when a retry can help and `502` when not, with Meta's
+error. A reaction to a message that is over 30 days old, deleted, or itself a reaction is not
+delivered: Meta reports it afterwards in a `failed` status with the same error, which is logged as a
+warning.
 
 ## Inbound media
 

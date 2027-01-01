@@ -306,6 +306,20 @@ CREATE TABLE public.marketplace_installs (
 
 
 
+CREATE TABLE public.media_conversions (
+    owner text,
+    from_format text NOT NULL,
+    to_format text NOT NULL,
+    tool text NOT NULL,
+    file_argument text NOT NULL,
+    is_default boolean NOT NULL,
+    declared_by text NOT NULL,
+    declared_at timestamp with time zone DEFAULT clock_timestamp() NOT NULL,
+    CONSTRAINT media_conversions_check CHECK ((from_format <> to_format))
+);
+
+
+
 CREATE TABLE public.mounted_server_settings (
     connector_id text NOT NULL,
     sub_service text,
@@ -347,10 +361,17 @@ CREATE TABLE public.person_limits (
     network_reach text,
     environment_reach text,
     share_with_everyone boolean,
+    max_publications bigint,
+    max_apps bigint,
+    max_publication_version_bytes bigint,
+    publish_not_live boolean,
     CONSTRAINT person_limits_environment_reach_check CHECK ((environment_reach = ANY (ARRAY['base'::text, 'custom'::text]))),
     CONSTRAINT person_limits_max_agents_check CHECK ((max_agents > 0)),
+    CONSTRAINT person_limits_max_apps_check CHECK ((max_apps > 0)),
     CONSTRAINT person_limits_max_lifetime_seconds_check CHECK ((max_lifetime_seconds > 0)),
     CONSTRAINT person_limits_max_open_sessions_check CHECK ((max_open_sessions > 0)),
+    CONSTRAINT person_limits_max_publication_version_bytes_check CHECK ((max_publication_version_bytes > 0)),
+    CONSTRAINT person_limits_max_publications_check CHECK ((max_publications > 0)),
     CONSTRAINT person_limits_network_reach_check CHECK ((network_reach = ANY (ARRAY['open'::text, 'tools-only'::text])))
 );
 
@@ -382,6 +403,34 @@ CREATE TABLE public.principal_ends (
     holder text,
     lease_until timestamp with time zone,
     CONSTRAINT principal_ends_kind_check CHECK ((kind = ANY (ARRAY['disabled'::text, 'removed'::text])))
+);
+
+
+
+CREATE TABLE public.publication_apps (
+    document_id bigint NOT NULL,
+    lane text NOT NULL,
+    session text,
+    held_version integer,
+    held_profile text,
+    starting_since timestamp with time zone,
+    started_at timestamp with time zone,
+    start_outcome text,
+    start_error text,
+    start_output text,
+    CONSTRAINT publication_apps_lane_check CHECK ((lane = ANY (ARRAY['live'::text, 'test'::text]))),
+    CONSTRAINT publication_apps_start_outcome_check CHECK ((start_outcome = ANY (ARRAY['ok'::text, 'start_failed'::text, 'sandbox_failed'::text])))
+);
+
+
+
+CREATE TABLE public.publication_settings (
+    document_id bigint NOT NULL,
+    tools text[] DEFAULT '{}'::text[] NOT NULL,
+    sandbox_profile text,
+    target text,
+    domain text,
+    test_token text
 );
 
 
@@ -1004,6 +1053,11 @@ ALTER TABLE ONLY public.marketplace_installs
 
 
 
+ALTER TABLE ONLY public.media_conversions
+    ADD CONSTRAINT media_conversions_tool_unique UNIQUE NULLS NOT DISTINCT (owner, from_format, to_format, tool);
+
+
+
 ALTER TABLE ONLY public.mounted_server_settings
     ADD CONSTRAINT mounted_server_settings_server_unique UNIQUE NULLS NOT DISTINCT (connector_id, sub_service);
 
@@ -1021,6 +1075,21 @@ ALTER TABLE ONLY public.person_limits
 
 ALTER TABLE ONLY public.principal_ends
     ADD CONSTRAINT principal_ends_pkey PRIMARY KEY (id);
+
+
+
+ALTER TABLE ONLY public.publication_apps
+    ADD CONSTRAINT publication_apps_pkey PRIMARY KEY (document_id, lane);
+
+
+
+ALTER TABLE ONLY public.publication_settings
+    ADD CONSTRAINT publication_settings_domain_unique UNIQUE (domain);
+
+
+
+ALTER TABLE ONLY public.publication_settings
+    ADD CONSTRAINT publication_settings_pkey PRIMARY KEY (document_id);
 
 
 
@@ -1183,6 +1252,10 @@ CREATE UNIQUE INDEX connector_oauth_clients_one_manual ON public.connector_oauth
 
 
 
+CREATE UNIQUE INDEX media_conversions_default ON public.media_conversions USING btree (owner, from_format, to_format) NULLS NOT DISTINCT WHERE is_default;
+
+
+
 CREATE INDEX owner_transfers_untold_idx ON public.owner_transfers USING btree (transferred_at) WHERE (told_at IS NULL);
 
 
@@ -1320,6 +1393,16 @@ CREATE TRIGGER trg_versioned_documents_role_audit_guard_update BEFORE UPDATE ON 
 
 
 CREATE TRIGGER trg_versioned_documents_role_audit_no_delete BEFORE DELETE ON public.versioned_documents FOR EACH ROW EXECUTE FUNCTION public.versioned_documents_role_audit_no_delete();
+
+
+
+ALTER TABLE ONLY public.publication_apps
+    ADD CONSTRAINT publication_apps_document_id_fkey FOREIGN KEY (document_id) REFERENCES public.versioned_documents(id) ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY public.publication_settings
+    ADD CONSTRAINT publication_settings_document_id_fkey FOREIGN KEY (document_id) REFERENCES public.versioned_documents(id) ON DELETE CASCADE;
 
 
 

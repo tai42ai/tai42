@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from fastmcp.tools import Tool
     from tai42_contract.backup import BackupSectionInfo, BackupSectionReport
     from tai42_contract.manifest import ExtensionElement
+    from tai42_contract.media_formats import ConversionLine
     from tai42_contract.ownership import OwnershipAct
     from tai42_contract.presets import (
         CarryForward,
@@ -59,6 +60,7 @@ class PresetsFacet(_Facet):
         input_schema: TemplatedText | dict[str, Any] | None = None,
         input_map: TemplatedText | str | None = None,
         output_map: TemplatedText | str | None = None,
+        conversions: list[ConversionLine] | None = None,
     ) -> Tool:
         """Bind ``base_tool`` with ``fixed_kwargs`` as a live tool named ``name`` and return it."""
         return await self._app._preset_bind(
@@ -70,6 +72,7 @@ class PresetsFacet(_Facet):
             input_schema=input_schema,
             input_map=input_map,
             output_map=output_map,
+            conversions=conversions,
         )
 
     async def create(
@@ -85,6 +88,7 @@ class PresetsFacet(_Facet):
         output_map: TemplatedText | str | None = None,
         extensions: list[list[ExtensionElement]] | None = None,
         state_binding: StateBinding | None = None,
+        conversions: list[ConversionLine] | None = None,
         tags: list[str] | None = None,
     ) -> dict[str, Any]:
         """Create a preset in-process, returning the record view the HTTP create door returns.
@@ -113,6 +117,7 @@ class PresetsFacet(_Facet):
             input_map=input_map,
             output_map=output_map,
             state_binding=state_binding,
+            conversions=conversions,
             tags=tags,
             enforce_tier=False,
         )
@@ -138,14 +143,15 @@ class PresetsFacet(_Facet):
         description: str | None = None,
         extensions: list[list[ExtensionElement]] | None = None,
         state_binding: StateBinding | CarryForward | None = CARRY_FORWARD,
+        conversions: list[ConversionLine] | None = None,
         tags: list[str] | None = None,
     ) -> dict[str, Any]:
         """Save a new preset version in-process, returning the version row the HTTP save door returns.
 
         Shared response builder — the two doors cannot drift. Omitted fields carry the active value forward
-        (``input_schema``, ``input_map`` and ``output_map`` via the ``CARRY_FORWARD`` sentinel). With
-        ``output_schema_provided`` ``False`` the active ``output_schema`` is kept; with it ``True`` the
-        given one is stored, ``None`` clearing it.
+        (``input_schema``, ``input_map`` and ``output_map`` via the ``CARRY_FORWARD`` sentinel); an
+        empty ``conversions`` list clears the active one. With ``output_schema_provided`` ``False`` the
+        active ``output_schema`` is kept; with it ``True`` the given one is stored, ``None`` clearing it.
 
         The tier fence is OFF for the reason :meth:`create` states — the registration-tier
         fence authorizes a request principal at the HTTP doors, and an in-process caller
@@ -166,6 +172,7 @@ class PresetsFacet(_Facet):
                 input_map=input_map,
                 output_map=output_map,
                 state_binding=state_binding,
+                conversions=conversions,
             ),
             tags=tags,
             enforce_tier=False,

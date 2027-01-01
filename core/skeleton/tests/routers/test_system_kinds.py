@@ -42,7 +42,7 @@ async def test_returns_data_envelope_of_kind_rows(bound_app) -> None:
     rows = body["data"]
     assert isinstance(rows, list)
     # Every row round-trips through the model, and the door reports the eleven pluggable
-    # kinds plus one row per DB-backed gated feature.
+    # kinds plus one row per gated feature.
     validated = [KindStatus.model_validate(row) for row in rows]
     assert {row.kind for row in validated} == {
         "identity",
@@ -61,9 +61,11 @@ async def test_returns_data_envelope_of_kind_rows(bound_app) -> None:
         "rate_limit",
         "marketplace_store",
         "tool_meta",
+        "media_formats",
         "connectors",
         "versioning",
         "states",
+        "publishing",
     }
 
 

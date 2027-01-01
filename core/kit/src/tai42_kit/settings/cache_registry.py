@@ -20,7 +20,7 @@ import sys
 import threading
 import types
 import weakref
-from collections.abc import Callable, Hashable
+from collections.abc import Callable, Hashable, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -38,13 +38,15 @@ class _Accessor:
     """The one registration of a cached settings accessor under its qualified name.
 
     ``wrapper`` is the cached accessor every holder of the name calls, ``clear`` drops its
-    cache, ``rebind`` points it at a new constructor (and drops its cache), and ``keyed``
-    tells a one-argument accessor from a zero-argument one.
+    cache, ``constructor`` reads the function it builds a value with, ``rebind`` points it at
+    another (and drops its cache), and ``keyed`` tells a one-argument accessor from a
+    zero-argument one.
     """
 
     key: str
     wrapper: Callable
     clear: Callable[[], None]
+    constructor: Callable[[], Callable]
     rebind: Callable[[Callable], None]
     keyed: bool
 
@@ -154,7 +156,8 @@ def _registered(key: str, fn: Callable, *, keyed: bool) -> _Accessor | None:
     of the name — the re-imported module and any object the earlier import built, which still
     resolves the name it was built with — calls the one registered wrapper, so after the next
     reset they all read the current configuration. A name re-registered with the other call
-    shape (zero-argument vs one-argument) cannot share the wrapper and is refused.
+    shape (zero-argument vs one-argument) cannot share the wrapper and is refused. A caller that
+    gives the re-import up binds the accessor back (:mod:`~tai42_kit.settings.registrations`).
     """
     existing = _CACHE_CLEARS.get(key)
     if existing is None:
@@ -182,6 +185,9 @@ class _Values:
     def __init__(self, build: Callable) -> None:
         self.build = build
         self.kept: dict[Any, Any] = {}
+
+    def constructor(self) -> Callable:
+        return self.build
 
     def drop(self) -> None:
         self.kept = {}
@@ -226,7 +232,9 @@ def settings_cache[F: Callable](fn: F) -> F:
         functools.update_wrapper(cached, new_fn)
         values.rebind(new_fn)
 
-    _CACHE_CLEARS[key] = _Accessor(key=key, wrapper=cached, clear=values.drop, rebind=_rebind, keyed=False)
+    _CACHE_CLEARS[key] = _Accessor(
+        key=key, wrapper=cached, clear=values.drop, constructor=values.constructor, rebind=_rebind, keyed=False
+    )
     return cast(F, cached)
 
 
@@ -270,7 +278,7 @@ def keyed_settings_cache[K: Hashable, V](fn: Callable[[K], V]) -> Callable[[K], 
         values.rebind(new_fn)
 
     _CACHE_CLEARS[registry_key] = _Accessor(
-        key=registry_key, wrapper=cached, clear=values.drop, rebind=_rebind, keyed=True
+        key=registry_key, wrapper=cached, clear=values.drop, constructor=values.constructor, rebind=_rebind, keyed=True
     )
     return cached
 
@@ -279,6 +287,31 @@ def register_settings_reset(fn: Callable[[], None]) -> Callable[[], None]:
     """Register a hook that resets settings-derived state on global reset."""
     _RESET_HOOKS[_key(fn)] = fn
     return fn
+
+
+@dataclass(frozen=True)
+class _CacheRegistrations:
+    """Each registered accessor's constructor and each reset hook, by qualified name."""
+
+    constructors: Mapping[str, Callable]
+    hooks: Mapping[str, Callable[[], None]]
+
+
+def _cache_registrations() -> _CacheRegistrations:
+    """The accessors' constructors and the reset hooks as they stand now."""
+    return _CacheRegistrations(
+        constructors={key: accessor.constructor() for key, accessor in _CACHE_CLEARS.items()},
+        hooks=dict(_RESET_HOOKS),
+    )
+
+
+def _restore_cache_registrations(before: _CacheRegistrations) -> None:
+    """Bind each accessor of ``before`` to its constructor again and set each hook back; a later one stays."""
+    for key, constructor in before.constructors.items():
+        accessor = _CACHE_CLEARS[key]
+        if accessor.constructor() is not constructor:
+            accessor.rebind(constructor)
+    _RESET_HOOKS.update(before.hooks)
 
 
 def settings_generation() -> int:

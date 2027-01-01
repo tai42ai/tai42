@@ -16,6 +16,7 @@ from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import record as record_module
@@ -219,8 +220,8 @@ async def test_a_failed_read_is_a_recorded_error_outcome(conversations_env, monk
     assert record is not None
     assert record.answer_status == "error"
     assert record.error == f"reply window read failed ({error_class})"
-    assert record.answer == outcome_module._error_answer_text(route, ())
-    assert [n.message for n in channel.sends] == [outcome_module._error_answer_text(route, ())]
+    assert record.answer == built_in_text("error")
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
     errors = _reply_window_errors(caplog)
     assert len(errors) == 1
     assert errors[0].exc_info is not None
@@ -323,8 +324,8 @@ async def test_a_late_read_fault_delivers_the_client_safe_notice(conversations_e
     assert out == {"message_id": "c-fault"}
     delivered = await _store().get_record("c-fault")
     assert delivered is not None
-    assert delivered.answer == outcome_module._error_answer_text(route, ())
-    assert [n.message for n in channel.sends] == [outcome_module._error_answer_text(route, ())]
+    assert delivered.answer == built_in_text("error")
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
     failures = [r for r in caplog.records if r.name == _TURN_LOGGER and r.levelno == logging.ERROR]
     assert len(failures) == 1
     assert failures[0].exc_info is not None

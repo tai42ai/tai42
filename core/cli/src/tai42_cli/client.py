@@ -16,9 +16,9 @@ The wire contract:
 """
 
 import json
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import Any
+from typing import IO, Any
 
 import httpx
 from tai42_contract.access_control import API_KEY_HEADER
@@ -262,7 +262,8 @@ class ApiClient:
         params: Mapping[str, Any] | None = None,
         content: bytes | Iterable[bytes] | None = None,
         headers: Mapping[str, str] | None = None,
-        files: Mapping[str, tuple[str, bytes]] | None = None,
+        files: Sequence[tuple[str, tuple[str, bytes | IO[bytes]]]] | None = None,
+        fields: Mapping[str, str] | None = None,
     ) -> httpx.Response:
         """Perform the auth'd request and return the RAW response, no envelope unwrapped.
 
@@ -271,10 +272,12 @@ class ApiClient:
         envelope, so their callers read the body directly while keeping this
         module's auth, base URL, and typed errors. ``content`` is the raw body: bytes, or an
         iterable of byte chunks (an open binary file included) sent as it is read and never
-        held whole. ``files`` sends a multipart form of ``{field: (filename, bytes)}``.
+        held whole. ``files`` sends a multipart form, one part per ``(field, (filename, content))``, a
+        field repeated for more files and an open file read as it is sent; ``fields`` are the
+        form's ordinary parts, before its files.
         """
         response = self._client.request(
-            method, path, json=json, params=params, content=content, headers=headers, files=files
+            method, path, json=json, params=params, content=content, headers=headers, files=files, data=fields
         )
         if not response.is_success:
             raise _error_from_response(response)

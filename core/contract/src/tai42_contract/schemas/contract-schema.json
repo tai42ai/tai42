@@ -83,6 +83,14 @@
           "title": "Connection Id",
           "type": "null"
         },
+        "conversions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ConversionLine"
+          },
+          "title": "Conversions",
+          "type": "array"
+        },
         "door": {
           "const": "api:conversations-messages",
           "title": "Door",
@@ -477,7 +485,7 @@
                 "name": "form_tag"
               },
               {
-                "gloss": "inbound media the participant sent, present only when the inbound carried some",
+                "gloss": "inbound media the participant sent, present only when the inbound carried some; on a tool target a file the route's conversions reach carries converted, {format, tool, url, text, error}",
                 "name": "attachments"
               },
               {
@@ -698,6 +706,14 @@
           "default": null,
           "title": "Connection Id",
           "type": "null"
+        },
+        "conversions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ConversionLine"
+          },
+          "title": "Conversions",
+          "type": "array"
         },
         "door": {
           "const": "api:conversations-messages",
@@ -1048,7 +1064,7 @@
                 "name": "form_tag"
               },
               {
-                "gloss": "inbound media the participant sent, present only when the inbound carried some",
+                "gloss": "inbound media the participant sent, present only when the inbound carried some; on a tool target a file the route's conversions reach carries converted, {format, tool, url, text, error}",
                 "name": "attachments"
               },
               {
@@ -1238,6 +1254,14 @@
           ],
           "default": null,
           "title": "Connection Id"
+        },
+        "conversions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ConversionLine"
+          },
+          "title": "Conversions",
+          "type": "array"
         },
         "door": {
           "pattern": "^channel:[^:]*[^:\\s][^:]*$",
@@ -1633,7 +1657,7 @@
                 "name": "form_tag"
               },
               {
-                "gloss": "inbound media the participant sent, present only when the inbound carried some",
+                "gloss": "inbound media the participant sent, present only when the inbound carried some; on a tool target a file the route's conversions reach carries converted, {format, tool, url, text, error}",
                 "name": "attachments"
               },
               {
@@ -1855,6 +1879,14 @@
           ],
           "default": null,
           "title": "Connection Id"
+        },
+        "conversions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ConversionLine"
+          },
+          "title": "Conversions",
+          "type": "array"
         },
         "door": {
           "pattern": "^channel:[^:]*[^:\\s][^:]*$",
@@ -2213,7 +2245,7 @@
                 "name": "form_tag"
               },
               {
-                "gloss": "inbound media the participant sent, present only when the inbound carried some",
+                "gloss": "inbound media the participant sent, present only when the inbound carried some; on a tool target a file the route's conversions reach carries converted, {format, tool, url, text, error}",
                 "name": "attachments"
               },
               {
@@ -2326,6 +2358,67 @@
         "door"
       ],
       "title": "ChannelConversationRouteCreate",
+      "type": "object"
+    },
+    "ConversionLine": {
+      "additionalProperties": false,
+      "description": "One pair of formats set on a place; it names no tool.",
+      "properties": {
+        "from_format": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$",
+          "title": "From Format",
+          "type": "string"
+        },
+        "to_format": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$",
+          "title": "To Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from_format",
+        "to_format"
+      ],
+      "title": "ConversionLine",
+      "type": "object"
+    },
+    "ConversionPlaceLine": {
+      "additionalProperties": false,
+      "description": "A place's line as it is read.\n\n``tool`` is the default that counts for the place's owner, null where the pair has no conversion;\n``loaded`` says that this tool is registered in the deployment.",
+      "properties": {
+        "from_format": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$",
+          "title": "From Format",
+          "type": "string"
+        },
+        "loaded": {
+          "title": "Loaded",
+          "type": "boolean"
+        },
+        "to_format": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$",
+          "title": "To Format",
+          "type": "string"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Tool"
+        }
+      },
+      "required": [
+        "from_format",
+        "to_format",
+        "tool",
+        "loaded"
+      ],
+      "title": "ConversionPlaceLine",
       "type": "object"
     },
     "CrontabCadence": {
@@ -2463,15 +2556,34 @@
     },
     "LocalizedReplyText": {
       "additionalProperties": {
-        "maxLength": 2000,
-        "minLength": 1,
-        "pattern": "\\S",
-        "type": "string"
+        "anyOf": [
+          {
+            "maxLength": 2000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/PluralForms"
+          }
+        ]
       },
-      "description": "One fixed reply in each language it is written in: BCP 47 tag to text, at least one. Frozen.\n\nA tag is stored in its canonical spelling; two spellings of one tag are refused.",
+      "description": "One reply in each language it is written in: BCP 47 tag to its text or plural forms, at least one. Frozen.\n\nA tag is stored in its canonical spelling; two spellings of one tag are refused.",
       "minProperties": 1,
       "title": "LocalizedReplyText",
       "type": "object"
+    },
+    "MediaKind": {
+      "description": "How a media item renders: an inline image, a file bubble, or a labelled link.",
+      "enum": [
+        "image",
+        "link",
+        "document",
+        "video",
+        "audio"
+      ],
+      "title": "MediaKind",
+      "type": "string"
     },
     "OverlapPolicy": {
       "description": "How a route treats a running turn and the newer participant messages that overlap it.\n\nGoverns participant MESSAGE turns on one thread only (``origin=\"client\"``,\n``inbound_kind=\"message\"``); an event turn always runs as its own turn. Two knobs and a\nwindow:\n\n* ``running`` — what happens to the turn in flight when a newer message is accepted:\n  ``continue`` leaves it running (one turn per message), ``cancel`` cancels it cooperatively\n  in favour of the newer message.\n* ``deliver`` — what a turn carries: ``one`` exactly one message per turn, ``all`` every\n  message accepted since the last turn started, in order, as one turn.\n* ``settle_seconds`` — a turn starts no earlier than this many seconds after its lead\n  message was accepted, so a burst inside the window rides in one turn. ``0`` disables it.\n\nThe default policy (``continue``/``one``/``0``) runs one turn per message and leaves the\npayload unchanged. Frozen.",
@@ -2528,6 +2640,101 @@
       "title": "PageAdvancedEvent",
       "type": "object"
     },
+    "PluralForms": {
+      "additionalProperties": {
+        "maxLength": 2000,
+        "minLength": 1,
+        "pattern": "\\S",
+        "type": "string"
+      },
+      "description": "One text in the forms its language counts in, by CLDR plural category; ``other`` is required. Frozen.\n\nA category the language uses and the forms leave out reads as ``other``.",
+      "propertyNames": {
+        "enum": [
+          "zero",
+          "one",
+          "two",
+          "few",
+          "many",
+          "other"
+        ]
+      },
+      "required": [
+        "other"
+      ],
+      "title": "PluralForms",
+      "type": "object"
+    },
+    "PreparedEnvironment": {
+      "additionalProperties": false,
+      "description": "An environment a provider prepares once and caches: an image, or a base image and its packages.\n\n``cache_key`` is the platform's digest of the definition, never the caller's and never written with it: a\nchanged definition is a new key.",
+      "properties": {
+        "base_image": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Base Image"
+        },
+        "home_path": {
+          "title": "Home Path",
+          "type": "string"
+        },
+        "image": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Image"
+        },
+        "packages": {
+          "$ref": "#/$defs/PreparedEnvironmentPackages"
+        }
+      },
+      "required": [
+        "home_path"
+      ],
+      "title": "PreparedEnvironment",
+      "type": "object"
+    },
+    "PreparedEnvironmentPackages": {
+      "additionalProperties": false,
+      "description": "The packages a prepared environment installs on its base image, per package manager.",
+      "properties": {
+        "apt": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Apt",
+          "type": "array"
+        },
+        "npm": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Npm",
+          "type": "array"
+        },
+        "pip": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Pip",
+          "type": "array"
+        }
+      },
+      "title": "PreparedEnvironmentPackages",
+      "type": "object"
+    },
     "PresetSeedToolMeta": {
       "description": "The optional display metadata a :class:`PresetSeed` seeds onto its preset's tool_meta.\n\nEach field is applied only where the preset's tool_meta leaves it absent — a seed never overwrites\nan operator-set display value.\n\n``display_name`` is the human tool title; ``tags`` label it in listings;\n``folder_path`` is a ``/``-style path the applier resolves into the tool_meta\nfolder tree (creating missing segments), never a raw stored string.",
       "properties": {
@@ -2574,187 +2781,34 @@
       "title": "PresetSeedToolMeta",
       "type": "object"
     },
-    "ReplyTexts": {
+    "PublishedFiles": {
       "additionalProperties": false,
-      "description": "The caller's words for the platform's fixed participant replies on one route. Frozen, strict keys.\n\n``error`` is sent when a turn the participant sent fails and the target gave no reply;\n``unavailable`` when a message is refused for the state of its session, of its route or of its\nroute's key, or when a session took it and later dropped it;\n``slow_down`` when an address is over the turn cap; ``pairing_linked`` when a pair code was\nredeemed and the two persons merged; ``pairing_unlinked`` when ``/unlink`` detached the\naddress; ``pairing_not_linked`` when ``/unlink`` came from an address linked to nothing;\n``pairing_code_invalid`` when a redeem was refused; ``pairing_code_own_conversation`` when a\ncode was sent back in the conversation it was minted for; ``pairing_code`` is the ``/link`` reply\ncarrying the fresh code, a template that MUST reference ``{pairing_code}`` and may reference\n``{expires_at}`` (the code's ISO-8601 expiry), with no conversion or format spec;\n``pairing_link_unavailable`` when a redeem met a person being erased (its code is consumed,\nso the reply asks for a new one); ``pairing_unlink_unavailable`` when ``/unlink`` met the\nsender's person being erased; ``rejected_unsupported_type`` / ``rejected_too_large`` /\n``rejected_could_not_receive`` / ``rejected_unreadable`` / ``rejected_choice_unavailable``\nare the notices for an inbound message the channel cannot bridge, a file over the cap, a\nfile the channel could not fetch, an inbound message whose body the channel could not read,\nand a tap on a choice the channel can no longer read. Every member but\n``pairing_code`` is literal text: a ``{`` in it is drawn as written. Each is a\n:class:`LocalizedReplyText`, one text per language. A participant reads the text of the\nconversation's language, falling back as the platform orders its languages; where the member is\nabsent or holds none of them, the built-in English reply is sent. An empty catalogue names\nnothing and is refused; an unknown key is refused.",
+      "description": "The measure of what a publish took: how many files, and their sizes in bytes summed.",
       "properties": {
-        "error": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+        "bytes": {
+          "minimum": 0,
+          "title": "Bytes",
+          "type": "integer"
         },
-        "pairing_code": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "pairing_code_invalid": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "pairing_code_own_conversation": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "pairing_link_unavailable": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "pairing_linked": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "pairing_not_linked": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "pairing_unlink_unavailable": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "pairing_unlinked": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "rejected_choice_unavailable": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "rejected_could_not_receive": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "rejected_too_large": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "rejected_unreadable": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "rejected_unsupported_type": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "slow_down": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "unavailable": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LocalizedReplyText"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+        "count": {
+          "minimum": 0,
+          "title": "Count",
+          "type": "integer"
         }
       },
+      "required": [
+        "count",
+        "bytes"
+      ],
+      "title": "PublishedFiles",
+      "type": "object"
+    },
+    "ReplyTexts": {
+      "additionalProperties": {
+        "$ref": "#/$defs/LocalizedReplyText"
+      },
+      "description": "The caller's own texts for the replies of one route: a reply's code to its text per language. Frozen.\n\nThe codes are those the route's door admits, each stated by its :class:`ReplyTextDeclaration`; which they\nare, and which ``{token}`` marks a text may carry, is the route write's check. A person reads the text of\nthe conversation's language, falling back as the platform orders its languages; where the code is absent\nor holds none of them, the declaration's built-in text. An empty catalogue names nothing and is refused.",
+      "minProperties": 1,
       "title": "ReplyTexts",
       "type": "object"
     },
@@ -2899,6 +2953,43 @@
         }
       },
       "title": "SessionInput",
+      "type": "object"
+    },
+    "SessionSource": {
+      "additionalProperties": false,
+      "description": "Content copied from ``path``, a folder or a file of a session's workspace, and the agent that session ran.",
+      "properties": {
+        "agent": {
+          "title": "Agent",
+          "type": "string"
+        },
+        "agent_version": {
+          "minimum": 1,
+          "title": "Agent Version",
+          "type": "integer"
+        },
+        "kind": {
+          "const": "session",
+          "default": "session",
+          "title": "Kind",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "session": {
+          "title": "Session",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session",
+        "agent",
+        "agent_version",
+        "path"
+      ],
+      "title": "SessionSource",
       "type": "object"
     },
     "StateAttach": {
@@ -3642,6 +3733,27 @@
       "title": "StateUpdate",
       "type": "object"
     },
+    "StoredSource": {
+      "additionalProperties": false,
+      "description": "Content copied from storage: ``stored`` is a stored file's id, or a folder of them.",
+      "properties": {
+        "kind": {
+          "const": "stored",
+          "default": "stored",
+          "title": "Kind",
+          "type": "string"
+        },
+        "stored": {
+          "title": "Stored",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stored"
+      ],
+      "title": "StoredSource",
+      "type": "object"
+    },
     "SubmittedEvent": {
       "additionalProperties": false,
       "description": "The form was submitted and its ``submitted`` reaction checks it before it is accepted.",
@@ -3695,6 +3807,20 @@
       "x-tai42-templated-text": {
         "language": "jinja"
       }
+    },
+    "UploadSource": {
+      "additionalProperties": false,
+      "description": "Content sent in the publish request itself.",
+      "properties": {
+        "kind": {
+          "const": "upload",
+          "default": "upload",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "title": "UploadSource",
+      "type": "object"
     }
   },
   "constants": {
@@ -3895,6 +4021,62 @@
         }
       ],
       "title": "ConversationRouteCreateBody"
+    },
+    "ConversionPlace": {
+      "additionalProperties": false,
+      "description": "A place that hands files on, with its lines.\n\n``owner_display_name`` is the owner's name, or their id where no name is kept. ``editable`` says that\nthe caller may set the lines. ``target`` is what the place hands its files to, null for a kind of\nplace that names none.",
+      "properties": {
+        "conversions": {
+          "items": {
+            "$ref": "#/$defs/ConversionPlaceLine"
+          },
+          "title": "Conversions",
+          "type": "array"
+        },
+        "editable": {
+          "title": "Editable",
+          "type": "boolean"
+        },
+        "kind": {
+          "title": "Kind",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "owner": {
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
+        },
+        "owner_display_name": {
+          "title": "Owner Display Name",
+          "type": "string"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Target"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "owner",
+        "owner_display_name",
+        "conversions",
+        "editable",
+        "target"
+      ],
+      "title": "ConversionPlace",
+      "type": "object"
     },
     "FormReactionEvent": {
       "description": "The published form of one form-reaction event.",
@@ -4584,12 +4766,174 @@
       "title": "HookSubject",
       "type": "object"
     },
+    "MediaConversion": {
+      "additionalProperties": false,
+      "description": "A conversion as it is read.\n\n``loaded`` says that its tool is registered in the deployment, ``in_reach`` that the tool is in\nthe caller's reach.",
+      "properties": {
+        "declared_at": {
+          "format": "date-time",
+          "title": "Declared At",
+          "type": "string"
+        },
+        "declared_by": {
+          "title": "Declared By",
+          "type": "string"
+        },
+        "file_argument": {
+          "title": "File Argument",
+          "type": "string"
+        },
+        "from_format": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$",
+          "title": "From Format",
+          "type": "string"
+        },
+        "in_reach": {
+          "title": "In Reach",
+          "type": "boolean"
+        },
+        "is_default": {
+          "title": "Is Default",
+          "type": "boolean"
+        },
+        "loaded": {
+          "title": "Loaded",
+          "type": "boolean"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Owner"
+        },
+        "to_format": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$",
+          "title": "To Format",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from_format",
+        "to_format",
+        "owner",
+        "tool",
+        "file_argument",
+        "is_default",
+        "declared_by",
+        "declared_at",
+        "loaded",
+        "in_reach"
+      ],
+      "title": "MediaConversion",
+      "type": "object"
+    },
+    "MediaConversionDeclare": {
+      "additionalProperties": false,
+      "description": "A conversion as a person declares it, its two formats as they wrote them.\n\n``file_argument`` names the tool's argument that takes the file, null where the tool has one that\ncan. ``make_default`` makes the tool the pair's default where the list has another already.",
+      "properties": {
+        "file_argument": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Argument"
+        },
+        "from_format": {
+          "title": "From Format",
+          "type": "string"
+        },
+        "make_default": {
+          "default": false,
+          "title": "Make Default",
+          "type": "boolean"
+        },
+        "to_format": {
+          "title": "To Format",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from_format",
+        "to_format",
+        "tool"
+      ],
+      "title": "MediaConversionDeclare",
+      "type": "object"
+    },
+    "MediaFormat": {
+      "additionalProperties": false,
+      "description": "One format a person may choose, with its label and the kind of media it is.",
+      "properties": {
+        "format": {
+          "title": "Format",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/MediaKind"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "label",
+        "kind"
+      ],
+      "title": "MediaFormat",
+      "type": "object"
+    },
+    "PlaceConversions": {
+      "additionalProperties": false,
+      "description": "The lines a save sets on a place, all of them; an empty list takes the place's lines away.",
+      "properties": {
+        "conversions": {
+          "items": {
+            "$ref": "#/$defs/ConversionLine"
+          },
+          "title": "Conversions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "conversions"
+      ],
+      "title": "PlaceConversionsBody",
+      "type": "object"
+    },
     "PresetBody": {
-      "description": "The persisted body of a versioned preset.\n\n``base_tool`` is the tool the preset binds; ``description`` is the preset's\nhuman description; ``fixed_kwargs`` are the baked kwargs (each becomes a\nhidden, fixed constant on the bound tool). ``extensions`` is a list of\nextension COMBOS — the SAME shape as a manifest ``extensions`` map value,\neach combo element an extension name or a ``{\"name\", \"config\"}`` mapping\nbinding author config (e.g. an ``ask_external`` verifier) — fed unconverted\nto the structured runtime-attach API at register (an empty outer list means\nno extensions; an empty INNER combo is rejected by the model).\n``output_schema`` is an optional author-set OUTPUT JSON Schema (an object\nschema): it is advertised as the bound tool's output schema and every result is validated\nagainst it at run time — a park is a suspend signal, not a result, and passes.\n``input_schema`` is an optional author-set INPUT JSON\nSchema: it becomes the exposed named tool's input contract, and the caller's\nvalidated object is routed into the base tool's declared payload argument (see\n:class:`PresetInputSchemaSupport`). Only a base tool that DECLARES input-schema\nsupport accepts one; otherwise a set ``input_schema`` is a loud authoring error.\n\n``input_map`` and ``output_map`` are optional jq programs. With an ``input_map`` the\ncaller's object (validated against ``input_schema``, which the map requires) is mapped\nto the base tool's arguments, with the stored ``fixed_kwargs`` readable as ``$fixed``;\nthe mapped object is merged with ``fixed_kwargs`` and a key both set is refused, so a\nfixed value is never overridden. The base tool's result then passes the output stage:\n``output_map`` maps it, and ``output_schema`` validates what the map produced (or the\nraw result when there is no map). An output map never runs over a result that carries\na secret. A ``str`` map is the jq program itself; a\n:class:`~tai42_contract.template.TemplatedText` is rendered to the program.\n\nEach schema is the ``TemplatedText | dict`` union: an inline ``dict`` is the JSON\nSchema document itself; a :class:`~tai42_contract.template.TemplatedText` names a stored\nschema by ``id`` (or carries it inline as ``content``), rendered and parsed as JSON to the\nsame schema at the point of use and save.\n\nEvery field must survive carry-forward on a version save: dropping\n``extensions`` would make the branch tools vanish on reload, dropping\n``base_tool`` would break the bind, dropping ``description`` would strip the\ntool's description, dropping ``output_schema`` would silently un-enforce the\nstructured output, dropping ``input_schema`` would silently un-enforce the\nstructured input, and dropping ``input_map`` or ``output_map`` would silently\nchange what the base tool receives or what the caller gets back.\n\nA ``fixed_kwargs`` scalar-string value written ``!ENV ${VAR}`` is a SECRET\nREFERENCE, not a credential: the server resolves it from the environment at bind\nand the store keeps only the reference — never the resolved value.",
+      "description": "The persisted body of a versioned preset.\n\n``base_tool`` is the tool the preset binds; ``description`` is the preset's\nhuman description; ``fixed_kwargs`` are the baked kwargs (each becomes a\nhidden, fixed constant on the bound tool). ``extensions`` is a list of\nextension COMBOS — the SAME shape as a manifest ``extensions`` map value,\neach combo element an extension name or a ``{\"name\", \"config\"}`` mapping\nbinding author config (e.g. an ``ask_external`` verifier) — fed unconverted\nto the structured runtime-attach API at register (an empty outer list means\nno extensions; an empty INNER combo is rejected by the model).\n``output_schema`` is an optional author-set OUTPUT JSON Schema (an object\nschema): it is advertised as the bound tool's output schema and every result is validated\nagainst it at run time — a park is a suspend signal, not a result, and passes.\n``input_schema`` is an optional author-set INPUT JSON\nSchema: it becomes the exposed named tool's input contract, and the caller's\nvalidated object is routed into the base tool's declared payload argument (see\n:class:`PresetInputSchemaSupport`). Only a base tool that DECLARES input-schema\nsupport accepts one; otherwise a set ``input_schema`` is a loud authoring error.\n\n``input_map`` and ``output_map`` are optional jq programs. With an ``input_map`` the\ncaller's object (validated against ``input_schema``, which the map requires) is mapped\nto the base tool's arguments, with the stored ``fixed_kwargs`` readable as ``$fixed`` and\nthe outcomes of the preset's ``conversions`` as ``$converted``;\nthe mapped object is merged with ``fixed_kwargs`` and a key both set is refused, so a\nfixed value is never overridden. The base tool's result then passes the output stage:\n``output_map`` maps it, and ``output_schema`` validates what the map produced (or the\nraw result when there is no map). An output map never runs over a result that carries\na secret. A ``str`` map is the jq program itself; a\n:class:`~tai42_contract.template.TemplatedText` is rendered to the program.\n\n``conversions`` are the pairs of formats the caller's files are converted by; an empty\nlist converts nothing.\n\nEach schema is the ``TemplatedText | dict`` union: an inline ``dict`` is the JSON\nSchema document itself; a :class:`~tai42_contract.template.TemplatedText` names a stored\nschema by ``id`` (or carries it inline as ``content``), rendered and parsed as JSON to the\nsame schema at the point of use and save.\n\nEvery field must survive carry-forward on a version save: dropping\n``extensions`` would make the branch tools vanish on reload, dropping\n``base_tool`` would break the bind, dropping ``description`` would strip the\ntool's description, dropping ``output_schema`` would silently un-enforce the\nstructured output, dropping ``input_schema`` would silently un-enforce the\nstructured input, dropping ``input_map`` or ``output_map`` would silently\nchange what the base tool receives or what the caller gets back, and dropping\n``conversions`` would leave the caller's files unconverted.\n\nA ``fixed_kwargs`` scalar-string value written ``!ENV ${VAR}`` is a SECRET\nREFERENCE, not a credential: the server resolves it from the environment at bind\nand the store keeps only the reference — never the resolved value.",
       "properties": {
         "base_tool": {
           "title": "Base Tool",
           "type": "string"
+        },
+        "conversions": {
+          "items": {
+            "$ref": "#/$defs/ConversionLine"
+          },
+          "title": "Conversions",
+          "type": "array"
         },
         "description": {
           "title": "Description",
@@ -4650,6 +4994,19 @@
                 "name": "fixed",
                 "sample": {
                   "limit": 10
+                }
+              },
+              {
+                "blurb": "what the preset's conversions made of the caller's files, keyed by each file's media id or served reference as the caller wrote it; a file whose format no conversion names has no key",
+                "name": "converted",
+                "sample": {
+                  "<media id>": {
+                    "error": null,
+                    "format": "text/plain",
+                    "text": "<the whole text>",
+                    "tool": "document_link_to_text",
+                    "url": "<the result's served reference>"
+                  }
                 }
               }
             ]
@@ -4738,11 +5095,18 @@
       "type": "object"
     },
     "PresetSeed": {
-      "description": "A declared default preset a plugin ships for import-time seeding.\n\nA seed names the preset (``name``), its human ``description``, the\n``base_tool`` it binds, and the ``fixed_kwargs`` baked in — the same body a\n:class:`PresetBody` carries — plus the optional author ``input_schema`` /\n``output_schema``, ``input_map`` / ``output_map`` and optional ``tool_meta`` display seed. The applier creates\nor upgrades the preset from this shape; the contract holds only the SHAPE,\nnever the applier logic.\n\nA ``fixed_kwargs`` scalar-string value written ``!ENV ${VAR}`` is a SECRET\nREFERENCE, not a credential: the server resolves it from the environment at bind\nand the store keeps only the reference — never the resolved value.",
+      "description": "A declared default preset a plugin ships for import-time seeding.\n\nA seed names the preset (``name``), its human ``description``, the\n``base_tool`` it binds, and the ``fixed_kwargs`` baked in — the same body a\n:class:`PresetBody` carries — plus the optional author ``input_schema`` /\n``output_schema``, ``input_map`` / ``output_map``, the ``conversions`` of the caller's files and\noptional ``tool_meta`` display seed. The applier creates the preset from this\nshape where it is absent; the contract holds only the SHAPE, never the applier logic.\n\nA ``fixed_kwargs`` scalar-string value written ``!ENV ${VAR}`` is a SECRET\nREFERENCE, not a credential: the server resolves it from the environment at bind\nand the store keeps only the reference — never the resolved value.",
       "properties": {
         "base_tool": {
           "title": "Base Tool",
           "type": "string"
+        },
+        "conversions": {
+          "items": {
+            "$ref": "#/$defs/ConversionLine"
+          },
+          "title": "Conversions",
+          "type": "array"
         },
         "description": {
           "title": "Description",
@@ -4785,6 +5149,19 @@
                 "name": "fixed",
                 "sample": {
                   "limit": 10
+                }
+              },
+              {
+                "blurb": "what the preset's conversions made of the caller's files, keyed by each file's media id or served reference as the caller wrote it; a file whose format no conversion names has no key",
+                "name": "converted",
+                "sample": {
+                  "<media id>": {
+                    "error": null,
+                    "format": "text/plain",
+                    "text": "<the whole text>",
+                    "tool": "document_link_to_text",
+                    "url": "<the result's served reference>"
+                  }
                 }
               }
             ]
@@ -4893,6 +5270,170 @@
       "description": "The rollback snapshot's name.",
       "title": "PreviousProfileName",
       "type": "string"
+    },
+    "PublicationSettings": {
+      "additionalProperties": false,
+      "description": "What a person changes of a publication without publishing.\n\n``tools`` are the names a published page may call. ``sandbox_profile``, an app's alone, absent is the\ndeployment's default profile; ``target`` is a page kind's alone; ``domain`` is the custom domain.",
+      "properties": {
+        "domain": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Domain"
+        },
+        "sandbox_profile": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sandbox Profile"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tools",
+          "type": "array"
+        }
+      },
+      "title": "PublicationSettings",
+      "type": "object"
+    },
+    "PublicationVersionBody": {
+      "additionalProperties": false,
+      "description": "The record of one publish.\n\n``kind`` is ``files``, ``app`` or a page kind's name, and ``store`` the key of the place of the\npublication's bytes; both are the same in every version. ``preview``, the version's own token,\n``files`` and ``source`` are absent on a version with no content. ``environment``, ``start`` and\n``port`` are an app version's alone.",
+      "properties": {
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreparedEnvironment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "files": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PublishedFiles"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "kind": {
+          "minLength": 1,
+          "title": "Kind",
+          "type": "string"
+        },
+        "port": {
+          "anyOf": [
+            {
+              "maximum": 65535,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Port"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9]{8}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Preview"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "discriminator": {
+                "mapping": {
+                  "session": "#/$defs/SessionSource",
+                  "stored": "#/$defs/StoredSource",
+                  "upload": "#/$defs/UploadSource"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/SessionSource"
+                },
+                {
+                  "$ref": "#/$defs/StoredSource"
+                },
+                {
+                  "$ref": "#/$defs/UploadSource"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Start"
+        },
+        "store": {
+          "minLength": 1,
+          "title": "Store",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "store"
+      ],
+      "title": "PublicationVersionBody",
+      "type": "object"
     },
     "RoleDefinition": {
       "description": "An operator-authored role: the one validated shape every access-control surface shares.\n\nShared by the enforcer / membership-check, the management operations, and the generated\nStudio SDK.\n\nA role composes TWO layers. Layer 1 is a KEPT jq security base — carried on\nthe ``condition`` field (from ``ConditionMixin``) so the body round-trips it,\nbut NEVER authored through the grant map: the seed sets it (admin → ``None``,\neditor/viewer → their base jq) and a new role inherits it from its\n``base_tier``. Layer 2 is the editable ``grants`` — a per-tag ACCESS LEVEL\nmap (feature-group TAG name → ``none``/``read``/``write``) naming the role's\nlevel on each feature group. An absent tag means level ``none`` (deny).",

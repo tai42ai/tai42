@@ -15,14 +15,11 @@ is always the plain date and time strings — nothing is recombined.
 The page's own chrome carries the caller's words where set, off the per-send ``wording`` catalogue:
 ``wording.form.title`` is the page title and heading (else "Respond"), each page's primary button
 reads its ``button_label`` (a page-less form's submit button reads ``wording.form.submit``, else
-"Next"/"Submit"), and ``wording.form.back`` labels the Back button (else "Back"). The form page's
-own validation/error sentences (``wording.answer_page.form.*``), the could-not-update sentence
-(``wording.form.update_failed``), the step progress and empty-review lines
-(``wording.form.step_progress`` / ``wording.form.review_empty``), the refusal sentences
-(``wording.answer.rejected``, and ``wording.answer.rejected_final`` for a question that is closed)
-and the submitted and already-answered copy (``wording.answer_page.submitted`` /
-``wording.answer_page.done``) ride escaped ``data-*`` attributes the constant submit script reads;
-absent, each shows its own word, and the step progress and empty-review lines are not drawn.
+"Next"/"Submit"), and ``wording.form.back`` labels the Back button (else "Back"). The step progress
+and empty-review lines (``wording.form.step_progress`` / ``wording.form.review_empty``, not drawn
+when absent), the submitted and already-answered copy (``wording.answer_page.submitted`` /
+``wording.answer_page.done``, else the page's own) and the conversation's replies the page may show
+ride escaped ``data-*`` attributes the constant submit script reads.
 """
 
 from __future__ import annotations
@@ -31,13 +28,14 @@ import html
 import json
 from typing import Any
 
+from tai42_contract.conversations import ResolvedReplyTexts
 from tai42_kit.interactions.form_vocabulary import drawing_order, element_drawing_order, field_names_of
 
 from tai42_skeleton.interactions.form_schema import channel_form_fields, paired_time
 
 from .form_controls import FormRenderError, date_range_group, render_field
 from .form_script import FORM_SUBMIT_SCRIPT
-from .form_shape_attrs import attr_value, field_words
+from .form_shape_attrs import attr_value, field_words, route_words
 
 
 def _page_times(start: str, end: str, names: list[str], properties: dict[str, Any]) -> dict[str, str]:
@@ -149,6 +147,7 @@ def _render_steps_body(
     options_map: dict[str, Any],
     submit_label: str | None,
     field_wording: dict[str, Any],
+    texts: ResolvedReplyTexts,
 ) -> str:
     """The form's ``<section class="step">`` body: one step per page (or one for a page-less form).
 
@@ -175,6 +174,7 @@ def _render_steps_body(
             options=options_map.get(name),
             words=field_words(field_wording, name),
             properties=properties,
+            texts=texts,
         )
 
     def render_elements(elements: list[dict[str, Any]]) -> str:
@@ -194,7 +194,7 @@ def _render_steps_body(
                 continue
             if name in merged:
                 drawn_times = {date_name: control(time_name) for date_name, time_name in grouped_times[name].items()}
-                group = date_range_group(name, merged[name], field_by_name, values, field_wording, drawn_times)
+                group = date_range_group(name, merged[name], field_by_name, values, field_wording, drawn_times, texts)
                 rendered.append(_field_row(name, field_by_name[name][0], group))
             else:
                 rendered.append(_field_row(name, field_by_name[name][0], control(name)))
@@ -226,34 +226,38 @@ def _render_steps_body(
     return "\n".join(steps_html)
 
 
-def _wording_text_attrs(wording: dict[str, Any]) -> str:
-    # The caller's form-page sentences as escaped ``data-*`` attributes the constant submit script
-    # reads. Each is written ONLY when set: for an absent member the script shows its own default word,
-    # or draws nothing where it has none. No caller string is interpolated into markup — only into a
-    # single escaped attribute value the script copies to ``textContent``.
-    answer = wording.get("answer") or {}
+def _text_attrs(wording: dict[str, Any], texts: ResolvedReplyTexts) -> str:
+    # What the constant submit script shows, as escaped ``data-*`` attributes it copies to ``textContent``;
+    # a line nobody worded has none, a text its marks leave empty an empty one. A line the door gives a reason
+    # for has a second text, ``-told``, whose ``{reason}`` the script fills: a route's own text serves both,
+    # and beside the built-in ones the door's own reason is shown.
     form = wording.get("form") or {}
     answer_page = wording.get("answer_page") or {}
-    form_page = answer_page.get("form") or {}
     submitted = answer_page.get("submitted") or {}
     done = answer_page.get("done") or {}
+    # Each token is given back as itself, for the script to fill.
+    update_failed = texts.text("form_update_failed", reason="{reason}")
     sentences = {
-        "text-rejected": answer.get("rejected"),
-        "text-closed": answer.get("rejected_final"),
-        **{f"text-{member}": form.get(member) for member in ("update_failed", "step_progress", "review_empty")},
-        **{
-            f"text-{member}": form_page.get(member)
-            for member in ("failed", "network_error", "choose_one", "date_unavailable")
-        },
-        "submitted-heading": submitted.get("heading"),
-        "submitted-text": submitted.get("text"),
-        "done-heading": done.get("heading"),
-        "done-text": done.get("text"),
+        "text-step_progress": form.get("step_progress"),
+        "text-review_empty": form.get("review_empty"),
+        "text-refused": texts.text("form_refused", fields=""),
+        "text-refused-told": texts.text("answer_rejected", reason="{reason}"),
+        "text-closed": texts.text("question_closed"),
+        "text-update_failed": update_failed,
+        "text-update_failed-told": update_failed if route_words(texts, "form_update_failed") else "{reason}",
+        "text-failed": texts.text("form_submit_failed"),
+        "text-network_error": texts.text("network_error"),
+        "submitted-heading": submitted.get("heading") or "Done",
+        "submitted-text": submitted.get("text") or "Your response has been submitted.",
+        "done-heading": done.get("heading") or "Done",
+        "done-text": done.get("text") or texts.text("question_already_answered"),
     }
-    return "".join(f' data-{name}="{attr_value(sentence)}"' for name, sentence in sentences.items() if sentence)
+    return "".join(
+        f' data-{name}="{attr_value(sentence)}"' for name, sentence in sentences.items() if sentence is not None
+    )
 
 
-def _render_form_page(format_payload: dict[str, Any] | None) -> str:
+def _render_form_page(format_payload: dict[str, Any] | None, texts: ResolvedReplyTexts) -> str:
     """Render the schema-driven HTML form for a channel-delivered form question.
 
     Uses the SAME subset walk (``channel_form_fields``) that ``ask`` enforces at ask time.
@@ -261,8 +265,8 @@ def _render_form_page(format_payload: dict[str, Any] | None) -> str:
     the fields into ordered steps (Back/Next/Submit, one visible at a time), each drawing its
     elements in order, a REVIEW page showing a generic readback of the entered values, and
     conditional show/hide per field. The form carries ``novalidate``: its submit script runs every
-    check itself (a missing required value shows the caller's ``required`` sentence when set, else
-    the browser's own prompt), so a broken shape shows the field's sentence rather than the
+    check itself (a missing required value shows the caller's ``required`` sentence, else the
+    route's, else the browser's own prompt), so a broken shape shows the field's sentence rather than the
     browser's words. A schema outside the subset raises ``FormRenderError``; the GET door maps that
     to a loud 500 (the server-bug backstop for a record that bypassed ``ask``).
     """
@@ -281,13 +285,19 @@ def _render_form_page(format_payload: dict[str, Any] | None) -> str:
     titles = {name: str(prop.get("title") or name) for name, prop, _ in fields}
     labels = {name: titles[name] for name in drawing_order(list(titles), {name: prop for name, prop, _ in fields})}
     # The caller's per-send words ride the ``wording`` catalogue in the stored payload. Its ``form``
-    # chapter carries the page's chrome (title/back/the page-less submit label), the per-field words
-    # and the could-not-update sentence; its ``answer`` and ``answer_page`` chapters carry the other
-    # sentences the constant submit script draws.
+    # chapter carries the page's chrome (title/back/the page-less submit label) and the per-field words;
+    # its ``answer_page`` chapter the copy of the page's end states.
     wording = payload.get("wording") or {}
     form = wording.get("form") or {}
     body = _render_steps_body(
-        payload.get("pages"), fields, field_by_name, values, options_map, form.get("submit"), form.get("fields") or {}
+        payload.get("pages"),
+        fields,
+        field_by_name,
+        values,
+        options_map,
+        form.get("submit"),
+        form.get("fields") or {},
+        texts,
     )
     labels_attr = attr_value(json.dumps(labels))
     form_title = form.get("title")
@@ -295,7 +305,7 @@ def _render_form_page(format_payload: dict[str, Any] | None) -> str:
     back_label = form.get("back")
     # The page's own word decides no direction: the row takes it from the form's words.
     back_button = f">{html.escape(str(back_label))}" if back_label else ' dir="ltr">Back'
-    text_attrs = _wording_text_attrs(wording)
+    text_attrs = _text_attrs(wording, texts)
     return (
         "<!doctype html>\n"
         f'<html><head><meta charset="utf-8"><title>{heading}</title>\n'

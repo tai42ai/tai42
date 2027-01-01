@@ -1,4 +1,8 @@
-"""The event door ``submit_event`` — a structured event as a turn on an existing thread."""
+"""The doors of a structured event, a turn on an existing thread.
+
+``submit_event`` takes an event as its caller built it; ``accept_reaction`` builds one from a participant's emoji
+on a message.
+"""
 
 from __future__ import annotations
 
@@ -7,14 +11,22 @@ from collections.abc import Awaitable, Callable
 from typing import NamedTuple
 from uuid import uuid4
 
-from tai42_contract.conversations import ConversationEventSubmission, ConversationRoute, conversation_door_kind
+from tai42_contract.channels import MessageReactionIn
+from tai42_contract.conversations import (
+    ConversationEvent,
+    ConversationEventSubmission,
+    ConversationRoute,
+    ReactionRateLimitedError,
+    conversation_door_kind,
+)
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
-from tai42_skeleton.conversations.caps import get_turn_caps
-from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.caps import AddressAdmission, TurnCaps, get_turn_caps
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.person_thread import _held_addresses, newest_person_route_record
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.reply_to import resolve_reply_to
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id, person_thread_id
 from tai42_skeleton.conversations.turn.admission import admit_caller, refuse_turn_while_reloading
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult, _api_wait_or_callback
@@ -24,12 +36,13 @@ from tai42_skeleton.conversations.turn.errors import (
     ThreadNotFoundError,
     UnauthenticatedApiCallerError,
 )
-from tai42_skeleton.conversations.turn.keys import _api_address_principal
+from tai42_skeleton.conversations.turn.keys import _api_address_principal, _reaction_bucket_key
 from tai42_skeleton.conversations.turn.record import _new_record
 from tai42_skeleton.conversations.turn.redrive import _resolve_stranded_intake
 from tai42_skeleton.conversations.turn.routing import (
     _Multichannel,
     _multichannel_context,
+    _resolve_channel_route,
     _resolve_thread,
     resolve_listed_thread,
 )
@@ -175,36 +188,124 @@ async def submit_event(
         )
     route = await _get_event_route(route_name)
     store = cache.get_conversations_manager().records
-    thread_id, client_address, record_caller_principal, multichannel = await _resolve_event_thread(
-        store, route, submission, caller_principal
+    thread = await _resolve_event_thread(store, route, submission, caller_principal)
+    submitted = await _submit_on_thread(
+        store,
+        route,
+        thread,
+        submission.event,
+        submitted_by=caller_principal,
+        admit=lambda caps: admit_caller(caps, route, caller_principal, thread.thread_id),
     )
-    event = submission.event
-    event_id = event.event_id
+    if submitted.completed is None or conversation_door_kind(route.door) == "channel":
+        # An event accepted before runs nothing. A channel-target event delivers to the thread's
+        # address on completion, exactly as the channel door does. Either way the caller gets the
+        # accepted id back.
+        return ApiSubmitResult(message_id=submitted.message_id, thread_id=thread.thread_id, answer=None)
+    wait_seconds = get_turn_caps().clamp_sync_wait(submission.wait_seconds, route)
+    return await _api_wait_or_callback(
+        submitted.completed, submitted.message_id, thread.thread_id, wait_seconds, client_connected
+    )
 
+
+async def accept_reaction(
+    channel: str, our_identity: str, client_address: str, cap_key: str, reaction: MessageReactionIn
+) -> None:
+    """Run a participant's emoji on a message, or its removal, as a ``reaction`` event on their thread.
+
+    See :meth:`AppConversations.accept_reaction`. While a config reload holds the reload gate it refuses first with
+    :class:`~tai42_contract.errors.ServerReloadingError` (retriable), before any read or write. An address with no
+    thread on the route raises :class:`ThreadNotFoundError`.
+    """
+    refuse_turn_while_reloading()
+    channel_identity = canonical_address(our_identity)
+    address = canonical_address(client_address)
+    cap_bucket = canonical_address(cap_key)
+    route = await _resolve_channel_route(channel, channel_identity)
+    multichannel = await _multichannel_context(route, address=address, accountable=cap_bucket)
+    store = cache.get_conversations_manager().records
+    thread_id = await _address_conversation(store, route, multichannel, address)
+    message = await resolve_reply_to(
+        store,
+        channel=channel,
+        our_identity=channel_identity,
+        client_address=address,
+        thread_id=thread_id,
+        medium_message_id=reaction.medium_message_id,
+    )
+    event = ConversationEvent(
+        event_id=reaction.event_id,
+        kind="reaction",
+        payload={
+            "emoji": reaction.emoji,
+            "removed": reaction.removed,
+            "participant": reaction.participant,
+            "message": message.model_dump(mode="json"),
+        },
+    )
+
+    def _admit(caps: TurnCaps) -> None:
+        rate = caps.effective_rate(route.turns_per_hour_override)
+        if caps.admit_address(_reaction_bucket_key(route.route_name, cap_bucket), rate) is not AddressAdmission.ADMIT:
+            raise ReactionRateLimitedError(
+                f"the reactions of {cap_bucket!r} are over their rate cap of {rate}/hour on route {route.route_name!r}"
+            )
+
+    await _submit_on_thread(
+        store,
+        route,
+        _EventThread(thread_id, address, None, multichannel),
+        event,
+        submitted_by=None,
+        admit=_admit,
+    )
+
+
+class _SubmittedEvent(NamedTuple):
+    """The turn an event runs as; ``completed`` is ``None`` where the event had been accepted before."""
+
+    message_id: str
+    completed: asyncio.Future[ConversationRecord] | None
+
+
+async def _submit_on_thread(
+    store: ConversationRecordStore,
+    route: ConversationRoute,
+    thread: _EventThread,
+    event: ConversationEvent,
+    *,
+    submitted_by: str | None,
+    admit: Callable[[TurnCaps], None],
+) -> _SubmittedEvent:
+    """Admit ``event`` on ``thread``, record it durably under its ``event_id`` claim and schedule its turn.
+
+    ``admit`` takes the event's place under the hourly cap or raises. It runs only for an event no turn owns yet,
+    and before anything is written, so a refused event leaves its ``event_id`` free.
+    """
     # Cheap read-check before any admission write: an already-claimed event returns the
     # owning turn's identity and runs nothing (idempotency).
-    owner = await store.get_event_owner(route_name, event_id)
+    owner = await store.get_event_owner(route.route_name, event.event_id)
     if owner is not None:
-        return ApiSubmitResult(message_id=owner, thread_id=thread_id, answer=None)
+        return _SubmittedEvent(owner, None)
 
     message_id = str(uuid4())
     caps = get_turn_caps()
-    admit_caller(caps, route, caller_principal, thread_id)
-    caps.reserve_thread_slot(thread_id)
+    admit(caps)
+    caps.reserve_thread_slot(thread.thread_id)
     intake_token = uuid4().hex
     intake = _new_record(
         route=route,
         message_id=message_id,
-        thread_id=thread_id,
-        client_address=client_address,
-        caller_principal=record_caller_principal,
+        thread_id=thread.thread_id,
+        client_address=thread.client_address,
+        caller_principal=thread.caller_principal,
         provider_message_id=None,
         inbound_text="",
         inbound_kind="event",
         inbound_event=event.model_dump(mode="json"),
-        submitted_by=caller_principal,
+        submitted_by=submitted_by,
         delivery_status=DeliveryStatus.ACCEPTED,
-        multichannel=multichannel is not None,
+        multichannel=thread.multichannel is not None,
     )
     try:
         # The record, the event claim and the thread-mode refresh land in one atomic step,
@@ -214,34 +315,28 @@ async def submit_event(
             intake,
             route=route,
             intake_token=intake_token,
-            claim_key=store.settings.keyspace.event_dedupe_key(route_name, event_id),
+            claim_key=store.settings.keyspace.event_dedupe_key(route.route_name, event.event_id),
             refresh_mode=True,
         )
     except asyncio.CancelledError:
-        caps.release_thread_slot(thread_id)
+        caps.release_thread_slot(thread.thread_id)
         _spawn_intake_resolution(message_id)
         raise
     except Exception:
-        caps.release_thread_slot(thread_id)
+        caps.release_thread_slot(thread.thread_id)
         await _resolve_stranded_intake(message_id)
         raise
     if claimed_owner != message_id:
-        caps.release_thread_slot(thread_id)
-        return ApiSubmitResult(message_id=claimed_owner, thread_id=thread_id, answer=None)
+        caps.release_thread_slot(thread.thread_id)
+        return _SubmittedEvent(claimed_owner, None)
 
-    deliver_on_completion = conversation_door_kind(route.door) == "channel"
     completed = await _schedule_turn(
         caps,
         route=route,
         intake=intake,
         text="",
         intake_token=intake_token,
-        deliver_on_completion=deliver_on_completion,
-        multichannel=multichannel,
+        deliver_on_completion=conversation_door_kind(route.door) == "channel",
+        multichannel=thread.multichannel,
     )
-    if deliver_on_completion:
-        # A channel-target event delivers to the thread's address on completion, exactly as
-        # the channel door does; the caller gets the accepted id back.
-        return ApiSubmitResult(message_id=message_id, thread_id=thread_id, answer=None)
-    wait_seconds = caps.clamp_sync_wait(submission.wait_seconds, route)
-    return await _api_wait_or_callback(completed, message_id, thread_id, wait_seconds, client_connected)
+    return _SubmittedEvent(message_id, completed)

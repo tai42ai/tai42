@@ -102,7 +102,7 @@ async def test_a_reaction_receives_and_returns_the_questions_clock_as_an_instant
         continuation_identity="svc-key",
         reaction_tool="react_tool",
     )
-    update = await reaction_module.react("i1", {"kind": "field_changed", "field": "at"}, dict(_CLOCK))
+    update = await reaction_module.react("i1", {"kind": "field_changed", "field": "at"}, dict(_CLOCK), locale=None)
     assert received == _INSTANT
     assert update["values"] == {"at": "2026-01-15T10:00:00+01:00"}
 

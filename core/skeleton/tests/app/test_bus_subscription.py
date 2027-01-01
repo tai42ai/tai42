@@ -93,6 +93,7 @@ from .._fakes.bus import FakeBus
 from .._fakes.client_ctx import client_ctx_on_server
 from .._fakes.kit_redis import KitFakeRedis
 from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
 from .._worker_bus import enable_bus
@@ -1077,6 +1078,8 @@ def _install_manager(monkeypatch: pytest.MonkeyPatch, items: dict[str, str]) -> 
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
     return manager

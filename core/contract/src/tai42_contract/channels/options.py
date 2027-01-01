@@ -10,7 +10,13 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from tai42_contract.interactions.models import MEDIA_CAPTION_MAX_CHARS, MediaItem, MediaKind, validate_action_url
+from tai42_contract.interactions.models import (
+    MEDIA_CAPTION_MAX_CHARS,
+    MediaItem,
+    MediaKind,
+    media_as_sent,
+    validate_action_url,
+)
 
 # Generous platform abuse bound on a notification's tappable option list — NOT a per-medium
 # UX limit. A tappable option set persists into every replayed transcript/feed frame, so one
@@ -233,8 +239,10 @@ def check_header(value: MediaItem | None) -> MediaItem | None:
     None means
     none; a present item is display media (image/document/video/audio), never a ``link`` (an
     anchor is content, not a header). The item's own url/kind shape is :class:`MediaItem`'s
-    concern. Raises ``ValueError``.
+    concern; the item is taken as its sender gave it. Raises ``ValueError``.
     """
-    if value is not None and value.kind is MediaKind.LINK:
+    if value is None:
+        return None
+    if value.kind is MediaKind.LINK:
         raise ValueError("header media must be a display item (image/document/video/audio), not a link")
-    return value
+    return media_as_sent(value)

@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { ChatApiError, isSessionMissing, uploadAttachment } from '@/api';
 import type { MediaItem, MediaKind } from '@/transcript-model';
+import { replyText } from '@/words';
 
 /** Where one tray attachment is in its lifecycle: queued offline, uploading, ready
  * to be referenced on the wire, or failed. */
@@ -45,17 +46,10 @@ export interface AttachItem {
   readonly url: string | null;
 }
 
-const TOO_LARGE = 'That file is too large.';
-const NOT_SUPPORTED = 'That file type is not supported.';
-const STORE_UNAVAILABLE = "Attachments aren't available right now.";
-const FAILED_RETRY = 'Upload failed — tap to retry.';
-const OFFLINE = "You're offline — the upload will retry when you reconnect.";
-
-/** The refusal shown when a selection would take the tray past the per-message cap
- * the shell advertised. The messages door's 422 is the authoritative backstop; this
- * is the earlier, friendlier stop so the visitor is not sent to a failed send. */
-export function attachCapCopy(max: number): string {
-  return `You can attach up to ${max} ${max === 1 ? 'file' : 'files'} per message.`;
+/** What a selection past the per-message cap the shell advertised is told. The messages door's
+ * 422 is the authoritative backstop; this is the earlier stop, before a send that must fail. */
+export function attachLimitText(max: number): string {
+  return replyText('attachments_limit', { max });
 }
 
 let attachIdSeq = 0;
@@ -85,19 +79,19 @@ export function formatBytes(size: number): string {
   return `${value.toFixed(value >= 10 || Number.isInteger(value) ? 0 : 1)} ${units[unit]}`;
 }
 
-/** The inline copy for one upload failure, mapped from the door's `code` (then its
+/** The reply for one upload failure, mapped from the door's `code` (then its
  * status), so the visitor reads why it failed rather than a raw diagnostic. */
 function reasonFor(error: unknown): string {
   if (error instanceof ChatApiError) {
     // The session is gone: the door's own reload copy is the reason, and the page
     // enters its ended state (see `runUpload`).
     if (isSessionMissing(error)) return error.message;
-    if (error.code === 'media_too_large') return TOO_LARGE;
-    if (error.code === 'media_type_not_allowed') return NOT_SUPPORTED;
-    if (error.code === 'media_store_unavailable') return STORE_UNAVAILABLE;
-    if (error.status === 413) return TOO_LARGE;
+    if (error.code === 'media_too_large') return replyText('upload_too_large');
+    if (error.code === 'media_type_not_allowed') return replyText('upload_type_not_supported');
+    if (error.code === 'media_store_unavailable') return replyText('upload_store_unavailable');
+    if (error.status === 413) return replyText('upload_too_large');
   }
-  return FAILED_RETRY;
+  return replyText('upload_failed');
 }
 
 /** Read an image as a `data:` URL for the client-side preview; resolves `null` when
@@ -174,7 +168,7 @@ function runUpload(item: AttachItem, ctx: UploadCtx): void {
       ctx.controllers.delete(item.id);
       if (controller.signal.aborted) return;
       if (!ctx.connectedRef.current) {
-        ctx.patch(item.id, { status: 'pending', reason: OFFLINE });
+        ctx.patch(item.id, { status: 'pending', reason: replyText('upload_offline') });
         return;
       }
       const reason = reasonFor(error);
@@ -209,10 +203,10 @@ function performAdd(
     if (item.kind === 'image')
       void readImagePreview(file).then((url) => ctx.patch(item.id, { previewUrl: url }));
     if (online) runUpload(item, ctx);
-    else ctx.announce(`${file.name} — ${OFFLINE}`);
+    else ctx.announce(`${file.name} — ${replyText('upload_offline')}`);
   }
   if (maxAttachments !== null && accepted.length < files.length)
-    ctx.announce(attachCapCopy(maxAttachments));
+    ctx.announce(attachLimitText(maxAttachments));
 }
 
 /** The compose tray: the attachments being prepared, and the doors that add, remove,
@@ -256,7 +250,7 @@ function makeAttachItem(file: File, online: boolean): AttachItem {
     kind: attachKind(file),
     status: online ? 'uploading' : 'pending',
     previewUrl: null,
-    reason: online ? null : OFFLINE,
+    reason: online ? null : replyText('upload_offline'),
     mediaId: null,
     url: null,
   };
@@ -350,7 +344,7 @@ export function useUploads(params: {
   const anyInFlight = useMemo(() => items.some((item) => item.status === 'uploading'), [items]);
   const atCap = maxAttachments !== null && items.length >= maxAttachments;
   const announceCap = useCallback(() => {
-    if (maxAttachments !== null) setAnnouncement(attachCapCopy(maxAttachments));
+    if (maxAttachments !== null) setAnnouncement(attachLimitText(maxAttachments));
   }, [maxAttachments]);
 
   return {

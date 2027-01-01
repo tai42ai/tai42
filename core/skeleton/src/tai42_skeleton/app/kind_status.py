@@ -46,6 +46,7 @@ from tai42_skeleton.interactions.settings import interactions_store_configured
 from tai42_skeleton.monitoring.noop import NoOpMonitoring
 from tai42_skeleton.monitoring.registry import get_monitoring_staged
 from tai42_skeleton.plugins.registry import StudioPluginError, current_registry_staged
+from tai42_skeleton.publications.publishing_read import publishing_configured, publishing_setting
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
 from tai42_skeleton.settings.rate_limit import RateLimitSettings
 from tai42_skeleton.states.db import STATES_COMPONENT, states_store_configured
@@ -269,7 +270,7 @@ class FeatureSetting:
 
 @dataclass(frozen=True)
 class GatedFeature:
-    """One DB-backed feature gate's registration.
+    """One feature gate's registration.
 
     The single source the live ``kinds`` table, the environment health checks, the generated
     OFF-behavior doc and the boot-time check of a plugin's required features read.
@@ -308,8 +309,8 @@ def _store_setting(component: str) -> FeatureSetting:
     )
 
 
-# The DB-backed feature gates: each is a kind whose ``off`` state is the honest
-# answer when a setting it needs is not configured. Access control is deliberately absent: its
+# The feature gates: each is a kind whose ``off`` state is the honest answer
+# when a setting it needs is not configured. Access control is deliberately absent: its
 # off-state already surfaces through the ``identity`` row.
 _GATED_FEATURES: list[GatedFeature] = [
     GatedFeature(
@@ -356,6 +357,12 @@ _GATED_FEATURES: list[GatedFeature] = [
         off_behavior="Folder and tag reads answer 200 empty; writes refuse 501 tool-meta-not-configured.",
     ),
     GatedFeature(
+        kind="media_formats",
+        label="Media conversions",
+        settings=(_store_setting(SKELETON_COMPONENT),),
+        off_behavior="The list of conversions answers 200 empty; its writes refuse 501 media-formats-not-configured.",
+    ),
+    GatedFeature(
         kind="connectors",
         label="Connectors store",
         settings=(
@@ -385,11 +392,20 @@ _GATED_FEATURES: list[GatedFeature] = [
         ),
         off_behavior="Every states read and write refuses 501 states-not-configured.",
     ),
+    GatedFeature(
+        kind="publishing",
+        label="Publishing",
+        settings=(FeatureSetting(var=publishing_setting, configured=publishing_configured),),
+        off_behavior=(
+            "Every publishing read and write refuses 501 publishing-not-configured; the published surface answers "
+            "no host."
+        ),
+    ),
 ]
 
 
 def gated_features() -> dict[str, GatedFeature]:
-    """Every DB-backed feature gate keyed by its ``kind`` — the names a plugin's spec ``requires`` list resolves to."""
+    """Every feature gate keyed by its ``kind`` — the names a plugin's spec ``requires`` list resolves to."""
     return {feature.kind: feature for feature in _GATED_FEATURES}
 
 
@@ -422,10 +438,9 @@ def collect_kind_status() -> list[KindStatus]:
     """Snapshot every pluggable kind's live status, read-only.
 
     Eleven pluggable-kind rows (identity, accounts, monitoring, storage, files, backend,
-    sandbox, channels, webhook verifiers, config, studio plugins) plus one row per DB-backed
-    gated feature (tool_runs, interactions, rate_limit, marketplace store, tool_meta,
-    connectors, versioning) whose ``off`` state is the honest answer when a setting it
-    needs is not configured. Reads the process/app registries and the feature settings as they
+    sandbox, channels, webhook verifiers, config, studio plugins) plus one row per gated
+    feature whose ``off`` state is the honest answer when a setting it needs is not
+    configured. Reads the process/app registries and the feature settings as they
     stand; each row is ``active``, ``default``, or ``off``. The ``files`` row is ``off``
     when a package of the ``files`` extra cannot be found, with the install line as its
     detail. Two documented errors become an ``off`` row: the not-built

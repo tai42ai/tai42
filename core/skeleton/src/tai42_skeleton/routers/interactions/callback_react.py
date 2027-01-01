@@ -15,9 +15,11 @@ from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.interactions import FormReactionClosedError, FormReactionHandlerError, FormReactionRequestError
+from tai42_contract.locale import accept_language_locale
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.conversations.drawn_replies import question_replies
 from tai42_skeleton.interactions.callback_claim import resolve_claim
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import react
@@ -64,20 +66,22 @@ async def _callback_react(request: Request, raw: bytes) -> Response:
     resolved = await resolve_claim(request.path_params["ticket"])
     if resolved is None:
         return callback_json({"error": "not found"}, 404)
-    interaction_id, _state = resolved
+    interaction_id, state = resolved
     parsed = _parse_react_body(raw)
     if isinstance(parsed, Response):
         return parsed
     event, values = parsed
+    locale = accept_language_locale(request.headers)
     try:
-        update = await react(interaction_id, event, values)
+        update = await react(interaction_id, event, values, locale=locale)
     except FormReactionClosedError as exc:
         return callback_json({"error": exc.reason}, 409)
     except FormReactionRequestError as exc:
         return callback_json({"error": exc.reason}, 400)
-    except FormReactionHandlerError as exc:
+    except FormReactionHandlerError:
         logger.exception("reaction callback: handler failed for interaction %s", interaction_id)
-        return callback_json({"error": exc.reason}, 502)
+        replies = question_replies(interaction_id, state, inbound_locale=locale)
+        return callback_json({"error": await replies.text("form_update_failed", reason="")}, 502)
     return callback_json({"data": {"update": update}}, 200)
 
 

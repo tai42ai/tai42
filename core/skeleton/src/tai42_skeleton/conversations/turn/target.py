@@ -8,9 +8,9 @@ Builds the completed record the transition persists. The target kinds fork here:
 * ``agent`` (an agent template) and ``session`` — the turn delivers the message as an input of a session (the
   address's, opened on its first message, for a template; the one named, for a session) and the record names that
   session and takes no reply: the session's holder runs the route's turn around its own
-  (:mod:`~tai42_skeleton.conversations.route_turn`) and sends its replies, its dropped input's line and a turn with
-  no reply's line to the address in its one send order. A refusal before the session took the message is the
-  record's failed turn, answered from the catalogue.
+  (:mod:`~tai42_skeleton.conversations.route_turn`) and sends its replies, its dropped input's line and the line of
+  a turn with no reply to the address in its one send order; a turn stopped before its agent ran is owed no line. A
+  refusal before the session took the message is the record's failed turn, answered from the catalogue.
 """
 
 from __future__ import annotations

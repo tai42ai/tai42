@@ -2,8 +2,7 @@
 
 Two answer-time rules live here. :func:`effective_answer_schema` shapes the stored schema
 for one send: the per-send option lists replace the published ``enum`` and a reaction-fed
-choice is checked by type alone. :func:`date_constraint_errors` (and its first-item
-sentence, :func:`date_constraint_mismatch`) judges the submitted dates against the
+choice is checked by type alone. :func:`date_refusals` judges the submitted dates against the
 platform date-constraint keys a date property carries -- ``minDate``/``maxDate``,
 ``unavailableDates``, and a ``rangeStart`` pair's order and ``minDays``/``maxDays`` span,
 a same-date pair ordered by its ``timeOf`` times. The keys themselves, and their
@@ -14,7 +13,7 @@ from __future__ import annotations
 
 import datetime
 import re
-from collections.abc import Collection, Iterator
+from collections.abc import Collection
 from typing import Any
 
 import jsonschema
@@ -32,7 +31,6 @@ from tai42_kit.interactions.form_values import FormValues
 from tai42_kit.interactions.form_vocabulary import DATE_CONSTRAINT_KEYS, FORM_WEEKDAYS, FORMAT_PATTERNS, hidden_in_group
 
 from tai42_skeleton.interactions.form_schema import form_schema_validator, paired_time
-from tai42_skeleton.interactions.form_shape_words import shape_sentence
 
 # The two formats that carry a real calendar date, so date constraints (bounds,
 # unavailable days, a range pairing) apply to them.
@@ -292,24 +290,6 @@ def date_refusals(
         return _DateRules(schema).errors(answer, came, [schema], [])
     except RecursionError as exc:
         raise ValueError("answer nests too deeply to check") from exc
-
-
-def date_constraint_errors(schema: dict[str, Any], answer: dict[str, Any]) -> Iterator[DateConstraintError]:
-    """The :func:`date_refusals` of ``answer`` as ``(field, kind, params)``, the form's own field that holds each."""
-    for place, kind, params in date_refusals(schema, answer):
-        yield str(place[0]), kind, params
-
-
-def date_constraint_mismatch(schema: dict[str, Any], answer: dict[str, Any]) -> tuple[str, str] | None:
-    """The first date field of ``answer`` that breaks a platform date constraint, as ``(message, field)``.
-
-    The first item of :func:`date_constraint_errors`, with the platform's plain sentence for its
-    kind (:func:`~tai42_skeleton.interactions.form_shape_words.shape_sentence`); ``None`` when every
-    date field holds.
-    """
-    for field, kind, params in date_constraint_errors(schema, answer):
-        return shape_sentence(kind, params), field
-    return None
 
 
 def send_options(data: Any) -> dict[str, Any]:

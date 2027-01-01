@@ -114,11 +114,9 @@ class TaiUser(AuthenticatedUser):
     """The authenticated principal placed in the request scope on a fully successful auth + policy pass.
 
     Subclassing the mcp-SDK ``AuthenticatedUser`` is what makes the SDK's
-    bearer-auth route gate (``RequireAuthMiddleware``, which admits a request only
-    when ``isinstance(scope["user"], AuthenticatedUser)``) and its
-    ``AuthContextMiddleware`` (which powers ``get_access_token()`` inside tools)
-    recognize this authenticated principal on the main ``/mcp`` and ``/sse``
-    endpoints and admit the request.
+    ``AuthContextMiddleware`` (which powers ``get_access_token()`` inside tools) and its
+    transports (which let only the principal that opened a session use it) recognize this
+    authenticated principal.
 
     ``fastmcp``'s ``AccessToken`` subclasses the mcp-SDK ``AccessToken`` that
     ``AuthenticatedUser.__init__`` expects, so the token the backend already holds

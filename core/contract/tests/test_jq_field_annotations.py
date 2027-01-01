@@ -123,8 +123,10 @@ def test_preset_maps_carry_the_preset_map_annotations(model: type[BaseModel]) ->
     assert _annotation(model, "output_map") == PRESET_OUTPUT_MAP_ANNOTATION
 
 
-def test_preset_input_map_reads_fixed_kwargs_as_fixed() -> None:
-    assert _variable_names(PRESET_INPUT_MAP_ANNOTATION) == ["fixed"]
+def test_preset_input_map_reads_the_fixed_kwargs_and_the_converted_files() -> None:
+    assert _variable_names(PRESET_INPUT_MAP_ANNOTATION) == ["fixed", "converted"]
+    converted = PRESET_INPUT_MAP_ANNOTATION["variables"][1]
+    assert [set(outcome) for outcome in converted["sample"].values()] == [{"format", "tool", "url", "text", "error"}]
     assert "variables" not in PRESET_OUTPUT_MAP_ANNOTATION
 
 

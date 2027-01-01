@@ -1,8 +1,7 @@
 """The counts a person's counted limits are measured against, each registered by the owner of the counted things.
 
-A counted limit's count is its owner's concern — the sessions not closed, the agent templates
-owned — so the owner registers how it counts, over a person's principals, and the limits read
-it without knowing the counted kind.
+A counted limit's count is its owner's concern, so the owner registers how it counts, over a
+person's principals, and the limits read it without knowing the counted kind.
 """
 
 from __future__ import annotations
@@ -13,7 +12,7 @@ from typing import Final, Literal
 from tai42_skeleton.operations.errors import OperationFailedError
 
 #: The limits whose figure is a count of things a person holds.
-CountedLimit = Literal["max_open_sessions", "max_agents"]
+CountedLimit = Literal["max_open_sessions", "max_agents", "max_publications", "max_apps"]
 
 #: How a counted limit's things are counted over a person's principal ids.
 UsageCount = Callable[[Sequence[str]], Awaitable[int]]

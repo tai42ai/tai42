@@ -13,6 +13,7 @@ from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import NoStorageProviderError, ResourceManager
 
 from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
 
@@ -26,6 +27,8 @@ async def test_dead_by_default_raises_loudly() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )  # provider is None
 
     with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
@@ -47,6 +50,8 @@ async def test_render_by_id_with_registered_provider() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
 
     rendered = await manager.render_by_id("greeting.j2", {"name": "World"})
@@ -61,6 +66,8 @@ async def test_render_by_content_needs_no_provider() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
 
     rendered = await manager.render_templated_text(TemplatedText(content="Hi {{ who }}", kwargs={"who": "there"}))
@@ -78,6 +85,8 @@ async def test_upload_then_render() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
 
     await manager.upload_template("msg.j2", "Count: {{ n }}")
@@ -102,6 +111,8 @@ async def test_load_rejects_traversal_id() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
 
     with pytest.raises(UnsafeTemplatePathError):
@@ -122,6 +133,8 @@ async def test_load_accepts_clean_id() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     data, _mime = await manager.load("clean/name.j2", with_mime=False)
     assert data == b"hello"
@@ -144,6 +157,8 @@ async def test_load_and_fetch_refuse_a_non_canonical_key_with_the_guard_message(
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     message = f"non-canonical store key {key!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
     with pytest.raises(UnsafeTemplatePathError) as loaded:
@@ -167,6 +182,8 @@ async def test_resolve_image_rejects_traversal_id() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
 
     with pytest.raises(UnsafeTemplatePathError):
@@ -196,6 +213,8 @@ async def test_render_and_fetch_by_id_reject_traversal() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
 
     with pytest.raises(TemplateNotFoundError) as fetched:
@@ -232,6 +251,8 @@ async def test_delete_template_missing_is_noop_at_the_store_seam() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
 
     # No raise despite the provider raising FileNotFoundError for the absent key.
@@ -245,6 +266,8 @@ def test_every_manager_carries_a_new_epoch() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     second = ResourceManager(
         None,
@@ -252,6 +275,8 @@ def test_every_manager_carries_a_new_epoch() -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     assert second.epoch > first.epoch
     assert first.generation == second.generation == 0
@@ -272,6 +297,8 @@ def test_each_local_eviction_seam_bumps_the_generation_once(evict) -> None:
         held_templates=app_held_templates,
         held_alone=agent_holders_of,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     evict(rm)
     assert rm.generation == 1
@@ -291,6 +318,8 @@ def test_cache_enabled_reads_the_settings(monkeypatch: pytest.MonkeyPatch) -> No
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
         ).cache_enabled
         is False
     )
@@ -302,6 +331,8 @@ def test_cache_enabled_reads_the_settings(monkeypatch: pytest.MonkeyPatch) -> No
             held_templates=app_held_templates,
             held_alone=agent_holders_of,
             stored_uses=EveryStoredIdUsable,
+            deployment_media_id=no_media_of_this_deployment,
+            load_served_media=unread_served_media,
         ).cache_enabled
         is True
     )

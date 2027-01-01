@@ -1,8 +1,8 @@
 """Coordinated staged-registration lifecycle for every per-generation global.
 
 An epoch build stages each code-populated global — the connector, connect-ask step, connection
-steps, agent-kind, identity, accounts, door, schedule store and operation registries, plus the
-monitoring backend, the Studio plugin registry and the route registry's ``/api`` shape index —
+steps, agent-kind, page-kind, identity, accounts, door, schedule store and operation registries,
+plus the monitoring backend, the Studio plugin registry and the route registry's ``/api`` shape index —
 into a fresh generation off to the side, and promotes them ALL TOGETHER only if the build succeeds.
 A failed build drops every staged generation untouched, so the live epoch keeps serving
 against a complete, unmutated set of globals.
@@ -31,6 +31,7 @@ from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.monitoring import registry as monitoring_registry
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.plugins import registry as studio_registry
+from tai42_skeleton.publications import kinds as page_kinds
 from tai42_skeleton.sessions import kind_registry
 
 
@@ -47,6 +48,7 @@ _STAGED_GLOBALS: tuple[_StagedGlobal, ...] = (
     connect_ask_steps,
     connection_steps,
     kind_registry,
+    page_kinds,
     identity_registry,
     accounts_registry,
     door_registry,

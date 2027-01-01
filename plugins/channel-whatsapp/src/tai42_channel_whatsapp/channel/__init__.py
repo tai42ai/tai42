@@ -1,5 +1,7 @@
 """The WhatsApp channel: ``deliver`` sends one question, ``notify`` sends one fire-and-forget message.
 
+``react_to_message`` puts one emoji on a participant's message.
+
 Tier-1 formats (``confirm``, ``external``) carry the callback_url as a tappable
 link and store NO correlation — the human answers via the callback door; confirm
 MUST take this path (the door accepts only the link-tap bool). Tier-2 (``text``,
@@ -13,9 +15,9 @@ the human may always type instead of tapping. A question's text longer than one
 message goes out in pieces. A
 ``form`` ask is also Tier-2: it renders as an in-chat WhatsApp Flow (created and
 published once per answer schema, then reused), and the completed form returns as
-an ``nfm_reply`` matched by the delivery's ``interaction_id`` as the flow token.
-An ask-less form NOTIFICATION reuses the same Flow machinery with a namespaced
-token instead of a reservation — its submission enters the conversation as a
+an ``nfm_reply`` matched by the delivery's ``interaction_id``, which its flow token carries.
+An ask-less form NOTIFICATION reuses the same Flow machinery with a token of its own
+kind instead of a reservation — its submission enters the conversation as a
 structured visitor message, never as an answer.
 
 Freeform sends (questions, replies, media) go to any requested recipient: Meta's

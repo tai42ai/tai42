@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.conversations import ApiConversationRoute, ConversationRoute, ConversationRouteCreate
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.presets import PresetBody
 from tai42_contract.secrets import SECRET_PLACEHOLDER
@@ -216,3 +217,17 @@ async def test_each_dry_run_without_a_store_is_not_supported(monkeypatch: pytest
         ):
             with pytest.raises(preset_ops.NotSupportedError):
                 await dry_run
+
+
+@pytest.mark.usefixtures("versioning_pg")
+async def test_a_draft_with_two_lines_of_one_from_format_is_refused() -> None:
+    pdf = ConversionLine(from_format="application/pdf", to_format="text/plain")
+    twice = [pdf, ConversionLine(from_format="application/pdf", to_format="text/csv")]
+    refusal = "application/pdf is converted by two lines: a place has one line per from-format"
+    async with instance.app.app_context(_manifest()):
+        await _create("p")
+        assert await _assert_version_refused_alike("p", conversions=twice) == refusal
+        draft = {"name": "q", "base_tool": "weather", "description": "d", "fixed_kwargs": {}}
+        assert await _assert_create_refused_alike(**draft, conversions=twice) == refusal
+        assert await preset_ops.validate_version(name="p", conversions=[pdf]) == {"valid": True, "error": None}
+        assert await preset_ops.validate_preset(**draft, conversions=[pdf]) == {"valid": True, "error": None}

@@ -12,9 +12,9 @@ from tests._fakes.reply_texts import reply_texts_in
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
-from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 
 from .conftest import (
@@ -483,7 +483,7 @@ async def test_two_routes_sharing_an_address_have_independent_buckets(conversati
     await _settle()
     shed_record = await store.get_record(shed)
     assert shed_record is not None
-    assert shed_record.answer == intake_module._SLOW_DOWN_TEXT
+    assert shed_record.answer == built_in_text("slow_down")
 
     # The same address on the other route still gets its own turn.
     admitted = await turn_module.accept(
@@ -544,7 +544,7 @@ async def test_two_addresses_sharing_a_cap_key_share_one_turn_bucket(conversatio
     await _settle()
     shed_record = await store.get_record(shed)
     assert shed_record is not None
-    assert shed_record.answer == intake_module._SLOW_DOWN_TEXT
+    assert shed_record.answer == built_in_text("slow_down")
     # ...and the two really are distinct conversations.
     assert first_record.client_address == "visitor-A"
     assert shed_record.client_address == "visitor-B"
@@ -637,7 +637,7 @@ async def test_a_channel_route_override_raises_the_cap_through_the_accept_path(c
     await _settle()
     shed_record = await store.get_record(shed)
     assert shed_record is not None
-    assert shed_record.answer == intake_module._SLOW_DOWN_TEXT
+    assert shed_record.answer == built_in_text("slow_down")
 
 
 @pytest.mark.parametrize("principal", [None, "", "   "])

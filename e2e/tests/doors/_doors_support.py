@@ -39,6 +39,7 @@ CORE_DOORS = frozenset(
         "api:login",
         "api:manifest",
         "api:marketplace",
+        "api:media-formats",
         "api:member-actions",
         "api:members",
         "api:model-call",
@@ -48,6 +49,8 @@ CORE_DOORS = frozenset(
         "api:plugins",
         "api:presets",
         "api:principals",
+        "api:publications",
+        "api:publishing",
         "api:resources",
         "api:runs",
         "api:sandbox",
@@ -71,11 +74,15 @@ CORE_DOORS = frozenset(
         "health",
         "hook",
         "mcp",
+        "media-conversion",
         "metrics",
+        "published",
+        "published-tools",
         "schedule",
         "studio",
         "sub-mcp",
         "system",
+        "tls-ask",
         "trigger-link",
         "well-known",
     }
@@ -93,6 +100,8 @@ CORE_TOOL_DOORS = frozenset(
         "trigger-link",
         "code",
         "continuation",
+        "media-conversion",
+        "published-tools",
     }
 )
 

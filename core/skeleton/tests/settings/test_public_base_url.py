@@ -1,4 +1,5 @@
-"""``TAI_PUBLIC_BASE_URL``: the env binding, the normalised value, the refusals and the owned prefix."""
+"""``TAI_PUBLIC_BASE_URL``: the env binding, the normalised value, the platform's address, the refusals and the
+owned prefix."""
 
 from __future__ import annotations
 
@@ -7,7 +8,12 @@ from pydantic import ValidationError
 from tai42_kit.settings import UnknownOwnedSettingError, refuse_unknown_owned_env
 
 from tai42_skeleton.settings.owned_settings import OWNED_SETTINGS_MODULES
-from tai42_skeleton.settings.public_base_url import PublicBaseUrlSettings, public_base_url_settings
+from tai42_skeleton.settings.public_base_url import (
+    PlatformAddress,
+    PublicBaseUrlSettings,
+    platform_address,
+    public_base_url_settings,
+)
 
 from .._deployment_settings import set_public_base_url
 
@@ -61,6 +67,22 @@ def test_the_public_url_is_stored_normalised(value: str, stored: str) -> None:
 def test_a_public_url_a_client_would_rewrite_is_refused_naming_the_setting(value: str) -> None:
     with pytest.raises(ValidationError, match="TAI_PUBLIC_BASE_URL"):
         PublicBaseUrlSettings(base_url=value)
+
+
+@pytest.mark.parametrize(
+    ("value", "address"),
+    [
+        (None, None),
+        ("https://Host.Example/x", PlatformAddress(scheme="https", host="host.example", port=None)),
+        ("https://host.example:8443", PlatformAddress(scheme="https", host="host.example", port=8443)),
+        ("http://[::1]:9000", PlatformAddress(scheme="http", host="::1", port=9000)),
+    ],
+)
+def test_the_platform_s_address_is_the_public_url_s(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, address: PlatformAddress | None
+) -> None:
+    set_public_base_url(monkeypatch, value)
+    assert platform_address() == address
 
 
 def test_the_group_owns_its_prefix() -> None:

@@ -1,10 +1,13 @@
 """The ``app.conversations`` namespace, forwarding to the conversation bridge.
 
 Forwards to the bridge in :mod:`tai42_skeleton.conversations`. ``accept`` turns a received
-message into its route's turn and returns the new message's id; ``record_delivery_status`` is the
+message into its route's turn and returns the new message's id; ``accept_reaction`` turns a
+participant's emoji on a message into an event turn on their thread; ``record_delivery_status`` is the
 out-of-band sink an adapter calls when a provider later reports an outbound message's terminal
 fate; ``await_delivery`` holds an adapter's next send until its previous message is reported
-delivered; ``send_recorded`` records a send the adapter makes itself.
+delivered; ``send_recorded`` records a send the adapter makes itself; ``reply_texts`` gives an
+adapter the texts of a conversation's replies; ``reads_route`` answers whether a principal reads
+the route bound to an identity.
 """
 
 from __future__ import annotations
@@ -17,8 +20,8 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from tai42_contract.app import PendingMessage
-    from tai42_contract.channels import SendOutcome
-    from tai42_contract.conversations import AnswerPart, InboundRejectionReason
+    from tai42_contract.channels import MessageReactionIn, SendOutcome
+    from tai42_contract.conversations import AnswerPart, InboundRejectionReason, ResolvedReplyTexts
     from tai42_contract.interactions.models import LocationElement, MediaItem
 
     from tai42_skeleton.app.server import TaiMCP
@@ -67,6 +70,12 @@ class ConversationsFacet:
             locale=locale,
             form_tag=form_tag,
         )
+
+    async def accept_reaction(
+        self, channel: str, our_identity: str, client_address: str, cap_key: str, reaction: MessageReactionIn
+    ) -> None:
+        """Turn a participant's emoji on a message, or its removal, into an event turn on their thread."""
+        await self._app._conversation_accept_reaction(channel, our_identity, client_address, cap_key, reaction)
 
     async def record_delivery_status(
         self, channel: str, provider_message_id: str, status: DeliveryReceipt, *, errors: Any = None
@@ -118,9 +127,31 @@ class ConversationsFacet:
             locale=locale,
         )
 
+    async def reply_texts(
+        self,
+        *,
+        channel: str,
+        our_identity: str | None,
+        client_address: str | None,
+        inbound_locale: str | None,
+    ) -> ResolvedReplyTexts:
+        """The replies of one conversation of ``channel``, in the route's texts for its language."""
+        from tai42_skeleton.conversations.reply_texts import conversation_reply_texts
+
+        return await conversation_reply_texts(
+            channel=channel,
+            our_identity=our_identity,
+            client_address=client_address,
+            inbound_locale=inbound_locale,
+        )
+
     async def pending_messages(self, *, after: str) -> list[PendingMessage]:
         """The participant messages accepted after ``after`` on its own thread and not yet carried into a turn."""
         return await self._app._conversation_pending_messages(after=after)
+
+    async def reads_route(self, channel: str, our_identity: str, *, principal: str) -> bool:
+        """Whether ``principal`` reads the conversation route bound to ``our_identity`` on ``channel``."""
+        return await self._app._conversation_reads_route(channel, our_identity, principal=principal)
 
     def register_target_validator(
         self, target_kind: ConversationTargetKind, target_name: str, validator: TargetBindValidator

@@ -2,8 +2,10 @@
 
 A session of no tier reaches the engine's own address on its network, where the control API
 listens; the control API answers a plaintext request with no version payload, its mTLS client
-identity being the only way in; the session holds no engine credential and no engine socket; and
-two sessions' workspaces are apart. What each tier reaches is the conformance suite's network items.
+identity being the only way in; the session holds no engine credential and no engine socket;
+two sessions' workspaces are apart; and a port a session listens on is reached by no other session,
+on its tier or another, whatever the ``internal`` tier's private network covers. What each tier
+reaches is the conformance suite's network items.
 
 Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
@@ -12,18 +14,27 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
+from typing import get_args
 from urllib.parse import urlsplit
 
 import pytest
 from tai42_contract.sandbox import SandboxNetwork
 from tai42_kit.sandbox import Endpoint
+from tai42_kit.sandbox.conformance_harness import overridden_settings
 
 from ._support import (
+    TIER_NETWORKS,
     DockerSandbox,
     SandboxSession,
+    apply_settings_reach,
+    bridge_drops,
+    bridge_subnets,
     default_gateway,
     engine_settings,
+    filter_stands,
+    listens,
     open_sandbox,
     reaches,
     session_spec,
@@ -36,6 +47,14 @@ _CONTROL_API_PORT = int(os.environ.get("SANDBOX_DOCKER_CONTROL_API_PORT", "2376"
 
 # The bound of the control API's answer to a plaintext request.
 _ANSWER_SECONDS = 3
+
+_TIERS: tuple[SandboxNetwork, ...] = get_args(SandboxNetwork)
+
+# The port a session listens on at its own address.
+_SESSION_PORT = 8765
+
+# How many installs of the filter are timed.
+_TIMED_INSTALLS = 5
 
 
 @pytest.fixture
@@ -111,3 +130,51 @@ async def test_cross_session_workspace_isolation(sandbox: DockerSandbox) -> None
     assert await sh(second, f"test -e {second.workspace_path}/secret.txt && echo present || echo absent") == "absent", (
         "a file written in one session's workspace was visible in another's — the sessions share a mount"
     )
+
+
+@pytest.mark.parametrize("other_tier", _TIERS)
+@pytest.mark.parametrize("tier", _TIERS)
+async def test_a_session_s_port_is_reached_by_no_other_session(
+    sandbox: DockerSandbox, tier: SandboxNetwork, other_tier: SandboxNetwork
+) -> None:
+    """A port a session listens on at its own address is reached from it and from no session of its tier or of
+    another, the ``internal`` tier's private network covering both bridges' subnets."""
+    listening = await sandbox.create_session(session_spec("iso-port", network=tier))
+    other = await sandbox.create_session(session_spec("iso-port-other", network=other_tier))
+    try:
+        with overridden_settings(sandbox, internal_cidrs=await bridge_subnets(sandbox, (tier, other_tier))):
+            await apply_settings_reach(sandbox)
+            port = await listens(listening, _SESSION_PORT)
+            assert await reaches(listening, port), f"the session does not reach its own port {port}"
+            assert not await reaches(other, port), (
+                f"a session on the {other_tier!r} tier reached the port {port} of a session on the {tier!r} tier"
+            )
+    finally:
+        await apply_settings_reach(sandbox)
+
+
+@pytest.mark.parametrize("tier", _TIERS)
+async def test_a_dial_between_two_sessions_of_a_tier_meets_the_bridge_chain_s_drop(
+    sandbox: DockerSandbox, tier: SandboxNetwork
+) -> None:
+    """The bridge chain stands in the engine's network namespace with a drop per tier bridge, and the drop of the
+    sessions' own bridge is the one their frames meet."""
+    listening = await sandbox.create_session(session_spec("iso-drop", network=tier))
+    other = await sandbox.create_session(session_spec("iso-drop-other", network=tier))
+    port = await listens(listening, _SESSION_PORT)
+    before = await bridge_drops(sandbox)
+    assert before.keys() == {network.bridge for network in TIER_NETWORKS.values()}
+    assert not await reaches(other, port)
+    after = await bridge_drops(sandbox)
+    bridge = TIER_NETWORKS[tier].bridge
+    assert after[bridge] > before[bridge], f"no frame met the drop of {bridge}: {before} then {after}"
+
+
+async def test_an_install_puts_the_whole_filter_in_force_and_its_time_is_recorded(
+    sandbox: DockerSandbox, record_property: Callable[[str, object], None]
+) -> None:
+    for install in range(_TIMED_INSTALLS):
+        started = time.monotonic()
+        await apply_settings_reach(sandbox)
+        record_property(f"filter_install_{install}_seconds", round(time.monotonic() - started, 3))
+    assert await filter_stands(sandbox)

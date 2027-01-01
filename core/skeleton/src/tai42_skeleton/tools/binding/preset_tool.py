@@ -10,36 +10,45 @@ from fastmcp.tools.base import Tool
 from fastmcp.tools.tool_transform import TransformedTool
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetOutputStage
 from tai42_contract.secrets import SecretValue
 from tai42_kit.model_refusals import unknown_field_text
 
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
+type AuthoredArguments = Callable[[dict[str, Any], Mapping[str, Any], str | None], Awaitable[dict[str, Any]]]
+
 
 class PresetTool(TransformedTool):
     """A preset over ``parent_tool``, whose hidden constants are its ``transform_args``.
 
     ``authored_arguments`` makes the base's arguments of a caller's object where ``parameters`` is an authored
-    schema: that object is not the parent's arguments, so no signature derived from the parent describes it.
-    ``stage`` is the preset's output stage.
+    schema: that object is not the parent's arguments, so no signature derived from the parent describes it. It takes
+    the object, then ``converted`` and ``owner`` as :meth:`base_arguments` does. ``maps_input`` says whether it does so
+    by an input map, which alone reads ``converted``.
+    ``stage`` is the preset's output stage, ``conversions`` the pairs of formats its caller's files are converted by.
     """
 
-    authored_arguments: SkipJsonSchema[Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None] = Field(
-        default=None, exclude=True
-    )
+    authored_arguments: SkipJsonSchema[AuthoredArguments | None] = Field(default=None, exclude=True)
+    maps_input: SkipJsonSchema[bool] = Field(default=False, exclude=True)
     stage: SkipJsonSchema[PresetOutputStage | None] = Field(default=None, exclude=True)
+    conversions: SkipJsonSchema[list[ConversionLine]] = Field(default_factory=list[ConversionLine], exclude=True)
 
     @property
     def authored_input(self) -> bool:
         """Whether ``parameters`` is an authored schema."""
         return self.authored_arguments is not None
 
-    async def base_arguments(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
+    async def base_arguments(
+        self, arguments: Mapping[str, Any], converted: Mapping[str, Any], owner: str | None = None
+    ) -> dict[str, Any]:
         """``parent_tool``'s arguments for a call of the preset with ``arguments``, refusing what it does not present.
 
         An argument the caller omits takes the default an authored schema gives it. A default of the parent's own stays
         the parent's to apply, which a direct call leaves unvalidated and a value handed on would not be.
+        ``converted`` is what an input map reads as ``$converted``: the outcome of each converted file by its reference
+        in ``arguments``; nothing is converted here. ``owner`` is the preset's owner where the caller has read it.
         """
         _refuse_unpresented_arguments(self, arguments)
         if self.authored_arguments is not None:
@@ -47,7 +56,7 @@ class PresetTool(TransformedTool):
             for name, schema in self.parameters.get("properties", {}).items():
                 if name not in given and "default" in schema:
                     given[name] = copy.deepcopy(schema["default"])
-            return await self.authored_arguments(given)
+            return await self.authored_arguments(given, converted, owner)
         return {**arguments, **{name: fixed_value_copy(hidden.default) for name, hidden in self.transform_args.items()}}
 
 
@@ -87,4 +96,4 @@ def _refuse_unpresented_arguments(tool: PresetTool, arguments: Mapping[str, Any]
         raise ToolArgumentsRefusedError(tool.name, "; ".join(refusals))
 
 
-__all__ = ["PresetTool", "base_tool_of", "fixed_value_copy"]
+__all__ = ["AuthoredArguments", "PresetTool", "base_tool_of", "fixed_value_copy"]

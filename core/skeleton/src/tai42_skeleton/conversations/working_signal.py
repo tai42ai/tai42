@@ -11,8 +11,8 @@ One loop runs per run id, in one detached task:
   question the run sent stands, whoever it went to: a drive states it through :func:`resumed`, or
   the close of the last question standing leaves none;
 * a message a session took is the session's turn's to signal: the route's turn ends its own loop as it
-  hands the message over, and the session's turn starts one where it runs (:func:`start_turn`), pauses
-  it while an ask of the turn stands and ends it with :func:`stop` as it ends;
+  hands the message over, and the session's turn starts one before its files are converted
+  (:func:`start_turn`), pauses it while an ask of the turn stands and ends it with :func:`stop` as it ends;
 * a run shows the indicator by hand with :func:`show`, on its live loop or on one made for that stretch
   alone, and takes it off with :func:`hide`, its loop living on to know the questions that stand;
 * the reply's send ends any loop with :func:`stop`.

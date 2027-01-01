@@ -26,6 +26,7 @@ from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
 from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
 from ..template._manager_fixtures import _InMemoryStorage, _no_holders, _none_held_alone
@@ -70,6 +71,8 @@ def store(monkeypatch: pytest.MonkeyPatch, records: MemoryStoredFileOwnership) -
         held_templates=_no_holders,
         held_alone=_none_held_alone,
         stored_uses=EveryStoredIdUsable,
+        deployment_media_id=no_media_of_this_deployment,
+        load_served_media=unread_served_media,
     )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)

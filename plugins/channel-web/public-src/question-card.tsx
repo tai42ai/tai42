@@ -17,16 +17,11 @@ import { Badge } from '@tai42/studio-sdk';
 import type { ReactElement, RefObject } from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { ANSWER_REFUSED_CODE, ANSWER_RETRIES_SPENT_CODE, ChatApiError } from '@/api';
+import { visitorMessage } from '@/api';
+import { SESSION_ENDED_BADGE } from '@/card-words';
 import { MediaItems } from '@/media-card';
 import { QuestionControls, type QuestionItem } from '@/question-controls';
-import type {
-  AnswerWording,
-  CountdownWording,
-  SettledEnd,
-  StatusWording,
-} from '@/transcript-model';
-import { fillToken } from '@/words';
+import type { CountdownWording, SettledEnd, StatusWording } from '@/transcript-model';
 
 export type { QuestionItem };
 
@@ -38,7 +33,6 @@ const COUNTDOWN_MS = 60_000;
 const ANSWERED_BADGE = 'Answered';
 const EXPIRED_BADGE = 'Expired';
 const WITHDRAWN_BADGE = 'Closed';
-const SESSION_ENDED_BADGE = 'Session ended';
 const SECONDS_LEFT = '{seconds} seconds left to answer';
 const ONE_SECOND_LEFT = '1 second left to answer';
 const UNDER_MINUTE = 'Less than a minute left to answer';
@@ -52,27 +46,6 @@ export interface CountdownWords {
   readonly underMinute: string;
   readonly underHalfMinute: string;
   readonly underTenSeconds: string;
-}
-
-/** The visitor-facing line for a failed answer send. The answer door's refusal of the
- * answer carries a code: `answer_refused` while the question may be answered again,
- * `answer_retries_spent` once it can no longer be; the send's own sentence for that code
- * (`rejected` / `rejectedFinal`) is drawn with the door's reason filled into its optional
- * `{reason}` token (nothing when the door gave none). Without a sentence for the code,
- * and on every other failure, the line is the error's own message: the route's refusal
- * words, already filled. */
-function rejectionMessage(err: unknown, answer: AnswerWording | null | undefined): string {
-  if (err instanceof ChatApiError && err.status === 400) {
-    const sentence =
-      err.code === ANSWER_RETRIES_SPENT_CODE
-        ? answer?.rejectedFinal
-        : err.code === ANSWER_REFUSED_CODE
-          ? answer?.rejected
-          : null;
-    if (sentence !== null && sentence !== undefined)
-      return fillToken(sentence, 'reason', err.reason ?? '').trim();
-  }
-  return err instanceof Error ? err.message : String(err);
 }
 
 /** Resolve each countdown member to the caller's word or the platform's default. */
@@ -272,11 +245,11 @@ export function QuestionCard({
         },
         (err: unknown) => {
           setSending(false);
-          setError(rejectionMessage(err, question.wording?.answer));
+          setError(visitorMessage(err));
         },
       );
     },
-    [onAnswer, onAnswered, question.interactionId, question.wording],
+    [onAnswer, onAnswered, question.interactionId],
   );
 
   return (

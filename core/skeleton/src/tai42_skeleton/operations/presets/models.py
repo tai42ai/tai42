@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetInputMap, PresetOutputMap
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
@@ -21,7 +22,8 @@ class PresetCreate(BaseModel):
     turning the caller's input (described by ``input_schema``, which it needs) into the base
     tool's arguments, with ``$fixed`` holding ``fixed_kwargs``; ``output_map`` is an optional jq
     program reshaping the base tool's result before ``output_schema`` is checked. Each map is the
-    program text or a stored-body reference. A key it does not declare — an ownership field the
+    program text or a stored-body reference. ``conversions`` are the pairs of formats the caller's
+    files are converted by; ``null`` is none. A key it does not declare — an ownership field the
     platform writes among them — is refused.
     """
 
@@ -37,6 +39,7 @@ class PresetCreate(BaseModel):
     input_map: PresetInputMap = None
     output_map: PresetOutputMap = None
     state_binding: StateBinding | None = None
+    conversions: list[ConversionLine] | None = None
 
 
 class PresetVersionSave(BaseModel):
@@ -64,6 +67,7 @@ class PresetVersionSave(BaseModel):
     #: Omitted carries the active binding forward; an explicit ``null`` clears it; a
     #: binding sets it.
     state_binding: StateBinding | None = None
+    conversions: list[ConversionLine] | None = None
 
 
 class PresetRollback(BaseModel):

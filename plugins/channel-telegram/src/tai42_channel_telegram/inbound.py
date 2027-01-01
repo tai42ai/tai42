@@ -15,7 +15,9 @@ bridge keyed by the bot's id and the chat id. A text that is blank gets the one 
 notice; any other content a user sends that this channel has no reader for (a labelled member
 such as poll/dice/venue/contact/location/game, or a member it does not name) gets the one
 generic unsupported notice instead of a silent drop. A service message (a chat event, not the
-user's message) is acked and ignored.
+user's message) is acked and ignored. A change of someone's emoji on a message is handed to the
+conversation bridge's reaction door, one reaction per emoji put or taken off, and answers no
+question.
 
 Telegram redelivers until a 2xx, so each branch picks its status deliberately:
 verification failures deny (401/500), an unrouted or out-of-scope update acks
@@ -28,13 +30,13 @@ that delivery, and an update answered with anything but a 2xx is released for th
 from __future__ import annotations
 
 import logging
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.channels import ChannelDeliveryError, MessageReactionIn
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 
@@ -44,8 +46,11 @@ from tai42_channel_telegram.connections import Bot, served_bot
 from tai42_channel_telegram.correlation import claim_delivery, get_options, scoped_correlation_key, settle_delivery
 from tai42_channel_telegram.inbound_bridge import (
     _bridge,
+    _bridge_reactions,
     _ignored,
     _inbound_locale,
+    _message_medium_id,
+    _no_message_id,
     _reply_params,
     _reply_to_message_id,
     _resolve_answer,
@@ -219,6 +224,54 @@ async def _resolve_callback(bot: Bot, update: dict[str, object]) -> Response:
     )
 
 
+def _reaction_name_and_emoji(reaction_type: dict[str, Any]) -> tuple[str, str | None]:
+    """What names a Bot API ``ReactionType`` in an event id, and its emoji; a paid reaction has no emoji."""
+    match reaction_type["type"]:
+        case "emoji":
+            return reaction_type["emoji"], reaction_type["emoji"]
+        case "custom_emoji":
+            return reaction_type["custom_emoji_id"], reaction_type["custom_emoji_id"]
+        case "paid":
+            return "paid", None
+        case unknown:
+            raise ValueError(f"telegram reaction of an unknown type {unknown!r}")
+
+
+async def _route_reaction(bot: Bot, update_id: object, reaction: dict[str, Any]) -> Response:
+    """Hand over every emoji a ``message_reaction`` update changed, those taken off first.
+
+    ``old_reaction`` and ``new_reaction`` are the person's whole lists before and after the change,
+    so the emoji of one alone are the changed ones. The person is the ``user``, or the
+    ``actor_chat`` an anonymous one reacts as.
+    """
+    chat = reaction.get("chat")
+    chat_id = chat.get("id") if isinstance(chat, dict) else None
+    if not isinstance(chat_id, int):
+        return _ignored("message reaction carries no chat id")
+    medium_message_id = _message_medium_id(reaction)
+    if medium_message_id is None:
+        return _no_message_id()
+    old = dict(map(_reaction_name_and_emoji, reaction["old_reaction"]))
+    new = dict(map(_reaction_name_and_emoji, reaction["new_reaction"]))
+    taken_off = [(name, emoji, True) for name, emoji in old.items() if name not in new]
+    put_on = [(name, emoji, False) for name, emoji in new.items() if name not in old]
+    actor = reaction.get("user") or reaction.get("actor_chat")
+    return await _bridge_reactions(
+        bot,
+        chat_id,
+        [
+            MessageReactionIn(
+                event_id=f"{update_id}:{name}:{'removed' if removed else 'added'}",
+                emoji=emoji,
+                removed=removed,
+                participant=str(actor["id"]) if actor else None,
+                medium_message_id=medium_message_id,
+            )
+            for name, emoji, removed in taken_off + put_on
+        ],
+    )
+
+
 class _Bridgeable(NamedTuple):
     """A text message that becomes a turn: its numeric chat id and the turn text."""
 
@@ -371,10 +424,10 @@ def _message_fields(message: dict[str, object]) -> _Bridgeable | _MediaMessage |
     response_model=StatusAck,
 )
 async def inbound(request: Request) -> Response:
-    """Receive a Telegram webhook update, resolve a pending ask or bridge the message.
+    """Receive a Telegram webhook update, resolve a pending ask or bridge the message or the reaction.
 
     A reply to a pending question, or a tap on its keyboard, is claimed as its answer; any
-    other message is bridged to the conversation route.
+    other message, and an emoji put on or taken off a message, is bridged to the conversation route.
     """
     denied = verify_webhook_secret(request)
     if denied is not None:
@@ -419,11 +472,15 @@ async def _route_handled_update(bot: Bot, update: dict[str, object]) -> Response
 
 
 async def _route_update(bot: Bot, update: dict[str, object]) -> Response:
-    """Route one claimed update: a button tap, a refused content, a media message or a text message."""
+    """Route one claimed update: a button tap, a reaction, a refused content, a media message or a text message."""
     # An inline-keyboard button tap arrives as a callback_query, not a message: it
     # maps the tapped option's index back to its text and resolves/bridges it.
     if isinstance(update.get("callback_query"), dict):
         return await _resolve_callback(bot, update)
+
+    reaction = update.get("message_reaction")
+    if isinstance(reaction, dict):
+        return await _route_reaction(bot, update["update_id"], reaction)
 
     message = update.get("message")
     if not isinstance(message, dict):

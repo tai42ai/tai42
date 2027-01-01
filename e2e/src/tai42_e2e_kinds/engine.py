@@ -74,6 +74,7 @@ from tai42_contract.agent_kinds import (
     MessageFinalEvent,
     MessageText,
     ReasoningDeltaEvent,
+    ResolvedAttachment,
     ResolvedInput,
     RewindResult,
     RuntimeRefused,
@@ -756,7 +757,7 @@ class ScriptedKind:
     ) -> list[EngineFrame]:
         frames = self._work_started_frames(rt, script)
         text = await self._answer_text(rt, script, turn_input.text or "")
-        attached = "".join(f" [{item.path} {item.media_type}]" for item in turn_input.attachments)
+        attached = "".join(f" [{_shown_file(item)}]" for item in turn_input.attachments)
         if script.show_unseen:
             attached += "".join(_shown_line(line) for line in turn_input.unseen)
         if script.engine_tool:
@@ -1117,9 +1118,20 @@ def _reply_count(script: ScriptSettings, turn: int) -> int:
     return by_turn[turn - 1] if turn <= len(by_turn) else script.replies
 
 
+def _shown_file(item: ResolvedAttachment) -> str:
+    """A file as a turn's answer shows it: its path and type, then its conversion's result the same way after
+    ``converted:``, or why it could not be converted after ``not converted:``."""
+    shown = f"{item.path} {item.media_type}"
+    if item.converted is not None:
+        shown += f" converted: {_shown_file(item.converted)}"
+    if item.conversion_error is not None:
+        shown += f" not converted: {item.conversion_error}"
+    return shown
+
+
 def _shown_line(line: UnseenLine) -> str:
-    """A thread line as a turn's answer shows it: who said it, its text, and each of its files' path and type."""
-    files = "".join(f" {item.path} {item.media_type}" for item in line.attachments)
+    """A thread line as a turn's answer shows it: who said it, its text, and each of its files."""
+    files = "".join(f" {_shown_file(item)}" for item in line.attachments)
     return f" [{line.role}: {line.content}{files}]"
 
 

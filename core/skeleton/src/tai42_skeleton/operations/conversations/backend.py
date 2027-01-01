@@ -1,6 +1,6 @@
 """The redis-backend guard shared by every routing operation.
 
-Also holds the read guards (route existence, uniform thread-not-found).
+Also holds the read guards (route existence, a route's own record, uniform not-founds).
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import sys
 from tai42_contract.conversations import ConversationRoute
 
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
+from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.operations import NotFoundError
 from tai42_skeleton.operations.errors import NotSupportedError
 
@@ -45,6 +46,19 @@ async def _require_route(manager: BaseConversationsManager, route_name: str) -> 
     if route is None:
         raise NotFoundError(f"conversation route not found: {route_name!r}")
     return route
+
+
+async def _route_record(
+    manager: BaseConversationsManager, route_name: str, message_id: str
+) -> ConversationRecord | None:
+    """The record ``message_id`` where the route ``route_name`` holds it, ``None`` for a missing or another route's."""
+    record = await manager.records.get_record(message_id)
+    return record if record is not None and record.route_name == route_name else None
+
+
+def _record_not_found(message_id: str) -> NotFoundError:
+    """The uniform not-found for a record that is absent or on another route."""
+    return NotFoundError(f"conversation record not found: {message_id!r}")
 
 
 def _thread_not_found(thread_id: str) -> NotFoundError:

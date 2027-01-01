@@ -11,7 +11,7 @@ Over ``doors_stack`` (the default router set, the stub channel registered, acces
   ``api:schedules`` and ``api:backup`` alone, whose requests dispatch backend tools, start a tool run:
   one-shot on ``api:backup``, in a session on ``api:schedules``, whose run-once create at a session or
   an agent writes an input;
-- the doors outside ``/api/*`` start nothing and continue nothing.
+- the doors outside ``/api/*`` that run no tool start nothing and continue nothing.
 """
 
 from __future__ import annotations
@@ -40,7 +40,12 @@ _OUTSIDE_API_IDENTITIES = {
     "well-known": "public",
     "client-identity": "public",
     "studio": "public",
+    "published": "public",
+    "published-tools": "record",
 }
+
+# The doors outside ``/api/*`` a Studio page shows.
+_OUTSIDE_API_STUDIO_PAGES = {"published": "publishing"}
 
 # The management doors whose thread is not ``one-shot``.
 _MANAGEMENT_DOOR_THREADS = {"api:schedules": "session"}
@@ -83,13 +88,15 @@ async def test_tool_doors_start_the_model_call_and_management_doors_a_tool_run(d
         assert served[name]["thread"] == _MANAGEMENT_DOOR_THREADS.get(name, "one-shot"), served[name]
 
 
-async def test_the_doors_outside_the_api_start_nothing(doors_stack: TaiStack) -> None:
+async def test_the_doors_outside_the_api_name_their_identity_and_page(doors_stack: TaiStack) -> None:
     served = await served_doors(doors_stack.api())
     for name, identity in _OUTSIDE_API_IDENTITIES.items():
         row = served[name]
-        assert (row["identity"], row["thread"], row["may_start"], row["studio_page"]) == (
-            identity,
-            "none",
-            [],
-            None,
-        ), row
+        assert (row["identity"], row["studio_page"]) == (identity, _OUTSIDE_API_STUDIO_PAGES.get(name)), row
+
+
+async def test_the_doors_outside_the_api_start_nothing(doors_stack: TaiStack) -> None:
+    served = await served_doors(doors_stack.api())
+    for name in sorted(_OUTSIDE_API_IDENTITIES.keys() - CORE_TOOL_DOORS):
+        row = served[name]
+        assert (row["thread"], row["may_start"]) == ("none", []), row

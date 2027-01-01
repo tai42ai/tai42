@@ -14,11 +14,11 @@ from tests._fakes.reply_texts import reply_texts_in
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
 from tai42_skeleton.conversations.record_locale import RecordLocaleMixin
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import intake as intake_module
-from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.conversations.turn_handing import TurnHanding
 
@@ -181,7 +181,7 @@ async def test_an_indeterminate_inbound_claim_is_resolved_not_left_at_intake(con
     # Resolved with the client-safe error outcome and delivered, not left ``accepted``.
     assert record.delivery_status is not DeliveryStatus.ACCEPTED
     assert record.answer_status == "error"
-    assert [send.message for send in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [send.message for send in channel.sends] == [built_in_text("error")]
     # And the FIFO slot the accept reserved was given back.
     assert caps_module.get_turn_caps()._thread_waiters == {}
 
@@ -276,7 +276,7 @@ async def test_redrive_claims_and_adopts_a_record_stranded_before_its_claim(conv
     record = await store.get_record("stranded")
     assert record is not None
     assert record.answer_status == "error"
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert record.answer == built_in_text("error")
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert channel.sends  # the error outcome reached the client
     # The turn is NOT re-run: it dispatches authorized tools under a real runs_as key,
@@ -326,7 +326,7 @@ async def test_redrive_of_a_record_stranded_mid_turn_fails_it_and_never_reruns_t
     assert record.answer_status == "error"
     assert record.error is not None
     assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
     assert agent.calls == []
 
 
@@ -350,7 +350,7 @@ async def test_a_stranded_turn_whose_languages_cannot_be_read_is_ended_with_the_
     record = await store.get_record("stranded")
     assert record is not None
     assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
     (failure,) = [entry for entry in caplog.records if "its conversation's languages" in entry.getMessage()]
     assert failure.exc_info is not None
 
@@ -415,8 +415,8 @@ async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_f
     record = await store.get_record("stranded")
     assert record is not None
     assert record.answer_status == "error"
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert record.answer == built_in_text("error")
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
     assert agent.calls == []
     lookup_failures = [entry for entry in caplog.records if "could not read route" in entry.getMessage()]
     assert [(entry.levelno, type(entry.exc_info[1]) if entry.exc_info else None) for entry in lookup_failures] == [
@@ -443,7 +443,7 @@ async def test_two_re_drives_adopting_one_stranded_record_still_produce_one_outc
     await asyncio.gather(turn_module.redrive_accepted(), turn_module.redrive_accepted())
     await _settle()
 
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
     resolved = await store.get_record("stranded")
     assert resolved is not None
     assert resolved.delivery_status is DeliveryStatus.DELIVERED
@@ -479,9 +479,9 @@ async def test_a_turn_task_that_dies_resolves_its_own_record_without_waiting_for
     record = await store.get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
-    assert record.answer == outcome_module._ERROR_ANSWER_TEXT
+    assert record.answer == built_in_text("error")
     assert record.delivery_status is DeliveryStatus.DELIVERED
-    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    assert [n.message for n in channel.sends] == [built_in_text("error")]
     # The thread's FIFO slot is given back too, so the failure costs the thread nothing.
     assert caps_module.get_turn_caps()._thread_waiters == {}
 

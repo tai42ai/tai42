@@ -256,7 +256,7 @@ test.describe('', { tag: declared }, () => {
         });
       });
 
-      test('the page stands after Presets, says that it loads, and reads again after a failure', async ({
+      test('the page stands after Media formats, says that it loads, and reads again after a failure', async ({
         page,
         request,
       }) => {
@@ -286,7 +286,12 @@ test.describe('', { tag: declared }, () => {
           .getByRole('list', { name: 'Capabilities' })
           .getByRole('link')
           .allInnerTexts();
-        expect(links[links.indexOf('Presets') + 1]).toBe('Variables');
+        const presets = links.indexOf('Presets');
+        expect(links.slice(presets, presets + 3)).toEqual([
+          'Presets',
+          'Media formats',
+          'Variables',
+        ]);
       });
 
       test('a refused act says the server’s text in its dialog, and a closed one gives the focus back', async ({

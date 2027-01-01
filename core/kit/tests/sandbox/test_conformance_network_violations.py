@@ -22,6 +22,7 @@ from tai42_kit.sandbox.conformance_network import (
     check_a_kind_whose_engine_hosts_raise,
     check_a_reload_with_an_entry_that_does_not_build,
     check_a_session_s_own_way_hosts,
+    check_a_session_s_port_is_its_own,
     check_a_woken_session_s_own_way_hosts,
     check_an_engine_host_that_does_not_resolve,
     check_each_tier_s_reach,
@@ -32,7 +33,7 @@ from tai42_kit.sandbox.ledger import SessionRow
 from tai42_kit.sandbox.network import NetfilterRule, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import apply_reach, reach_in_force
 
-from .fake_network import NETWORK_PROBE, session_rules
+from .fake_network import NETWORK_PROBE, SESSIONS_SUBNET, session_rules
 from .fakes import FakeSandbox, NetworkSandbox, fake_config, network_probe_config, on_the_private_network
 
 pytestmark = pytest.mark.usefixtures("platform_resolver")
@@ -228,6 +229,7 @@ async def test_each_check_leaves_the_reach_of_the_settings_and_no_kind_in_force(
         check_an_engine_host_that_does_not_resolve,
         check_a_kind_whose_engine_hosts_raise,
         check_a_session_s_own_way_hosts,
+        check_a_session_s_port_is_its_own,
         check_a_woken_session_s_own_way_hosts,
         check_the_internal_tier_s_private_network,
     ],
@@ -243,6 +245,52 @@ async def test_each_check_passes_on_a_deployment_that_sets_an_allow_list_and_lea
     await check(sandbox, config)
     assert reach_in_force().public_reach.addresses == (ip_network("198.51.100.0/24"),)
     assert sandbox.sandbox_settings() is settings
+
+
+# --- a session's ports ------------------------------------------------------------
+
+
+async def test_a_port_reached_from_its_own_session_alone_passes_on_every_tier() -> None:
+    sandbox = _network(NetworkSandbox)
+    await check_a_session_s_port_is_its_own(sandbox, network_probe_config(sandbox))
+    tiers = [spec.network for spec in sandbox.created_specs]
+    assert tiers == ["none", "none", "internal", "internal", "egress", "egress"]
+    assert await sandbox.list_sessions() == []
+
+
+async def test_a_port_is_checked_on_the_tiers_the_provider_holds_alone() -> None:
+    sandbox = _network(_EgressOnlySandbox)
+    await check_a_session_s_port_is_its_own(sandbox, network_probe_config(sandbox))
+    assert [spec.network for spec in sandbox.created_specs] == ["egress", "egress"]
+
+
+async def test_a_port_another_session_of_the_tier_reaches_is_caught() -> None:
+    sandbox = _rules_sandbox(_edited("internal", _without(SESSIONS_SUBNET)))
+    caught = r"another session on the 'internal' tier reached its neighbour's port target 10\.0\.0\.\d+:8765"
+    with pytest.raises(AssertionError, match=f"^{caught}$"):
+        await check_a_session_s_port_is_its_own(sandbox, network_probe_config(sandbox))
+
+
+@pytest.mark.parametrize(
+    ("listen", "caught"),
+    [
+        (
+            ["probe-connect", "203.0.113.7", "80"],
+            r"a listening session on the 'none' tier could not listen \(exit 1\): ",
+        ),
+        (
+            ["probe-listen", "1"],
+            r"a listening session on the 'none' tier did not reach its own port target 10\.0\.0\.\d+:8765",
+        ),
+    ],
+    ids=["refused", "on-another-port"],
+)
+async def test_a_session_that_does_not_listen_certifies_nothing(listen: list[str], caught: str) -> None:
+    sandbox = _network(NetworkSandbox)
+    config = network_probe_config(sandbox)
+    config = replace(config, network_probe=replace(_PROBE, listen=lambda port: listen))
+    with pytest.raises(AssertionError, match=f"^{caught}$"):
+        await check_a_session_s_port_is_its_own(sandbox, config)
 
 
 # --- the allow-list ---------------------------------------------------------------

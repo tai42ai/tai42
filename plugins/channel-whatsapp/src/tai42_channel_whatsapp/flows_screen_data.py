@@ -29,7 +29,7 @@ from tai42_channel_whatsapp.flows_components import (
     value_type_decl,
 )
 from tai42_channel_whatsapp.flows_dates import date_bound_decls, date_field_ends
-from tai42_channel_whatsapp.flows_endpoint import FORM_LINE_MEMBERS, form_line_carrier, required_fields, shaped_fields
+from tai42_channel_whatsapp.flows_endpoint import required_fields, shaped_fields
 from tai42_channel_whatsapp.flows_readback import ChoiceReading, choice_reading, picked_carrier, review_choice_values
 from tai42_channel_whatsapp.flows_resolve import slot_keys
 from tai42_channel_whatsapp.flows_shapes import ERROR_EXAMPLE
@@ -139,7 +139,7 @@ def screen_data_model(
     Every screen declares, as a
     string, the display slots of its own page and of every later page (the send injects them all at the entry
     screen). Every screen of an ask-less endpoint-driven form declares each shaped field's ``__invalid``, each
-    field's ``__required`` the form-shape check can report missing, the form-line carriers and every date
+    field's ``__required`` the form-shape check can report missing and every date
     field's bound carriers.
     """
     merged_ends = set(spec.range_merges)
@@ -216,7 +216,7 @@ def _range_end(name: str, spec: RenderSpec) -> dict[str, Any] | None:
 
 def _every_screen_decls(spec: RenderSpec) -> dict[str, Any]:
     # The carriers an ask-less endpoint-driven form declares on every screen: each shaped field's
-    # ``__invalid``, each reportable-missing field's ``__required``, the form-line carriers and every
+    # ``__invalid``, each reportable-missing field's ``__required`` and every
     # date field's bound carriers.
     if not spec.askless_endpoint:
         return {}
@@ -228,8 +228,6 @@ def _every_screen_decls(spec: RenderSpec) -> dict[str, Any]:
             decls[f"{spec.names[name]}__invalid"] = _error_decl()
         if name in reportable_missing:
             decls[f"{spec.names[name]}__required"] = _error_decl()
-    for member in FORM_LINE_MEMBERS:
-        decls[form_line_carrier(member)] = _error_decl()
     for name, end in date_field_ends(list(spec.properties), spec.properties, spec.range_merges):
         end_prop = spec.properties[end] if end is not None else None
         decls.update(

@@ -1,4 +1,4 @@
-"""Tests for the inbound-answer ladder result shapes: ``InboundBridge`` and ``InboundAnswerResult``."""
+"""Tests for the inbound shapes: the answer ladder's, the claims' and the message reaction's."""
 
 from __future__ import annotations
 
@@ -111,3 +111,60 @@ def test_a_reaction_claim_tells_an_empty_update_from_none():
 
     assert ReactionClaim(update={}) != ReactionClaim(gone=True)
     assert ReactionClaim(refused="no such field").update is None
+
+
+def _message_reaction_in_kwargs(**overrides: Any) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "event_id": "ev-1",
+        "emoji": "👍",
+        "removed": False,
+        "participant": "alice",
+        "medium_message_id": "m-1",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_a_message_reaction_in_keeps_the_channel_s_facts():
+    from pydantic import ValidationError
+
+    from tai42_contract.channels import MessageReactionIn
+
+    reaction = MessageReactionIn(**_message_reaction_in_kwargs())
+    assert reaction.model_dump() == _message_reaction_in_kwargs()
+    removal = MessageReactionIn(**_message_reaction_in_kwargs(emoji=None, removed=True, participant=None))
+    assert (removal.emoji, removal.removed, removal.participant) == (None, True, None)
+    with pytest.raises(ValidationError):
+        reaction.emoji = "+1"
+
+
+def test_a_message_reaction_in_refuses_an_unknown_key():
+    from pydantic import ValidationError
+
+    from tai42_contract.channels import MessageReactionIn
+
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        MessageReactionIn(**_message_reaction_in_kwargs(note="x"))
+
+
+@pytest.mark.parametrize("field", list(_message_reaction_in_kwargs()))
+def test_a_message_reaction_in_requires_every_field(field: str):
+    from pydantic import ValidationError
+
+    from tai42_contract.channels import MessageReactionIn
+
+    kwargs = _message_reaction_in_kwargs()
+    kwargs.pop(field)
+    with pytest.raises(ValidationError, match=f"(?s){field}.*missing"):
+        MessageReactionIn(**kwargs)
+
+
+@pytest.mark.parametrize("field", ["event_id", "emoji", "participant", "medium_message_id"])
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_message_reaction_in_refuses_a_blank_value(field: str, blank: str):
+    from pydantic import ValidationError
+
+    from tai42_contract.channels import MessageReactionIn
+
+    with pytest.raises(ValidationError, match=f"(?s){field}.*non-blank"):
+        MessageReactionIn(**_message_reaction_in_kwargs(**{field: blank}))

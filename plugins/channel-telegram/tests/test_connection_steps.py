@@ -125,7 +125,7 @@ async def test_after_connect_points_the_bot_at_its_own_door(http_recorder, conne
             {
                 "url": f"https://example.test/api/channels/telegram/inbound/{BOT_ID}",
                 "secret_token": "s3cret_token",
-                "allowed_updates": ["message", "callback_query"],
+                "allowed_updates": ["message", "callback_query", "message_reaction"],
             },
         )
     ]

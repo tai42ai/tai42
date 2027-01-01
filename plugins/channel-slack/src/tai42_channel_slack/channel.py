@@ -1,12 +1,13 @@
-"""The Slack ``Channel`` — outbound sends via ``chat.postMessage``: ``deliver`` (questions) and ``notify``.
+"""The Slack ``Channel`` — ``deliver`` (questions), ``notify`` and ``react_to_message``.
 
-ANY failure raises :class:`~tai42_contract.channels.ChannelDeliveryError`, never
-a silent drop. Slack reports most send failures as HTTP 200 with
-``{"ok": false, "error": …}``, so success is decided by the JSON ``ok`` field,
-not the HTTP status. ``notify`` shares recipient resolution and send validation
-but posts a plain message (no correlation, no deadline, no reply) and returns the
-posted ``ts``. Every send goes out as the bot of the workspace ``sender_identity`` names, else of
-the default connection.
+The first two post by ``chat.postMessage``, the third puts an emoji on a participant's message by
+``reactions.add``. Content Slack cannot take raises :class:`~tai42_contract.channels.ChannelInputError`
+and ANY other failure :class:`~tai42_contract.channels.ChannelDeliveryError`, never a silent drop.
+Slack reports most failures as HTTP 200 with ``{"ok": false, "error": …}``, so success is decided by
+the JSON ``ok`` field, not the HTTP status. ``notify`` shares recipient resolution and send validation
+with ``deliver`` but posts a plain message (no correlation, no deadline, no reply) and returns the
+posted ``ts``. Everything goes out as the bot of the workspace ``sender_identity`` names, a send that
+names none as the default connection's.
 
 The recipient allowlist governs ask deliveries; a bridge reply goes solely to
 the conversation that initiated it, resolved by the bridge, not the allowlist.
@@ -40,6 +41,7 @@ from tai42_contract.channels import (
     ChannelNotification,
     ChannelSettlement,
     Correlation,
+    MessageReaction,
     SendOutcome,
 )
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
@@ -61,11 +63,10 @@ from tai42_channel_slack.blocks import (
     sections_text_lines,
     text_section,
 )
-from tai42_channel_slack.client import PostedMessage, post_message
+from tai42_channel_slack.client import PostedMessage, add_reaction, post_message
 from tai42_channel_slack.connection import CONNECTOR_ID, SlackBot, bot_for_send
 from tai42_channel_slack.correlation import (
     QuestionRecord,
-    complete_question,
     release_question,
     reserve_question,
     store_correlation,
@@ -266,8 +267,6 @@ def _form_question(delivery: ChannelDelivery, schema: dict[str, Any]) -> Questio
         display={},
         time_zone=delivery.time_zone,
         timeout_at=delivery.timeout_at,
-        conversation=None,
-        thread_key=None,
     )
 
 
@@ -278,14 +277,16 @@ async def _deliver_form(bot: SlackBot, target: str, delivery: ChannelDelivery) -
     part Slack cannot draw is a permanent refusal here (:class:`FormSchemaError`, a
     ``ChannelInputError``), never a form that fails at the click. The record is reserved before the
     send, so a quick tap finds it, and released if the send fails, so no live record stands with no
-    message behind it; once posted, it is completed with where the message stands.
+    message behind it.
     """
     if not delivery.schema:
         # The contract guarantees a non-empty schema for a form; a gap here is a
         # delivery failure, not a silent plain-text send.
         raise ChannelDeliveryError("form answer_format requires a non-empty schema")
     question = _form_question(delivery, delivery.schema)
-    opening = start_view(question, view_id="", workspace_id=bot.workspace_id, time_zone=question.time_zone)
+    opening = start_view(
+        question, view_id="", workspace_id=bot.workspace_id, conversation=target, time_zone=question.time_zone
+    )
     fields_view(question, opening)
     if review_page(question) is not None:
         review_view(question, opening)
@@ -297,7 +298,6 @@ async def _deliver_form(bot: SlackBot, target: str, delivery: ChannelDelivery) -
             text,
             delivery.interaction_id,
             words.form.open if words is not None and words.form is not None else None,
-            words.status.unavailable if words is not None and words.status is not None else None,
         ),
     ]
     await reserve_question(
@@ -311,16 +311,10 @@ async def _deliver_form(bot: SlackBot, target: str, delivery: ChannelDelivery) -
         ),
     )
     try:
-        posted = await post_message(bot, target, text, blocks)
+        return await post_message(bot, target, text, blocks)
     except Exception:
         await release_question(delivery.interaction_id)
         raise
-    await complete_question(
-        delivery.interaction_id,
-        conversation=posted.channel,
-        thread_key=thread_key(bot.workspace_id, posted.channel, posted.ts),
-    )
-    return posted
 
 
 class SlackChannel:
@@ -354,6 +348,7 @@ class SlackChannel:
     # this channel accepts a reacting form (one whose ask names a ``reaction_tool``), never
     # refused at the ask door nor silently rendered inert.
     supports_form_reaction: ClassVar[bool] = True
+    supports_message_reactions: ClassVar[bool] = True
     # The Slack Web API exposes no bot typing indicator (only the RTM/Socket
     # user_typing frame, unsupported by this plugin), so this channel emits no
     # working-on-it signal.
@@ -420,7 +415,6 @@ class SlackChannel:
             delivery.interaction_id,
             delivery.timeout_at,
             on_mismatch=delivery.on_mismatch,
-            wording=delivery.wording,
         )
         return _sent_outcome(bot, posted)
 
@@ -454,3 +448,13 @@ class SlackChannel:
         blocks = _notification_blocks(notification)
         text = _notification_text_fallback(notification)
         return _sent_outcome(bot, await post_message(bot, pair.address, text, blocks))
+
+    async def react_to_message(self, reaction: MessageReaction) -> None:
+        """Put ``reaction.emoji``, a Slack emoji name, on the participant's message via ``reactions.add``.
+
+        It goes out as the workspace ``sender_identity`` names, into the conversation ``recipient`` names. A return
+        means Slack accepted it. A name Slack does not take raises :class:`ChannelInputError`; any other failure
+        raises :class:`ChannelDeliveryError`.
+        """
+        bot = await bot_for_send(reaction.sender_identity)
+        await add_reaction(bot, reaction.recipient, reaction.medium_message_id, reaction.emoji)

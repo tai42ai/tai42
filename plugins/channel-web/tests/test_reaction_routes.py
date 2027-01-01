@@ -86,9 +86,19 @@ async def test_a_reaction_runs_in_process_and_returns_the_update(web_env, stub_a
 
     assert resp.status_code == 200
     assert _body(resp) == {"data": update}
-    assert stub_app.channels.react_calls == [SimpleNamespace(callback_url=CALLBACK, event=_EVENT, values=_VALUES)]
+    assert stub_app.channels.react_calls == [
+        SimpleNamespace(callback_url=CALLBACK, event=_EVENT, values=_VALUES, locale=None)
+    ]
     # Stateless: the record is read, never claimed — the question stays open.
     assert "channel:web:question:int-1" in registered_session.store
+
+
+async def test_a_reaction_runs_with_the_browser_s_language(web_env, stub_app, registered_session: FakeRedis):
+    await _seed_question()
+
+    await _handler(stub_app, _REACT)(_react_request(extra_headers=[(b"accept-language", b"fr-ca,fr;q=0.9")]))
+
+    assert [reacted.locale for reacted in stub_app.channels.react_calls] == ["fr-CA"]
 
 
 async def test_react_keeps_the_ticket_off_the_browser(web_env, stub_app, registered_session: FakeRedis):
@@ -198,6 +208,16 @@ async def test_a_refused_reaction_is_400_with_its_reason(web_env, stub_app, regi
     # The reason rides twice: as the line a plain client shows, and as the ``reason`` the
     # widget fills into the caller's could-not-update sentence.
     assert _body(resp) == {"error": "nope", "reason": "nope"}
+
+
+async def test_a_failed_reaction_is_500_with_its_sentence_and_no_reason(
+    web_env, stub_app, registered_session: FakeRedis
+):
+    await _seed_question()
+    stub_app.channels.react_result = ReactionClaim(failed="No update.")
+    resp = await _handler(stub_app, _REACT)(_react_request())
+    assert resp.status_code == 500
+    assert _body(resp) == {"error": "No update."}
 
 
 async def test_react_on_a_question_no_longer_open_is_the_uniform_404(

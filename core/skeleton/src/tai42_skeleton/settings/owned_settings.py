@@ -14,7 +14,7 @@ from pathlib import Path
 from dotenv import dotenv_values
 from tai42_kit.settings import TaiBaseSettings, env_file_in_effect, refuse_unknown_owned_env
 
-# The modules whose settings groups own an env prefix. Importing one registers its groups.
+# The modules whose settings groups own an env prefix or name settings under one. Importing one registers its groups.
 OWNED_SETTINGS_MODULES: tuple[str, ...] = (
     "tai42_skeleton.access_control.settings",
     "tai42_skeleton.interactions.settings",
@@ -23,11 +23,14 @@ OWNED_SETTINGS_MODULES: tuple[str, ...] = (
     "tai42_skeleton.conversations.settings",
     "tai42_skeleton.plugins.settings",
     "tai42_skeleton.settings.public_base_url",
+    "tai42_skeleton.publications.settings",
+    "tai42_skeleton.operations.limits.defaults",
+    "tai42_skeleton.backup.settings",
 )
 
 
 def register_owned_settings_groups() -> None:
-    """Import every module of ``OWNED_SETTINGS_MODULES`` so its owning groups are registered."""
+    """Import every module of ``OWNED_SETTINGS_MODULES`` so every group the audit reads is registered."""
     for module in OWNED_SETTINGS_MODULES:
         importlib.import_module(module)
 

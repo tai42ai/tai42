@@ -24,7 +24,6 @@ from tai42_channel_slack.form_blocks import (
 from tai42_channel_slack.forms import (
     BACK_ACTION_ID,
     button_text,
-    carried,
     display_blocks,
     modal_view,
     page_header,
@@ -32,10 +31,8 @@ from tai42_channel_slack.forms import (
     wording_chapter,
 )
 
-__all__ = ["UNAVAILABLE_LINE", "review_page", "review_view", "sent_view", "unavailable_view", "waiting_view"]
+__all__ = ["review_page", "review_view", "sent_view", "unavailable_view", "waiting_view"]
 
-#: The line that tells a person a question is over, where the caller set none.
-UNAVAILABLE_LINE = "This question is no longer available."
 _REVIEW_EMPTY_LINE = "No answers to review yet."
 _BACK_LABEL = "Back"
 _WAITING_LINE = "Sending your answer…"
@@ -91,29 +88,28 @@ def review_view(question: QuestionRecord, view: ViewRecord) -> dict[str, Any]:
         blocks += display_blocks(element, view.display)
     blocks += form_sections(_readback(question, view))
     blocks.append({"type": "actions", "elements": [_back_button(question)]})
-    return modal_view(question, blocks, submits=True)
+    return modal_view(question, view, blocks, submits=True)
 
 
-def waiting_view(question: QuestionRecord) -> dict[str, Any]:
+def waiting_view(question: QuestionRecord, view: ViewRecord) -> dict[str, Any]:
     """The view a person sees while their submitted answer is worked on, in the caller's ``status.sending`` words."""
     line = wording_chapter(question, "status").get("sending") or _WAITING_LINE
-    return modal_view(question, form_sections(authored_mrkdwn(line)), submits=False)
+    return modal_view(question, view, form_sections(authored_mrkdwn(line)), submits=False)
 
 
-def sent_view(question: QuestionRecord) -> dict[str, Any]:
+def sent_view(question: QuestionRecord, view: ViewRecord) -> dict[str, Any]:
     """The view that tells a person their answer was sent."""
-    return modal_view(question, form_sections(_SENT_LINE), submits=False)
+    return modal_view(question, view, form_sections(_SENT_LINE), submits=False)
 
 
-def unavailable_view(payload_view: Mapping[str, Any]) -> dict[str, Any]:
-    """The view that tells a person the question is over.
+def unavailable_view(payload_view: Mapping[str, Any], line: str) -> dict[str, Any]:
+    """The view that tells a person, by ``line``, that the question is over.
 
-    Its title, close word and line are read from the view the payload carries, which outlives the records.
+    Its title and close word are read from the view the payload carries, which outlives the records.
     """
-    _interaction_id, line = carried(payload_view["private_metadata"])
     return {
         "type": "modal",
         "title": payload_view["title"],
         "close": payload_view["close"],
-        "blocks": form_sections(authored_mrkdwn(line or UNAVAILABLE_LINE)),
+        "blocks": form_sections(authored_mrkdwn(line)),
     }

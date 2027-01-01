@@ -10,9 +10,10 @@ to read. Keys, and where each is set:
   reply_id            — an interactive tap's ``button_reply.id`` / ``list_reply.id``
                         (for a question's own option, the question-bound wire id).
   reply_description   — a ``list_reply.description`` when the picked row carried one.
-  flow_token          — a completed Flow's (``nfm_reply``) ``flow_token``, bridged when the
-                        form is NOT an answer to a pending ask (no/other pending ask); the
-                        submitted values ride as the turn's text and ``form``.
+  flow_token          — the question's id a completed Flow's (``nfm_reply``) token carries, bridged
+                        when the form is NOT an answer to a pending ask (no/other pending ask); the
+                        submitted values ride as the turn's text and ``form``. A token this channel
+                        did not make is forwarded as it is.
   button_payload      — a template quick-reply tap's ``button.payload`` (the developer-
                         defined payload behind the visible ``button.text``).
   referral_source_url — a click-to-WhatsApp / QR ``referral.source_url``.
@@ -33,8 +34,6 @@ to read. Keys, and where each is set:
   media_filename      — an inbound document's SANITISED filename (document only).
   media_voice         — ``"true"`` when an inbound audio is a voice note (``audio.voice``).
   sticker_animated    — ``"true"`` for an animated sticker (``sticker.animated``).
-  reaction_emoji      — a reaction message's ``reaction.emoji`` (absent = a REMOVED reaction).
-  reaction_message_id — the ``wamid`` a reaction was applied to (``reaction.message_id``).
   contacts_count      — the number of contact cards in a ``contacts`` message.
   contacts            — the raw ``contacts`` array as a compact JSON string (dropped when it
                         exceeds the per-value transport cap; ``contacts_count`` still rides).

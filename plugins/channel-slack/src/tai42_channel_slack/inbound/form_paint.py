@@ -12,6 +12,7 @@ from tai42_channel_slack.connection import SlackBot
 from tai42_channel_slack.correlation import (
     QuestionRecord,
     Stage,
+    ViewLine,
     ViewRecord,
     get_question,
     get_view,
@@ -19,8 +20,9 @@ from tai42_channel_slack.correlation import (
 )
 from tai42_channel_slack.form_blocks import FormSchemaError
 from tai42_channel_slack.form_views import review_page, review_view, sent_view, unavailable_view, waiting_view
-from tai42_channel_slack.forms import fields_view
-from tai42_channel_slack.view_update import failed_line, with_lines
+from tai42_channel_slack.forms import fields_view, view_conversation
+from tai42_channel_slack.replies import conversation_replies
+from tai42_channel_slack.view_update import with_lines
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +59,11 @@ def painting_of(question: QuestionRecord, view: ViewRecord, stage: Stage) -> Pai
     Raises :class:`FormSchemaError` where Slack cannot draw the record at any stage the form has, so a record
     that is written can always be drawn.
     """
-    modals = {"fields": fields_view(question, view), "waiting": waiting_view(question), "sent": sent_view(question)}
+    modals = {
+        "fields": fields_view(question, view),
+        "waiting": waiting_view(question, view),
+        "sent": sent_view(question, view),
+    }
     if review_page(question) is not None:
         modals["review"] = review_view(question, view)
     paints = view.paints + 1
@@ -67,7 +73,13 @@ def painting_of(question: QuestionRecord, view: ViewRecord, stage: Stage) -> Pai
     return Painting(stage, modals[stage], replace(view, paints=paints, lines=lines))
 
 
-def redrawn(
+async def update_failed_line(view: ViewRecord, *, reason: str = "", about: str | None = None) -> ViewLine:
+    """The line over a form that could not be updated, ``about`` the field whose change failed."""
+    replies = await conversation_replies(view.workspace_id, view.conversation)
+    return ViewLine(field=None, text=replies.text("form_update_failed", reason=reason), about=about, painted=None)
+
+
+async def redrawn(
     question: QuestionRecord,
     view: ViewRecord,
     write: Callable[[ViewRecord], ViewRecord],
@@ -85,13 +97,17 @@ def redrawn(
         return painting_of(question, write(view), stage)
     except FormSchemaError:
         logger.exception("slack interactive: form %s was given an update it cannot draw", question.interaction_id)
-        failed = with_lines(view, [failed_line(question, about=about)])
+        failed = with_lines(view, [await update_failed_line(view, about=about)])
         return painting_of(question, failed, refused_stage)
 
 
-def gone(payload_view: Mapping[str, Any]) -> Painting:
-    """The view of a form whose question is over, drawn from the view the payload carries."""
-    return Painting("unavailable", unavailable_view(payload_view), None)
+async def gone(workspace_id: str | None, payload_view: Mapping[str, Any]) -> Painting:
+    """The view of a form whose question is over, drawn from the view the payload carries.
+
+    ``workspace_id`` is the workspace whose bot serves the act, ``None`` where the payload names none.
+    """
+    replies = await conversation_replies(workspace_id, view_conversation(payload_view))
+    return Painting("unavailable", unavailable_view(payload_view, replies.text("question_unavailable")), None)
 
 
 async def paint(
@@ -105,7 +121,7 @@ async def paint(
     view_id = payload_view["id"]
     await update_modal_view(bot, view_id, painting.modal)
     if not await written(painting, writes_stage=writes_stage):
-        await update_modal_view(bot, view_id, gone(payload_view).modal)
+        await update_modal_view(bot, view_id, (await gone(bot.workspace_id, payload_view)).modal)
 
 
 async def written(painting: Painting, *, writes_stage: bool = True) -> bool:

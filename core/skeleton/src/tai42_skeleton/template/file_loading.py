@@ -8,9 +8,9 @@ extension. :func:`classify` is the one rule that decides whether bytes are text,
 serves: the stored-entry reader (:func:`classify` on its sample, then
 :func:`load_classified` on the whole bytes, with no second detection), which shows a
 text object's stored text and a document's extracted one, and every load through
-:func:`load_content` (the resources door, the ``file_loader`` tool), which extracts both. An
-empty object is empty text; every type Magika reports as text loads through the
-strict UTF-8 decode unless an extracting handler claims it. A media handler passes
+:func:`load_content` (the resources door, the ``document_link_to_text`` tool), which
+extracts both. An empty object is empty text; every type Magika reports as text
+loads through the strict UTF-8 decode unless an extracting handler claims it. A media handler passes
 the bytes through as a :data:`~tai42_kit.media.MediaBlock`. Path-based extractors (PDF, DOCX,
 XLSX, CSV, PPTX, ODT, EPUB) materialize the bytes to a temp file first.
 
@@ -453,6 +453,11 @@ def check_within_cap(size: int) -> None:
         raise ContentNotLoadableError(f"document is {size} bytes, over the {cap}-byte FILE_LOADING_MAX_BYTES cap")
 
 
+def over_cap_error(cap: int) -> ContentNotLoadableError:
+    """The refusal of content a read bounded by ``cap``, ``FILE_LOADING_MAX_BYTES``, found over it."""
+    return ContentNotLoadableError(f"document is over the {cap}-byte FILE_LOADING_MAX_BYTES cap")
+
+
 async def read_within_cap(provider: Storage, path: str) -> bytes:
     """Read the object at ``path`` whole, refusing it once it is over ``FILE_LOADING_MAX_BYTES``.
 
@@ -463,7 +468,7 @@ async def read_within_cap(provider: Storage, path: str) -> bytes:
     cap = file_loading_settings().max_bytes
     data = await provider.load_range(path, 0, cap + 1)
     if len(data) > cap:
-        raise ContentNotLoadableError(f"document is over the {cap}-byte FILE_LOADING_MAX_BYTES cap")
+        raise over_cap_error(cap)
     return data
 
 
@@ -528,5 +533,6 @@ __all__ = [
     "detect_mime",
     "load_classified",
     "load_content",
+    "over_cap_error",
     "read_within_cap",
 ]

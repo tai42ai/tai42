@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
-from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, FormWording, Wording
+from tai42_contract.interactions.models import AnswerMismatchPolicy, FormWording, Wording
 from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 from tai42_kit.settings import NotConfiguredError, reset_all_settings
@@ -100,7 +100,7 @@ async def test_set_correlation_carries_on_mismatch_and_wording(fake_redis: FakeR
         interaction_id="int-9",
         ttl_deadline=_deadline(),
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
-        wording=Wording(answer=AnswerWording(rejected="Try again: {reason}")),
+        wording=Wording(form=FormWording(open="Begin")),
     )
     await whatsapp_correlation_store.set_correlation(_OKEY, entry, ttl_seconds=300)
 
@@ -108,8 +108,8 @@ async def test_set_correlation_carries_on_mismatch_and_wording(fake_redis: FakeR
     assert got is not None
     assert got.on_mismatch is AnswerMismatchPolicy.BRIDGE
     assert got.wording is not None
-    assert got.wording.answer is not None
-    assert got.wording.answer.rejected == "Try again: {reason}"
+    assert got.wording.form is not None
+    assert got.wording.form.open == "Begin"
 
 
 async def test_set_correlation_defaults_retry_and_no_wording(fake_redis: FakeRedis):
@@ -124,11 +124,10 @@ async def test_set_correlation_defaults_retry_and_no_wording(fake_redis: FakeRed
 
 async def test_reserve_round_trips_on_mismatch_and_the_whole_wording(fake_redis: FakeRedis):
     # The deliver-path reserve copies the ask's digression policy and the whole wording catalogue;
-    # get_correlation reads both back, so the shared ladder honours the policy and the refusal
-    # sentence off the stored record.
+    # get_correlation reads both back, so the shared ladder honours the policy off the stored
+    # record.
     wording = Wording(
         form=FormWording(open="Begin", title="Details", submit="Send"),
-        answer=AnswerWording(rejected="Nope: {reason}"),
     )
     await reserve_pending(
         _PNID,

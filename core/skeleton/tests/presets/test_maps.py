@@ -34,7 +34,7 @@ def manager():
 
 
 def test_the_declared_variables() -> None:
-    assert INPUT_MAP_VARIABLES == ("fixed",)
+    assert INPUT_MAP_VARIABLES == ("fixed", "converted")
     assert OUTPUT_MAP_VARIABLES == ()
 
 
@@ -68,9 +68,15 @@ async def test_an_input_map_that_does_not_compile(manager: FakeTemplateRenderer)
         await resolve_preset_maps("p", "{a: ", None, has_input_schema=True, owner=_alice)
 
 
-async def test_an_output_map_cannot_read_fixed(manager: FakeTemplateRenderer) -> None:
-    with pytest.raises(PresetMapError, match=r"^output_map is refused: .*\$fixed is not defined"):
-        await resolve_preset_maps("p", None, ".a + $fixed.b", has_input_schema=False, owner=_alice)
+@pytest.mark.parametrize("variable", ["fixed", "converted"])
+async def test_an_output_map_cannot_read_an_input_map_s_variable(manager: FakeTemplateRenderer, variable: str) -> None:
+    with pytest.raises(PresetMapError, match=rf"^output_map is refused: .*\${variable} is not defined"):
+        await resolve_preset_maps("p", None, f".a + ${variable}.b", has_input_schema=False, owner=_alice)
+
+
+async def test_an_input_map_reads_the_converted_files(manager: FakeTemplateRenderer) -> None:
+    program = "{texts: [.documents[] | $converted[.].text]}"
+    assert await resolve_preset_maps("p", program, None, has_input_schema=True, owner=_alice) == (program, None)
 
 
 async def test_an_unrenderable_or_empty_map_is_a_text_body_error(manager: FakeTemplateRenderer) -> None:

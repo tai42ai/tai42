@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import pytest
-from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
+from tai42_contract.interactions.models import ConvertedMedia, LocationElement, MediaItem, MediaKind
 from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import intake as intake_module
 
 from .conftest import (
     _BASELINE_CHANNEL_PAYLOAD,
@@ -274,7 +274,7 @@ async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(conversation
     # The paid slow-down reply is a real record, persisted before its claim and delivered.
     reply = await store.get_record(replied)
     assert reply is not None
-    assert reply.answer == intake_module._SLOW_DOWN_TEXT
+    assert reply.answer == built_in_text("slow_down")
     assert reply.delivery_status is DeliveryStatus.DELIVERED
     assert await store.get_inbound_owner("twilio", "PID2") == replied
 
@@ -286,7 +286,7 @@ async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(conversation
     assert shed.answer is None
     assert shed.error is not None
     assert await store.get_inbound_owner("twilio", "PID3") == dropped
-    assert [n.message for n in channel.sends] == ["echo: one", intake_module._SLOW_DOWN_TEXT]
+    assert [n.message for n in channel.sends] == ["echo: one", built_in_text("slow_down")]
 
 
 async def test_rate_shed_sends_the_route_slow_down_reply_when_set(conversations_env, monkeypatch):
@@ -570,7 +570,7 @@ async def test_shed_records_carry_the_inbound_form(conversations_env, monkeypatc
 
     replied = await store.get_record(shed_with_reply)
     assert replied is not None
-    assert replied.answer == intake_module._SLOW_DOWN_TEXT
+    assert replied.answer == built_in_text("slow_down")
     assert replied.inbound_form == {"name": "Alice"}
     silent = await store.get_record(shed_silent)
     assert silent is not None
@@ -697,6 +697,31 @@ async def test_accept_with_attachments_and_location_stamps_record_and_the_tool_p
     assert record.inbound_location == _LOCATION
     assert record.caller_view()["inbound_attachments"] == [_DOC.model_dump(mode="json")]
     assert record.caller_view()["inbound_location"] == _LOCATION.model_dump(mode="json")
+
+
+async def test_accept_takes_a_handed_on_attachment_without_its_conversion(conversations_env, monkeypatch):
+    channel = FakeChannel()
+    _wire(monkeypatch, FakeManager(_tool_channel_route(start_expr=".")), channel)
+    tools = _wire_tool(monkeypatch, lambda kw: "ok")
+    handed = _DOC.model_copy(update={"converted": ConvertedMedia(error="the file is gone")})
+
+    message_id = await turn_module.accept(
+        "twilio",
+        "+15550001111",
+        "+15550002222",
+        "+15550002222",
+        "see attached",
+        "PID1",
+        medium_message_id=None,
+        reply_to_medium_message_id=None,
+        attachments=[handed],
+    )
+    await _settle()
+
+    assert tools.calls[0]["arguments"]["attachments"] == [_DOC.model_dump(mode="json")]
+    record = await _store().get_record(message_id)
+    assert record is not None
+    assert record.inbound_attachments == [_DOC]
 
 
 async def test_accept_without_attachments_or_location_keeps_payload_byte_identical(conversations_env, monkeypatch):

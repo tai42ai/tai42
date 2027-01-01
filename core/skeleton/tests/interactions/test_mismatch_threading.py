@@ -133,7 +133,7 @@ def wired(monkeypatch, fake_client_ctx, register_channel):
 
 
 async def test_helper_threads_on_mismatch_and_wording_into_delivery_and_request(wired, fake_redis, parkable_tool_call):
-    # The real helper builds a channel-delivered ask with the bridge policy + a refusal sentence;
+    # The real helper builds a channel-delivered ask with the bridge policy + a word of its own;
     # the policy lands on the ChannelDelivery AND the durable InteractionRequest, and the wording
     # lands on the delivery frame and the stored format_payload.
     result = await ask(
@@ -141,7 +141,7 @@ async def test_helper_threads_on_mismatch_and_wording_into_delivery_and_request(
         channel="cap",
         recipient="+15550001111",
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
-        wording={"answer": {"rejected": "Please answer yes or no ({reason})."}},
+        wording={"answer": {"reply_hint": "Yes or no"}},
         mode="async",
         expiry_at=datetime.now(UTC) + timedelta(hours=1),
     )
@@ -152,7 +152,7 @@ async def test_helper_threads_on_mismatch_and_wording_into_delivery_and_request(
     assert delivery.on_mismatch is AnswerMismatchPolicy.BRIDGE
     assert delivery.wording is not None
     assert delivery.wording.answer is not None
-    assert delivery.wording.answer.rejected == "Please answer yes or no ({reason})."
+    assert delivery.wording.answer.reply_hint == "Yes or no"
 
     # The durable record carries the same policy for attribution and the wording in its payload.
     store = InteractionStore(wired.settings.key_prefix)
@@ -160,7 +160,7 @@ async def test_helper_threads_on_mismatch_and_wording_into_delivery_and_request(
     assert state is not None
     assert state.request.on_mismatch is AnswerMismatchPolicy.BRIDGE
     assert state.request.format_payload is not None
-    assert state.request.format_payload["wording"]["answer"]["rejected"] == "Please answer yes or no ({reason})."
+    assert state.request.format_payload["wording"]["answer"]["reply_hint"] == "Yes or no"
 
 
 async def test_helper_default_on_mismatch_is_retry_on_both_frames(wired, fake_redis, parkable_tool_call):

@@ -47,6 +47,7 @@ _FAMILY_DOORS = {
     "manifest": "api:manifest",
     "marketplace": "api:marketplace",
     "media": "api:sessions",
+    "media_formats": "api:media-formats",
     "member_actions": "api:member-actions",
     "members": "api:members",
     "metrics": "metrics",
@@ -94,6 +95,10 @@ _SPLIT_FAMILIES: dict[str, tuple[str, dict[str, str]]] = {
     "plugins": (
         "api:plugins",
         {"/{spa_path:path}": "studio", "/api/plugins/{name}/studio/{path:path}": "studio"},
+    ),
+    "publications": (
+        "api:publications",
+        {"/api/publishing": "api:publishing", "/api/publishing/tls-ask": "tls-ask"},
     ),
 }
 
@@ -167,6 +172,7 @@ def _declaration(name: str, identity: str, owner: str) -> DoorDeclaration:
     ("name", "identity", "owner"),
     [
         ("api:login", "public", "tai42_skeleton.routers.login"),
+        ("api:publishing", "caller", "tai42_skeleton.routers.publications"),
         ("api:sandbox", "caller", "tai42_skeleton.operations.sandbox"),
         ("api:setup", "public", "tai42_skeleton.routers.setup"),
         ("health", "public", "tai42_skeleton.routers.health"),
@@ -174,6 +180,7 @@ def _declaration(name: str, identity: str, owner: str) -> DoorDeclaration:
         ("well-known", "public", "tai42_skeleton.routers.well_known"),
         ("client-identity", "public", "tai42_skeleton.routers.client_identity"),
         ("studio", "public", "tai42_skeleton.routers.plugins"),
+        ("tls-ask", "public", "tai42_skeleton.routers.publications"),
     ],
 )
 def test_a_door_starting_nothing_declares_its_row(
@@ -229,7 +236,9 @@ def test_a_tool_door_may_start_a_model_call_beside_a_tool_run(declared: dict[str
         ("api:manifest", "manifest"),
         ("api:config", "settings"),
         ("api:marketplace", "marketplace"),
+        ("api:media-formats", "media-formats"),
         ("api:variables", "variables"),
+        ("api:publications", "publishing"),
     ],
 )
 def test_a_door_names_the_studio_page_that_shows_it(declared: dict[str, DoorDeclaration], name: str, page: str) -> None:

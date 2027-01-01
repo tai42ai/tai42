@@ -1,5 +1,5 @@
-"""Deployment settings a test sets: the public base URL and the default database it turns on through the environment,
-and the deployment a unit test runs as."""
+"""Deployment settings a test sets: the public base URL, the publish domain and the default database it turns on
+through the environment, and the deployment a unit test runs as."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Final
 import pytest
 from tai42_kit.settings import DEFAULT_ENV_FILE, TaiBaseSettings
 
+from tai42_skeleton.publications.settings import publications_settings
 from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
 from ._env_gated_tiers import real_pg_given
@@ -27,6 +28,15 @@ def set_public_base_url(monkeypatch: pytest.MonkeyPatch, value: str | None) -> N
     else:
         monkeypatch.setenv("TAI_PUBLIC_BASE_URL", value)
     public_base_url_settings.cache_clear()
+
+
+def set_publish_domain(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+    """Set (or unset) ``TAI_PUBLICATIONS_DOMAIN`` and drop its cached settings so the next read sees it."""
+    if value is None:
+        monkeypatch.delenv("TAI_PUBLICATIONS_DOMAIN", raising=False)
+    else:
+        monkeypatch.setenv("TAI_PUBLICATIONS_DOMAIN", value)
+    publications_settings.cache_clear()
 
 
 def turn_default_database_on(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,8 +1,9 @@
 """What the conversation route an input answers to owes the session's turn on it, and the one carrier of it.
 
 Before a route-delivered input's turn starts, the route's turn is opened on it: the thread's lines the session has not
-seen are read, then the route's start program builds the whole input, then the route's state binding runs over it; the
-input is handed the lines as the last act before the kind runs; from there the message's working sign is the turn's.
+seen are read, then the route's start program builds the whole input, then the route's state binding runs over it. The
+opened turn starts the message's working sign by a step of its own, and the input is handed the lines as the last act
+before the kind runs.
 Every turn's end reaches the route, which owes the message no reply from there; an update the turn held for its
 reply's outcome is settled on its replies. The conversations bridge carries it; the app sets the carrier when it is
 built, so a route turn opened before it is set is an error.
@@ -14,6 +15,7 @@ from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.sessions import SessionInput
 
 from tai42_skeleton.sessions.input_binding import InputBinding
@@ -39,7 +41,7 @@ class RouteTurnOpening:
 
 
 class OpenedRouteTurn(Protocol):
-    """A route's turn opened on a session's turn: the input it shaped, the binding it runs under, its handing."""
+    """A route's turn opened on a session's turn: what it shaped and read, its working sign's start, its handing."""
 
     @property
     def input(self) -> ShapedInput:
@@ -54,6 +56,25 @@ class OpenedRouteTurn(Protocol):
     @property
     def binding(self) -> InputBinding | None:
         """The route's state binding the turn runs under and its context; ``None`` on a route that carries none."""
+        ...
+
+    @property
+    def route_name(self) -> str:
+        """The route's name."""
+        ...
+
+    @property
+    def conversions(self) -> Sequence[ConversionLine]:
+        """The route's conversion lines as they stood at the opening; empty on a route that converts nothing."""
+        ...
+
+    @property
+    def route_owner(self) -> str:
+        """The principal that owned the route at the opening."""
+        ...
+
+    def start_sign(self) -> None:
+        """Start the message's working sign, once a turn; the turn's end or its take-back ends it."""
         ...
 
     async def hand(self) -> None:

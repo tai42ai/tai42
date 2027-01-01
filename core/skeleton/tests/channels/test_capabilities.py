@@ -1,4 +1,4 @@
-"""The one rich-send capability table both channel gates read, and the per-part channel check."""
+"""The rich-send capability table both channel gates read, the message-reaction gate and the per-part channel check."""
 
 from __future__ import annotations
 
@@ -6,9 +6,14 @@ from collections.abc import Collection
 from typing import Any, cast
 
 import pytest
-from tai42_contract.channels import Channel, ChannelTemplate
+from tai42_contract.channels import Channel, ChannelTemplate, MessageReaction
 
-from tai42_skeleton.channels.capabilities import RICH_CAPABILITIES, check_channel_part, unsupported_capability
+from tai42_skeleton.channels.capabilities import (
+    RICH_CAPABILITIES,
+    check_channel_part,
+    message_reactor,
+    unsupported_capability,
+)
 
 
 class _TextOnly:
@@ -47,6 +52,33 @@ def test_an_advertised_flag_admits_its_fields_and_the_first_miss_wins() -> None:
         "media",
         "media",
     )
+
+
+# -- the message-reaction gate --------------------------------------------------
+
+
+class _Reacting:
+    supports_message_reactions = True
+
+    async def react_to_message(self, reaction: MessageReaction) -> None: ...
+
+
+class _FlaglessReacting:
+    """Holds the method and does not advertise it."""
+
+    async def react_to_message(self, reaction: MessageReaction) -> None: ...
+
+
+def test_the_reaction_gate_answers_the_method_of_a_channel_that_advertises_it() -> None:
+    channel = _Reacting()
+
+    assert message_reactor(channel, "acme") == channel.react_to_message
+
+
+@pytest.mark.parametrize("channel", [_TextOnly(), _FlaglessReacting()])
+def test_the_reaction_gate_refuses_a_channel_without_the_flag(channel: object) -> None:
+    with pytest.raises(NotImplementedError, match=r"^channel 'acme' does not support message reactions$"):
+        message_reactor(channel, "acme")
 
 
 # -- the per-part channel check -------------------------------------------------

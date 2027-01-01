@@ -19,6 +19,7 @@ from tai42_cli.commands._common import (
     covers,
     emit_records,
     emit_result,
+    local_failure,
     seg,
     subpath,
     unreadable_path,
@@ -44,12 +45,6 @@ def _file_chunks(local: Path) -> Iterator[bytes]:
             yield chunk
 
 
-def _failed(exc: Exception) -> typer.Exit:
-    """Print what failed locally, a workspace's own names among its words, and give the command's exit."""
-    write_text(f"Error: {exc}", err=True)
-    return typer.Exit(1)
-
-
 @app.command("put")
 @covers(("PUT", "/api/sessions/{session_id}/files/{path:path}"))
 def put_file(
@@ -73,7 +68,7 @@ def put_file(
         with ctx_obj.client() as client:
             response = client.request_raw("PUT", _route(session_id, path), content=content, headers=headers)
     except OSError as exc:
-        raise _failed(exc) from exc
+        raise local_failure(exc) from exc
     emit_result(ctx_obj, response.json()["data"])
 
 
@@ -114,7 +109,7 @@ def get_file(
                     for chunk in response.iter_bytes():
                         file.write(chunk)
     except (tarfile.TarError, OSError) as exc:
-        raise _failed(exc) from exc
+        raise local_failure(exc) from exc
     if ctx_obj.json_output:
         print_json({"path": path, "local": str(local)})
     else:

@@ -300,3 +300,28 @@ def test_settle_is_optional_and_does_not_tighten_the_check():
     asyncio.run(member(settlement))
     assert with_settle.settled == [settlement]
     assert not hasattr(Channel, "settle")
+
+
+def test_react_to_message_is_optional_and_does_not_tighten_the_check():
+    from tai42_contract.channels import Channel, ChannelDelivery, ChannelNotification, MessageReaction
+
+    class _NoReactions:
+        async def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
+            return _address()
+
+        async def deliver(self, delivery: ChannelDelivery) -> Any:
+            return _outcome()
+
+        async def notify(self, notification: ChannelNotification) -> Any:
+            return _outcome()
+
+    class _WithReactions(_NoReactions):
+        supports_message_reactions = True
+
+        async def react_to_message(self, reaction: MessageReaction) -> None:
+            return None
+
+    assert isinstance(_NoReactions(), Channel)
+    assert isinstance(_WithReactions(), Channel)
+    assert not hasattr(Channel, "supports_message_reactions")
+    assert not hasattr(Channel, "react_to_message")

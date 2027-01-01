@@ -25,6 +25,7 @@ from tai42_e2e.channel_stubs import (
     FakeTwilio,
     FakeWhatsApp,
     MediaBlob,
+    ReceiptDoor,
     SentFile,
     VendorAnswer,
 )
@@ -32,6 +33,7 @@ from tai42_e2e.manifests import build_auth_stack, build_bare_stack, build_channe
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import resolve_variants
+from tai42_e2e.waiting import wait_for_async
 
 from ._resources_support import UNSERVED_BROKER_URL, UNSERVED_URL, never_booted_resources
 
@@ -152,6 +154,43 @@ def test_fake_telegram_names_who_replied_and_who_tapped() -> None:
     assert (tapped["message"]["chat"]["id"], tapped["from"]["id"]) == (-222, 111)
 
 
+def test_fake_telegram_builds_a_change_of_a_persons_reactions() -> None:
+    stub = FakeTelegram()
+    fire, heart = {"type": "emoji", "emoji": "🔥"}, {"type": "emoji", "emoji": "❤"}
+    change = {"secret": "s", "message_id": 7, "old": [fire], "new": [heart]}
+
+    alone = stub.build_message_reaction(chat_id="111", update_id=42, **change)
+    assert alone.headers["X-Telegram-Bot-Api-Secret-Token"] == "s"
+    update = json.loads(alone.body)
+    reaction = update["message_reaction"]
+    assert (update["update_id"], reaction["message_id"]) == (42, 7)
+    assert (reaction["chat"]["id"], reaction["user"]["id"]) == (111, 111)
+    assert (reaction["old_reaction"], reaction["new_reaction"]) == ([fire], [heart])
+    member = json.loads(stub.build_message_reaction(chat_id="-222", sender_id="111", **change).body)
+    assert (member["message_reaction"]["chat"]["id"], member["message_reaction"]["user"]["id"]) == (-222, 111)
+
+
+async def test_fake_telegram_takes_a_reaction_and_answers_a_set_refusal() -> None:
+    stub = FakeTelegram()
+    stub.start()
+    refusal = {"ok": False, "error_code": 400, "description": "refused"}
+    stub.calls.answers["setMessageReaction", "gone"] = VendorAnswer(refusal, 400)
+    reaction = {"chat_id": "111", "message_id": 7, "reaction": [{"type": "emoji", "emoji": "🔥"}]}
+    try:
+        async with httpx.AsyncClient(base_url=stub.api_base_url, timeout=5.0) as client:
+            taken = await client.post("/botTKN/setMessageReaction", json=reaction)
+            refused = await client.post("/botgone/setMessageReaction", json=reaction)
+        assert taken.json() == {"ok": True, "result": True}
+        assert (refused.status_code, refused.json()) == (400, refusal)
+        assert [(call.credential, call.payload) for call in stub.calls.named("setMessageReaction")] == [
+            ("TKN", reaction),
+            ("gone", reaction),
+        ]
+        assert stub.sent == []
+    finally:
+        stub.stop()
+
+
 async def test_fake_telegram_records_the_bot_each_file_is_fetched_as() -> None:
     stub = FakeTelegram()
     stub.start()
@@ -195,6 +234,7 @@ async def test_a_refused_send_is_recorded_as_a_call_and_never_as_a_message() -> 
         (slack, "chat.postEphemeral", "/chat.postEphemeral", {"json": {"channel": "C1"}, "headers": bearer}),
         (slack, "views.open", "/views.open", {"json": {"view": {}}, "headers": bearer}),
         (slack, "views.update", "/views.update", {"json": {"view": {}}, "headers": bearer}),
+        (slack, "reactions.add", "/reactions.add", {"json": {"channel": "C1"}, "headers": bearer}),
         (twilio, "Messages", "/Accounts/AC1/Messages.json", {"data": {"Body": "hi"}, "auth": ("AC1", "gone")}),
         (whatsapp, "messages", "/PN-1/messages", {"json": {"to": "1", "type": "text"}, "headers": bearer}),
     ]
@@ -208,8 +248,8 @@ async def test_a_refused_send_is_recorded_as_a_call_and_never_as_a_message() -> 
                 response = await client.post(f"{stub.api_base_url}{path}", **request)
                 assert (response.status_code, response.json()) == (400, {"refused": True}), name
                 assert len(stub.calls.named(name, "gone")) == 1, name
-        taken = [telegram.sent, slack.posts, slack.ephemerals, slack.views, slack.view_updates]
-        assert [*taken, twilio.messages, whatsapp.sent] == [[]] * 7
+        taken = [telegram.sent, slack.posts, slack.ephemerals, slack.views, slack.view_updates, slack.reactions]
+        assert [*taken, twilio.messages, whatsapp.sent] == [[]] * 8
     finally:
         for stub in stubs:
             stub.stop()
@@ -255,6 +295,21 @@ async def test_fake_slack_names_each_view_and_keeps_who_an_ephemeral_is_for() ->
             assert shown.json()["ok"] is True
             assert [(row["channel"], row["user"], row["text"]) for row in stub.ephemerals] == [("C1", "U1", "hi")]
             assert stub.posts == []
+    finally:
+        stub.stop()
+
+
+async def test_fake_slack_keeps_the_reaction_put_on_a_message() -> None:
+    stub = FakeSlack()
+    stub.start()
+    put = {"channel": "C1", "name": "eyes", "timestamp": "1.0"}
+    try:
+        async with httpx.AsyncClient(base_url=stub.api_base_url, timeout=5.0) as client:
+            answer = await client.post("/reactions.add", json=put, headers={"Authorization": "Bearer xoxb-1"})
+        assert answer.json() == {"ok": True}
+        assert stub.reactions == [{"token": "xoxb-1", **put}]
+        stub.reset()
+        assert stub.reactions == []
     finally:
         stub.stop()
 
@@ -308,6 +363,12 @@ def test_fake_slack_delivers_each_event_to_an_installation() -> None:
     shared = json.loads(stub.build_inbound_files(**text, files=[{"id": "F1"}], team_id="T2").body)
     assert [body["authorizations"][0]["team_id"] for body in (message, shared)] == ["T2", "T2"]
     assert [body["team_id"] for body in (message, shared)] == ["T2", "T2"]
+    put = json.loads(
+        stub.build_reaction("reaction_added", **text, message_ts="1.0", reaction="eyes", team_id="T2").body
+    )
+    assert (put["team_id"], put["authorizations"][0]["team_id"]) == ("T2", "T2")
+    assert (put["event"]["type"], put["event"]["reaction"]) == ("reaction_added", "eyes")
+    assert put["event"]["item"] == {"type": "message", "channel": "C1", "ts": "1.0"}
 
     # In a shared channel the message's own workspace is another than the installation's.
     outside: dict[str, Any] = {**text, "team_id": "T2", "occurred_in": "T3"}
@@ -478,6 +539,43 @@ def test_fake_whatsapp_builds_a_withheld_number_and_an_account_event() -> None:
     assert entry == {"id": "WABA-1", "changes": [{"field": "account_update", "value": event}]}
     assert update.body == tampered.body
     assert update.headers["X-Hub-Signature-256"] != tampered.headers["X-Hub-Signature-256"]
+
+
+def test_fake_whatsapp_builds_a_reaction_and_its_removal() -> None:
+    stub = FakeWhatsApp()
+    reacted: dict[str, Any] = {"app_secret": "s", "phone_number_id": "PN-1", "message_id": "wamid.on"}
+
+    put = stub.build_inbound_reaction(**reacted, wa_id="15550001", emoji="👍", wamid="wamid.put")
+    taken_off = stub.build_inbound_reaction(**reacted, from_user_id="US.abc1", emoji=None)
+
+    (message,) = json.loads(put.body)["entry"][0]["changes"][0]["value"]["messages"]
+    assert (message["id"], message["type"], message["from"]) == ("wamid.put", "reaction", "15550001")
+    assert message["reaction"] == {"message_id": "wamid.on", "emoji": "👍"}
+    (message,) = json.loads(taken_off.body)["entry"][0]["changes"][0]["value"]["messages"]
+    assert message["from_user_id"] == "US.abc1"
+    assert "from" not in message
+    assert message["reaction"] == {"message_id": "wamid.on"}
+
+
+async def test_fake_whatsapp_records_a_reaction_and_reports_it_never_delivered() -> None:
+    stub = FakeWhatsApp()
+    # Nothing answers at the door, so each receipt posted is kept as a failure that names its wamid.
+    stub.receipts.door = ReceiptDoor(UNSERVED_URL, "s")
+    reaction = {"to": "15550001", "type": "reaction", "reaction": {"message_id": "wamid.on", "emoji": "👍"}}
+    stub.start()
+    try:
+        async with httpx.AsyncClient(base_url=stub.api_base_url, timeout=5.0) as client:
+            assert (await client.post("/PN-1/messages", json=reaction)).status_code == 200
+            text = await client.post("/PN-1/messages", json={"to": "15550001", "type": "text", "text": {"body": "hi"}})
+
+        async def refused() -> list[str] | None:
+            return stub.receipts.drain_failures() or None
+
+        (failure,) = await wait_for_async(refused, deadline=5.0, message="the text's receipt was not posted")
+    finally:
+        stub.stop()
+    assert text.json()["messages"][0]["id"] in failure
+    assert [row["payload"] for row in stub.payloads_matching("wamid.on")] == [reaction]
 
 
 def test_fake_whatsapp_batches_posts_by_account_and_number() -> None:

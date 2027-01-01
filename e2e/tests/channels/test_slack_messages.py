@@ -27,6 +27,7 @@ from tai42_e2e.channel_stubs import FakeSlack
 from tai42_e2e.manifests import SLACK_DEFAULT_RECIPIENT
 from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.route_reply_texts import QUESTION_UNAVAILABLE_TEXT, answer_rejected_text
 from tai42_e2e.stack import TaiStack
 
 from ._slack_support import SLACK_NEEDS, SlackModal, asked, open_button, signing_secret, tap, wait_ephemeral
@@ -357,7 +358,7 @@ async def test_a_forms_texts_are_escaped_where_slack_reads_markup_and_plain_wher
         schema=schema,
         pages=pages,
         data={"options": {"choice": [{"value": "one", "label": "R&D 1", "description": "about R&D"}]}},
-        wording={"form": words, "answer": {"rejected": "Not & that: {reason}"}},
+        wording={"form": words},
     ) as post:
         assert post["blocks"][:2] == asked_blocks
         assert open_button(post)["text"] == _plain("Open R&D")
@@ -398,7 +399,7 @@ async def test_a_forms_texts_are_escaped_where_slack_reads_markup_and_plain_wher
         ]
 
         await modal.submit()
-        assert modal.under("amount") == ":warning: Not &amp; that: Enter a whole number"
+        assert modal.under("amount") == f":warning: {answer_rejected_text('Enter a whole number')}"
 
 
 async def test_a_tapped_option_answers_and_a_later_tap_is_told_so_alone(
@@ -415,7 +416,7 @@ async def test_a_tapped_option_answers_and_a_later_tap_is_told_so_alone(
 
         assert await tap(stack, fake_slack, post, other, user="U0BOB") == {"status": "unavailable"}
         told = await wait_ephemeral(fake_slack, channel=SLACK_DEFAULT_RECIPIENT, user="U0BOB")
-        assert told["blocks"] == [_section("This question is no longer available.")]
+        assert told["blocks"] == [_section(QUESTION_UNAVAILABLE_TEXT)]
 
 
 _THUMB = {"type": "emoji", "name": "+1", "unicode": "1f44d"}

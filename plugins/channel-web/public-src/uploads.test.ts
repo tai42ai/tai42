@@ -2,6 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import type { DragEvent } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { mountPageRoot, type RouteReplies } from '@/page-root.test-support';
 import { attachKind, formatBytes, imagesFromClipboard, useDropZone, useUploads } from '@/uploads';
 
 const fetchMock = vi.fn();
@@ -36,7 +37,7 @@ function image(name = 'photo.png'): File {
 }
 
 function mountShell(): void {
-  document.body.innerHTML = '<div id="root" data-api-base="/api/channels/web"></div>';
+  mountPageRoot({ apiBase: '/api/channels/web' });
 }
 
 beforeEach(() => {
@@ -147,6 +148,31 @@ describe('a rejected upload', () => {
     expect(result.current.items[0]?.reason).toBe(reason);
     expect(result.current.announcement).toContain('failed');
     expect(result.current.readyMediaIds).toEqual([]);
+  });
+
+  it.each<[number, string | null, RouteReplies, string]>([
+    [
+      415,
+      'media_type_not_allowed',
+      { upload_type_not_supported: 'Diese Art geht nicht.' },
+      'Diese Art geht nicht.',
+    ],
+    [413, null, { upload_too_large: 'Zu groß.' }, 'Zu groß.'],
+    [
+      503,
+      'media_store_unavailable',
+      { upload_store_unavailable: 'Gerade nicht.' },
+      'Gerade nicht.',
+    ],
+    [500, null, { upload_failed: 'Fehlgeschlagen.' }, 'Fehlgeschlagen.'],
+  ])("draws the route's own reason for HTTP %i / %s", async (status, code, own, reason) => {
+    mountPageRoot({ apiBase: '/api/channels/web' }, own, 'de');
+    fetchMock.mockResolvedValue(refusal(status, code));
+    const { result } = online();
+
+    act(() => result.current.addFiles([image()]));
+
+    await waitFor(() => expect(result.current.items[0]?.reason).toBe(reason));
   });
 
   it('ends the session when the door no longer resolves the visitor, wearing the reload copy', async () => {
@@ -341,6 +367,23 @@ describe('removing only the ids a send carried', () => {
 });
 
 describe('offline', () => {
+  it("says the route's own reason for the wait", () => {
+    mountPageRoot({ apiBase: '/api/channels/web' }, { upload_offline: 'Kein Netz.' }, 'de');
+    const { result } = renderHook(() =>
+      useUploads({
+        identity: 'site-alpha',
+        connected: false,
+        maxAttachments: 10,
+        onSessionEnded: () => {},
+      }),
+    );
+
+    act(() => result.current.addFiles([image()]));
+
+    expect(result.current.items[0]?.reason).toBe('Kein Netz.');
+    expect(result.current.announcement).toBe('photo.png — Kein Netz.');
+  });
+
   it('queues an add while the connection is down and uploads it on reconnect', async () => {
     fetchMock.mockResolvedValue(accepted());
     const { result, rerender } = renderHook((props: HookProps) => useUploads(props), {

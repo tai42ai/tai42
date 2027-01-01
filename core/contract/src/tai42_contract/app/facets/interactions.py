@@ -112,7 +112,9 @@ class AppInteractions(Protocol):
         STATELESS: it never records an answer, resolves the interaction, or rewrites the request.
         A handler that raises or misses the deadline surfaces LOUDLY, never a stale/silent value.
         Raises a :class:`~tai42_contract.interactions.FormReactionError` on a closed interaction, a
-        malformed request, or a handler failure; its ``reason`` is the door's sentence.
+        malformed request, or a handler failure; its ``reason`` is the sentence that tells the person
+        why, empty for a handler failure
+        (:class:`~tai42_contract.interactions.FormReactionHandlerError`).
         """
         ...
 

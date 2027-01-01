@@ -18,7 +18,8 @@ import { useLayoutEffect, useRef } from 'react';
 
 import { MAX_MESSAGE_CHARS } from '@/api';
 import { AttachTray } from '@/attach-tray';
-import { attachCapCopy, type AttachItem, imagesFromClipboard } from '@/uploads';
+import { type AttachItem, attachLimitText, imagesFromClipboard } from '@/uploads';
+import { replyText } from '@/words';
 
 /** How tall the field may grow before it scrolls instead. */
 const MAX_HEIGHT_PX = 160;
@@ -37,7 +38,7 @@ export function charactersLeftAnnouncement(remaining: number): string {
   if (remaining > COUNTER_FROM) return '';
   if (remaining > 100) return '200 characters left';
   if (remaining > 0) return '100 characters left';
-  return 'You have reached the message length limit';
+  return replyText('message_too_long');
 }
 
 export interface ComposerProps {
@@ -93,7 +94,7 @@ export function Composer({
   // At the cap the control stays focusable (so its reason can be read) but refuses to
   // open the picker; the copy names the one thing that changes the outcome.
   const atCapMessage =
-    attachAtCap && maxAttachments !== null ? attachCapCopy(maxAttachments) : undefined;
+    attachAtCap && maxAttachments !== null ? attachLimitText(maxAttachments) : undefined;
   const blank = value.trim() === '';
   const remaining = MAX_MESSAGE_CHARS - value.length;
   const hasReadyAttachment = attachments.some((item) => item.status === 'ready');

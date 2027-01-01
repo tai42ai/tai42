@@ -49,6 +49,20 @@ export function mediaFrame(extra: Record<string, unknown> = {}) {
   });
 }
 
+/** A `chat.message_reaction` frame: the visitor's 👍 put on `m1`, unless `extra` says
+ * otherwise. */
+export function reactionFrame(id: string, extra: Record<string, unknown> = {}) {
+  return frame('chat.message_reaction', {
+    id,
+    ts: TS,
+    message_id: 'm1',
+    direction: 'in',
+    emoji: '👍',
+    removed: false,
+    ...extra,
+  });
+}
+
 /** A `chat.form` frame spelled as the wire spells it: `media` present only when
  * the case is about it. */
 export function formFrame(extra: Record<string, unknown> = {}) {

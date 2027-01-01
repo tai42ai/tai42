@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import PresetBody, PresetSpec
 from tai42_contract.presets.errors import (
     PresetActiveVersionMovedError,
@@ -70,6 +71,15 @@ async def test_list_presets_delegates(view):
     await view.create_preset(_spec("a"), extensions=[], ownership=DEPLOYMENT_PRESET)
     await view.create_preset(_spec("b"), extensions=[], ownership=DEPLOYMENT_PRESET)
     assert sorted(r.name for r in await view.list_presets()) == ["a", "b"]
+
+
+async def test_the_conversions_round_trip_per_version(view):
+    pdf = ConversionLine(from_format="application/pdf", to_format="text/plain")
+    await view.create_preset(_spec(), extensions=[], conversions=[pdf], ownership=DEPLOYMENT_PRESET)
+    await view.save_version("p", description="new")
+    await view.save_version("p", conversions=[])
+    stored = [(await view.get_version("p", version)).body["conversions"] for version in (1, 2, 3)]
+    assert stored == [[pdf.model_dump()], [pdf.model_dump()], []]
 
 
 # -- error mapping ----------------------------------------------------------

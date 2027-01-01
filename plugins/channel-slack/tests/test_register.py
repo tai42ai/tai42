@@ -131,6 +131,10 @@ def test_slack_channel_advertises_form_reaction():
     assert SlackChannel.supports_form_reaction is True
 
 
+def test_slack_channel_advertises_message_reactions():
+    assert SlackChannel.supports_message_reactions is True
+
+
 def test_duplicate_registration_raises(stub_app):
     _import_register_module(stub_app)
 

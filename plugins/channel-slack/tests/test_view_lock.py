@@ -152,14 +152,13 @@ async def test_a_turn_carries_the_paints_its_act_arrived_after():
         display={},
         time_zone=None,
         timeout_at=deadline,
-        conversation=None,
-        thread_key=None,
     )
     await reserve_question(question, Correlation(callback_url="c", interaction_id="int-1", ttl_deadline=deadline))
     await open_view(
         ViewRecord(
             view_id="V1",
             workspace_id="T0WORKSPACE",
+            conversation="C1",
             interaction_id="int-1",
             stage="fields",
             values={},

@@ -14,6 +14,8 @@ generation closes its transports.
 The MCP SDK caps a transport's request body on its own, and fastmcp passes it no size; each app's
 assembly lifts that cap (:func:`lift_sse_body_cap`, :func:`lift_streamable_http_body_cap`), so
 :class:`~tai42_skeleton.middleware.body_limit.BodyLimitMiddleware` in front of it is the one limit.
+fastmcp likewise puts a gate of its own around an authenticated transport; the main apps' assembly
+takes it off (:func:`take_off_library_gate`) where the access-control stack is in front of it.
 """
 
 from __future__ import annotations
@@ -140,6 +142,17 @@ class SessionCallAdmissionMiddleware(McpMiddleware):
 def _behind_auth(endpoint: Any) -> Any:
     """``endpoint``, or what it guards when it is the wrapper fastmcp puts around an authenticated transport."""
     return endpoint.app if isinstance(endpoint, RequireAuthMiddleware) else endpoint
+
+
+def take_off_library_gate(app: Starlette) -> None:
+    """Serve the transport routes of ``app`` without the gate fastmcp puts around an authenticated transport.
+
+    That gate refuses a request with no ``Authorization`` header, whatever principal the
+    access-control stack placed in its scope. Only for an app with that stack in front.
+    """
+    for route in app.routes:
+        if isinstance(route, Route | Mount):
+            route.app = _behind_auth(route.app)
 
 
 def _sse_transport(app: Starlette, message_path: str) -> SseServerTransport:

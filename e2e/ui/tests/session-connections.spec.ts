@@ -109,7 +109,7 @@ test.describe('', { tag: [...declared, FETCH_STREAMS_TAG] }, () => {
 
   /** Send `text` to the session `id` on its screen. */
   async function send(page: Page, id: string, text: string): Promise<void> {
-    await page.goto(`/sessions?session=${id}`);
+    await page.goto(`/agents?tab=sessions&session=${id}`);
     await page.getByRole('textbox', { name: 'Message' }).fill(text);
     const sent = awaitMutation(
       page,
@@ -279,7 +279,7 @@ test.describe('', { tag: [...declared, FETCH_STREAMS_TAG] }, () => {
       await expect(page.getByText(`${connected}. Your session continues.`)).toBeVisible();
       await expect(word).toBeHidden();
       const [{ connection_id: connection }] = await ownConnections(request, API_KEY);
-      await page.goto(`/sessions?session=${first.session}`);
+      await page.goto(`/agents?tab=sessions&session=${first.session}`);
       await expect(page.getByText(connection).first()).toBeVisible({ timeout: 30_000 });
       await expect(page.getByTestId('external-link')).toHaveCount(0);
 

@@ -1169,9 +1169,11 @@ def test_the_platform_arms_each_referee_on_the_seams_of_the_kind_it_answers() ->
             tool_referees._conversation_route_referee,
             tool_referees._conversation_config_referee,
             tool_referees._agent_referee,
+            tool_referees._publication_referee,
             tool_referees._sub_mcp_referee,
             tool_referees._parked_interaction_referee,
             tool_referees._states_referee,
+            tool_referees.media_conversion_referee,
         ]
         assert instance.app.tools.rename_referees() == tools
         assert instance.app.tools.delete_referees() == tools
@@ -1191,5 +1193,6 @@ def test_the_platform_arms_each_referee_on_the_seams_of_the_kind_it_answers() ->
         assert instance.app.tools.delete_referees("sandbox-profiles") == [
             tool_referees._agent_profile_referee,
             tool_referees._connector_profile_referee,
+            tool_referees._publication_profile_referee,
         ]
         assert instance.app.tools.delete_referees("variables") == [tool_referees._connector_variable_referee]

@@ -34,6 +34,7 @@ _MARKETPLACE_CODE = "marketplace-not-configured"
 _TOOL_META_CODE = "tool-meta-not-configured"
 _CONNECTORS_CODE = "connectors-not-configured"
 _VERSIONING_CODE = "versioning-not-configured"
+_MEDIA_FORMATS_CODE = "media-formats-not-configured"
 # The web chat plugin carries its OWN store gate, so its refusal code is the plugin's
 # (``tai42_channel_web.routes``), not a skeleton ``<feature>-not-configured``.
 _WEB_STORE_OFF_CODE = "web_transcript_store_off"
@@ -51,7 +52,17 @@ _WEB_ASSET_URL_PREFIX = "/api/channels/web/assets/"
 # when unconfigured. NOTE the marketplace row's kind is ``marketplace_store`` (the
 # install store), not ``marketplace``.
 _GATED_OFF_KINDS = frozenset(
-    {"tool_runs", "interactions", "rate_limit", "marketplace_store", "tool_meta", "connectors", "versioning"}
+    {
+        "tool_runs",
+        "interactions",
+        "rate_limit",
+        "marketplace_store",
+        "tool_meta",
+        "connectors",
+        "versioning",
+        "media_formats",
+        "publishing",
+    }
 )
 
 
@@ -104,6 +115,9 @@ async def test_collection_reads_answer_200_empty(off_stack: TaiStack) -> None:
     # presets list degrades to empty, never 501.
     assert await api.get("/api/presets") == []
 
+    # the media conversions, for everyone and the caller's own.
+    assert await api.get("/api/media-formats/conversions") == {"items": []}
+
 
 # ---- 501 + named-code mutation refusals ----------------------------------
 
@@ -153,6 +167,14 @@ async def test_mutations_refuse_501_with_named_code(off_stack: TaiStack) -> None
         _VERSIONING_CODE,
         json={"name": "p_off", "base_tool": "generate_uuid", "description": "off", "fixed_kwargs": {}},
     )
+
+    # media conversions, the list for everyone and the caller's own: declare / default / remove.
+    pdf_to_text = {"from_format": "application/pdf", "to_format": "text/plain", "tool": "generate_uuid"}
+    for conversions in ("/api/media-formats/conversions", "/api/media-formats/my-conversions"):
+        pair = f"{conversions}/application%2Fpdf/text%2Fplain"
+        await _assert_501_code(off_stack, "POST", conversions, _MEDIA_FORMATS_CODE, json=pdf_to_text)
+        await _assert_501_code(off_stack, "PUT", f"{pair}/default", _MEDIA_FORMATS_CODE, json={"tool": "generate_uuid"})
+        await _assert_501_code(off_stack, "DELETE", f"{pair}/generate_uuid", _MEDIA_FORMATS_CODE)
 
 
 # ---- 404 named-entity reads, byte-identical to a genuine miss ------------
@@ -260,6 +282,7 @@ async def test_web_chat_doors_refuse_501_when_the_transcript_store_is_off(off_st
     # The API doors the page's script calls answer the JSON envelope carrying the code.
     for method, path in (
         ("POST", "/api/channels/web/messages"),
+        ("POST", "/api/channels/web/messages/ghost/reaction"),
         ("GET", f"/api/channels/web/stream?identity={_WEB_IDENTITY}"),
         ("POST", "/api/channels/web/questions/ghost/answer"),
         ("POST", "/api/channels/web/session/rotate"),

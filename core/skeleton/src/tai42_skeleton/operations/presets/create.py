@@ -13,6 +13,7 @@ from typing import Any, overload
 
 from tai42_contract.errors import CallerFacingError, OperationError
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.media_formats import ConversionLine
 from tai42_contract.presets import (
     PresetBody,
     PresetInputMap,
@@ -217,6 +218,7 @@ async def _claim_preset_name(
                 input_map=body.input_map,
                 output_map=body.output_map,
                 state_binding=body.state_binding,
+                conversions=body.conversions,
                 version=record.active_version,
                 record_id=record.id,
             )
@@ -265,6 +267,7 @@ async def _store_new_preset(
                 input_map=body.input_map,
                 output_map=body.output_map,
                 state_binding=body.state_binding,
+                conversions=body.conversions,
                 tags=tags,
                 ownership=ownership,
                 tx=tx,
@@ -296,6 +299,7 @@ async def _create_preset_core(
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     seed: None = None,
@@ -315,6 +319,7 @@ async def _create_preset_core(
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     seed: PresetSeed,
@@ -333,6 +338,7 @@ async def _create_preset_core(
     input_map: TemplatedText | str | None = None,
     output_map: TemplatedText | str | None = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     seed: PresetSeed | None = None,
@@ -378,6 +384,7 @@ async def _create_preset_core(
             "input_map": input_map,
             "output_map": output_map,
             "state_binding": state_binding,
+            "conversions": [] if conversions is None else conversions,
         },
         seeded=seed is not None,
         enforce_tier=enforce_tier,
@@ -431,6 +438,7 @@ async def create_preset(
     input_map: PresetInputMap = None,
     output_map: PresetOutputMap = None,
     state_binding: StateBinding | None = None,
+    conversions: list[ConversionLine] | None = None,
 ) -> dict[str, Any]:
     """Create a preset, atomically.
 
@@ -456,6 +464,7 @@ async def create_preset(
         input_map=input_map,
         output_map=output_map,
         state_binding=state_binding,
+        conversions=conversions,
     )
     return _create_response(
         name,
@@ -502,6 +511,7 @@ async def _seed_create(seed: PresetSeed) -> None:
             input_map=seed.input_map,
             output_map=seed.output_map,
             state_binding=seed.state_binding,
+            conversions=seed.conversions,
             enforce_tier=False,
             seed=seed,
         )

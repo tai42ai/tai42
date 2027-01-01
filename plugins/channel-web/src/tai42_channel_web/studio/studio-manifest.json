@@ -2,9 +2,9 @@
   "name": "tai42_channel_web",
   "version": "25.0.0",
   "api_version": 7,
-  "entry": "tai42-channel-web-DS4IKYoO.js",
+  "entry": "tai42-channel-web-CX4f8ly_.js",
   "integrity": {
-    "tai42-channel-web-DS4IKYoO.js": "sha384-wG6cC8/y95PTJd5mMCKFgwEmMocLe8kgRoDGAEH7lo+GAjtseum8x70NJ0viGTwx"
+    "tai42-channel-web-CX4f8ly_.js": "sha384-SCVU1yafgq7nsM07NSqdRoHtFq1cKhMj8dhq16cMfJyS4sLcYyQoQr+xHCXodJym"
   },
   "contributions": {
     "tool_panels": {},

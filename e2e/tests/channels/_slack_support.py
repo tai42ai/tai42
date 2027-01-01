@@ -18,7 +18,10 @@ from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.asks import ask_over
 from tai42_e2e.channel_doors import SLACK_INTERACTIVE_PATH, post_inbound
-from tai42_e2e.channel_stubs import SLACK_PARTICIPANT_USER, FakeSlack, VendorAnswer
+from tai42_e2e.channel_recordings import recording_route
+from tai42_e2e.channel_stubs import SLACK_PARTICIPANT_USER, SLACK_TEAM, FakeSlack, VendorAnswer
+from tai42_e2e.connections import connected_account
+from tai42_e2e.keys import mint_admin_key
 from tai42_e2e.manifests import channel_account_fields
 from tai42_e2e.pending_asks import find_pending
 from tai42_e2e.recorded_sends import wait_one_send
@@ -111,6 +114,28 @@ async def asked(
             await cancel_and_wait(task)
 
 
+@asynccontextmanager
+async def worded_slack_route(
+    stack: TaiStack, uniq: Callable[[str], str], reply_texts: dict[str, dict[str, str]]
+) -> AsyncIterator[None]:
+    """An English route on the workspace carrying ``reply_texts``, while the block runs."""
+    api = stack.api(port=stack.port_a)
+    runs_as, _token = await mint_admin_key(api, uniq)
+    async with recording_route(
+        api,
+        uniq("slack-worded-route").replace("_", "-"),
+        channel="slack",
+        connection_id=await connected_account(api, "slack", SLACK_TEAM),
+        target_kind="tool",
+        target_name="e2e_record",
+        runs_as=runs_as,
+        start_expr={"content": '{key: "slack-worded-unused", value: .message}'},
+        reply_texts=reply_texts,
+        locale="en",
+    ):
+        yield
+
+
 def open_button(post: dict[str, Any]) -> dict[str, Any]:
     """The open button of a posted form message."""
     buttons = [element for block in post["blocks"] or [] for element in block.get("elements", [])]
@@ -120,7 +145,7 @@ def open_button(post: dict[str, Any]) -> dict[str, Any]:
 
 def asked_id(post: dict[str, Any]) -> str:
     """The interaction id of a posted form message."""
-    return json.loads(open_button(post)["value"])["id"]
+    return open_button(post)["value"]
 
 
 def answer_reactions(stack: TaiStack, interaction_id: str, *answers: dict[str, Any] | None) -> None:

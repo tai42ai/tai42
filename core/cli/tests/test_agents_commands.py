@@ -111,7 +111,13 @@ _DOCUMENT_VERBS = [
     (["validate"], "/api/agents/validate"),
 ]
 
-_FIELDS = {"kind": "neutral", "instructions": "Be brief.", "tools": ["docs_*"], "retention_seconds": 60}
+_FIELDS = {
+    "kind": "neutral",
+    "instructions": "Be brief.",
+    "tools": ["docs_*"],
+    "retention_seconds": 60,
+    "conversions": [{"from_format": "application/pdf", "to_format": "text/plain"}],
+}
 
 
 @pytest.mark.parametrize(("verb", "path"), _DOCUMENT_VERBS)
@@ -375,6 +381,7 @@ def test_each_agents_verb_s_help_opens_with_what_it_does(verb: str, words: str) 
 def test_the_body_help_names_the_optional_members(verb: str) -> None:
     noun = cast(click.Group, app_module.app.commands["agents"])
     (body,) = [each for each in noun.commands[verb].params if each.name == "body"]
-    assert "tools, sandbox_profile, keep_running, retention_seconds and kind_settings" in (
-        cast(click.Option, body).help or ""
-    )
+    assert (
+        "optionally environment, skills, kind_folders, tools, retry, sandbox_profile, keep_running, "
+        "retention_seconds, kind_settings and conversions."
+    ) in (cast(click.Option, body).help or "")

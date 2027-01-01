@@ -822,43 +822,36 @@ async def test_lines_reply_and_options_draw_nothing_on_a_select_ask(http_recorde
     assert "{options}" not in body["text"]
 
 
-# --- The parked correlation carries the ask's digression policy and wording ---
+# --- The parked correlation carries the ask's digression policy ---
 
 
 @pytest.mark.parametrize(
     ("answer_format", "options"),
     [("text", None), ("select", ["red", "blue"])],
 )
-async def test_stored_correlation_carries_on_mismatch_and_wording_from_delivery(
+async def test_stored_correlation_carries_on_mismatch_from_delivery(
     http_recorder, fake_redis, answer_format: str, options
 ):
-    # The record the shared answer ladder reads must carry the ask's ``on_mismatch`` policy
-    # and its per-send ``wording``, copied from the delivery and round-tripped through the
-    # store's JSON. Absent them the ladder would always fall back to the built-in sentence and
-    # the safe retry policy — the bug this seam fixes.
-    wording = Wording(answer=AnswerWording(rejected="Por favor responde sí o no. {reason}"))
+    # The record the shared answer ladder reads must carry the ask's ``on_mismatch`` policy,
+    # copied from the delivery and round-tripped through the store's JSON.
     await TelegramChannel().deliver(
         _delivery(
             answer_format=answer_format,
             options=options,
-            wording=wording,
             on_mismatch=AnswerMismatchPolicy.BRIDGE,
         )
     )
 
     entry = _stored_correlation(fake_redis)
     assert entry.on_mismatch is AnswerMismatchPolicy.BRIDGE
-    assert entry.wording == wording
 
 
-async def test_stored_correlation_defaults_when_delivery_sets_neither(http_recorder, fake_redis):
-    # A delivery that sets neither -> the record carries the safe retry default and no wording,
-    # so the ladder draws the built-in sentence.
+async def test_stored_correlation_defaults_to_retry(http_recorder, fake_redis):
+    # A delivery that sets no policy -> the record carries the safe retry default.
     await TelegramChannel().deliver(_delivery(answer_format="text"))
 
     entry = _stored_correlation(fake_redis)
     assert entry.on_mismatch is AnswerMismatchPolicy.RETRY
-    assert entry.wording is None
 
 
 # --- A question longer than one message ---

@@ -34,7 +34,7 @@ async def option_tapped(bot: SlackBot, payload: Mapping[str, Any]) -> Response:
     if is_select_action(action["action_id"]):
         text = value
         if await slack_thread_correlation_store.get_correlation(key) is None:
-            return await tell_late_tap(bot, payload, None)
+            return await tell_late_tap(bot, payload)
     else:
         text, reply_id = decode_reply_value(value)
         params = {"reply_id": reply_id} if reply_id else None

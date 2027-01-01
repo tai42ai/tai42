@@ -59,15 +59,17 @@ from tai42_kit.settings.reader_descriptions import (
     env_readers,
     on_env_reader_described,
 )
+from tai42_kit.settings.registrations import (
+    SettingsRegistrations,
+    restore_settings_registrations,
+    settings_registrations,
+)
 from tai42_kit.settings.registry import (
     SettingsClassInfo,
     SettingsFieldInfo,
-    SettingsRegistrations,
     on_settings_registered,
     register_settings_again,
     registered_settings,
-    restore_settings_registrations,
-    settings_registrations,
 )
 from tai42_kit.settings.require import (
     NotConfiguredError,

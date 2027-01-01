@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlencode
+
+import httpx
 
 from tai42_e2e.channel_doors import (
     TWILIO_INBOUND_PATH,
@@ -24,6 +27,7 @@ from tai42_e2e.channel_doors import (
     twilio_status_path,
 )
 from tai42_e2e.channel_stubs import SLACK_TEAM, FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
+from tai42_e2e.channel_stubs.whatsapp import FlowExchange
 from tai42_e2e.connections import CHANNEL_CONNECTORS, connected_account, start_connect
 from tai42_e2e.fresh_digits import fresh_digits
 from tai42_e2e.httpapi import ApiClient
@@ -291,7 +295,7 @@ class BridgeHarness:
         if overlap is not None:
             body["overlap"] = overlap
         # Omitted leaves every route reply on its built-in English; a leg that words them names
-        # the ``reply_texts`` members here, each a text per language, and the route's ``locale``.
+        # the ``reply_texts`` codes here, each a text per language, and the route's ``locale``.
         if reply_texts is not None:
             body["reply_texts"] = reply_texts
         if locale is not None:
@@ -526,7 +530,7 @@ class BridgeHarness:
         """A genuinely-signed completed-Flow reply (``nfm_reply``) from ``wa_id`` to the
         ``phone_number_id`` the form ask was sent FROM. ``response`` is the filled form
         values (Flow inputs arrive as strings) plus the ``flow_token`` the send carried
-        (the pending ask's ``interaction_id``). ``context_id`` names the Flow message's wamid.
+        (the form's own). ``context_id`` names the Flow message's wamid.
         ``response_json`` sets the relayed string verbatim in place of the encoded ``response``."""
         return self.fake_whatsapp.build_nfm_reply(
             app_secret=self.whatsapp_secret,
@@ -546,14 +550,21 @@ class BridgeHarness:
         encrypted to the stack's Flow business key and signed under its app secret; a non-200 reply
         fails the leg naming the status.
         """
+        resp, exchange = await self.whatsapp_flow_request(payload, port=port)
+        assert resp.status_code == 200, f"flow data endpoint answered {resp.status_code}: {resp.text}"
+        return self.fake_whatsapp.decrypt_flow_response(resp.content, exchange)
+
+    async def whatsapp_flow_request(
+        self, payload: dict[str, Any], *, port: int | None = None
+    ) -> tuple[httpx.Response, FlowExchange]:
+        """POST one encrypted Flow data-endpoint request; its response, whatever its status, and the exchange that
+        decrypts a 200's body."""
         exchange = self.fake_whatsapp.build_flow_exchange(
             app_secret=self.whatsapp_secret,
             private_key_pem=self.stack.config.env["CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY"],
             payload=payload,
         )
-        resp = await post_inbound(self.stack, WHATSAPP_FLOW_DATA_PATH, exchange.inbound, port=port)
-        assert resp.status_code == 200, f"flow data endpoint answered {resp.status_code}: {resp.text}"
-        return self.fake_whatsapp.decrypt_flow_response(resp.content, exchange)
+        return await post_inbound(self.stack, WHATSAPP_FLOW_DATA_PATH, exchange.inbound, port=port), exchange
 
     def whatsapp_status(
         self, *, phone_number_id: str, wamid: str, status: str, recipient_id: str = "", valid: bool = True
@@ -759,6 +770,41 @@ async def route_thread_id(bridge: BridgeHarness, route_name: str, expect_address
     return thread["thread_id"]
 
 
+@asynccontextmanager
+async def worded_route(
+    bridge: BridgeHarness,
+    uniq: Callable[[str], str],
+    *,
+    channel: str,
+    our_identity: str,
+    reply_texts: dict[str, dict[str, str]],
+) -> AsyncIterator[None]:
+    """An English route on ``our_identity`` carrying ``reply_texts``, for the span of one leg: an identity holds one
+    route, and the legs that read the built-in texts run with none."""
+    exec_key = uniq("worded-exec")
+    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    route_name = uniq("worded-route").replace("_", "-")
+    await bridge.create_tool_channel_route(
+        route_name=route_name,
+        tool="e2e_record",
+        runs_as=exec_key,
+        channel=channel,
+        our_identity=our_identity,
+        start_expr='{key: "worded-unused", value: .message}',
+        reply_texts=reply_texts,
+        locale="en",
+    )
+    try:
+        yield
+    finally:
+        await bridge.api().delete(f"/api/conversations/{route_name}", expect=200)
+
+
+def flow_token_id(flow_token: str) -> str:
+    """The interaction id in the ``flow_token`` of a question's form, its last part."""
+    return flow_token.rpartition(":")[2]
+
+
 async def create_web_tool_route(
     bridge: BridgeHarness,
     uniq: Callable[[str], str],
@@ -768,6 +814,8 @@ async def create_web_tool_route(
     start_expr: str,
     reply_expr: str | None = None,
     overlap: dict[str, object] | None = None,
+    reply_texts: dict[str, dict[str, str]] | None = None,
+    locale: str | None = None,
 ) -> tuple[str, str]:
     """Create a ``target_kind=tool`` web route run by a freshly minted key; returns ``(route name, our_identity)``.
     Each spec gets its own identity so one ``(channel, our_identity)`` pair routes to exactly one route on the shared
@@ -785,6 +833,8 @@ async def create_web_tool_route(
         start_expr=start_expr,
         reply_expr=reply_expr,
         overlap=overlap,
+        reply_texts=reply_texts,
+        locale=locale,
     )
     return route_name, identity
 
@@ -800,8 +850,6 @@ async def open_visitor(bridge: BridgeHarness, identity: str) -> WebChatClient:
 async def get_served_media(stack: TaiStack, url: str, *, port: int | None = None) -> Any:
     """GET a served-media reference (``/api/interactions/media/<id>``, relative) off a replica
     (default B). The capability id IS the secret, so no auth is carried. Returns the raw response."""
-    import httpx
-
     full = f"{stack.origin(port or stack.port_b)}{url}"
     async with httpx.AsyncClient(timeout=10.0) as client:
         return await client.get(full)

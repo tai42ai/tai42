@@ -101,6 +101,19 @@ async def _extract_thread_message(request: Request) -> dict:
     return result
 
 
+async def _extract_message_reaction(request: Request) -> dict:
+    """The message-reaction body ``{emoji}`` as the operation's ``emoji`` field.
+
+    A non-object body or an ``emoji`` that is missing or no string is a loud 400 here; the
+    operation refuses a blank one.
+    """
+    body = await read_json_object(request)
+    emoji = body.get("emoji")
+    if not isinstance(emoji, str):
+        raise BadRequestError("emoji is required and must be a string") from None
+    return {"emoji": emoji}
+
+
 async def _extract_thread_mode_body(request: Request) -> dict:
     """The mode write body ``{thread_id, mode}`` as the operation's flat fields.
 
