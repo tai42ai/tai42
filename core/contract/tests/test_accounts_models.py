@@ -37,6 +37,8 @@ from tai42_contract.accounts.models import (
 )
 from tai42_contract.template import TemplatedText
 
+from ._refusals import assert_frozen
+
 _credential: TypeAdapter[PasswordCredential | InviteCredential] = TypeAdapter(LoginCredential)
 
 _login_method: TypeAdapter[FormMethod | ButtonMethod] = TypeAdapter(LoginMethod)
@@ -80,27 +82,31 @@ def test_unknown_shape_fails_validation():
 
 def test_form_field_forbids_unknown_keys():
     with pytest.raises(ValidationError):
-        FormField(name="email", label="Email", nonsense=True)  # pyright: ignore[reportCallIssue]
+        FormField.model_validate({"name": "email", "label": "Email", "nonsense": True})
 
 
 def test_form_method_forbids_unknown_keys():
     with pytest.raises(ValidationError):
-        FormMethod(
-            id="password",
-            title="Sign in",
-            fields=[FormField(name="email", label="Email")],
-            submit_path="/api/login/password",
-            nonsense=True,  # pyright: ignore[reportCallIssue]
+        FormMethod.model_validate(
+            {
+                "id": "password",
+                "title": "Sign in",
+                "fields": [FormField(name="email", label="Email")],
+                "submit_path": "/api/login/password",
+                "nonsense": True,
+            }
         )
 
 
 def test_button_method_forbids_unknown_keys():
     with pytest.raises(ValidationError):
-        ButtonMethod(
-            id="oidc",
-            label="SSO",
-            href="/api/login/oidc/start",
-            nonsense=True,  # pyright: ignore[reportCallIssue]
+        ButtonMethod.model_validate(
+            {
+                "id": "oidc",
+                "label": "SSO",
+                "href": "/api/login/oidc/start",
+                "nonsense": True,
+            }
         )
 
 
@@ -119,24 +125,28 @@ def test_purpose_defaults_to_login():
 
 @pytest.mark.parametrize("purpose", ["login", "invite"])
 def test_purpose_accepts_the_closed_enum(purpose: str):
-    method = FormMethod(
-        id="password",
-        title="Sign in",
-        purpose=purpose,  # pyright: ignore[reportArgumentType]
-        fields=[FormField(name="email", label="Email")],
-        submit_path="/api/login/password",
+    method = FormMethod.model_validate(
+        {
+            "id": "password",
+            "title": "Sign in",
+            "purpose": purpose,
+            "fields": [FormField(name="email", label="Email")],
+            "submit_path": "/api/login/password",
+        }
     )
     assert method.purpose == purpose
 
 
 def test_purpose_rejects_unknown_value():
     with pytest.raises(ValidationError):
-        FormMethod(
-            id="password",
-            title="Sign in",
-            purpose="signup",  # pyright: ignore[reportArgumentType]
-            fields=[FormField(name="email", label="Email")],
-            submit_path="/api/login/password",
+        FormMethod.model_validate(
+            {
+                "id": "password",
+                "title": "Sign in",
+                "purpose": "signup",
+                "fields": [FormField(name="email", label="Email")],
+                "submit_path": "/api/login/password",
+            }
         )
 
 
@@ -301,7 +311,7 @@ def test_member_entry_requires_non_empty_id_and_email():
         kwargs = {"id": "usr-1", "email": "a@x.test", "created_at": now, "principal_ids": ["usr-1"]}
         kwargs[field] = value
         with pytest.raises(ValidationError):
-            MemberEntry(**kwargs)  # pyright: ignore[reportArgumentType]
+            MemberEntry.model_validate(kwargs)
 
 
 def test_roles_are_nullable_on_every_role_carrying_shape():
@@ -350,12 +360,14 @@ def test_member_entry_defaults_actions_to_empty_and_carries_declared_ids():
 
 def test_member_entry_forbids_extra_fields():
     with pytest.raises(ValidationError):
-        MemberEntry(
-            id="usr-1",
-            email="a@x.test",
-            created_at=datetime.now(UTC),
-            principal_ids=["usr-1"],
-            surprise="x",  # pyright: ignore[reportCallIssue]
+        MemberEntry.model_validate(
+            {
+                "id": "usr-1",
+                "email": "a@x.test",
+                "created_at": datetime.now(UTC),
+                "principal_ids": ["usr-1"],
+                "surprise": "x",
+            }
         )
 
 
@@ -396,7 +408,7 @@ def test_member_listing_holds_members_and_invites():
 
 def test_member_listing_requires_both_lists():
     with pytest.raises(ValidationError):
-        MemberListing(members=[])  # pyright: ignore[reportCallIssue]
+        MemberListing.model_validate({"members": []})
 
 
 # -- Member-action declaration shapes ------------------------------------------
@@ -422,18 +434,19 @@ def test_member_action_carries_class_refs_and_is_frozen():
     assert action.result_model is _ActionResult
     assert action.destructive is False
     assert action.ends_account is None
-    with pytest.raises(ValidationError):
-        action.id = "other"  # pyright: ignore[reportAttributeAccessIssue]  frozen
+    assert_frozen(action)
 
 
 def test_member_action_rejects_an_unknown_scope():
     with pytest.raises(ValidationError):
-        MemberAction(
-            id="x",
-            label=TemplatedText(content="x"),
-            scope="footer",  # pyright: ignore[reportArgumentType]  not one of the three placements
-            input_model=_ActionInput,
-            result_model=_ActionResult,
+        MemberAction.model_validate(
+            {
+                "id": "x",
+                "label": TemplatedText(content="x"),
+                "scope": "footer",
+                "input_model": _ActionInput,
+                "result_model": _ActionResult,
+            }
         )
 
 
@@ -477,15 +490,17 @@ def test_member_action_descriptor_says_whose_account_the_action_ends(ends_accoun
 @pytest.mark.parametrize("missing_or_empty", [{}, {"ends_account": ""}])
 def test_member_action_descriptor_requires_its_ends_account(missing_or_empty: dict[str, str]):
     with pytest.raises(ValidationError, match="ends_account"):
-        MemberActionDescriptor(
-            key="opaque-key",
-            label="Remove",
-            provider_name="Alpha",
-            scope="member_row",
-            destructive=True,
-            input_schema={},
-            result_schema={},
-            **missing_or_empty,  # pyright: ignore[reportArgumentType]
+        MemberActionDescriptor.model_validate(
+            {
+                "key": "opaque-key",
+                "label": "Remove",
+                "provider_name": "Alpha",
+                "scope": "member_row",
+                "destructive": True,
+                "input_schema": {},
+                "result_schema": {},
+                **missing_or_empty,
+            }
         )
 
 
@@ -509,15 +524,17 @@ def test_member_action_descriptor_carries_opaque_key_and_rendered_schemas():
 @pytest.mark.parametrize("missing_or_empty", [{}, {"provider_name": ""}])
 def test_member_action_descriptor_requires_a_provider_name(missing_or_empty: dict[str, str]):
     with pytest.raises(ValidationError, match="provider_name"):
-        MemberActionDescriptor(
-            key="opaque-key",
-            label="Resend invite",
-            scope="invite_row",
-            destructive=False,
-            ends_account=None,
-            input_schema={},
-            result_schema={},
-            **missing_or_empty,  # pyright: ignore[reportArgumentType]
+        MemberActionDescriptor.model_validate(
+            {
+                "key": "opaque-key",
+                "label": "Resend invite",
+                "scope": "invite_row",
+                "destructive": False,
+                "ends_account": None,
+                "input_schema": {},
+                "result_schema": {},
+                **missing_or_empty,
+            }
         )
 
 
@@ -576,15 +593,17 @@ def test_member_row_refuses_an_empty_provider_text(field: str):
 @pytest.mark.parametrize("missing_or_empty", [{}, {"provider_name": ""}])
 def test_member_row_requires_a_provider_name(missing_or_empty: dict[str, str]):
     with pytest.raises(ValidationError):
-        MemberRow(
-            id="usr-1",
-            email="a@x.test",
-            role=None,
-            created_at=datetime.now(UTC),
-            principals=[],
-            disabled=False,
-            handle="h",
-            **missing_or_empty,  # pyright: ignore[reportArgumentType]
+        MemberRow.model_validate(
+            {
+                "id": "usr-1",
+                "email": "a@x.test",
+                "role": None,
+                "created_at": datetime.now(UTC),
+                "principals": [],
+                "disabled": False,
+                "handle": "h",
+                **missing_or_empty,
+            }
         )
 
 
@@ -597,7 +616,7 @@ def test_member_principal_state_carries_the_role_its_principal_holds():
 
 def test_member_principal_state_requires_its_role():
     with pytest.raises(ValidationError):
-        MemberPrincipalState(user_id="usr-1", display_name="Name", disabled=False)  # pyright: ignore[reportCallIssue]
+        MemberPrincipalState.model_validate({"user_id": "usr-1", "display_name": "Name", "disabled": False})
 
 
 def test_invite_row_defaults_action_keys_and_directory_holds_rows():
@@ -615,14 +634,16 @@ def test_invite_row_defaults_action_keys_and_directory_holds_rows():
 def test_invite_row_requires_a_provider_name(missing_or_empty: dict[str, str]):
     now = datetime.now(UTC)
     with pytest.raises(ValidationError):
-        InviteRow(
-            id="usr-2",
-            email="b@x.test",
-            role=None,
-            created_at=now,
-            expires_at=now,
-            handle="h",
-            **missing_or_empty,  # pyright: ignore[reportArgumentType]
+        InviteRow.model_validate(
+            {
+                "id": "usr-2",
+                "email": "b@x.test",
+                "role": None,
+                "created_at": now,
+                "expires_at": now,
+                "handle": "h",
+                **missing_or_empty,
+            }
         )
 
 
@@ -638,7 +659,7 @@ def test_invoke_result_forbids_extra_and_carries_opaque_result():
     result = InvokeMemberActionResult(result={"link": "https://x.test/one-time"})
     assert result.result == {"link": "https://x.test/one-time"}
     with pytest.raises(ValidationError):
-        InvokeMemberActionResult(result={}, surprise="x")  # pyright: ignore[reportCallIssue]
+        InvokeMemberActionResult.model_validate({"result": {}, "surprise": "x"})
 
 
 # -- provision signature lock --------------------------------------------------

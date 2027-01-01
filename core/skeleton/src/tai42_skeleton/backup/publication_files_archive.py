@@ -11,12 +11,12 @@ import shutil
 import tarfile
 from collections.abc import AsyncGenerator, AsyncIterator, Buffer
 from tarfile import (
-    EOFHeaderError,  # pyright: ignore[reportAttributeAccessIssue] the stubs leave it out
+    EOFHeaderError,  # pyright: ignore[reportAttributeAccessIssue] - the stubs leave it out
     HeaderError,
     ReadError,
     TarFile,
 )
-from typing import IO, Final, Self, cast
+from typing import IO, Final, Self, cast, override
 
 from anyio import from_thread, to_thread
 from pydantic import BaseModel, Field
@@ -91,6 +91,8 @@ async def import_publication_files(
     report = PublicationFilesReport()
     try:
         with await to_thread.run_sync(_opened, body) as archive:
+            # Keeps no header of an entry already read.
+            archive.stream = True
             while (entry := await to_thread.run_sync(archive.next)) is not None:
                 await _import_entry(store, archive, entry, mode, report)
     except tarfile.TarError as exc:
@@ -153,9 +155,11 @@ class _BodyFile(io.RawIOBase):
         self._chunks = body
         self._unread = memoryview(b"")
 
+    @override
     def readable(self) -> bool:
         return True
 
+    @override
     def readinto(self, buffer: Buffer, /) -> int:
         while not self._unread:
             chunk = from_thread.run(self._next_chunk)
@@ -186,10 +190,7 @@ class _StrictHeader(tarfile.TarInfo):
 
 
 def _opened(body: AsyncIterator[bytes]) -> TarFile:
-    archive = tarfile.open(fileobj=_BodyFile(body), mode="r|", tarinfo=_StrictHeader)  # noqa: SIM115 its caller closes it
-    # Keeps no header of an entry already read.
-    archive.stream = True
-    return archive
+    return tarfile.open(fileobj=_BodyFile(body), mode="r|", tarinfo=_StrictHeader)
 
 
 def _data_of(archive: TarFile, entry: tarfile.TarInfo) -> bytes:

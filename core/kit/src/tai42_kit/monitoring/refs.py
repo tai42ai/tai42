@@ -102,7 +102,7 @@ def is_payload_ref(value: Any) -> bool:
     """Whether ``value`` is a reference: a :class:`PayloadRefValue`, or a decoded one-key ``$tai42_ref`` object."""
     if isinstance(value, PayloadRefValue):
         return True
-    return isinstance(value, dict) and len(value) == 1 and PAYLOAD_REF_KEY in value  # pyright: ignore[reportUnknownArgumentType]
+    return isinstance(value, dict) and len(value) == 1 and PAYLOAD_REF_KEY in value
 
 
 async def resolve_refs(value: Any, reader: MonitoringReader, *, trace_id: str, max_depth: int = 32) -> Any:
@@ -167,10 +167,10 @@ _MISSING = object()
 
 def _step(current: Any, part: str) -> Any:
     if isinstance(current, dict):
-        return current.get(part, _MISSING)  # pyright: ignore[reportUnknownMemberType]
+        return current.get(part, _MISSING)
     if isinstance(current, list) and part.isdigit() and (part == "0" or not part.startswith("0")):
         index = int(part)
-        items: list[Any] = current  # pyright: ignore[reportUnknownVariableType]
+        items: list[Any] = current
         return items[index] if index < len(items) else _MISSING
     return _MISSING
 
@@ -190,18 +190,18 @@ class _Resolver:
         if isinstance(value, dict):
             fields: dict[Any, Any] = {}
             changed = False
-            for key, old in value.items():  # pyright: ignore[reportUnknownVariableType]
+            for key, old in value.items():
                 fields[key] = new = await self.resolve(old, trace_id, depth)
                 changed = changed or new is not old
-            return fields if changed else value  # pyright: ignore[reportUnknownVariableType]
+            return fields if changed else value
         if isinstance(value, list):
             items: list[Any] = []
             changed = False
-            for old in value:  # pyright: ignore[reportUnknownVariableType]
+            for old in value:
                 new = await self.resolve(old, trace_id, depth)
                 items.append(new)
                 changed = changed or new is not old
-            return items if changed else value  # pyright: ignore[reportUnknownVariableType]
+            return items if changed else value
         return value
 
     async def _deref(self, value: Any, trace_id: str, depth: int) -> tuple[Any, str]:

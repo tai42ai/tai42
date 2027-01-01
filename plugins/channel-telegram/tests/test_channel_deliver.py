@@ -303,7 +303,7 @@ async def test_transport_error_single_attempt_token_free(http_recorder, fake_red
 
 async def test_non_200_json_error_surfaces_full_detail(http_recorder, fake_redis):
     # Telegram answers its structured error on the HTTP-error status too — the non-200
-    # arm routes _error_detail, so error_code/description/parameters all surface.
+    # arm routes error_fields_text, so error_code/description/parameters all surface.
     http_recorder.responder = lambda request: httpx.Response(
         403,
         json={

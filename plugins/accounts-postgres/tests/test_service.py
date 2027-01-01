@@ -1,28 +1,10 @@
-"""Shared plumbing: the settings holder, session and invite minting, the password rule, and helpers."""
+"""Shared plumbing: session and invite minting, the password rule, and helpers."""
 
 from __future__ import annotations
 
-import pytest
 from tai42_kit.accounts.sessions import session_token_hash
 
 from tai42_accounts_postgres import service
-
-from .conftest import FakeProviderSettings, record_provider_settings
-
-# -- settings holder ------------------------------------------------------------
-
-
-def test_provider_settings_raises_before_populated():
-    # The autouse reset clears the active provider, so no provider is active this epoch.
-    with pytest.raises(RuntimeError, match="no active provider"):
-        service.provider_settings()
-
-
-def test_provider_settings_returns_after_populated():
-    settings = FakeProviderSettings(redis=object(), admin=object())
-    record_provider_settings(settings)
-    assert service.provider_settings() is settings
-
 
 # -- minting / helpers ----------------------------------------------------------
 

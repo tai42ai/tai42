@@ -39,7 +39,7 @@ def _function_over(signature: inspect.Signature) -> Any:
     async def presented(**kwargs: Any) -> Any:
         return kwargs
 
-    presented.__signature__ = signature  # type: ignore[attr-defined]
+    presented.__signature__ = signature
     presented.__annotations__ = {p.name: p.annotation for p in signature.parameters.values()}
     return presented
 

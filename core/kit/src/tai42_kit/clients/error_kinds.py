@@ -26,12 +26,12 @@ register_error_kind(anyio.BrokenResourceError, ErrorKind.UNAVAILABLE, transport=
 # The HTTP libraries some model providers' packages bring, each registered where it is installed.
 # Kinds alone, no transport mark: a provider is a service the call names, no transport of the platform's.
 if find_spec("httpx2"):
-    import httpx2  # pyright: ignore[reportMissingImports]
+    import httpx2
 
     register_error_kind(httpx2.TimeoutException, ErrorKind.TIMED_OUT)
     register_error_kind(httpx2.TransportError, ErrorKind.UNAVAILABLE)
 if find_spec("aiohttp"):
-    import aiohttp  # pyright: ignore[reportMissingImports]
+    import aiohttp
 
     register_error_kind(aiohttp.ServerTimeoutError, ErrorKind.TIMED_OUT)
     register_error_kind(aiohttp.ClientConnectionError, ErrorKind.UNAVAILABLE)

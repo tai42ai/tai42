@@ -14,8 +14,8 @@ export function useViewportFit(ref: RefObject<HTMLDivElement | null>): void {
     const el = ref.current;
     if (!viewport || el === null) return;
     const apply = (): void => {
-      el.style.setProperty('--tcw-vh', `${viewport.height}px`);
-      el.style.setProperty('--tcw-vv-top', `${viewport.offsetTop}px`);
+      el.style.setProperty('--tcw-vh', `${String(viewport.height)}px`);
+      el.style.setProperty('--tcw-vv-top', `${String(viewport.offsetTop)}px`);
     };
     apply();
     viewport.addEventListener('resize', apply);

@@ -145,7 +145,9 @@ def test_the_usage_at_an_end_with_no_turn_done_carries_no_frames_id() -> None:
 
 
 @pytest.mark.usefixtures("claude_deployment")
-def test_a_turn_whose_event_is_written_as_an_act_fails_ends_with_that_failure_and_its_usage() -> None:
+def test_a_turn_whose_event_is_written_as_an_act_fails_ends_with_that_failure_and_its_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def scenario() -> None:
         kind, rt = ClaudeCodeKind(), FakeSessionRuntime()
         opening, release = asyncio.Event(), asyncio.Event()
@@ -155,7 +157,7 @@ def test_a_turn_whose_event_is_written_as_an_act_fails_ends_with_that_failure_an
             await release.wait()
             raise RuntimeError("the database is down")
 
-        rt.open_turn = failing_open  # type: ignore[method-assign]
+        monkeypatch.setattr(rt, "open_turn", failing_open)
         relay = await started(kind, rt)
         events = aiter(kind.turn(rt, ResolvedInput(turn=2, text="Go")))
         first = asyncio.ensure_future(anext(events))

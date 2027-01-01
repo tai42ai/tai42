@@ -18,7 +18,7 @@ progress reporter it is handed, and the pass after a stop request ends the loop.
 from __future__ import annotations
 
 import threading
-from typing import Any
+from typing import Any, override
 
 import click
 from tai42_contract.backend.runtime import ProgressReporter
@@ -52,7 +52,7 @@ def beat_command(**options: Any) -> None:
     """
 
 
-class BeatStopped(Exception):  # noqa: N818 - the asked end of the loop, not an error condition
+class BeatStopped(Exception):  # noqa: N818 - the loop's stop signal, which its caller returns from
     """The beat was asked to stop.
 
     rq-scheduler's run loop has no stop flag: the pass after the request leaves it through this,
@@ -78,16 +78,16 @@ class HostedScheduler(FireScheduler):
         **kwargs: Any,
     ) -> None:
         """Build rq-scheduler's scheduler, reporting through ``report_progress`` until ``stop`` is set."""
-        # rq-scheduler is untyped, so its ``interval=60`` default reads as ``int``; its own CLI
-        # passes the float the ``--interval`` option parses.
-        super().__init__(*args, interval=interval, **kwargs)  # pyright: ignore[reportArgumentType]
+        super().__init__(*args, interval=interval, **kwargs)
         self._report_progress = report_progress
         self._stop = stop
         self._next_pass_within = interval if interval > 0 else _SPIN_PROMISE_SECONDS
 
+    @override
     def _install_signal_handlers(self) -> None:
         """Install none: the host owns the process's signals, and an install off the main thread raises."""
 
+    @override
     def heartbeat(self) -> None:
         """End the loop if it was asked to stop, else report this pass and refresh rq-scheduler's registration key."""
         if self._stop.is_set():

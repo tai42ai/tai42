@@ -559,7 +559,8 @@ async def with_token_refresh[A: ManagedAuth | None](
         return outcome
     note_failure_state(outcome.state)
     managed = require_managed(config)
-    assert auth is not None  # noqa: S101 a token expiry is read only of a request that carried a token
+    if auth is None:
+        raise AssertionError("a token expiry is read only of a request that carried a token")
     try:
         await _force_refresh(config, auth, _sent_token(config, auth))
     except Exception:

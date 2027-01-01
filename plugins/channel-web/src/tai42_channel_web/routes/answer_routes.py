@@ -26,13 +26,10 @@ from tai42_channel_web.routes.envelope import _error, _json_body, _ok
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.question_access import peek_answerable_question, question_gone
 from tai42_channel_web.routes.session_access import (
-    _CROSS_ORIGIN,
-    _CROSS_ORIGIN_CODE,
     _named_identity,
     _session,
-    _store_off,
+    _visitor_refusal,
 )
-from tai42_channel_web.session import is_cross_origin
 from tai42_channel_web.settings import WebSettings, web_settings
 from tai42_channel_web.store.connection import _mint_id
 from tai42_channel_web.store.questions import QuestionRecord, claim_question
@@ -164,18 +161,25 @@ async def _apply_claim(
             await _settle_card(record, interaction_id, "withdrawn", settings)
             return _error(_QUESTION_CLOSED, 409, _QUESTION_CLOSED_CODE)
         case AnswerClaimOutcome.REFUSED:
-            reason = claim.reason
-            assert reason is not None  # noqa: S101  (a refused claim always carries its reason)
-            lost = await _restore_after_lost_claim(interaction_id, record, f"refused: {reason}", settings)
-            if lost is not None:
-                return lost
-            return _error(reason, 400, _ANSWER_REFUSED_CODE, reason=reason)
+            return await _answer_refused(claim.reason, record, interaction_id, settings)
         case AnswerClaimOutcome.HANDLER_FAILED:
             failure = f"submit check failed: {claim.reason}"
             lost = await _restore_after_lost_claim(interaction_id, record, failure, settings)
             if lost is not None:
                 return lost
             raise AnswerClaimError(f"interaction {interaction_id}'s answer was not recorded: {failure}")
+
+
+async def _answer_refused(
+    reason: str | None, record: QuestionRecord, interaction_id: str, settings: WebSettings
+) -> Response:
+    """Put the record back and tell the visitor the claim's ``reason``, so they can answer again."""
+    if reason is None:
+        raise RuntimeError("a refused claim carries no reason")
+    lost = await _restore_after_lost_claim(interaction_id, record, f"refused: {reason}", settings)
+    if lost is not None:
+        return lost
+    return _error(reason, 400, _ANSWER_REFUSED_CODE, reason=reason)
 
 
 async def _restore_after_lost_claim(
@@ -260,11 +264,9 @@ async def web_answer(request: Request) -> Response:
     times, checked before the claim, since each may run the question's own submit check. The
     record is never dropped before its deadline, so every end still reaches the card.
     """
-    if is_cross_origin(request):
-        return _error(_CROSS_ORIGIN, 403, _CROSS_ORIGIN_CODE)
-    off = _store_off()
-    if off is not None:
-        return off
+    refusal = _visitor_refusal(request)
+    if refusal is not None:
+        return refusal
     interaction_id = request.path_params["interaction_id"]
 
     raw, refusal = await _json_body(request, web_settings())

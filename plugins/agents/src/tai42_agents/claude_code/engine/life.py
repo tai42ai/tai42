@@ -62,7 +62,7 @@ _FAULTS: Final = frozenset({signal.SIGSEGV, signal.SIGBUS, signal.SIGFPE, signal
 type Daemon = Callable[[StartFrame, Callable[[], None]], None]
 
 
-class StartRefused(Exception):  # noqa: N818 - the engine refuses the home as it stands
+class StartRefused(Exception):  # noqa: N818 - a refusal answered in its text, its type left out
     """A step before the listen refuses the start; the message is all the start says of it, its type left out."""
 
 
@@ -151,7 +151,7 @@ async def _daemon_answers(engine_home: Path, max_body_bytes: int) -> bool:
     return isinstance(answer, HelloFrame)
 
 
-async def _fetch_nothing(path: str) -> bytes:
+async def _fetch_nothing(_path: str) -> bytes:
     raise ValueError("a hello spills nothing")
 
 

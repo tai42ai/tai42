@@ -422,9 +422,8 @@ class _StoreAnswerWrites(_StoreWritesBase):
         event = events._event_fields(events.ANSWERED_EVENT, interaction_id, group_id, claim.address)
         self._queue_resolution(pipe, claim, interaction_id, group_id, answered_mapping, event)
         if ticket is not None:
-            # ``ticket_ttl`` is guaranteed non-None here (guarded at the top); pin it
-            # for the type checker.
-            assert ticket_ttl is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
+            if ticket_ttl is None:
+                raise AssertionError("an answer that refreshes a ticket needs the ticket's lifetime")
             pipe.expire(self.ticket_key(ticket), ticket_ttl)
             # Refresh the state key to the same window as the ticket: the idempotent
             # already-answered path resolves the ticket AND reads the state, so a state
@@ -507,10 +506,10 @@ class _StoreAnswerWrites(_StoreWritesBase):
         """
         if claim.continuation_tool is None:
             raise AssertionError("a continuation-due record needs the park's continuation tool")
-        # Validated non-None in the read phase; pin for the type checker.
-        assert claim.continuation_identity is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
-        assert continuation_horizon is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
-        assert continuation_first_attempt_at_ms is not None  # noqa: S101 (type-narrowing invariant guaranteed above; assert keeps the complexity floor)
+        if claim.continuation_identity is None:
+            raise AssertionError("a continuation-due record needs the identity its continuation runs as")
+        if continuation_horizon is None or continuation_first_attempt_at_ms is None:
+            raise AssertionError("a continuation-due record needs its horizon and its first attempt")
         interaction_id = response.interaction_id
         due_key = self.continuation_due_key(interaction_id)
         deadline_ms, due_ttl = ttl.owed_record_timing(continuation_horizon, records.CONTINUATION_DUE_TTL_HORIZONS)

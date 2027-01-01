@@ -5,24 +5,12 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from tai42_channel_web.routes.dtos import _IDENTITY_REQUIREMENT
-from tai42_channel_web.routes.envelope import _body_refusal, _error, _invalid_body, _json_body, _ok
-from tai42_channel_web.routes.gate_routes import _managed_identity
-from tai42_channel_web.routes.session_access import _store_off
-from tai42_channel_web.settings import web_settings
-
-
-def _stored_route(request: Request) -> str | JSONResponse:
-    """The web route the path names, or the refusal: its identity is unusable, or no store is configured."""
-    identity = _managed_identity(request)
-    if identity is None:
-        return _error(_IDENTITY_REQUIREMENT, 422)
-    off = _store_off()
-    return identity if off is None else off
+from tai42_channel_web.routes.envelope import _error, _invalid_body, _model_body, _ok
+from tai42_channel_web.routes.managed_route import managed_route
 
 
 async def read_record[RecordT: BaseModel](
@@ -32,7 +20,7 @@ async def read_record[RecordT: BaseModel](
     none_set: str,
 ) -> Response:
     """The record ``get`` finds, as ``payload`` answers it; 404 with ``none_set`` when there is none."""
-    identity = _stored_route(request)
+    identity = managed_route(request)
     if isinstance(identity, JSONResponse):
         return identity
     record = await get(identity)
@@ -52,16 +40,12 @@ async def replace_record[RecordT: BaseModel](
 
     A body outside ``model``, or one ``check`` raises a ``ValueError`` for, answers 422 with the reason.
     """
-    identity = _stored_route(request)
+    identity = managed_route(request)
     if isinstance(identity, JSONResponse):
         return identity
-    raw, refusal = await _json_body(request, web_settings())
-    if refusal is not None:
-        return refusal
-    try:
-        record = model.model_validate(raw)
-    except ValidationError as exc:
-        return _error(_body_refusal(model, exc), 422)
+    record = await _model_body(request, model)
+    if isinstance(record, JSONResponse):
+        return record
     if check is not None:
         try:
             check(record)
@@ -73,7 +57,7 @@ async def replace_record[RecordT: BaseModel](
 
 async def clear_record(request: Request, clear: Callable[[str], Awaitable[bool]], none_set: str) -> Response:
     """Delete the route's record; 404 with ``none_set`` when there is none."""
-    identity = _stored_route(request)
+    identity = managed_route(request)
     if isinstance(identity, JSONResponse):
         return identity
     if not await clear(identity):

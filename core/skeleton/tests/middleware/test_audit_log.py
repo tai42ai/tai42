@@ -43,6 +43,14 @@ _AUDIT_LINE = re.compile(
     r"status=(?P<status>\d+) duration_ms=(?P<duration_ms>\d+) ts=(?P<ts>\S+)$"
 )
 
+
+def _audited_route(line: str) -> str:
+    """The route the audit ``line`` names."""
+    fields = _AUDIT_LINE.fullmatch(line)
+    assert fields is not None, line
+    return fields.group("route")
+
+
 # The credential/body/query material a request carries and the line must never echo.
 _TOKEN = "sk-live-supersecret"
 _QUERY_SECRET = "querysecret"
@@ -732,7 +740,7 @@ async def test_sub_mcp_sub_app_registers_the_audit_middleware_outside_the_body_c
 
     async with instance.app.app_context(Manifest.model_validate({})):
         router = instance.app.sub_app.mcp_sub_app_router
-        async with router.lifespan(None):  # type: ignore[arg-type]
+        async with router.lifespan(Starlette()):
             sub_app = await _built_sub_app(router, "svc")
             classes = [m.cls for m in sub_app.user_middleware]
             assert AuditLogMiddleware in classes, classes
@@ -750,7 +758,7 @@ async def test_sub_mcp_sub_app_omits_the_audit_middleware_when_disabled(monkeypa
 
     async with instance.app.app_context(Manifest.model_validate({})):
         router = instance.app.sub_app.mcp_sub_app_router
-        async with router.lifespan(None):  # type: ignore[arg-type]
+        async with router.lifespan(Starlette()):
             sub_app = await _built_sub_app(router, "svc")
             classes = [m.cls for m in sub_app.user_middleware]
             assert AuditLogMiddleware not in classes, classes
@@ -770,7 +778,7 @@ async def test_a_sub_mcp_request_records_both_the_outer_and_the_inner_audit_line
 
     async with instance.app.app_context(Manifest.model_validate({})):
         router = instance.app.sub_app.mcp_sub_app_router
-        async with router.lifespan(None):  # type: ignore[arg-type]
+        async with router.lifespan(Starlette()):
             await _built_sub_app(router, "svc")
             outer = AuditLogMiddleware(Starlette(routes=[Mount("/app", app=router)]))
 
@@ -779,7 +787,7 @@ async def test_a_sub_mcp_request_records_both_the_outer_and_the_inner_audit_line
 
     lines = audit_lines(caplog)
     assert len(lines) == 2, lines
-    routes = {_AUDIT_LINE.fullmatch(line).group("route") for line in lines}  # type: ignore[union-attr]
+    routes = {_audited_route(line) for line in lines}
     # The outer base-app line names the mount prefix and stops; the inner line is the
     # sub-app's OWN and is a different route (never the base app's prefix marker).
     assert "/app/<unmatched>" in routes
@@ -799,14 +807,14 @@ async def test_a_sub_mcp_request_matched_inside_the_sub_app_records_its_route_un
 
     async with instance.app.app_context(Manifest.model_validate({})):
         router = instance.app.sub_app.mcp_sub_app_router
-        async with router.lifespan(None):  # type: ignore[arg-type]
+        async with router.lifespan(Starlette()):
             await _built_sub_app(router, "svc")
             outer = AuditLogMiddleware(Starlette(routes=[Mount("/app", app=router)]))
 
             with caplog.at_level(logging.INFO):
                 await _run(outer, _scope(path="/app/svc/", method="GET"))
 
-    routes = sorted(_AUDIT_LINE.fullmatch(line).group("route") for line in audit_lines(caplog))  # type: ignore[union-attr]
+    routes = sorted(_audited_route(line) for line in audit_lines(caplog))
     assert routes == ["/app/<unmatched>", "/app/svc/"], routes
 
 

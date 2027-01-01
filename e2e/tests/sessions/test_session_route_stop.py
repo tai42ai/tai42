@@ -24,7 +24,7 @@ from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import event, events_named, input_ids, turn_reply
 from tai42_e2e.session_route_targets import route_owner, route_session, routed_session_target
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:versioning", "probe-tools", "setting:agent-kind:e2e-fake-kind", "setting:conversations:redis", "store:redis"

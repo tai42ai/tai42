@@ -23,6 +23,7 @@ from tai42_skeleton.sessions.actor import held as held_module
 from tai42_skeleton.sessions.actor.engine import start_engine
 from tai42_skeleton.sessions.actor.engine_step import needing_engine
 from tai42_skeleton.sessions.actor.failure import (
+    KindCall,
     command_done,
     execute_fail,
     execute_pending_fail,
@@ -840,11 +841,16 @@ async def test_a_kind_call_whose_reading_raises_lets_the_reading_s_raise_out_wit
     reading = _RaisingReading(ConnectionError("the reading's write failed"))
 
     broke = RuntimeError("the kind broke")
+    calls: list[KindCall] = []
+
+    async def broken() -> None:
+        async with kind_call(held, nothing_more, reading) as call:
+            calls.append(call)
+            raise broke
 
     with pytest.raises(ConnectionError, match="the reading's write failed") as raised:
-        async with kind_call(held, nothing_more, reading) as call:
-            raise broke
+        await broken()
     assert raised.value.__context__ is broke
     assert reading.seen == [broke]
-    assert call.ended is True
+    assert [call.ended for call in calls] == [True]
     assert session.acts == []

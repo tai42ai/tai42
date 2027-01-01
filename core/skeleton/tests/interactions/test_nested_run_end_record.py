@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -27,6 +28,7 @@ from tai42_contract.presets import PresetOutputStage, PresetParkStages
 from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.interactions.run_end import answering_run
 from tai42_skeleton.tools.stage_frames import drive_output_stages, run_stage_scope, stage_frame
 
@@ -37,7 +39,7 @@ KEY = "tai42:chained-park:k"
 OF_THE_DOOR = _mapping("{door: .}", "door")
 OF_THE_NESTED = _mapping("{nested: .}", "nested")
 
-facet = InteractionsFacet(SimpleNamespace())  # type: ignore[arg-type]
+facet = InteractionsFacet(Mock(spec=TaiMCP))
 
 
 @pytest.fixture(autouse=True)

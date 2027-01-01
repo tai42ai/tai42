@@ -83,7 +83,7 @@ async def test_a_report_during_start_is_refused_with_the_start_s_text_and_writes
             refused.append(str(exc))
         await start(rt)
 
-    world.kind.start = reporting_start  # type: ignore[method-assign]
+    world.kind.start = reporting_start
     session_id = await world.opened(keep_running=True)
     assert refused == [DURING_START]
     assert await _errors(world, session_id) == []
@@ -108,7 +108,7 @@ def _reporting_once_the_first_start_returned(world: SessionWorld) -> tuple[list[
         if not reports:
             reports.append(asyncio.create_task(report(rt)))
 
-    world.kind.start = start_then_report  # type: ignore[method-assign]
+    world.kind.start = start_then_report
     return reports, refused
 
 
@@ -140,7 +140,7 @@ async def test_a_report_during_the_holder_s_shutdown_changes_nothing(world: Sess
         world.kind.calls.append("reported")
         return ShutdownResult()
 
-    world.kind.shutdown = reporting_shutdown  # type: ignore[method-assign]
+    world.kind.shutdown = reporting_shutdown
     session_id = await world.opened_with_a_turn()
     await world.released(session_id)
     assert await _errors(world, session_id) == []
@@ -260,7 +260,7 @@ def _rewind_reporting_the_engine_s_end(world: SessionWorld) -> str:
         await rt.engine_gone("process exited")
         raise RuntimeError(refusal)
 
-    world.kind.rewind = rewind  # type: ignore[method-assign]
+    world.kind.rewind = rewind
     return refusal
 
 
@@ -367,7 +367,7 @@ def _rewind_returning_after_a_report(world: SessionWorld, *, beside: bool) -> li
             await rt.engine_gone("process exited")
         return RewindResult(files_restored=True)
 
-    world.kind.rewind = rewind  # type: ignore[method-assign]
+    world.kind.rewind = rewind
     return reports
 
 

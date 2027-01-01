@@ -293,11 +293,12 @@ async def _perform_pinned(
 
 async def perform_request(
     url: str,
-    method: str = "GET",
-    session_key: str | None = None,
-    clear_session_cookies: bool = True,
-    session_params: dict[str, Any] | None = None,
-    request_params: dict[str, Any] | None = None,
+    *,
+    method: str,
+    session_key: str | None,
+    clear_session_cookies: bool,
+    session_params: dict[str, Any] | None,
+    request_params: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """Execute an HTTP request through a curl-backed session and return the response data.
 
@@ -312,15 +313,15 @@ async def perform_request(
     if parsed.scheme not in ("http", "https"):
         raise ValueError(f"only http and https addresses can be requested; got scheme {parsed.scheme!r}")
 
-    guard_on = url_guard.guard_enabled()
-    if guard_on:
+    pins: tuple[str, list[str]] | None = None
+    if url_guard.guard_enabled():
         host = parsed.hostname
         if not host:
             raise url_guard.UrlGuardError(f"SSRF guard: URL has no host to check: {url!r}")
         # Resolve and validate once; every connection below goes to this exact address.
         validated_ip = await url_guard.resolve_and_validate(_lookup_name(host))
         request_params["allow_redirects"] = False
-        proxy_pins = [*await _validate_proxies(session_params), *await _validate_proxies(request_params)]
+        pins = validated_ip, [*await _validate_proxies(session_params), *await _validate_proxies(request_params)]
 
     if session_key is not None:
         session_ctx = tai42_app.clients.client_ctx(CurlClient, session_params=session_params, share_key=session_key)
@@ -333,6 +334,7 @@ async def perform_request(
         if clear_session_cookies:
             session.cookies.clear()
             session.cookies.update(session_params.get("cookies"))
-        if guard_on:
+        if pins is not None:
+            validated_ip, proxy_pins = pins
             return await _perform_pinned(session, url, method, validated_ip, proxy_pins, request_params)
         return _serialize_response(await _send(session, url, method, {}, request_params))

@@ -11,9 +11,12 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from fastmcp.server.middleware import MiddlewareContext
 from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import admission as admission_mod
@@ -236,23 +239,8 @@ async def test_no_call_is_admitted_outside_a_long_lived_stream() -> None:
     assert admit_session_call(1) is None
 
 
-@dataclass
-class _RequestContext:
-    request_id: object
-    request: Any = None
-
-
-@dataclass
-class _FastMCPContext:
-    request_context: _RequestContext | None
-
-
-@dataclass
-class _Context:
-    method: str
-    fastmcp_context: _FastMCPContext | None = field(
-        default_factory=lambda: _FastMCPContext(request_context=_RequestContext(request_id=5))
-    )
+def _context(method: str, fastmcp_context: Any) -> MiddlewareContext[None]:
+    return MiddlewareContext(message=None, method=method, fastmcp_context=fastmcp_context)
 
 
 @pytest.mark.parametrize(("method", "admitted"), [("tools/call", [5]), ("tools/list", [5]), ("initialize", [])])
@@ -265,27 +253,24 @@ async def test_the_middleware_admits_every_request_but_initialize_under_its_requ
     admissions: list[object] = []
     monkeypatch.setattr(transport_stream, "admit_session_call", admissions.append)
 
-    async def _call_next(_context: Any) -> str:
-        return "answered"
-
-    result = await SessionCallAdmissionMiddleware().on_request(_Context(method), _call_next)  # type: ignore[arg-type]
+    in_a_request = SimpleNamespace(request_context=SimpleNamespace(request_id=5, request=None))
+    result = await SessionCallAdmissionMiddleware().on_request(
+        _context(method, in_a_request), AsyncMock(return_value="answered")
+    )
     assert result == "answered"
     assert admissions == admitted
 
 
 @pytest.mark.parametrize(
-    "fastmcp_context", [None, _FastMCPContext(request_context=None)], ids=["no-context", "no-request-context"]
+    "fastmcp_context", [None, SimpleNamespace(request_context=None)], ids=["no-context", "no-request-context"]
 )
 async def test_a_request_outside_an_mcp_request_context_is_admitted_without_an_id(
-    monkeypatch: pytest.MonkeyPatch, fastmcp_context: _FastMCPContext | None
+    monkeypatch: pytest.MonkeyPatch, fastmcp_context: SimpleNamespace | None
 ) -> None:
     """Without an MCP request context the middleware still asks for the call's admission, with no request id."""
     admissions: list[object] = []
     monkeypatch.setattr(transport_stream, "admit_session_call", admissions.append)
 
-    async def _call_next(_context: Any) -> str:
-        return "answered"
-
-    context = _Context("tools/call", fastmcp_context=fastmcp_context)
-    await SessionCallAdmissionMiddleware().on_request(context, _call_next)  # type: ignore[arg-type]
+    context = _context("tools/call", fastmcp_context)
+    await SessionCallAdmissionMiddleware().on_request(context, AsyncMock(return_value="answered"))
     assert admissions == [None]

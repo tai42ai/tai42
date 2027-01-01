@@ -110,7 +110,7 @@ def test_dir_lists_lazy_reexports():
 
 def test_unknown_attribute_raises_attribute_error():
     with pytest.raises(AttributeError, match="no attribute 'nonexistent'"):
-        lc.nonexistent  # noqa: B018
+        lc.nonexistent  # noqa: B018 - reading the missing name is what raises
 
 
 def test_missing_langchain_is_translated_to_extra_hint(monkeypatch: pytest.MonkeyPatch):
@@ -123,7 +123,7 @@ def test_missing_langchain_is_translated_to_extra_hint(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(lc, "import_module", raise_missing)
     with pytest.raises(ModuleNotFoundError, match=r"tai42-kit\[llm\]") as excinfo:
-        lc.mcp_tool_to_lc_tool  # noqa: B018
+        lc.mcp_tool_to_lc_tool  # noqa: B018 - the first read loads langchain
     assert excinfo.value.__cause__ is original
 
 
@@ -137,5 +137,5 @@ def test_missing_non_langchain_module_propagates_untouched(monkeypatch: pytest.M
 
     monkeypatch.setattr(lc, "import_module", raise_missing)
     with pytest.raises(ModuleNotFoundError) as excinfo:
-        lc.mcp_tools_to_lc_tools  # noqa: B018
+        lc.mcp_tools_to_lc_tools  # noqa: B018 - the read starts the failing load
     assert excinfo.value is original

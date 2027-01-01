@@ -115,7 +115,7 @@ async def _thread_delete(_wired: SimpleNamespace, _run: str) -> Any:
 
 
 async def _subject_erase(_wired: SimpleNamespace, _run: str) -> Any:
-    return await kill_module.kill_parks_for_subject("person", _PERSON, reason="person_erased")
+    return await cancel_parks_for_thread("elsewhere", also_subjects=[("person", _PERSON)], reason="person_erased")
 
 
 async def _later_call(_wired: SimpleNamespace, run: str) -> Any:

@@ -18,7 +18,7 @@ from pydantic_settings import NoDecode
 from tai42_kit.settings import TaiBaseSettings, present_env_value, settings_cache
 
 # The env var holding the operator's marks: a comma-separated list of env key names.
-SECRET_MARKS_ENV_VAR: Final = "TAI_ENV_SECRET_KEYS"  # noqa: S105 constant identifier, not a secret value
+SECRET_MARKS_ENV_VAR: Final = "TAI_ENV_SECRET_KEYS"  # noqa: S105 - the name of an environment variable
 
 
 def parse_secret_marks(value: str | None) -> list[str]:

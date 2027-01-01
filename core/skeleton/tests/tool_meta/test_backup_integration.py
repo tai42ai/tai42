@@ -104,8 +104,12 @@ async def test_backup_round_trip_preserves_tree_and_tristate_hidden(
     filed = await store.get_meta(f"{token}-filed")
     assert filed is not None
     assert (filed.folder_id, filed.hidden, filed.tags, filed.badges) == (child_a.id, True, ["x", "y"], ["beta"])
-    assert (await store.get_meta(f"{token}-unopinion")).hidden is None  # type: ignore[union-attr]
-    assert (await store.get_meta(f"{token}-forced-visible")).hidden is False  # type: ignore[union-attr]
+    unopinion = await store.get_meta(f"{token}-unopinion")
+    assert unopinion is not None
+    assert unopinion.hidden is None
+    forced_visible = await store.get_meta(f"{token}-forced-visible")
+    assert forced_visible is not None
+    assert forced_visible.hidden is False
 
     # A second import of the same payload is idempotent — every key already present.
     again = await import_tool_meta(payload)

@@ -119,7 +119,7 @@ async def _receive_event(payload: dict[str, Any], event_id: str, retry_num: str 
     """Handle one verified ``event_callback`` as the bot it is delivered to, once per ``event_id``."""
     event = payload.get("event")
     if not isinstance(event, dict):
-        raise ValueError("event_callback without an event object")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise TypeError("event_callback without an event object")
 
     if event.get("type") == "tokens_revoked":
         await write_tokens_revoked(payload["team_id"], event["tokens"].get("bot", []))

@@ -306,7 +306,7 @@ async def _mint_completion(
 
 
 async def deliver_tool_completion(
-    thread_id: str | None,
+    thread_id: str | None,  # noqa: ARG001 - every completion fire passes it by this name to the registered tool
     completion_id: str | None,
     result: Any = None,
     status: str | None = PARK_COMPLETION_FAILED,

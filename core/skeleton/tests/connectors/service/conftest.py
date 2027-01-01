@@ -411,15 +411,6 @@ def _flow(operation=FlowOperation.CONNECT, reconnect_cid=None, redirect_uri=REDI
     )
 
 
-@asynccontextmanager
-async def _depth_lock(depth: dict[str, int], cid):
-    depth["n"] += 1
-    try:
-        yield
-    finally:
-        depth["n"] -= 1
-
-
 def form_multi_descriptor() -> ConnectorDescriptor:
     """A connector with one field-less ``form`` way and two http sub-services, one declaring scopes."""
     return ConnectorDescriptor(

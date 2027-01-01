@@ -14,6 +14,7 @@ each member through the kill seam.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import pytest
 from tai42_contract.conversations import channel_door
@@ -54,7 +55,12 @@ def _interactions_store_configured(monkeypatch):
 
 
 def _park_request(
-    store: InteractionStore, interaction_id: str, group_id: str, *, mode: str = "async", expiry_minutes: int = 60
+    store: InteractionStore,
+    interaction_id: str,
+    group_id: str,
+    *,
+    mode: Literal["sync", "async"] = "async",
+    expiry_minutes: int = 60,
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     expiry = now + timedelta(minutes=expiry_minutes) if mode == "async" else None
@@ -66,7 +72,7 @@ def _park_request(
         reply_to=store.reply_key(interaction_id),
         created_at=now,
         timeout_at=expiry if expiry is not None else now + timedelta(seconds=60),
-        mode=mode,  # type: ignore[arg-type]
+        mode=mode,
         continuation_tool="resume_tool" if mode == "async" else None,
         continuation_identity="svc-key" if mode == "async" else None,
         expiry_at=expiry,

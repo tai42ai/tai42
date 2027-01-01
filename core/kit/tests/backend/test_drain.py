@@ -116,7 +116,7 @@ async def test_an_overrunning_drain_is_reported_and_abandoned(
 ) -> None:
     # Bounded and loud: a wedged engine must not hold teardown open, so the wait
     # is abandoned with an ERROR and the supervisor's kill becomes the backstop.
-    class _ImpatientBackend(backend_cls):  # type: ignore[valid-type, misc]
+    class _ImpatientBackend(backend_cls):
         @property
         def drain_timeout(self) -> float:
             return 0.05

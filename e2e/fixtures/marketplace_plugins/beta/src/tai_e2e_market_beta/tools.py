@@ -1,7 +1,8 @@
 """The beta fixture's probe tool.
 
 Registers at import via ``@tai42_app.tools.tool``; returns a fixed marker payload
-so a test can identify the beta distribution once it is installed and live."""
+so a test can identify the beta distribution once it is installed and live.
+"""
 
 from __future__ import annotations
 

@@ -437,7 +437,7 @@ def _validate_unset_by_key_op(data: dict[str, Any], key_field: str, *, where: st
     return {"op", "path", "key_field", "value", "guard"}
 
 
-def _validate_remove_by_key_op(data: dict[str, Any], key_field: str, *, where: str) -> set[str]:
+def _validate_remove_by_key_op(data: dict[str, Any], _key_field: str, *, where: str) -> set[str]:
     if "value" in data:
         raise InvalidPathError(f"{where}: a remove_by_key op takes no 'value' — it removes by 'key'")
     if "key" not in data:

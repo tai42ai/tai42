@@ -19,8 +19,8 @@ for the restarted worker and for the second operation.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, cast
-from unittest.mock import AsyncMock
+from typing import Any, cast, override
+from unittest.mock import create_autospec
 
 import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
@@ -34,6 +34,7 @@ from tai42_skeleton.config import roll_holds
 from tai42_skeleton.db.lock_keys import MARKETPLACE_LOCK_KEY
 from tai42_skeleton.marketplace import locks
 from tai42_skeleton.marketplace.errors import UnrunRollError
+from tai42_skeleton.presets.manager import PresetManager
 
 from .._fakes.bus import FakeBus
 from .._fakes.refused_roll_hold import refused_roll_hold
@@ -52,9 +53,14 @@ class _Carrier(TaiMCPLifecycleMixin):
 
     def __init__(self, bus: FakeBus) -> None:
         super().__init__()
-        self.preset_manager = cast("Any", type("_Presets", (), {"reconcile_bases": AsyncMock()})())
+        self._presets = create_autospec(PresetManager, instance=True)
         self._bus = cast("Any", bus)
         self.bind_serving_loop()
+
+    @property
+    @override
+    def preset_manager(self) -> PresetManager:
+        return self._presets
 
     def _mcp_tools(self, config: Any, tools: Any) -> None:  # pragma: no cover - unused
         return None

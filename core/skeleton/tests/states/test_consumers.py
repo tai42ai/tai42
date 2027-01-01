@@ -32,7 +32,7 @@ from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.delete_referees import ToolDeleteRefereeRegistry
 
 from .._fakes.schedule_store import FakeScheduleStore
-from .fake_service_store import _STATE
+from .fake_service_store import _STATE, app_of
 
 _ASKED = frozenset({"alerts", "status"})
 
@@ -260,7 +260,7 @@ async def test_a_state_s_read_and_the_state_kind_s_referee_answer_the_same_holde
     monkeypatch: pytest.MonkeyPatch, unbound_svc: StatesService
 ) -> None:
     registry = ToolDeleteRefereeRegistry()
-    tools = ToolsFacet(SimpleNamespace(_delete_referee_registry=registry))  # type: ignore[arg-type]
+    tools = ToolsFacet(app_of(_delete_referee_registry=registry))
     bodies = {"p": _preset("echo", state_binding=_binding("alerts"))}
     _app(monkeypatch, bodies, states=unbound_svc, _states_service=unbound_svc, tools=tools)
     _configs(monkeypatch, [])

@@ -5,9 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from starlette.types import Message
 
 from tai42_skeleton.app import transport_stream
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware
+
+from ._asgi_ends import unread, unsent
 
 
 @pytest.fixture
@@ -25,7 +28,7 @@ async def _pass_through(stream_path: str, scope: dict[str, Any]) -> None:
         seen.append(inner_scope)
 
     middleware = TransportStreamDrainExemptMiddleware(_inner, stream_path=stream_path, carries_replies=False)
-    await middleware(scope, None, None)  # type: ignore[arg-type]
+    await middleware(scope, unread, unsent)
     assert seen == [scope], "the middleware did not pass the request through"
 
 
@@ -63,21 +66,19 @@ async def test_every_other_request_stays_counted(scope: dict[str, Any], exemptio
     assert exemptions == []
 
 
-async def _messages_through(
-    stream_path: str, scope: dict[str, Any], sent: list[dict[str, Any]]
-) -> list[dict[str, Any]]:
+async def _messages_through(stream_path: str, scope: dict[str, Any], sent: list[dict[str, Any]]) -> list[Message]:
     """Send ``sent`` through the middleware from an inner app and return what reached the server."""
-    received: list[dict[str, Any]] = []
+    received: list[Message] = []
 
     async def _inner(_scope, _receive, send) -> None:
         for message in sent:
             await send(message)
 
-    async def _send(message: dict[str, Any]) -> None:
+    async def _send(message: Message) -> None:
         received.append(message)
 
     middleware = TransportStreamDrainExemptMiddleware(_inner, stream_path=stream_path, carries_replies=False)
-    await middleware(scope, None, _send)  # type: ignore[arg-type]
+    await middleware(scope, unread, _send)
     return received
 
 
@@ -110,7 +111,7 @@ async def test_any_other_requests_messages_all_reach_the_server(exemptions: list
 class _RecordedReplies:
     """Records what a stream reports to its reply tracker, with what had reached the server by then."""
 
-    def __init__(self, received: list[dict[str, Any]]) -> None:
+    def __init__(self, received: list[Message]) -> None:
         self.received = received
         self.log: list[tuple[str, bytes, int]] = []
 
@@ -124,7 +125,7 @@ class _RecordedReplies:
 async def test_a_stream_carrying_replies_reports_each_chunk_once_sent_and_its_end(
     monkeypatch: pytest.MonkeyPatch, exemptions: list[None]
 ) -> None:
-    received: list[dict[str, Any]] = []
+    received: list[Message] = []
     replies = _RecordedReplies(received)
     monkeypatch.setattr(transport_stream, "track_current_stream_replies", lambda: replies)
 
@@ -132,12 +133,12 @@ async def test_a_stream_carrying_replies_reports_each_chunk_once_sent_and_its_en
         for message in _COMPLETE_RESPONSE:
             await send(message)
 
-    async def _send(message: dict[str, Any]) -> None:
+    async def _send(message: Message) -> None:
         received.append(message)
 
     scope = {"type": "http", "method": "GET", "path": "/sse"}
     middleware = TransportStreamDrainExemptMiddleware(_inner, stream_path="/sse", carries_replies=True)
-    await middleware(scope, None, _send)  # type: ignore[arg-type]
+    await middleware(scope, unread, _send)
     assert replies.log == [("wrote", b"event: endpoint\r\n\r\n", 2), ("wrote", b"", 3), ("end", b"", 3)]
 
 
@@ -153,7 +154,7 @@ async def test_a_stream_carrying_replies_reports_its_end_when_its_app_raises(
     scope = {"type": "http", "method": "GET", "path": "/sse"}
     middleware = TransportStreamDrainExemptMiddleware(_inner, stream_path="/sse", carries_replies=True)
     with pytest.raises(ConnectionError):
-        await middleware(scope, None, None)  # type: ignore[arg-type]
+        await middleware(scope, unread, unsent)
     assert replies.log == [("end", b"", 0)]
 
 

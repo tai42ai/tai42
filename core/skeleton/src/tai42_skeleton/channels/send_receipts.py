@@ -38,6 +38,7 @@ from tai42_contract.conversations import DeliveryReceipt
 from tai42_contract.monitoring import MonitoringLevel, TraceContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.channels.settings import channels_settings
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
@@ -118,7 +119,7 @@ async def record_send_receipt(
         return False
     if raw is None:
         return False
-    entry = json.loads(raw.decode() if isinstance(raw, bytes) else raw)
+    entry = json.loads(redis_text(raw))
     failed = receipt is DeliveryReceipt.FAILED
     get_monitoring().writer.create_event(
         name=_RECEIPT_EVENT_NAME,

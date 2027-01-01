@@ -13,14 +13,12 @@ import asyncio
 import copy
 import logging
 import os
+from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-# Imported for its registration side effect: the env doors classify a change by the live
-# registry, and the backend group's ``BACKEND_MANIFEST_KEY`` is recycle-class.
-import tai42_skeleton.backend.settings  # noqa: F401
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleError, RecycleReport, RecycleRow, RecycleStop
@@ -47,6 +45,10 @@ from .fake_pipeline import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+# Imported for its registration side effect: the env doors classify a change by the live
+# registry, and the backend group's ``BACKEND_MANIFEST_KEY`` is recycle-class.
+import_module("tai42_skeleton.backend.settings")
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")

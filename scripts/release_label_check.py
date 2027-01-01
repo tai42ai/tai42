@@ -39,6 +39,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
+from git_output import git_output
+
 MANIFEST = ".release-please-manifest.json"
 CONFIG = "release-please-config.json"
 TRAIN_LABEL = "the release train's manifest"
@@ -109,29 +111,23 @@ def read_squash(path: Path) -> tuple[str, str]:
     return headline, body
 
 
-def _git(repo_root: Path, *args: str) -> str:
-    return subprocess.run(  # noqa: S603 fixed, trusted argv; no shell and no user input
-        ["git", *args],  # noqa: S607 trusted executable resolved from PATH
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-
-
 def changed_files(base_ref: str, repo_root: Path) -> list[str]:
     """Files the pull request changes, from ``git diff --name-only <base>...HEAD``."""
-    return [line for line in _git(repo_root, "diff", "--name-only", f"{base_ref}...HEAD").splitlines() if line.strip()]
+    return [
+        line
+        for line in git_output(["diff", "--name-only", f"{base_ref}...HEAD"], repo_root).splitlines()
+        if line.strip()
+    ]
 
 
 def _manifest_at(repo_root: Path, ref: str) -> dict[str, str]:
-    return json.loads(_git(repo_root, "show", f"{ref}:{MANIFEST}"))
+    return json.loads(git_output(["show", f"{ref}:{MANIFEST}"], repo_root))
 
 
 def _run_node(script: Path, request: dict[str, object]) -> Any:
     """Run one of the release-please scripts with ``request`` on stdin; return its JSON result."""
-    result = subprocess.run(  # noqa: S603 fixed, trusted argv; the request travels on stdin
-        ["node", str(script)],  # noqa: S607 trusted executable resolved from PATH
+    result = subprocess.run(  # noqa: S603 - one of this repository's scripts; the request travels on stdin
+        ["node", str(script)],  # noqa: S607 - the node the job sets up
         input=json.dumps(request),
         capture_output=True,
         text=True,
@@ -195,8 +191,8 @@ def versions_to_gate(
 
 def _run_gate(package: str, directory: str, version: str, repo_root: Path) -> tuple[int, str]:
     """Run ``tai42-api-gate`` for one release; return its exit code and combined output."""
-    result = subprocess.run(  # noqa: S603 fixed, trusted argv; no shell and no user input
-        [  # noqa: S607 trusted console script resolved from PATH
+    result = subprocess.run(  # noqa: S603 - the API gate's command, its values those of the release judged
+        [  # noqa: S607 - a console script of the synced environment
             "tai42-api-gate",
             "--package",
             package,

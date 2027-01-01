@@ -9,9 +9,17 @@ store state.
 
 from __future__ import annotations
 
+import logging
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
+
+from redis.asyncio import Redis
+from tai42_kit.clients.redis_text import redis_text
+
+from tai42_skeleton.conversations.stored_text import stored_text
+from tai42_skeleton.utils.redis_typing import awaited
 
 
 def new_write_token() -> str:
@@ -30,3 +38,44 @@ class StoreSnapshot[KeyT, ModelT]:
     token: str | None
     rows: Mapping[KeyT, ModelT]
     unreadable: frozenset[str]
+
+
+async def load_snapshot[KeyT, ModelT](
+    client: Redis,
+    held: StoreSnapshot[KeyT, ModelT] | None,
+    *,
+    version_key: str,
+    index_key: str,
+    row_key: Callable[[str], str],
+    parse: Callable[[str, str], tuple[KeyT, ModelT]],
+    member_noun: str,
+    logger: logging.Logger,
+) -> StoreSnapshot[KeyT, ModelT]:
+    """The snapshot current for the store's write token: ``held``, or a new load when the token moved.
+
+    The token is read FIRST: a write landing between it and the row reads leaves the new snapshot
+    tagged with the older token, so the next read loads again. ``parse`` gives a member's row its key
+    and model, and raises ``ValueError`` on a row it cannot read. A member with no row or an
+    unreadable one is warned about on ``logger`` and left out of the rows.
+    """
+    token = await stored_text(client, version_key)
+    if held is not None and held.token == token:
+        return held
+    members = sorted(redis_text(member) for member in await awaited(client.smembers(index_key)))
+    raws = await awaited(client.mget([row_key(member) for member in members])) if members else []
+    rows: dict[KeyT, ModelT] = {}
+    unreadable: set[str] = set()
+    for member, raw in zip(members, raws, strict=True):
+        if raw is None:
+            # Indexed member with no row: a corrupt state (the row key never expires).
+            logger.warning("conversations: %s %r is indexed but has no row; skipping", member_noun, member)
+            unreadable.add(member)
+            continue
+        try:
+            key, row = parse(member, redis_text(raw))
+        except ValueError:
+            logger.warning("conversations: %s %r has an unparseable row and was skipped", member_noun, member)
+            unreadable.add(member)
+            continue
+        rows[key] = row
+    return StoreSnapshot(token=token, rows=MappingProxyType(rows), unreadable=frozenset(unreadable))

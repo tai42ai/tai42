@@ -9,6 +9,7 @@ generation, the routes the epoch serves, never of the map of every route the pro
 from __future__ import annotations
 
 from collections.abc import Iterator
+from importlib import import_module
 
 import pytest
 from starlette.requests import Request
@@ -126,7 +127,7 @@ def test_a_mounted_surface_of_the_committed_generation_names_its_door() -> None:
 
 @pytest.mark.usefixtures("route_registry_restored")
 def test_the_studio_catch_all_names_its_door_where_it_is_served_and_none_where_it_is_not() -> None:
-    import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
+    import_module("tai42_skeleton.routers.plugins")  # registers the catch-all whose door is asserted
 
     assert route_door(_scope("/some/studio/page", "GET")) == "studio"
 
@@ -138,7 +139,7 @@ def test_the_studio_catch_all_names_its_door_where_it_is_served_and_none_where_i
 @pytest.mark.usefixtures("streamable_http_mounted")
 @pytest.mark.parametrize("path", ["/api/no-such-route", "/mcp/no-such-route"])
 def test_an_unrouted_control_plane_get_names_no_door_as_the_router_serves_it_no_shell(path: str) -> None:
-    import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
+    import_module("tai42_skeleton.routers.plugins")  # registers the catch-all that must not answer here
 
     assert route_door(_scope(path, "GET")) is None
 

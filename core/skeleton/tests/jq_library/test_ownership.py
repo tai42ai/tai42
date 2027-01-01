@@ -8,7 +8,8 @@ import pytest
 from tai42_contract.ownership import OwnerRewrite, RecordOutOfReachError
 from tai42_contract.states.ownership import JQ_LIBRARY_FILE_KIND
 
-from tai42_skeleton.jq_library import ownership, removal, store
+from tai42_skeleton.db import owned_rows
+from tai42_skeleton.jq_library import ownership, removal
 from tai42_skeleton.jq_library.ownership import jq_library_file_registration, rewrite_library_file_ownership
 from tai42_skeleton.jq_library.store import JqLibraryFile
 
@@ -102,5 +103,5 @@ async def test_an_owner_s_files_go_with_their_stored_text_and_another_s_stand(
 
 
 async def test_a_deployment_with_no_database_holds_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(store, "component_store_configured", lambda _component: False)
+    monkeypatch.setattr(owned_rows, "component_store_configured", lambda _component: False)
     assert await jq_library_file_registration().list_by_owner("user-a") == []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -136,7 +137,7 @@ def test_an_operation_the_curation_lets_through_may_bind() -> None:
     ],
 )
 def test_the_refusal_names_the_entry_the_tool_and_what_keeps_it_out(document: dict[str, Any], refusal: str) -> None:
-    with pytest.raises(ValueError) as caught:  # noqa: PT011 the whole text is compared
+    with pytest.raises(ValueError, match=re.escape(refusal)) as caught:
         refuse_extensions_of_unbound_tools(Manifest.model_validate(document), _kept_out)
     assert str(caught.value) == refusal
 

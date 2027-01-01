@@ -197,8 +197,7 @@ async def test_a_racing_duplicate_accept_leaves_one_record_and_releases_its_slot
     thread_id = "bridge:line:+15550002222"
 
     async def _attempt(message_id: str) -> str:
-        return await intake_module._accept_for_turn(
-            store,
+        inbound = intake_module._Inbound(
             route=_channel_route(target_kind="tool"),
             channel="twilio",
             message_id=message_id,
@@ -208,6 +207,7 @@ async def test_a_racing_duplicate_accept_leaves_one_record_and_releases_its_slot
             provider_message_id="PID1",
             medium_message_id=None,
         )
+        return await intake_module._accept_for_turn(store, inbound)
 
     winner = await _attempt("winner")
     loser = await _attempt("loser")

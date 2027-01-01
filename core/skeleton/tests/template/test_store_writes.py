@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.errors import OperationError
-from tai42_contract.template import TemplateEviction
+from tai42_contract.template import TemplatedText, TemplateEviction
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.template import (
@@ -40,7 +40,7 @@ from ._manager_fixtures import (
 async def _warm_cache(monkeypatch: pytest.MonkeyPatch) -> tuple[ResourceManager, Any]:
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, store = _manager({"dir/a.j2": "{{ x }}"})
-    await manager.render_by_id("dir/a.j2", {"x": 1})
+    await manager.render_templated_text(TemplatedText(id="dir/a.j2", kwargs={"x": 1}))
     return manager, store
 
 
@@ -53,11 +53,11 @@ async def test_upload_template_evicts_stale_compiled_entry(monkeypatch: pytest.M
     (cache enabled)."""
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, _ = _manager({"m.j2": "v1 {{ x }}"})
-    assert await manager.render_by_id("m.j2", {"x": 1}) == "v1 1"  # populate cache
+    assert await manager.render_templated_text(TemplatedText(id="m.j2", kwargs={"x": 1})) == "v1 1"  # populate cache
 
     await manager.upload_template("m.j2", "v2 {{ x }}")
     # Uploading evicts the compiled entry, so the next render reflects v2.
-    assert await manager.render_by_id("m.j2", {"x": 1}) == "v2 1"
+    assert await manager.render_templated_text(TemplatedText(id="m.j2", kwargs={"x": 1})) == "v2 1"
 
 
 # --- delete invalidates the compiled-template cache (targeted) --------------
@@ -66,7 +66,7 @@ async def test_upload_template_evicts_stale_compiled_entry(monkeypatch: pytest.M
 async def test_delete_template_delegates_and_evicts_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, store = _manager({"d.j2": "{{ x }}"})
-    await manager.render_by_id("d.j2", {"x": 1})  # populate cache
+    await manager.render_templated_text(TemplatedText(id="d.j2", kwargs={"x": 1}))  # populate cache
     assert compiled_cache_size(manager) == 1
 
     await manager.delete_template("d.j2", standing=nullcontext())
@@ -79,14 +79,14 @@ async def test_delete_template_evicts_only_deleted_key(monkeypatch: pytest.Monke
     (no whole-cache flush)."""
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, _ = _manager({"a.j2": "{{ x }}", "b.j2": "{{ y }}"})
-    await manager.render_by_id("a.j2", {"x": 1})
-    await manager.render_by_id("b.j2", {"y": 2})
+    await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 1}))
+    await manager.render_templated_text(TemplatedText(id="b.j2", kwargs={"y": 2}))
     assert compiled_cache_size(manager) == 2
 
     await manager.delete_template("a.j2", standing=nullcontext())
     assert compiled_cache_size(manager) == 1
     # The surviving entry is served from cache (no re-fetch needed).
-    assert await manager.render_by_id("b.j2", {"y": 9}) == "9"
+    assert await manager.render_templated_text(TemplatedText(id="b.j2", kwargs={"y": 9})) == "9"
 
 
 async def test_delete_template_dir_evicts_prefix_even_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,13 +123,13 @@ async def test_delete_template_dir_evicts_only_under_prefix(monkeypatch: pytest.
     outside the dir stay cached."""
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, _ = _manager({"dir/a.j2": "{{ x }}", "other.j2": "{{ y }}"})
-    await manager.render_by_id("dir/a.j2", {"x": 1})
-    await manager.render_by_id("other.j2", {"y": 2})
+    await manager.render_templated_text(TemplatedText(id="dir/a.j2", kwargs={"x": 1}))
+    await manager.render_templated_text(TemplatedText(id="other.j2", kwargs={"y": 2}))
     assert compiled_cache_size(manager) == 2
 
     await manager.delete_template_dir("dir", ["dir/a.j2"], standing=nullcontext())
     assert compiled_cache_size(manager) == 1
-    assert await manager.render_by_id("other.j2", {"y": 7}) == "7"
+    assert await manager.render_templated_text(TemplatedText(id="other.j2", kwargs={"y": 7})) == "7"
 
 
 async def test_delete_template_dir_deletes_the_set_in_one_provider_call() -> None:
@@ -144,8 +144,8 @@ async def test_delete_objects_deletes_the_set_in_one_provider_call_and_evicts_ea
 ) -> None:
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, store = _manager({"dir/a.j2": "{{ x }}", "dir/b.j2": "B", "other.j2": "{{ y }}"})
-    await manager.render_by_id("dir/a.j2", {"x": 1})
-    await manager.render_by_id("other.j2", {"y": 2})
+    await manager.render_templated_text(TemplatedText(id="dir/a.j2", kwargs={"x": 1}))
+    await manager.render_templated_text(TemplatedText(id="other.j2", kwargs={"y": 2}))
 
     await manager.delete_objects(["dir/a.j2", "dir/b.j2", "dir/gone.j2"], standing=nullcontext())
 
@@ -160,7 +160,7 @@ async def test_delete_objects_evicts_each_path_when_the_provider_s_set_delete_ra
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, store = _manager({"dir/a.j2": "{{ x }}", "dir/b.j2": "B", "other.j2": "{{ y }}"})
     for template_id in store.items:
-        await manager.render_by_id(template_id, {"x": 1, "y": 2})
+        await manager.render_templated_text(TemplatedText(id=template_id, kwargs={"x": 1, "y": 2}))
 
     async def boom(paths: object) -> None:
         raise RuntimeError("partial delete")
@@ -185,7 +185,7 @@ async def test_delete_objects_evicts_every_path_when_an_eviction_raises_and_prop
 
     manager, store = _manager({"dir/a.j2": "{{ x }}", "dir/b.j2": "B", "other.j2": "{{ y }}"}, on_evicted=on_evicted)
     for template_id in store.items:
-        await manager.render_by_id(template_id, {"x": 1, "y": 2})
+        await manager.render_templated_text(TemplatedText(id=template_id, kwargs={"x": 1, "y": 2}))
 
     with pytest.raises(ExceptionGroup) as caught:
         await manager.delete_objects(["dir/a.j2", "dir/b.j2"], standing=nullcontext())

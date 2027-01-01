@@ -2,7 +2,8 @@
 
 It is a plain dependency, never a plugin: installing eta pulls it into eta's own
 server environment, so a test proves that environment resolves eta's dependency
-closure while neither the plugin layer nor the image holds it."""
+closure while neither the plugin layer nor the image holds it.
+"""
 
 from __future__ import annotations
 

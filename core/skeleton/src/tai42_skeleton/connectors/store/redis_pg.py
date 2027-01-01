@@ -19,9 +19,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Literal, LiteralString, cast
+from typing import Any, Literal
 
-from psycopg import Rollback
+from psycopg import Rollback, sql
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Json
 from tai42_contract.connectors.errors import ConnectorError, MalformedConnectionIdError
@@ -54,49 +54,58 @@ _WRITTEN = (*_KEPT, "encrypted_blob", "session_expires_at")
 _COLUMNS = ("connection_id", *_WRITTEN)
 
 
-def _columns(table: str) -> str:
-    return ", ".join(f'{table}."{name}"' for name in _COLUMNS)
+def _columns(table: str) -> sql.Composed:
+    return sql.SQL(", ").join(sql.Identifier(table, name) for name in _COLUMNS)
 
 
 _ROW = _columns("connector_connections")
-_LIVE = "(session_expires_at IS NULL OR session_expires_at > now())"
-_LAPSED = "session_expires_at <= now()"
+_LIVE = sql.SQL("(session_expires_at IS NULL OR session_expires_at > now())")
+_LAPSED = sql.SQL("session_expires_at <= now()")
 # The account index's filter, for one connector and account.
-_ACCOUNT_FILTER = "connector_id = %s AND account_identity = %s AND single IS NULL AND state <> 'revoked'"
+_ACCOUNT_FILTER = sql.SQL("connector_id = %s AND account_identity = %s AND single IS NULL AND state <> 'revoked'")
 
 # The clock carries a row's version past what a cache kept from another database holds of it.
-_NEXT_VERSION = (
+_NEXT_VERSION = sql.SQL(
     "GREATEST(connector_connections.cache_version + 1, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint)"
 )
 
-_INSERT = (
-    f"INSERT INTO connector_connections ({', '.join(f'"{name}"' for name in _COLUMNS)}) "  # noqa: S608 constant columns
-    f"VALUES ({', '.join(['%s'] * len(_COLUMNS))}) ON CONFLICT (connection_id) "
+_INSERT = sql.SQL(
+    "INSERT INTO connector_connections ({columns}) VALUES ({values}) ON CONFLICT (connection_id) "
+).format(
+    columns=sql.SQL(", ").join(map(sql.Identifier, _COLUMNS)),
+    values=sql.SQL(", ").join([sql.Placeholder()] * len(_COLUMNS)),
 )
-_CREATE = f"{_INSERT}DO NOTHING RETURNING cache_version"
-_UPSERT = (
-    f"{_INSERT}DO UPDATE SET {', '.join(f'"{name}" = EXCLUDED."{name}"' for name in _WRITTEN)}, "
-    f"cache_version = {_NEXT_VERSION}, updated_at = now() RETURNING cache_version"
+_CREATE = sql.SQL("{insert}DO NOTHING RETURNING cache_version").format(insert=_INSERT)
+_UPSERT = sql.SQL(
+    "{insert}DO UPDATE SET {assignments}, cache_version = {next_version}, updated_at = now() RETURNING cache_version"
+).format(
+    insert=_INSERT,
+    assignments=sql.SQL(", ").join(
+        sql.SQL("{column} = EXCLUDED.{column}").format(column=sql.Identifier(name)) for name in _WRITTEN
+    ),
+    next_version=_NEXT_VERSION,
 )
-_REPLACE = (
-    f"UPDATE connector_connections SET {', '.join(f'"{name}" = %s' for name in _WRITTEN)}, "  # noqa: S608 constant columns
-    f"cache_version = {_NEXT_VERSION}, updated_at = now() "
+_REPLACE = sql.SQL(
+    "UPDATE connector_connections SET {assignments}, cache_version = {next_version}, updated_at = now() "
     "WHERE connection_id = %s AND encrypted_blob = %s RETURNING cache_version"
+).format(
+    assignments=sql.SQL(", ").join(sql.SQL("{column} = %s").format(column=sql.Identifier(name)) for name in _WRITTEN),
+    next_version=_NEXT_VERSION,
 )
-_DELETE_LAPSED_ACCOUNT_HOLDER = (
-    f"DELETE FROM connector_connections WHERE {_ACCOUNT_FILTER} "  # noqa: S608 constant filter
-    f"AND connection_id <> %s AND {_LAPSED} RETURNING connection_id, cache_version"
-)
+_DELETE_LAPSED_ACCOUNT_HOLDER = sql.SQL(
+    "DELETE FROM connector_connections WHERE {account_filter} "
+    "AND connection_id <> %s AND {lapsed} RETURNING connection_id, cache_version"
+).format(account_filter=_ACCOUNT_FILTER, lapsed=_LAPSED)
 # ``ended`` is each row as it stood, locked in one order so two endings never deadlock.
-_END = (
-    "WITH ended AS (SELECT * FROM connector_connections WHERE connector_id = %s AND state <> 'revoked' "  # noqa: S608 constant columns
+_END = sql.SQL(
+    "WITH ended AS (SELECT * FROM connector_connections WHERE connector_id = %s AND state <> 'revoked' "
     "ORDER BY connection_id FOR UPDATE) "
     "UPDATE connector_connections SET state = 'revoked', state_text = %s, vendor_revocation = NULL, "
     "single = CASE WHEN ended.single IS NULL THEN NULL ELSE false END, access_token_expires_at = NULL, "
-    f"encrypted_blob = ''::bytea, session_expires_at = %s, cache_version = {_NEXT_VERSION}, updated_at = now() "
+    "encrypted_blob = ''::bytea, session_expires_at = %s, cache_version = {next_version}, updated_at = now() "
     "FROM ended WHERE connector_connections.connection_id = ended.connection_id "
-    f"RETURNING {_columns('ended')}, connector_connections.cache_version"
-)
+    "RETURNING {row}, connector_connections.cache_version"
+).format(next_version=_NEXT_VERSION, row=_columns("ended"))
 
 
 @dataclass(frozen=True)
@@ -160,12 +169,15 @@ def _refusal(exc: UniqueViolation, facts: ConnectionFacts) -> ConnectorError | N
     if index in _SLOT_INDEXES:
         return ConnectionSlotTakenError(slot_of(facts))
     if index == _ACCOUNT_INDEX:
-        assert facts.account_identity is not None  # noqa: S101 the index holds no row without one
+        if facts.account_identity is None:
+            raise AssertionError("the account index holds no row without an account")
         return ConnectionAccountTakenError(facts.account_identity)
     return None
 
 
-async def _write(cur: Any, connection: StoredConnection, statement: str, params: Sequence[Any]) -> _Written | None:
+async def _write(
+    cur: Any, connection: StoredConnection, statement: sql.Composed, params: Sequence[Any]
+) -> _Written | None:
     """Run the write of ``connection``, its account's lapsed holder deleted first; ``None`` where it wrote no row.
 
     The caller's transaction, or savepoint, undoes the delete with a write that did not happen.
@@ -193,9 +205,9 @@ def _pool() -> Any:
     return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
 
 
-async def _read(statement: str, params: Sequence[Any] = ()) -> list[tuple]:
+async def _read(statement: sql.Composed, params: Sequence[Any] = ()) -> list[tuple]:
     async with _pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
-        await cur.execute(cast("LiteralString", statement), params)
+        await cur.execute(statement, params)
         return await cur.fetchall()
 
 
@@ -217,9 +229,11 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
             cached = await self._cache.read(connection_id)
             if cached is not None:
                 return cached
-        live = "" if include_expired else f" AND {_LIVE}"
+        live = sql.SQL("") if include_expired else sql.SQL(" AND {live}").format(live=_LIVE)
         rows = await _read(
-            f"SELECT {_ROW}, cache_version FROM connector_connections WHERE connection_id = %s{live}",  # noqa: S608 constant columns and filter
+            sql.SQL("SELECT {row}, cache_version FROM connector_connections WHERE connection_id = %s{live}").format(
+                row=_ROW, live=live
+            ),
             (connection_id,),
         )
         if not rows:
@@ -276,8 +290,10 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
         held, params = _slot_filter(slot)
         async with _pool() as pool, pool.connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                f"DELETE FROM connector_connections WHERE {held} AND connection_id <> %s AND {_LAPSED} "  # noqa: S608 constant columns and filter
-                f"RETURNING {_ROW}, cache_version",
+                sql.SQL(
+                    "DELETE FROM connector_connections WHERE {held} AND connection_id <> %s AND {lapsed} "
+                    "RETURNING {row}, cache_version"
+                ).format(held=held, lapsed=_LAPSED, row=_ROW),
                 (*params, _canonical_id(claimant)),
             )
             row = await cur.fetchone()
@@ -289,9 +305,11 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
 
     async def live_connections(self, connector_id: str | None = None) -> list[StoredConnection]:
         """Every live connection, of ``connector_id`` alone where given, in ``connection_id`` order."""
-        of_connector = "" if connector_id is None else " AND connector_id = %s"
+        of_connector = sql.SQL("" if connector_id is None else " AND connector_id = %s")
         rows = await _read(
-            f"SELECT {_ROW} FROM connector_connections WHERE {_LIVE}{of_connector} ORDER BY connection_id",  # noqa: S608 constant columns and filter
+            sql.SQL("SELECT {row} FROM connector_connections WHERE {live}{of_connector} ORDER BY connection_id").format(
+                row=_ROW, live=_LIVE, of_connector=of_connector
+            ),
             () if connector_id is None else (connector_id,),
         )
         return [_connection(row) for row in rows]
@@ -299,8 +317,10 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
     async def usable_connections(self, connector_id: str, principal: str) -> list[StoredConnection]:
         """The principal's own private and every shared live connection of ``connector_id``."""
         rows = await _read(
-            f"SELECT {_ROW} FROM connector_connections "  # noqa: S608 constant columns and filter
-            f"WHERE connector_id = %s AND (visibility = 'shared' OR owner = %s) AND {_LIVE} ORDER BY connection_id",
+            sql.SQL(
+                "SELECT {row} FROM connector_connections "
+                "WHERE connector_id = %s AND (visibility = 'shared' OR owner = %s) AND {live} ORDER BY connection_id"
+            ).format(row=_ROW, live=_LIVE),
             (connector_id, principal),
         )
         return [_connection(row) for row in rows]
@@ -308,7 +328,9 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
     async def account_connection(self, connector_id: str, account_identity: str) -> StoredConnection | None:
         """The live connection holding ``account_identity`` on ``connector_id``, read over the account index."""
         rows = await _read(
-            f"SELECT {_ROW} FROM connector_connections WHERE {_ACCOUNT_FILTER} AND {_LIVE}",  # noqa: S608 constant columns and filter
+            sql.SQL("SELECT {row} FROM connector_connections WHERE {account_filter} AND {live}").format(
+                row=_ROW, account_filter=_ACCOUNT_FILTER, live=_LIVE
+            ),
             (connector_id, account_identity),
         )
         return _connection(rows[0]) if rows else None
@@ -317,7 +339,9 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
         """The connection holding ``slot``, lapsed or live, read over the slot's index."""
         held, params = _slot_filter(slot)
         rows = await _read(
-            f"SELECT connection_id, {_LAPSED} FROM connector_connections WHERE {held}",  # noqa: S608 constant filter
+            sql.SQL("SELECT connection_id, {lapsed} FROM connector_connections WHERE {held}").format(
+                lapsed=_LAPSED, held=held
+            ),
             params,
         )
         return SlotHolder(connection_id=str(rows[0][0]), lapsed=bool(rows[0][1])) if rows else None
@@ -330,8 +354,10 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
         A connector nobody holds one of is absent.
         """
         rows = await _read(
-            "SELECT connector_id, owner, count(*) FROM connector_connections "  # noqa: S608 constant filter
-            f"WHERE connector_id = ANY(%s) AND state <> 'revoked' AND {_LIVE} GROUP BY connector_id, owner",
+            sql.SQL(
+                "SELECT connector_id, owner, count(*) FROM connector_connections "
+                "WHERE connector_id = ANY(%s) AND state <> 'revoked' AND {live} GROUP BY connector_id, owner"
+            ).format(live=_LIVE),
             (list(connector_ids),),
         )
         counts: dict[str, dict[str, int]] = {}
@@ -341,7 +367,7 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
 
     async def list_all_including_expired(self) -> list[StoredConnection]:
         """Every connection, lapsed ones included, in ``connection_id`` order."""
-        rows = await _read(f"SELECT {_ROW} FROM connector_connections ORDER BY connection_id")  # noqa: S608 constant columns
+        rows = await _read(sql.SQL("SELECT {row} FROM connector_connections ORDER BY connection_id").format(row=_ROW))
         return [_connection(row) for row in rows]
 
     async def rewrite_blob(self, connection: StoredConnection, blob: bytes) -> bool:
@@ -352,9 +378,11 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
         connection_id = connection.facts.connection_id
         async with _pool() as pool, pool.connection() as conn, conn.cursor() as cur:
             await cur.execute(
-                f"UPDATE connector_connections SET encrypted_blob = %s, cache_version = {_NEXT_VERSION}, "  # noqa: S608 constant columns
-                "updated_at = now() WHERE connection_id = %s AND encrypted_blob = %s "
-                "RETURNING session_expires_at, cache_version",
+                sql.SQL(
+                    "UPDATE connector_connections SET encrypted_blob = %s, cache_version = {next_version}, "
+                    "updated_at = now() WHERE connection_id = %s AND encrypted_blob = %s "
+                    "RETURNING session_expires_at, cache_version"
+                ).format(next_version=_NEXT_VERSION),
                 (blob, connection_id, connection.blob),
             )
             row = await cur.fetchone()
@@ -442,8 +470,9 @@ class RedisPgConnectorTokenStore(ConnectorTokenStore):
             await self._cache.tombstone_committed(*written.deleted)
 
 
-def _slot_filter(slot: ConnectionSlot) -> tuple[str, tuple[str, ...]]:
+def _slot_filter(slot: ConnectionSlot) -> tuple[sql.SQL, tuple[str, ...]]:
     """The filter of the slot's own partial index, and its values."""
     if slot.visibility == "private":
-        return "single AND visibility = 'private' AND connector_id = %s AND owner = %s", (slot.connector_id, slot.owner)
-    return "single AND visibility = 'shared' AND connector_id = %s", (slot.connector_id,)
+        private = sql.SQL("single AND visibility = 'private' AND connector_id = %s AND owner = %s")
+        return private, (slot.connector_id, slot.owner)
+    return sql.SQL("single AND visibility = 'shared' AND connector_id = %s"), (slot.connector_id,)

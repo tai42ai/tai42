@@ -105,4 +105,4 @@ def test_a_user_line_is_a_human_message_and_an_assistant_line_an_ai_message() ->
 
 def test_a_line_of_another_role_raises() -> None:
     with pytest.raises(ValueError, match=r"^a thread line has role user or assistant, not 'system'$"):
-        thread_line_message("system", "x")  # type: ignore[arg-type]
+        thread_line_message("system", "x")  # pyright: ignore[reportArgumentType] - a role outside the two a line has is given to be refused

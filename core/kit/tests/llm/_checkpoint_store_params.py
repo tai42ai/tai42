@@ -11,7 +11,7 @@ import pytest
 
 from tai42_kit.llm.checkpoint import checkpoint_providers
 
-from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_pg
 from ._real_redis import real_redis_url
 
 _REAL_BACKEND_STORES: frozenset[str] = frozenset({"redis", "postgres"})

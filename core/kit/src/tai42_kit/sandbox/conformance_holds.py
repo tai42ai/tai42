@@ -20,6 +20,7 @@ from datetime import timedelta
 from typing import Any
 
 from tai42_contract.sandbox import (
+    SandboxDurability,
     SandboxDurabilityChangeError,
     SandboxError,
     SandboxSession,
@@ -73,7 +74,11 @@ async def check_create_over_a_running_key(sandbox: ManagedSandbox, config: Sandb
 
 async def check_a_key_of_the_other_durability(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
     """A create of the other durability over a ``running`` key is refused, either way round."""
-    for durability, other in (("persistent", "ephemeral"), ("ephemeral", "persistent")):
+    either_way: tuple[tuple[SandboxDurability, SandboxDurability], ...] = (
+        ("persistent", "ephemeral"),
+        ("ephemeral", "persistent"),
+    )
+    for durability, other in either_way:
         key = f"conf-held-{durability}"
         session = await sandbox.create_session(conformance_spec(config, workspace_key=key, durability=durability))
         try:

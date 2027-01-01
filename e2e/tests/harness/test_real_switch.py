@@ -28,7 +28,7 @@ pytestmark = pytest.mark.needs("no-stack")
 def _settings(real: str, *, public_base_url: str | None = None) -> HarnessSettings:
     # Construct off explicit values, bypassing the ambient env so the assertion is
     # about the switch logic, not the host's environment.
-    return HarnessSettings(real=real, public_base_url=public_base_url)  # type: ignore[call-arg]
+    return HarnessSettings(real=real, public_base_url=public_base_url)
 
 
 def test_empty_selection_is_inert() -> None:
@@ -142,10 +142,10 @@ def test_storage_real_seam_requires_matching_axis() -> None:
     assert len(problems) == 1
     assert "TAI_E2E_STORAGE=s3-real" in problems[0]
     # With the axis paired to the real variant, no mismatch.
-    paired = HarnessSettings(real="storage-s3", storage="s3-real")  # type: ignore[call-arg]
+    paired = HarnessSettings(real="storage-s3", storage="s3-real")
     assert paired.storage_axis_mismatches() == []
     # github seam pairs with github-real, independently.
-    gh = HarnessSettings(real="storage-github", storage="s3-real")  # type: ignore[call-arg]
+    gh = HarnessSettings(real="storage-github", storage="s3-real")
     gh_problems = gh.storage_axis_mismatches()
     assert len(gh_problems) == 1
     assert "github-real" in gh_problems[0]
@@ -164,7 +164,7 @@ def test_storage_pairing_fails_at_the_collection_gate() -> None:
         assert_real_selection_ready(_settings("storage-s3"), env)
     # Creds present AND axis paired -> the gate passes.
     assert_real_selection_ready(
-        HarnessSettings(real="storage-s3", storage="s3-real"),  # type: ignore[call-arg]
+        HarnessSettings(real="storage-s3", storage="s3-real"),
         env,
     )
 

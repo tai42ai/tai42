@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastmcp import FastMCP
@@ -415,10 +416,8 @@ async def test_a_payload_with_no_trace_opens_no_span(
 
 
 async def test_a_revoked_key_refuses_the_call_loudly(tools: _Tools, monkeypatch: pytest.MonkeyPatch) -> None:
-    @asynccontextmanager
-    async def _revoked(user_id: str, *, bound_fingerprint: str, door: str, owner=None):
-        raise PermissionDeniedError("the key was rotated")
-        yield
+    _revoked = MagicMock()
+    _revoked.return_value.__aenter__.side_effect = PermissionDeniedError("the key was rotated")
 
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", _revoked)
     kind = deferred_mod.ToolCallKind()

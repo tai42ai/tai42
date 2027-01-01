@@ -1,7 +1,7 @@
 """Custom connectors over an MCP server whose sign-in is discovered, on a two-replica stack with access control on.
 
 Each scenario creates a connector over the OAuth MCP fixture's URL (a protected MCP server that is its own
-authorization server, :mod:`tai42_e2e_fixtures.oauth_mcp_server`) and drives the public routes with real
+authorization server, :mod:`tai42_e2e.oauth_mcp_server`) and drives the public routes with real
 keys: discovery, dynamic registration, PKCE, ``resource``, the issuer check, refresh, revocation, the
 delete, the maker's own client, the client-identity document, a scope the token lacks, and the mounted
 server listed inside a connection's act and bound from its kept listing. Every scenario gets its own fixture
@@ -33,12 +33,12 @@ from tai42_e2e.connections import (
 )
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import DOCUMENT_ORIGIN, PAIR_CONNECTOR
+from tai42_e2e.oauth_mcp_server import DEFAULT_SCOPE, OAuthMcpServer
 from tai42_e2e.seeding import seed_editor_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import out_of_reach
 from tai42_e2e.tool_calls import BIND_DEADLINE, answer_of, call_as, refusal_text, wait_served
-from tai42_e2e.waiting import wait_for_async
-from tai42_e2e_fixtures.oauth_mcp_server import DEFAULT_SCOPE, OAuthMcpServer
+from tai42_e2e_waiting import wait_for_async
 
 from ._custom_support import PONG
 

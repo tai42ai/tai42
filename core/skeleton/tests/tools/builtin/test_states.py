@@ -10,14 +10,16 @@ bound as ``tai42_app.states`` — so each assertion covers the COMPOSED path
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastmcp.utilities.types import get_cached_typeadapter
+from psycopg import AsyncConnection
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.monitoring import RunAttribution
 from tai42_contract.ownership import RecordOutOfReachError
@@ -39,6 +41,7 @@ from tai42_kit.states.apply import partition_guarded
 
 from tai42_skeleton.routers.conversations.submissions import API_CONVERSATIONS_MESSAGES_DOOR
 from tai42_skeleton.states.service import StatesService, state_context
+from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store.declarations import DeclarationScalars
 from tai42_skeleton.tools.attribution import run_attribution
 from tai42_skeleton.tools.builtin import states as builtin_states
@@ -46,7 +49,7 @@ from tai42_skeleton.tools.builtin import states as builtin_states
 from ..._fakes.states_gate import set_states_service_gate
 
 
-class _FakeStore:
+class _FakeStore(PostgresStatesStore):
     """An in-memory stand-in for :class:`PostgresStatesStore` covering the record methods
     the service drives from the state tools (read / replace / apply / writes) plus the
     attach lookup its effective-schema composition reads."""
@@ -96,10 +99,10 @@ class _FakeStore:
         return [row for (attached_state, _module), row in self.attachments.items() if attached_state == state]
 
     @asynccontextmanager
-    async def begin(self) -> AsyncIterator[object]:
-        yield object()
+    async def begin(self) -> AsyncIterator[AsyncConnection[Any]]:
+        yield Mock(spec=AsyncConnection)
 
-    async def outbox_check_records(self, conn: Any, keys: list[str]) -> bool:
+    async def outbox_check_records(self, conn: AsyncConnection[Any], keys: Sequence[str]) -> bool:
         return False
 
     async def read_record_view(self, state: str, subject: StateSubject, *, conn: Any = None) -> dict[str, Any]:
@@ -107,8 +110,18 @@ class _FakeStore:
         return {"data": row["data"], "seq": row["seq"], "canonical_subject": subject, "folded_from": []}
 
     async def replace(
-        self, state, subject, data, *, origin, catalog, validate_subject_in_txn, validate=True, conn=None
-    ) -> None:
+        self,
+        state,
+        subject,
+        data,
+        *,
+        origin,
+        catalog,
+        validate_subject_in_txn,
+        validate=True,
+        conn=None,
+        check_outbox=True,
+    ) -> tuple[dict[str, Any], float]:
         decl = self.declarations.get(state)
         if decl is None:
             raise StateNotFoundError(f"no state declared as {state!r}")
@@ -116,9 +129,21 @@ class _FakeStore:
         self._seq += 1
         self.records[self._key(state, subject)] = {"data": dict(data), "seq": self._seq}
         self._append_write(state, subject, origin, [[]])
+        return dict(data), self._seq
 
     async def apply_ops(
-        self, state, subject, ops, *, op_id, origin, catalog, validate_subject_in_txn, validate=True, conn=None
+        self,
+        state,
+        subject,
+        ops,
+        *,
+        op_id,
+        origin,
+        catalog,
+        validate_subject_in_txn,
+        validate=True,
+        conn=None,
+        check_outbox=True,
     ):
         decl = self.declarations.get(state)
         if decl is None:
@@ -128,6 +153,7 @@ class _FakeStore:
         key = self._key(state, subject)
         row = self.records.get(key)
         current = {} if row is None else row["data"]
+        assert isinstance(ops, list)
         applied_ops, guarded_skipped = partition_guarded(current, ops)
         if not applied_ops:
             return (True, None, None, guarded_skipped) if row is None else (True, current, row["seq"], guarded_skipped)
@@ -181,13 +207,13 @@ def svc(monkeypatch: pytest.MonkeyPatch, ownership_gate_off: None) -> StatesServ
     # The autouse conftest fixture turns the states gate OFF; re-enable it so the
     # service serves rather than raising 501 in these unit tests.
     set_states_service_gate(monkeypatch, configured=True)
-    service = StatesService(store=_FakeStore())  # type: ignore[arg-type]
-    service._store.declare(_declaration())  # type: ignore[attr-defined]
-    return service
+    store = _FakeStore()
+    store.declare(_declaration())
+    return StatesService(store=store)
 
 
 @pytest.fixture
-def app(bind_app, svc: StatesService):  # type: ignore[no-untyped-def]
+def app(bind_app, svc: StatesService):
     """Bind a fake ``tai42_app`` whose ``states`` facet is the real service."""
     return bind_app(SimpleNamespace(states=svc))
 
@@ -214,7 +240,9 @@ def _context(
 
 
 def _store(svc: StatesService) -> _FakeStore:
-    return svc._store  # type: ignore[return-value]
+    store = svc._store
+    assert isinstance(store, _FakeStore)
+    return store
 
 
 async def test_ambient_resolution_from_conversation_door(app, svc: StatesService) -> None:

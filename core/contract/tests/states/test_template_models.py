@@ -30,6 +30,8 @@ from tai42_contract.states import (
     path_overlaps,
 )
 
+from .._refusals import assert_frozen
+
 
 @pytest.mark.parametrize(
     "raw",
@@ -223,8 +225,7 @@ def test_rendered_template_carries_the_read_regime() -> None:
 
 def test_rendered_models_are_frozen_and_refuse_extra_keys() -> None:
     template = _rendered_template()
-    with pytest.raises(ValidationError):
-        template.name = "other"  # type: ignore[misc]
+    assert_frozen(template)
     with pytest.raises(ValidationError):
         RenderedTemplateJq.model_validate({"purpose": "input", "jq": ".", "params": [], "extra": 1})
 
@@ -232,8 +233,7 @@ def test_rendered_models_are_frozen_and_refuse_extra_keys() -> None:
 def test_resolved_template_jq_round_trips_and_is_frozen() -> None:
     resolved = ResolvedTemplateJq(template="alpha", program="count", purpose="input", params=["v"], path=["alpha"])
     assert ResolvedTemplateJq.model_validate(resolved.model_dump()) == resolved
-    with pytest.raises(ValidationError):
-        resolved.program = "other"  # type: ignore[misc]
+    assert_frozen(resolved)
 
 
 @pytest.mark.parametrize(
@@ -254,8 +254,7 @@ def test_template_jq_reference_round_trips_and_is_frozen() -> None:
     ref = TemplateJqReference(state="probe-state", name="alpha.count", purpose="input", declared=["alpha"])
     assert TemplateJqReference.model_validate(ref.model_dump()) == ref
     assert TemplateJqReference(state="probe-state", name="count", purpose="update").declared == []
-    with pytest.raises(ValidationError):
-        ref.name = "other"  # type: ignore[misc]
+    assert_frozen(ref)
 
 
 @pytest.mark.parametrize(
@@ -278,8 +277,7 @@ def test_template_jq_call_carries_a_name_and_its_args() -> None:
     assert TemplateJqCall.model_validate(call.model_dump()) == call
     assert call.model_dump() == {"name": "alpha.rows", "args": {"cursor": None, "count": 3}, "principal": None}
     assert TemplateJqCall(name="total").args == {}
-    with pytest.raises(ValidationError):
-        call.name = "other"  # type: ignore[misc]
+    assert_frozen(call)
 
 
 @pytest.mark.parametrize(

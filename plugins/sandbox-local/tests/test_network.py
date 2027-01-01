@@ -10,7 +10,7 @@ from ipaddress import ip_network
 from pathlib import Path
 
 import pytest
-from tai42_contract.sandbox import SandboxError
+from tai42_contract.sandbox import SandboxError, SandboxNetwork
 from tai42_kit.sandbox.network import PRIVATE_RANGES, ReachEntry, ReachPolicy
 
 from tai42_sandbox_local import network
@@ -53,9 +53,9 @@ def _drops(version: int) -> list[str]:
         ("egress", [*_drops(4), "-d 198.51.100.0/24 -j ACCEPT", "-j DROP"], [*_drops(6), "-j DROP"]),
     ],
 )
-def test_a_tiers_lists_are_whole_tables_in_order(tier: str, v4: list[str], v6: list[str]) -> None:
+def test_a_tiers_lists_are_whole_tables_in_order(tier: SandboxNetwork, v4: list[str], v6: list[str]) -> None:
     lists = rule_lists(
-        tier,  # type: ignore[arg-type]
+        tier,
         way_hosts=("198.51.100.9", "2001:db8::9/128"),
         internal_cidrs=("10.1.0.0/16",),
         reach=_REACH,

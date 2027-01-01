@@ -108,7 +108,7 @@ def claim(
     Example: ``tai auth claim 'https://host/login#claim=<token>'``
     """
     ctx_obj = app_context(ctx)
-    if token == "-":  # noqa: S105 constant identifier, not a secret value
+    if token == "-":  # noqa: S105 - "-" is how the caller names stdin, no token
         token = sys.stdin.read()
     token = token.strip()
     # The caller has no key yet — this is the whole point — so both public calls run over the

@@ -92,7 +92,7 @@ def _renamed(func: Callable[..., Any], name: str) -> Callable[..., Any]:
 
 
 def _present_no_arguments(func: Callable[..., Any]) -> None:
-    func.__signature__ = inspect.signature(func).replace(parameters=[])  # pyright: ignore[reportFunctionMemberAccess]
+    func.__signature__ = inspect.signature(func).replace(parameters=[])
 
 
 @tai42_app.extensions.extension(kind=ExtensionKind.WRAPPER, name="passes_on")

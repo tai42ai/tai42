@@ -16,12 +16,18 @@ import hashlib
 import hmac
 import json
 import math
-import os
 import time
 from collections.abc import Mapping
 from typing import Any
 
-from tai42_contract.webhooks import ReplayDefense, SeenSetClaim, WebhookVerificationError
+from tai42_contract.webhooks import (
+    ReplayDefense,
+    SeenSetClaim,
+    WebhookVerificationError,
+    header_value,
+    positive_int_from_config,
+    secret_from_config,
+)
 
 _SIGNATURE_HEADER = "Stripe-Signature"
 # A well-formed v1 digest is 64 hex chars (a SHA-256 digest rendered as hex).
@@ -37,28 +43,19 @@ class StripeWebhookVerifier:
     facet. Satisfies the :class:`~tai42_contract.webhooks.WebhookVerifier` protocol.
     """
 
-    # Signature covers the raw body only, so a door binding this verifier must reject GET.
     post_only = True
 
     async def verify(self, body: bytes, headers: Mapping[str, str], config: dict[str, Any]) -> None:
-        """Verify a Stripe webhook, or raise ``WebhookVerificationError``.
+        """Check that one ``v1`` digest of ``Stripe-Signature`` signs its timestamp and the raw body.
 
-        ``body`` is the exact raw request bytes the HMAC is computed over; ``headers``
-        are looked up case-insensitively; ``config`` is ``{"secret_env": "<ENV VAR
-        NAME>"}`` with an optional ``"tolerance_seconds"`` (a positive int, default
-        ``300``). Fails CLOSED: a missing config key, missing env var, empty secret, or
-        non-positive/non-int tolerance raises loudly (``KeyError`` / ``ValueError``),
-        never an ordinary signature failure.
+        ``config`` may hold ``"tolerance_seconds"``, the age past which a signed timestamp is refused (a
+        positive int, default ``300``); any other value raises ``ValueError``.
         """
-        # Fail closed: an empty secret would still key the HMAC into a signature anyone could forge.
-        secret_env = config["secret_env"]
-        secret = os.environ[secret_env].encode("utf-8")
-        if not secret:
-            raise ValueError(f"webhook secret environment variable {secret_env!r} is set but empty")
+        secret = secret_from_config(config)
 
         tolerance_seconds = _tolerance_seconds(config)
 
-        signature = _header_lookup(headers, _SIGNATURE_HEADER)
+        signature = header_value(headers, _SIGNATURE_HEADER)
         if signature is None:
             raise WebhookVerificationError(f"missing {_SIGNATURE_HEADER} header")
 
@@ -115,7 +112,7 @@ class StripeWebhookVerifier:
         if not isinstance(event_id, str) or not event_id:
             raise WebhookVerificationError("Stripe webhook body has no non-empty string top-level 'id'")
 
-        signature = _header_lookup(headers, _SIGNATURE_HEADER)
+        signature = header_value(headers, _SIGNATURE_HEADER)
         if signature is None:
             raise WebhookVerificationError(f"missing {_SIGNATURE_HEADER} header")
         timestamp, _ = _parse_signature_header(signature)
@@ -128,18 +125,8 @@ class StripeWebhookVerifier:
 
 
 def _tolerance_seconds(config: dict[str, Any]) -> int:
-    """Return the positive-int replay tolerance, defaulting to Stripe's ``300`` seconds.
-
-    A present but non-int (``bool`` included, since it is not a sane duration) or
-    non-positive value is an operator misconfiguration and raises ``ValueError`` — the
-    door fails CLOSED rather than run with a nonsensical window.
-    """
-    tolerance = config.get("tolerance_seconds", _DEFAULT_TOLERANCE_SECONDS)
-    if isinstance(tolerance, bool) or not isinstance(tolerance, int):
-        raise ValueError(f"tolerance_seconds must be an int, got {tolerance!r}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-    if tolerance <= 0:
-        raise ValueError(f"tolerance_seconds must be positive, got {tolerance!r}")
-    return tolerance
+    """The age, in seconds, past which the binding's ``config`` refuses a signed timestamp."""
+    return positive_int_from_config(config, "tolerance_seconds", _DEFAULT_TOLERANCE_SECONDS)
 
 
 def _parse_signature_header(header: str) -> tuple[int, list[str]]:
@@ -189,18 +176,6 @@ def _decode_v1_candidate(candidate: str) -> bytes | None:
         return bytes.fromhex(candidate)
     except ValueError:
         return None
-
-
-def _header_lookup(headers: Mapping[str, str], name: str) -> str | None:
-    """Return ``name``'s value from ``headers`` case-insensitively.
-
-    HTTP header names are case-insensitive and the caller may pass a plain ``dict``.
-    """
-    target = name.lower()
-    for key, value in headers.items():
-        if key.lower() == target:
-            return value
-    return None
 
 
 __all__ = ["StripeWebhookVerifier"]

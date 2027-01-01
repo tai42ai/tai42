@@ -49,7 +49,7 @@ def acting_bob() -> Iterator[None]:
 
 
 #: The standard library's own future chaining, taken when the suite loads, before any test binds it.
-_STOCK_CHAIN_FUTURE = asyncio.futures._chain_future  # type: ignore[attr-defined]
+_STOCK_CHAIN_FUTURE = asyncio.futures._chain_future  # pyright: ignore[reportAttributeAccessIssue] - asyncio names no public one
 
 
 @pytest.fixture

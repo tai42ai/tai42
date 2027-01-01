@@ -113,7 +113,6 @@ class _Heartbeat:
         self.done: Future[None] = Future()
         # The home the heartbeat runs in, set by ``start``: a thread, or a task of the starting loop.
         self.thread: threading.Thread | None = None
-        self._home_task: asyncio.Task[None] | None = None
 
     def start(self) -> None:
         """Start the heartbeat: a task of the running loop under a process prelude, a thread of its own otherwise."""
@@ -122,7 +121,7 @@ class _Heartbeat:
         self.done.set_running_or_notify_cancel()
         if os.environ.get(PROCESS_PRELUDE_ENV):
             # An empty context, as a thread of its own starts with: the beat carries none of the starter's.
-            self._home_task = asyncio.get_running_loop().create_task(
+            self._task = asyncio.get_running_loop().create_task(
                 self._run_as_task(), name=self.name, context=contextvars.Context()
             )
             return

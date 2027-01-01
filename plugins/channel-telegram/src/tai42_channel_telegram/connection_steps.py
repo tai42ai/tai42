@@ -32,7 +32,7 @@ def _token(connection: ConnectionRecord) -> str:
     return connection.config_values[BOT_TOKEN_FIELD].get_secret_value()
 
 
-async def verify(way: str, fields: Mapping[str, SecretStr]) -> Account:
+async def verify(way: str, fields: Mapping[str, SecretStr]) -> Account:  # noqa: ARG001 - a step is told the way; a bot has one way to paste
     """The bot a pasted token is of, as Telegram names it."""
     with _refusing_as_telegram():
         answer = await call_method(fields[BOT_TOKEN_FIELD].get_secret_value(), "getMe", {}, context="the pasted token")
@@ -41,7 +41,10 @@ async def verify(way: str, fields: Mapping[str, SecretStr]) -> Account:
 
 
 async def exchange(
-    code: str, extras: Mapping[str, str], values: Mapping[str, SecretStr], account: Account | None
+    code: str,
+    extras: Mapping[str, str],  # noqa: ARG001 - the step's parameter; the ticket holds what a bot's page brought
+    values: Mapping[str, SecretStr],  # noqa: ARG001 - the step's parameter; a created bot needs no field typed
+    account: Account | None,
 ) -> ExternalCredential:
     """The token of the bot created under the ticket ``code``; at a reconnect, of the record's own bot."""
     ticket = await read_ticket(code)
@@ -51,7 +54,8 @@ async def exchange(
         if ticket.bot_id is None or ticket.username is None:
             raise StepRefusal(NOT_FINISHED)
         account = Account(identity=ticket.bot_id, details={"username": ticket.username})
-    assert account.identity is not None  # noqa: S101 every connection of this connector names its bot
+    if account.identity is None:
+        raise RuntimeError("the connection's record names no bot")
     with _refusing_as_telegram():
         token = await managed_bot_token(account.identity)
     return ExternalCredential(fields={BOT_TOKEN_FIELD: token}, account=account)

@@ -39,8 +39,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 def resolve(prerelease: str) -> subprocess.CompletedProcess[str]:
     """Fresh, non-mutating workspace resolve under the given pre-release strategy."""
-    return subprocess.run(  # noqa: S603 fixed, trusted argv; no shell and no user input
-        ["uv", "lock", "--upgrade", "--prerelease", prerelease, "--dry-run"],  # noqa: S607 fixed, trusted executable resolved from PATH
+    return subprocess.run(  # noqa: S603 - uv lock on this workspace; the strategy is the one open word
+        ["uv", "lock", "--upgrade", "--prerelease", prerelease, "--dry-run"],  # noqa: S607 - the uv the job sets up
         cwd=ROOT,
         capture_output=True,
         text=True,

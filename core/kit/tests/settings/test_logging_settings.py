@@ -7,16 +7,6 @@ class TestLoggingSettingsLogLevel:
     def test_default_info(self):
         assert LoggingSettings().log_level == "INFO"
 
-    def test_is_enabled_for_normalizes_case(self):
-        # is_enabled_for() upper-cases internally, so it works regardless of stored casing.
-        settings = LoggingSettings(log_level="warning")
-        assert settings.is_enabled_for("ERROR") is True
-        assert settings.is_enabled_for("DEBUG") is False
-
-    def test_is_enabled_for_at_threshold_is_inclusive(self):
-        settings = LoggingSettings(log_level="INFO")
-        assert settings.is_enabled_for("INFO") is True
-
     def test_valid_level_is_uppercased(self):
         assert LoggingSettings(log_level="debug").log_level == "DEBUG"
 

@@ -20,8 +20,7 @@ from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
-from .guarded_writes import guarded
-from .owned_rows import STATE_OWNERSHIP
+from .guarded_writes import guarded, redeclare
 
 _ORIGIN = CompletedOrigin(
     consumer="state_apply",
@@ -429,9 +428,7 @@ async def test_entry_reloads_after_declaration_upsert(
     states_pg.seed_declaration("alerts")
     await _apply_once(store, catalog, "a")
     joins = _joins(states_pg)
-    await store.upsert_declaration(
-        "alerts", "", {"type": "object"}, ["thread"], "thread", None, ownership=STATE_OWNERSHIP
-    )
+    await redeclare(store, "alerts", {"type": "object"})
     await _apply_once(store, catalog, "b")
     assert _joins(states_pg) == joins + 1
 

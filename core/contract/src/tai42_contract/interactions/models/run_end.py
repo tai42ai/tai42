@@ -51,5 +51,5 @@ class RunEnd(BaseModel):
     def _ended_well(cls, result: Any) -> Any:
         if isinstance(result, RunFailed | ParkSignal):
             kind = type(result).__name__
-            raise ValueError(f"a run end holds the output of a run that ended well, not a {kind}")  # noqa: TRY004 pydantic reports ValueError
+            raise ValueError(f"a run end holds the output of a run that ended well, not a {kind}")  # noqa: TRY004 - a field validator refusing two classes: only a ValueError becomes a ValidationError
         return result

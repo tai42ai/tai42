@@ -25,7 +25,7 @@ from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.facets import StatesFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -46,7 +46,6 @@ from tai42_skeleton.conversations.turn import operator_send as operator_send_mod
 from tai42_skeleton.interactions.helper import rekey_park_subjects
 from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.states.outbox import enqueue as enqueue_module
-from tai42_skeleton.states.service import StatesService
 
 from ..states.conftest import FakeStatesPg, serve_states_store_to_any_client
 from ..states.fake_service_store import _FakeStorage
@@ -270,7 +269,7 @@ class World:
 
         await recorded_send(
             channel="twilio",
-            channel_obj=self.channel,  # pyright: ignore[reportArgumentType]
+            channel_obj=self.channel,
             address=ChannelAddress(our_identity=our_identity, address=address),
             parts=[AnswerPart(message="proceed?")],
             sent_by="ask",
@@ -295,7 +294,7 @@ class World:
         task = asyncio.ensure_future(
             recorded_send(
                 channel="twilio",
-                channel_obj=self.channel,  # pyright: ignore[reportArgumentType]
+                channel_obj=self.channel,
                 address=ChannelAddress(our_identity=our_identity, address=address),
                 parts=[AnswerPart(message="hello")],
                 sent_by="notify",
@@ -446,8 +445,10 @@ def states_pg(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeStatesPg]:
         return None
 
     monkeypatch.setattr(enqueue_module, "dispatch_pending_save", _no_dispatch)
-    app = SimpleNamespace(_states_service=StatesService(), storage=_FakeStorage(), tools=DeclaresNoRunKind())
-    app.states = StatesFacet(app)  # pyright: ignore[reportArgumentType]
+    core = TaiMCP(name="linked-erase")
+    app = SimpleNamespace(
+        _states_service=core._states_service, states=core.states, storage=_FakeStorage(), tools=DeclaresNoRunKind()
+    )
     monkeypatch.setattr(instance, "_app", app)
     fake.seed_declaration(STATE, subject_kinds=["thread", "person"])
     with tai42_app.bound(app):

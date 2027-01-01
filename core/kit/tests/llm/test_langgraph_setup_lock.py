@@ -44,7 +44,7 @@ def _no_poll_wait(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_polls_until_the_lock_is_free_then_releases_it() -> None:
     conn = _Conn([{"locked": False}, {"locked": False}, {"locked": True}])
-    async with serialised_setup(conn, "checkpoint_migrations"):  # type: ignore[arg-type]
+    async with serialised_setup(conn, "checkpoint_migrations"):
         assert len(conn.statements) == 3
     assert [q.split("(")[0] for q, _ in conn.statements] == [
         "SELECT pg_try_advisory_lock",
@@ -58,7 +58,7 @@ async def test_polls_until_the_lock_is_free_then_releases_it() -> None:
 
 async def test_a_tuple_row_is_read_by_position() -> None:
     conn = _Conn([(False,), (True,)])
-    async with serialised_setup(conn, "checkpoint_migrations"):  # type: ignore[arg-type]
+    async with serialised_setup(conn, "checkpoint_migrations"):
         pass
     assert len(conn.statements) == 3
 
@@ -66,7 +66,7 @@ async def test_a_tuple_row_is_read_by_position() -> None:
 async def test_the_lock_is_released_when_the_body_raises() -> None:
     conn = _Conn([{"locked": True}])
     with pytest.raises(ValueError, match="setup failed"):
-        async with serialised_setup(conn, "checkpoint_migrations"):  # type: ignore[arg-type]
+        async with serialised_setup(conn, "checkpoint_migrations"):
             raise ValueError("setup failed")
     assert conn.statements[-1][0].startswith("SELECT pg_advisory_unlock")
     assert conn.closed is False
@@ -75,7 +75,7 @@ async def test_the_lock_is_released_when_the_body_raises() -> None:
 async def test_a_failed_release_closes_the_connection_and_raises() -> None:
     conn = _Conn([{"locked": True}], unlock_error=OSError("connection lost"))
     with pytest.raises(OSError, match="connection lost"):
-        async with serialised_setup(conn, "checkpoint_migrations"):  # type: ignore[arg-type]
+        async with serialised_setup(conn, "checkpoint_migrations"):
             pass
     assert conn.closed is True
 
@@ -83,5 +83,5 @@ async def test_a_failed_release_closes_the_connection_and_raises() -> None:
 async def test_no_row_from_the_lock_query_raises() -> None:
     conn = _Conn([None])
     with pytest.raises(RuntimeError, match="returned no row for the 'checkpoint_migrations' setup lock"):
-        async with serialised_setup(conn, "checkpoint_migrations"):  # type: ignore[arg-type]
+        async with serialised_setup(conn, "checkpoint_migrations"):
             pass

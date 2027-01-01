@@ -35,7 +35,7 @@ from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_s
 from .._fakes.scripted_chat import answer, call
 from .._http_requests import http_request
 from ..operations.model_call._rig import DURABLE, RigStores, bind_rig_stores, on_the_platform
-from ._sse_stream import stream_chunks
+from ._sse_stream import stream_chunks, stream_of
 
 _USAGE = {"input_tokens": 3, "output_tokens": 2, "cost_usd": None}
 
@@ -175,7 +175,7 @@ async def test_a_client_leaving_the_stream_ends_the_run(dispatch: _Dispatch, mon
     dispatch.hold = asyncio.Event()
     response = await router.call_model(_call({"input": {"text": "hi"}}, stream=True, after_body="disconnect"))
     await poll_until(lambda: dispatch.cancelled)
-    await response.body_iterator.aclose()  # type: ignore[attr-defined]
+    await stream_of(response).aclose()
 
 
 async def test_a_client_leaving_the_json_form_ends_nothing(dispatch: _Dispatch) -> None:
@@ -242,7 +242,7 @@ async def test_a_client_leaving_the_stream_inside_a_tool_call_ends_the_run_abort
                 _leaving_stream({"input": {"text": "hi"}, "tools": ["hold_on"]}, leaving)
             )
             await poll_until(lambda: bool(runs.terminals))
-            await response.body_iterator.aclose()  # type: ignore[attr-defined]
+            await stream_of(response).aclose()
 
     assert runs.outcomes == ["aborted"]
     assert cut == [True]

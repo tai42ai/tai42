@@ -147,10 +147,11 @@ async def _drive(
     wired: SimpleNamespace,
     stages: PresetParkStages | None,
     *,
-    answer: Any = {"a": 1},  # noqa: B006 (never mutated)
+    answer: Any = None,
     receives_outcome: bool = False,
     follow_up: RunFollowUp | None = None,
 ) -> Any:
+    """Drive the run over ``answer``, ``{"a": 1}`` where none is given."""
     if not receives_outcome:
         await seed_due(wired.store, wired.fake, "iid-1")
     return await continuation_module.drive_and_deliver(
@@ -159,7 +160,7 @@ async def _drive(
         fingerprint="fp-1",
         tool="resume_tool",
         interaction_id="iid-1",
-        answer=answer,
+        answer={"a": 1} if answer is None else answer,
         answered_by="alice",
         reply_to_medium_message_id=None,
         params=None,

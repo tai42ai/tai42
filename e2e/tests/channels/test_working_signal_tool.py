@@ -29,8 +29,8 @@ from tai42_e2e.keys import mint_admin_key
 from tai42_e2e.manifests.bridge import WORKING_SIGNAL_CAPPED_MAX_SECONDS
 from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:identity",

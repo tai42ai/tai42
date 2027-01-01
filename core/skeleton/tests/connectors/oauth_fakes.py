@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, override
 from urllib.parse import parse_qsl, urlsplit
 
 from tai42_kit.time_testing import poll_until_blocking
@@ -90,7 +90,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     do_POST = _serve
     do_DELETE = _serve
 
-    def log_message(self, *args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         pass
 
 

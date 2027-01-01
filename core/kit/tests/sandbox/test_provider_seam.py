@@ -10,8 +10,10 @@ from tai42_contract import ErrorKind, error_kind
 from tai42_contract.sandbox import (
     PreparedEnvironment,
     ProviderCapabilities,
+    SandboxDisk,
     SandboxEnvironmentCapability,
     SandboxError,
+    SandboxSessionSpec,
     SandboxSpecRejectedError,
     SandboxVerbNotSupportedError,
 )
@@ -88,8 +90,8 @@ async def test_a_provider_that_declares_nothing_offers_nothing() -> None:
 
 
 @pytest.mark.parametrize("disk", ["workspace", "home"])
-def test_a_disk_gone_is_a_failure_naming_the_disk(disk: str) -> None:
-    gone = SandboxDiskGoneError(disk)  # pyright: ignore[reportArgumentType]
+def test_a_disk_gone_is_a_failure_naming_the_disk(disk: SandboxDisk) -> None:
+    gone = SandboxDiskGoneError(disk)
 
     assert gone.disk == disk
     assert str(gone) == f"the {disk} disk does not stand"
@@ -97,8 +99,8 @@ def test_a_disk_gone_is_a_failure_naming_the_disk(disk: str) -> None:
 
 
 @pytest.mark.parametrize("disk", ["workspace", "home"])
-def test_a_disk_whose_removal_is_under_way_is_a_failure_naming_the_removal(disk: str) -> None:
-    gone = SandboxDiskGoneError(disk, removing=True)  # pyright: ignore[reportArgumentType]
+def test_a_disk_whose_removal_is_under_way_is_a_failure_naming_the_removal(disk: SandboxDisk) -> None:
+    gone = SandboxDiskGoneError(disk, removing=True)
 
     assert gone.disk == disk
     assert str(gone) == f"the {disk} disk is being removed"
@@ -108,9 +110,9 @@ def test_a_disk_whose_removal_is_under_way_is_a_failure_naming_the_removal(disk:
 # -- the facets a create reads ------------------------------------------------------------------
 
 
-async def _refusal_of(sandbox: ManagedSandbox, spec: object) -> str:
+async def _refusal_of(sandbox: ManagedSandbox, spec: SandboxSessionSpec) -> str:
     with pytest.raises(SandboxSpecRejectedError) as refused:
-        await with_permissive_policy(sandbox).create_session(spec)  # pyright: ignore[reportArgumentType]
+        await with_permissive_policy(sandbox).create_session(spec)
     assert await sandbox.session_ledger.list_rows() == []
     return str(refused.value)
 

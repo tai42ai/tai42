@@ -9,8 +9,10 @@ arguments. Each refusal stores nothing, a refusal after the claim dropping the c
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.sessions import SessionInput
 
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
@@ -64,14 +66,14 @@ def media(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return state
 
 
-async def _register(target_kind: str, target_name: str, **fields: object) -> dict:
+async def _register(target_kind: ConversationTargetKind, target_name: str, **fields: Any) -> dict:
     return await hooks_ops.register_hook(
         name="beacon",
         topic="events",
-        target_kind=target_kind,  # type: ignore[arg-type]
+        target_kind=target_kind,
         target_name=target_name,
         runs_as=None,
-        **fields,  # type: ignore[arg-type]
+        **fields,
     )
 
 

@@ -344,9 +344,9 @@ async def test_the_recorded_kept_disks_stand_from_the_disks_making_to_the_runnin
     recorded: list[bool] = []
     original = sandbox._create_compute
 
-    async def _create_compute(*args: object) -> object:
+    async def _create_compute(*args: Any) -> object:
         recorded.append(await kept_disks_recorded(sandbox))
-        return await original(*args)  # pyright: ignore[reportArgumentType]
+        return await original(*args)
 
     with wrapped_primitive(sandbox, "_create_compute", lambda _original: _create_compute):
         await sandbox.create_session(persistent_spec())

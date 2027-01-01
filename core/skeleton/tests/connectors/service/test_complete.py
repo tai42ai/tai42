@@ -447,7 +447,7 @@ async def test_a_listing_that_lists_nothing_binds_nothing_and_the_act_stands(har
     records[CID] = make_oauth_record(enabled_sub_services=["mail"])
     flow = _reconnect_flow(flows, ["mail"])
     monkeypatch.setattr(oauth_client, "exchange_code", _new_tokens)
-    tai42_app.admin.refused = True  # type: ignore[attr-defined]
+    monkeypatch.setattr(tai42_app.admin, "refused", True)
 
     result = await complete_connect(flow_id=flow.flow_id, code="auth")
 

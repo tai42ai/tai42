@@ -16,7 +16,7 @@ import json
 import tracemalloc
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import ExitStack
-from typing import Any
+from typing import Any, override
 
 import httpx
 import pytest
@@ -88,7 +88,8 @@ class _EncodedHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(server.body)
 
-    def log_message(self, *args: Any) -> None:  # silence per-request logging
+    @override
+    def log_message(self, format: str, *args: Any) -> None:  # silence per-request logging
         pass
 
 
@@ -129,9 +130,9 @@ class _OidcHandler(http.server.BaseHTTPRequestHandler):
     """Serve per-path OIDC responses (discovery, JWKS) configured by the test."""
 
     def do_GET(self) -> None:  # http.server dispatch name
-        routes: dict[str, dict[str, Any]] = self.server.routes  # type: ignore[attr-defined]
-        self.server.requests.append(self.path)  # type: ignore[attr-defined]
-        route = routes.get(self.path)
+        server: Any = self.server
+        server.requests.append(self.path)
+        route: dict[str, Any] | None = server.routes.get(self.path)
         if route is None:
             self.send_response(404)
             self.send_header("Content-Length", "0")
@@ -151,7 +152,8 @@ class _OidcHandler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *args: Any) -> None:  # silence per-request logging
+    @override
+    def log_message(self, format: str, *args: Any) -> None:  # silence per-request logging
         pass
 
 

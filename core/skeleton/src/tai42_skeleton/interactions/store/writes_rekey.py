@@ -16,7 +16,7 @@ from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions import InteractionRequest, RunDoor
 from tai42_contract.states import THREAD_KIND, StateContext
 
-from . import serde
+from . import records, serde
 from .keys import _StoreKeys
 
 
@@ -192,10 +192,7 @@ class _StoreRekeyWrites(_StoreKeys):
         cls, fields: dict[str, str], kind: str, old_key: str, new_key: str
     ) -> dict[str, str]:
         """The continuation-due record's re-keyed ``state_context`` copy the redelivery leg reads."""
-        context_field = fields.get("state_context")
-        if context_field is None:
-            return {}
-        new_ctx = cls._rekey_context(StateContext.model_validate_json(context_field), kind, old_key, new_key)
+        new_ctx = cls._rekey_context(records.decode_state_context(fields), kind, old_key, new_key)
         return {} if new_ctx is None else {"state_context": new_ctx.model_dump_json()}
 
     @classmethod
@@ -216,11 +213,8 @@ class _StoreRekeyWrites(_StoreKeys):
     @staticmethod
     def _rekey_subjects_field(fields: dict[str, str], kind: str, old_key: str, new_key: str) -> dict[str, str]:
         """A re-keyed ``subjects`` descriptor (state hash, kill-due record, outcome hash), empty when unaffected."""
-        subjects_field = fields.get("subjects")
-        if subjects_field is None:
-            return {}
-        descriptor = json.loads(subjects_field)
-        if descriptor["by_kind"].get(kind) != old_key:
+        descriptor = records.decode_subjects(fields)
+        if descriptor is None or descriptor["by_kind"].get(kind) != old_key:
             return {}
         descriptor["by_kind"][kind] = new_key
         return {"subjects": json.dumps(descriptor)}

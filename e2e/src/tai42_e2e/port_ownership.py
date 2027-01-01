@@ -13,7 +13,7 @@ import os
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from tai42_e2e import child_env, ports, spawning
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 if TYPE_CHECKING:
     from tai42_e2e.procs import ProcessHandle

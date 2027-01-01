@@ -33,7 +33,7 @@ from tai42_e2e.manifests import build_auth_stack, build_bare_stack, build_channe
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.variants import resolve_variants
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._resources_support import UNSERVED_BROKER_URL, UNSERVED_URL, never_booted_resources
 

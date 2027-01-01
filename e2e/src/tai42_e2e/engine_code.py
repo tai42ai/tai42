@@ -27,7 +27,7 @@ def _reach_engine_code() -> None:
 if "engine" not in sys.modules:
     _reach_engine_code()
 
-from engine import (  # noqa: E402
+from engine import (  # noqa: E402 - the name ``engine`` exists once the lines above ran
     bridge_names,
     codec,
     commands,

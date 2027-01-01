@@ -86,8 +86,8 @@ class _Runner:
 
     def __init__(self, fd: int) -> None:
         self._fd: int | None = fd
-        self._received = open(fd, "rb", closefd=False)  # noqa: SIM115 open as long as the process
-        self._sent = open(fd, "wb", closefd=False)  # noqa: SIM115 open as long as the process
+        self._received = open(fd, "rb", closefd=False)  # noqa: SIM115 - the call's process reads it until it ends
+        self._sent = open(fd, "wb", closefd=False)  # noqa: SIM115 - the call's process writes to it until it ends
         self._sending = threading.Lock()
         self._numbers = itertools.count()
         self._waiting: dict[int, Future[Any]] = {}
@@ -328,7 +328,7 @@ def _load(module_path: str) -> dict[str, Callable[..., Any]]:
     sys.modules[module.__name__] = module
     # Compiled here and not imported, so no bytecode is written beside the file.
     code = compile(Path(module_path).read_bytes(), module_path, "exec", dont_inherit=True)
-    exec(code, module.__dict__)  # noqa: S102 running this file is what the program is for
+    exec(code, module.__dict__)  # noqa: S102 - running this file is what the program is for
     functions = {
         name: value
         for name, value in vars(module).items()
@@ -379,7 +379,7 @@ async def _serve(server: FastMCP, protocol: tuple[int, int]) -> None:
     # The library's own streams read and write in threads.
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=_NO_LIMIT)
-    source, sink = (open(fd, mode, 0) for fd, mode in zip(protocol, ("rb", "wb"), strict=True))  # noqa: SIM115
+    source, sink = (open(fd, mode, 0) for fd, mode in zip(protocol, ("rb", "wb"), strict=True))  # noqa: SIM115 - the pipes' transports own and close them
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), source)
     transport, flow = await loop.connect_write_pipe(lambda: asyncio.StreamReaderProtocol(asyncio.StreamReader()), sink)
     output = _Output(asyncio.StreamWriter(transport, flow, None, loop))

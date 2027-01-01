@@ -607,7 +607,7 @@ def test_radio_past_slacks_cap_is_refused():
     schema = {"type": "object", "properties": {"tier": {"type": "string", "enum": _codes(12), "control": "radio"}}}
     refusal = "property 'tier' has control 'radio' with 12 options; Slack draws at most 10 radio buttons"
     with pytest.raises(FormSchemaError, match=refusal):
-        validate_form_schema(schema, "Which?", ())
+        validate_form_schema(schema, "Which?")
     sent = {"type": "object", "properties": {"tier": {"type": "string", "control": "radio"}}}
     with pytest.raises(FormSchemaError, match=refusal):
         _blocks(sent, None, {"tier": [{"value": code} for code in _codes(12)]})
@@ -616,7 +616,7 @@ def test_radio_past_slacks_cap_is_refused():
 @pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
 def test_the_ask_time_check_admits_a_list_that_comes_with_the_send(control: str):
     schema = {"type": "object", "properties": {"tier": {"type": "string", "control": control}}}
-    validate_form_schema(schema, "Which?", {"tier"})
+    validate_form_schema(schema, "Which?")
 
 
 @pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
@@ -634,7 +634,7 @@ def test_a_boolean_under_radio_is_the_radio_a_boolean_always_is():
         "type": "object",
         "properties": {"ok": {"type": "boolean"}, "sure": {"type": "boolean", "control": "radio"}},
     }
-    validate_form_schema(schema, "Sure?", ())
+    validate_form_schema(schema, "Sure?")
     plain, radio = (block["element"] for block in _blocks(schema, {"ok": True, "sure": True}))
     assert radio == plain
     assert [option["text"]["text"] for option in radio["options"]] == ["Yes", "No"]
@@ -653,7 +653,7 @@ def test_named_choices_show_their_names_and_submit_their_values():
             "many": {"type": "array", "items": {"type": "string", "oneOf": named}},
         },
     }
-    validate_form_schema(schema, "Which?", ())
+    validate_form_schema(schema, "Which?")
     drawn = [
         {"text": {"type": "plain_text", "text": "Israel"}, "value": "IL"},
         {
@@ -889,7 +889,7 @@ def test_a_long_question_is_drawn_whole_in_the_message_and_the_modal():
     assert " ".join(section["text"]["text"] for section in sections) == question
     drawn = [b for b in _view(_SCHEMA, question=question)["blocks"] if b["type"] == "section"]
     assert drawn == sections
-    validate_form_schema(_SCHEMA, question, ())
+    validate_form_schema(_SCHEMA, question)
 
 
 def test_too_many_blocks_is_a_loud_cap_error():
@@ -1624,7 +1624,7 @@ def test_image_display_with_no_source_and_no_alt_renders_nothing():
 def test_validate_form_schema_refuses_an_over_cap_modal():
     props = {f"f{i}": {"type": "string"} for i in range(100)}
     with pytest.raises(FormSchemaError, match="modal exceeds 100 blocks"):
-        validate_form_schema({"type": "object", "properties": props}, "q", ())
+        validate_form_schema({"type": "object", "properties": props}, "q")
 
 
 @pytest.mark.parametrize(
@@ -1733,7 +1733,7 @@ def test_over_long_field_description_is_a_loud_cap_error():
 def test_validate_form_schema_refuses_an_over_cap_field_description():
     schema = {"type": "object", "properties": {"amount": {"type": "string", "description": "d" * 2001}}}
     with pytest.raises(FormSchemaError, match="hint exceeds"):
-        validate_form_schema(schema, "q", ())
+        validate_form_schema(schema, "q")
 
 
 def test_number_bounds_render_as_the_number_inputs_min_and_max():

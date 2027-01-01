@@ -97,7 +97,7 @@ class Daemon:
         if agent_id is not None:
             hook_input["agent_id"] = agent_id
         matcher = self.server.hook_matchers()["PreToolUse"][0]
-        return await matcher.hooks[0](cast("PreToolUseHookInput", hook_input), tool_use_id, HookContext(signal=None))
+        return await matcher.hooks[0](cast(PreToolUseHookInput, hook_input), tool_use_id, HookContext(signal=None))
 
 
 class Engine:

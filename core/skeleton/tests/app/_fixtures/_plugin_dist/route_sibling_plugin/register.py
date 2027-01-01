@@ -6,4 +6,6 @@ side-effect, so re-importing this leaf alone leaves ``inbound`` cached in
 ``sys.modules`` and its route never re-fires.
 """
 
-import route_sibling_plugin.inbound  # noqa: F401  (route registration side-effect)
+import importlib
+
+importlib.import_module("route_sibling_plugin.inbound")

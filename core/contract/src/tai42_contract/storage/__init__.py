@@ -20,7 +20,7 @@ default built on ``load_bytes`` and ``stat``; a backend with a native form overr
 from __future__ import annotations
 
 import builtins
-from abc import abstractmethod
+from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -166,7 +166,7 @@ def directory_prefix(directory: str) -> str:
     return f"{stripped}/"
 
 
-class Storage(NeedsSettings):
+class Storage(NeedsSettings, ABC):
     """The abstract object-store contract: load, list, upload and delete objects by path.
 
     Files and directories share one id space; a backend maps missing objects to
@@ -262,7 +262,7 @@ class Storage(NeedsSettings):
         data = await self.load_bytes(path)
         return StoredObject(data=data, content_type=(await self.stat(path)).content_type)
 
-    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
+    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:  # noqa: ARG002 - the interface's own default: a text backend keeps no type, one that overrides reads it
         """Store raw ``data`` at ``path``, optionally tagging ``content_type``.
 
         Text-bridge default: STRICT-decodes ``data`` as UTF-8 and stores it via

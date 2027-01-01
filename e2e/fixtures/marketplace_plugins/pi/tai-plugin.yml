@@ -20,4 +20,4 @@ provides:
     mcp:
       command: tai-e2e-market-pi-mcp
       env:
-        E2E_PI_POOL_URL: "!ENV ${E2E_LAMBDA_POOL_URL}"
+        E2E_PI_POOL_URL: '!ENV ${E2E_LAMBDA_POOL_URL}'

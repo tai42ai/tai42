@@ -3,7 +3,7 @@
 The install → live-tool → uninstall arc is the area's core promise and is
 exercised by several specs (install lifecycle, update, advisories, CLI parity),
 so its waits and its clean-tail assertions live here once. Every wait is a
-:func:`~tai42_e2e.waiting.wait_for_async` over a real observable — a tool answering
+:func:`~tai42_e2e_waiting.wait_for_async` over a real observable — a tool answering
 over MCP, a row in the attribution store, a distribution in a plugin environment —
 never a sleep.
 
@@ -48,8 +48,8 @@ from tai42_e2e.child_env import child_env
 from tai42_e2e.fixture_catalog import ETA_MCP_TITLE, ETA_MCP_TOOL, LAMBDA_TOOL
 from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.worker_lives import census_lives
+from tai42_e2e_waiting import wait_for_async
 
 #: Every marketplace spec: the mock leg of the ``marketplace-pypi`` seam. The suite's registry is
 #: seeded with forged fixture packages, which real pypi does not hold.

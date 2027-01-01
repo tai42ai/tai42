@@ -47,9 +47,9 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import result_map
 from tai42_e2e.tool_runs import submit
 from tai42_e2e.variants import BusWorker
-from tai42_e2e.waiting import wait_for
 from tai42_e2e.worker_lives import worker_generations
 from tai42_e2e_fixtures.build_refusal_names import BUILD_REFUSED_ENV
+from tai42_e2e_waiting import wait_absent_async, wait_for
 
 from ._drain_probe_support import start_drain_probe, wait_drain_probe_done_pids
 
@@ -1154,9 +1154,17 @@ async def test_a_serve_worker_held_in_its_lifespan_shutdown_keeps_announcing_its
             deadline=200.0,
             message="the serve worker was never seen leaving on the census",
         )
+
+        async def gone() -> bool:
+            return await _leaving_row(stack, serve.name) is None
+
         # Past the serve worker's graceful-shutdown cap and past the roll's step: the stop phase
         # and the unextended step the row must outlive.
-        await asyncio.sleep(_roll_step_seconds(stack) + _PAST_THE_STEP_SECONDS)  # noqa: TID251 — the hold the row outlives
+        await wait_absent_async(
+            gone,
+            window=_roll_step_seconds(stack) + _PAST_THE_STEP_SECONDS,
+            message=f"the serve worker's row was gone inside its lifespan shutdown (first seen: {first})",
+        )
         held = await _leaving_row(stack, serve.name)
     finally:
         stack.infra.redis.release(hook_hold)

@@ -15,7 +15,6 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.states.template_refs import state_template_program_bodies
 from tai42_kit.states.templates import (
     StateTemplate,
-    regime_for,
     substitute_parameters,
     validate_template,
     validate_template_document,
@@ -200,21 +199,6 @@ async def test_a_template_under_a_meta_schema_identifier_is_refused_at_save() ->
     refusal = f"template 't1' schema fragment is not a valid object schema: {meta_schema_id_taken(APPLICATOR)}"
     with pytest.raises(TemplateValidationError, match=re.escape(refusal)):
         validate_template({"kind": "state-template", "name": "t1", "schema": fragment})
-
-
-async def test_regime_for_longest_match() -> None:
-    template = validate_template(
-        template_doc(
-            schema={
-                "type": "object",
-                "properties": {"a": {"type": "object", "properties": {"b": {"type": "string"}}}},
-            },
-            regimes=[{"path": ["a"], "regime": "composing"}, {"path": ["a", "b"], "regime": "single"}],
-        )
-    )
-    assert regime_for(template, ["a", "b"]) == "single"
-    assert regime_for(template, ["a"]) == "composing"
-    assert regime_for(template, ["z"]) == "free"
 
 
 # --------------------------------------------------------------------------- #

@@ -11,8 +11,8 @@ from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_deadline import SESSION_DEADLINE
-from tai42_e2e.waiting import wait_for, wait_for_async, wait_for_each_async
 from tai42_e2e_kinds.host_signals import read_opened
+from tai42_e2e_waiting import wait_for, wait_for_async, wait_for_each_async
 
 
 def frames(body: str) -> list[dict[str, Any]]:

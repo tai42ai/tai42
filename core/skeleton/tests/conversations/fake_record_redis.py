@@ -1244,11 +1244,11 @@ class FakeRecordRedis:
         h = self._hashes.get(key)
         status = h.get("delivery_status") if h else None
         if "conversations:record:complete_turn" in script:
-            if status is None:
+            if h is None or status is None:
                 return -1
             if status != "accepted":
                 return 0
-            h.update(data=argv[0], delivery_status="pending_delivery", updated_at=argv[1], intake_claim="")  # type: ignore[union-attr]
+            h.update(data=argv[0], delivery_status="pending_delivery", updated_at=argv[1], intake_claim="")
             self._reindex(threaded, argv[2], argv[3])
             # Re-stamped only while the thread's own index still holds members, as the
             # script's guard does: a route delete reclaims both, and an unconditional
@@ -1257,13 +1257,11 @@ class FakeRecordRedis:
                 self._stamp_thread_activity(thread_keys[1], argv[4], float(argv[1]))
             return 1
         if "conversations:record:complete_silent" in script:
-            if status is None:
+            if h is None or status is None:
                 return self._answer(-1)
             if status != "accepted":
                 return self._answer(0)
-            h.update(  # type: ignore[union-attr]
-                data=argv[0], delivery_status="silent", updated_at=argv[1], intake_claim="", claim=""
-            )
+            h.update(data=argv[0], delivery_status="silent", updated_at=argv[1], intake_claim="", claim="")
             self.ttl_ms[key] = int(argv[2])
             self._refresh_refs(key, argv[2])
             self._reindex(threaded, argv[3], argv[4])
@@ -1275,13 +1273,11 @@ class FakeRecordRedis:
             # only in the status literal they stamp; both apply the retention TTL and re-stamp a
             # live thread. The record's content (ARGV[1]) already carries the successor_id.
             terminal = "merged" if "conversations:record:merge" in script else "superseded"
-            if status is None:
+            if h is None or status is None:
                 return self._answer(-1)
             if status != "accepted":
                 return self._answer(0)
-            h.update(  # type: ignore[union-attr]
-                data=argv[0], delivery_status=terminal, updated_at=argv[1], intake_claim="", claim=""
-            )
+            h.update(data=argv[0], delivery_status=terminal, updated_at=argv[1], intake_claim="", claim="")
             self.ttl_ms[key] = int(argv[2])
             self._refresh_refs(key, argv[2])
             self._reindex(threaded, argv[3], argv[4])
@@ -1290,7 +1286,7 @@ class FakeRecordRedis:
             return self._landed(key, 1)
         if "conversations:record:intake_claim" in script:
             now, lease, token = float(argv[0]), float(argv[1]), argv[2]
-            if status is None:
+            if h is None or status is None:
                 return -1
             if status != "accepted":
                 return -2
@@ -1299,11 +1295,11 @@ class FakeRecordRedis:
                 ctoken, cexp = claim.split(":", 1)
                 if ctoken != token and float(cexp) > now:
                     return 0
-            h["intake_claim"] = f"{token}:{now + lease}"  # type: ignore[index]
+            h["intake_claim"] = f"{token}:{now + lease}"
             return 1
         if "conversations:record:claim" in script:
             now, lease, token = float(argv[0]), float(argv[1]), argv[2]
-            if status is None:
+            if h is None or status is None:
                 return -1
             if status == "accepted":
                 return -2
@@ -1314,10 +1310,10 @@ class FakeRecordRedis:
                 ctoken, cexp = claim.split(":", 1)
                 if ctoken != token and float(cexp) > now:
                     return 0
-            h["claim"] = f"{token}:{now + lease}"  # type: ignore[index]
+            h["claim"] = f"{token}:{now + lease}"
             return 1
         if "conversations:record:provisional" in script:
-            if status is None:
+            if h is None or status is None:
                 return self._answer(-1)
             if status in ("delivered", "failed", "shed"):
                 return self._answer(0)
@@ -1327,7 +1323,7 @@ class FakeRecordRedis:
             if verdict is not None:
                 # The receipts taken during the send already decide the record: it lands in that
                 # terminal in this same step, skipping ``provisional``.
-                h.update(  # type: ignore[union-attr]
+                h.update(
                     delivery_status=verdict,
                     sends=argv[0],
                     attempts=argv[1],
@@ -1343,7 +1339,7 @@ class FakeRecordRedis:
                 terminal_index = indexes[3] if verdict == "delivered" else indexes[4]
                 self._zsets.setdefault(terminal_index, {})[member] = float(argv[8])
                 return self._landed(key, 2 if verdict == "delivered" else 3)
-            h.update(  # type: ignore[union-attr]
+            h.update(
                 delivery_status="provisional",
                 sends=argv[0],
                 attempts=argv[1],
@@ -1354,7 +1350,7 @@ class FakeRecordRedis:
             self._reindex(indexes, argv[5], argv[6])
             return self._landed(key, 1)
         if "conversations:record:delivered" in script:
-            if status is None:
+            if h is None or status is None:
                 return self._answer(-1)
             if status in ("failed", "shed"):
                 return self._answer(-2)
@@ -1362,7 +1358,7 @@ class FakeRecordRedis:
                 return self._answer(0)
             if self._foreign_lease(h, now=argv[2], token=argv[4]):
                 return self._answer(-3)
-            h.update(  # type: ignore[union-attr]
+            h.update(
                 delivery_status="delivered",
                 sends=argv[0],
                 attempts=argv[1],
@@ -1375,7 +1371,7 @@ class FakeRecordRedis:
             self._reindex(indexes, argv[5], argv[6])
             return self._landed(key, 1)
         if "conversations:record:failed" in script:
-            if status is None:
+            if h is None or status is None:
                 return self._answer(-1)
             if status in ("delivered", "shed", "provisional"):
                 return self._answer(-2)
@@ -1383,7 +1379,7 @@ class FakeRecordRedis:
                 return self._answer(0)
             if self._foreign_lease(h, now=argv[1], token=argv[3]):
                 return self._answer(-3)
-            h.update(  # type: ignore[union-attr]
+            h.update(
                 delivery_status="failed",
                 attempts=argv[0],
                 sends=argv[6],
@@ -1413,7 +1409,7 @@ class FakeRecordRedis:
             return self._landed(key, 1)
         if "conversations:record:receipt" in script:
             target = argv[0]
-            if status is None:
+            if h is None or status is None:
                 return self._answer(-1)
             if status == target:
                 return self._answer(0)
@@ -1428,11 +1424,11 @@ class FakeRecordRedis:
                     return self._answer(0 if taken == "same" else -2)
                 if status == "pending_delivery":
                     return self._answer(2)
-                if provider_id not in self._sent_ids(h["sends"]):  # type: ignore[index]
+                if provider_id not in self._sent_ids(h["sends"]):
                     return self._answer(4)
-                if self._receipt_verdict(key, h["sends"]) != target:  # type: ignore[index]
+                if self._receipt_verdict(key, h["sends"]) != target:
                     return self._answer(2)
-            h.update(delivery_status=target, updated_at=argv[1], claim="", grace_deadline="")  # type: ignore[union-attr]
+            h.update(delivery_status=target, updated_at=argv[1], claim="", grace_deadline="")
             self.ttl_ms[key] = int(argv[2])
             self._refresh_refs(key, argv[2])
             self._reindex(indexes, argv[3], argv[4])

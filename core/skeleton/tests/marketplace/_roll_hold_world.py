@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import importlib.metadata
 from collections.abc import Mapping
+from importlib import import_module
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,7 +17,6 @@ import pytest
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
-import tai42_skeleton.backend.settings  # noqa: F401  — declares BACKEND_MANIFEST_KEY
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult
 from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.app.recycle import (
@@ -42,6 +42,8 @@ from .._worker_bus import enable_bus
 from ..config.fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
 from ._installer_fakes import FakePip, FakeRegistry, FakeStore, no_name_held
 from ._specs import make_resolved, make_spec, mcp_server_item
+
+import_module("tai42_skeleton.backend.settings")  # declares BACKEND_MANIFEST_KEY
 
 RECYCLE_KEY = "BACKEND_MANIFEST_KEY"
 
@@ -118,12 +120,13 @@ class _ReportingBus(FakeBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         if self.fail_next is not None:
             error, self.fail_next = self.fail_next, None
             raise error
         self.remote_payloads["serve-b"] = self._bindings.report("serve-b")
-        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
 
 
 class World:

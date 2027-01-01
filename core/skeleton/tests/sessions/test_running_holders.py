@@ -108,7 +108,7 @@ async def test_a_holder_served_while_the_stop_runs_is_told_as_it_starts(stop_bou
         first.steps.append("stop")
         serve(cast("Holder", late))
 
-    first.stop = stop_and_serve_another  # type: ignore[method-assign]
+    first.stop = stop_and_serve_another
     await stop_holders()
     assert late.steps == ["stop", ("body", "no sender", "tai-session-holder-s-late"), "finally"]
     assert _HOLDERS == {}

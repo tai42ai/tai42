@@ -16,18 +16,25 @@ from typing import ClassVar, Self
 from pydantic import BaseModel, ConfigDict, ValidationInfo, field_validator, model_validator
 
 
-def _member_non_blank(value: str | None, info: ValidationInfo, prefix: str) -> str | None:
-    # A member either names the surface's own default (``None``) or carries the caller's own
-    # words; an empty or whitespace-only value names nothing and is a caller bug.
-    if value is not None and not value.strip():
-        raise ValueError(f"{prefix}.{info.field_name} must be non-blank when set")
-    return value
-
-
 class _WordGroup(BaseModel):
-    """A group of the caller's words, refused when it sets none; ``_nothing_set`` is the refusal's text."""
+    """A group of the caller's words: frozen, its keys strict, refused when it sets none or sets a blank one.
 
+    ``_place`` names the group in a blank word's refusal; ``_nothing_set`` is the refusal of a group that sets none.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    _place: ClassVar[str]
     _nothing_set: ClassVar[str]
+
+    @field_validator("*")
+    @classmethod
+    def _non_blank(cls, value: object, info: ValidationInfo) -> object:
+        # A member either names the surface's own default (``None``) or carries the caller's own
+        # words; an empty or whitespace-only value names nothing and is a caller bug.
+        if isinstance(value, str) and not value.strip():
+            raise ValueError(f"{cls._place}.{info.field_name} must be non-blank when set")
+        return value
 
     @model_validator(mode="after")
     def _at_least_one_set(self) -> Self:
@@ -45,16 +52,11 @@ class PageCopy(_WordGroup):
     is refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording.answer_page page"
     _nothing_set: ClassVar[str] = "an answer page copy must set at least one of heading, text"
 
     heading: str | None = None
     text: str | None = None
-
-    @field_validator("heading", "text")
-    @classmethod
-    def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        return _member_non_blank(value, info, "wording.answer_page page")
 
 
 class FieldWording(_WordGroup):
@@ -76,7 +78,7 @@ class FieldWording(_WordGroup):
     refused; an unknown key is refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording.form.fields entry"
     _nothing_set: ClassVar[str] = "a form field wording must set at least one member"
 
     choice_label: str | None = None
@@ -89,22 +91,6 @@ class FieldWording(_WordGroup):
     remove_item: str | None = None
     item_label: str | None = None
     no_items: str | None = None
-
-    @field_validator(
-        "choice_label",
-        "invalid",
-        "required",
-        "true_label",
-        "false_label",
-        "length_hint",
-        "add_item",
-        "remove_item",
-        "item_label",
-        "no_items",
-    )
-    @classmethod
-    def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        return _member_non_blank(value, info, "wording.form.fields entry")
 
     @field_validator("length_hint")
     @classmethod
@@ -135,7 +121,7 @@ class FormWording(_WordGroup):
     an empty object names nothing and is refused; an unknown key is refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording.form"
     _nothing_set: ClassVar[str] = "wording.form must set at least one member"
 
     title: str | None = None
@@ -146,11 +132,6 @@ class FormWording(_WordGroup):
     review_empty: str | None = None
     step_progress: str | None = None
     fields: dict[str, FieldWording] = {}
-
-    @field_validator("title", "open", "cancel", "back", "submit", "review_empty", "step_progress")
-    @classmethod
-    def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        return _member_non_blank(value, info, "wording.form")
 
     @field_validator("step_progress")
     @classmethod
@@ -173,17 +154,12 @@ class ChoiceWording(_WordGroup):
     refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording.choice"
     _nothing_set: ClassVar[str] = "wording.choice must set at least one of label, reply_hint, group_label"
 
     label: str | None = None
     reply_hint: str | None = None
     group_label: str | None = None
-
-    @field_validator("label", "reply_hint", "group_label")
-    @classmethod
-    def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        return _member_non_blank(value, info, "wording.choice")
 
 
 class AnswerWording(_WordGroup):
@@ -197,7 +173,7 @@ class AnswerWording(_WordGroup):
     key is refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording.answer"
     _nothing_set: ClassVar[str] = "wording.answer must set at least one member"
 
     open: str | None = None
@@ -205,11 +181,6 @@ class AnswerWording(_WordGroup):
     decline: str | None = None
     submit: str | None = None
     reply_hint: str | None = None
-
-    @field_validator("open", "confirm", "decline", "submit", "reply_hint")
-    @classmethod
-    def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        return _member_non_blank(value, info, "wording.answer")
 
 
 class LineWording(_WordGroup):
@@ -224,18 +195,13 @@ class LineWording(_WordGroup):
     non-blank; an empty object names nothing and is refused; an unknown key is refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording.lines"
     _nothing_set: ClassVar[str] = "wording.lines must set at least one of answer_link, deadline, reply, options"
 
     answer_link: str | None = None
     deadline: str | None = None
     reply: str | None = None
     options: str | None = None
-
-    @field_validator("answer_link", "deadline", "reply", "options")
-    @classmethod
-    def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        return _member_non_blank(value, info, "wording.lines")
 
     @field_validator("answer_link")
     @classmethod
@@ -267,7 +233,7 @@ class AnswerPageWording(_WordGroup):
     surface has that page. An empty object names nothing and is refused; an unknown key is refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording.answer_page"
     _nothing_set: ClassVar[str] = "wording.answer_page must set at least one of confirm, done, awaiting, submitted"
 
     confirm: PageCopy | None = None
@@ -287,7 +253,7 @@ class CountdownWording(_WordGroup):
     refused; an unknown key is refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording.status.countdown"
     _nothing_set: ClassVar[str] = "wording.status.countdown must set at least one member"
 
     seconds_left: str | None = None
@@ -295,11 +261,6 @@ class CountdownWording(_WordGroup):
     under_minute: str | None = None
     under_half_minute: str | None = None
     under_ten_seconds: str | None = None
-
-    @field_validator("seconds_left", "one_second_left", "under_minute", "under_half_minute", "under_ten_seconds")
-    @classmethod
-    def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        return _member_non_blank(value, info, "wording.status.countdown")
 
     @field_validator("seconds_left")
     @classmethod
@@ -319,7 +280,7 @@ class StatusWording(_WordGroup):
     non-blank; an empty object names nothing and is refused; an unknown key is refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording.status"
     _nothing_set: ClassVar[str] = "wording.status must set at least one member"
 
     sending: str | None = None
@@ -328,11 +289,6 @@ class StatusWording(_WordGroup):
     closed: str | None = None
     sent: str | None = None
     countdown: CountdownWording | None = None
-
-    @field_validator("sending", "answered", "expired", "closed", "sent")
-    @classmethod
-    def _non_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
-        return _member_non_blank(value, info, "wording.status")
 
 
 class Wording(_WordGroup):
@@ -351,7 +307,7 @@ class Wording(_WordGroup):
     non-blank; an empty chapter names nothing and is refused; an unknown key is refused.
     """
 
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    _place: ClassVar[str] = "wording"
     _nothing_set: ClassVar[str] = "wording must set at least one chapter"
 
     form: FormWording | None = None

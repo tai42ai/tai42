@@ -434,7 +434,7 @@ async def test_real_redis_saver_never_closes_an_injected_client():
     async def _spy_aclose(*args: Any, **kwargs: Any) -> None:
         closes.append(True)
 
-    client.aclose = _spy_aclose  # type: ignore[method-assign]
+    client.aclose = _spy_aclose
 
     saver = redis_saver_mod.AsyncRedisSaver(redis_client=client, ttl=None)
     await saver.__aexit__(None, None, None)

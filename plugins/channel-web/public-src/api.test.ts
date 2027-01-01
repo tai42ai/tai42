@@ -40,7 +40,7 @@ beforeEach(() => {
   mountShell('/api/channels/web');
   vi.stubGlobal('fetch', fetchMock);
   // The door's own wording is logged, never rendered — keep it out of the report.
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
 afterEach(() => {

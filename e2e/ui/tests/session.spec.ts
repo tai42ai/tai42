@@ -7,6 +7,7 @@
  */
 import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { loginViaUi, mintKey, revokeKey, uniq } from './helpers';
 
 test.describe('', { tag: needs('kind:identity') }, () => {
@@ -18,7 +19,10 @@ test.describe('', { tag: needs('kind:identity') }, () => {
 
     // Mint a disposable key holding the login key's own scopes and sign in with it through
     // the real screen.
-    const disposableKey = await mintKey(request, { userId, description: 'e2e session-expiry disposable key' });
+    const disposableKey = await mintKey(request, {
+      userId,
+      description: 'e2e session-expiry disposable key',
+    });
 
     // The key holds the login key's own scopes, so it is revoked even when signing in fails.
     try {

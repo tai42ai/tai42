@@ -26,8 +26,8 @@ from tai42_e2e.manifests import channel_account_fields
 from tai42_e2e.pending_asks import find_pending
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.form_reaction_script import reaction_answers_key
+from tai42_e2e_waiting import wait_for_async
 
 from ._support import await_true
 

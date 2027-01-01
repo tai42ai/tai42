@@ -55,5 +55,10 @@ export function pushable(): { stream: ChatStream; push: (chunk: string) => void 
       },
     }),
   );
-  return { stream: named(response), push: (chunk: string) => sink.enqueue(encoder.encode(chunk)) };
+  return {
+    stream: named(response),
+    push: (chunk: string) => {
+      sink.enqueue(encoder.encode(chunk));
+    },
+  };
 }

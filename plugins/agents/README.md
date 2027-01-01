@@ -49,12 +49,12 @@ The shipped `tai42_agents` package imports `tai42-contract`, `tai42-kit`, `pydan
 `pydantic-settings` — the declared dependencies **and their resolved dependency closure** — plus
 the standard library. It never imports `tai42-skeleton`, which sits a layer above, and never
 reaches for a package that is not a dependency of the shipped wheel. The rule is
-enforced twice: ruff (`flake8-tidy-imports` bans) fails lint on a skeleton
-import, and an import-graph test asserts every root in the module graph is on
-the allowlist — once by importing every shipped module in a fresh subprocess and
-inspecting `sys.modules`, and once by parsing every shipped source file, so an
-import nested in a function body, a class body, or a `TYPE_CHECKING` block is
-caught too.
+enforced twice: the layers contract in the repository root's `pyproject.toml`
+fails lint on a skeleton import, and an import-graph test asserts every root in
+the module graph is on the allowlist — once by importing every shipped module in
+a fresh subprocess and inspecting `sys.modules`, and once by parsing every
+shipped source file, so an import nested in a function body, a class body, or a
+`TYPE_CHECKING` block is caught too.
 
 The sources under `claude_code/engine` run inside the sandbox session, where
 `tai42_agents` is not installed. They import the standard library,

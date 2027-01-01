@@ -35,9 +35,15 @@ test.describe('', { tag: needs('kind:identity') }, () => {
     // The API stays gated for an unauthenticated caller — the shell fix opened neither the
     // data API nor the agents feature route it fronts.
     const apiTools = await request.get('/api/tools');
-    expect([401, 403], `GET /api/tools should stay gated, got ${apiTools.status()}`).toContain(apiTools.status());
+    expect(
+      [401, 403],
+      `GET /api/tools should stay gated, got ${String(apiTools.status())}`,
+    ).toContain(apiTools.status());
     const apiAgents = await request.get('/api/agents');
-    expect([401, 403], `GET /api/agents should stay gated, got ${apiAgents.status()}`).toContain(apiAgents.status());
+    expect(
+      [401, 403],
+      `GET /api/agents should stay gated, got ${String(apiAgents.status())}`,
+    ).toContain(apiAgents.status());
 
     // -- Browser level: a cold bookmark to /agents loads the shell (200) and the app shows
     // its login gate client-side (no seeded session) ------------------------------------

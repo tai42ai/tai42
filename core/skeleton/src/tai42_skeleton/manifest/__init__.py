@@ -108,17 +108,17 @@ class Manifest(ManifestContract):
             raise ValueError("derived from the manifest's own blocks, so it cannot be written")
         return value
 
-    def model_post_init(self, __context) -> None:
+    def model_post_init(self, _context) -> None:
         """Build the derived include/exclude, config, tool and extension lookup maps."""
         (
-            self.include_module_tools_map,
-            self.exclude_module_tools_map,
-            self.tools_map,
+            self.include_module_tools_map,  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``tools`` rows, never None
+            self.exclude_module_tools_map,  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``tools`` rows, never None
+            self.tools_map,  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``tools`` rows, never None
         ) = self._build_map(self.tools, key="module")
         (
-            self.include_module_agents_map,
-            self.exclude_module_agents_map,
-            self.agents_map,
+            self.include_module_agents_map,  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``agents`` rows, never None
+            self.exclude_module_agents_map,  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``agents`` rows, never None
+            self.agents_map,  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``agents`` rows, never None
         ) = self._build_map(self.agents, key="module")
         (
             self.include_title_mcp_tools_map,
@@ -126,16 +126,16 @@ class Manifest(ManifestContract):
             self.mcp_map,
         ) = self._build_map(self.mcp, key="title")
         self._rebuild_tools_and_extensions()
-        self.tools_module_title_map = {cfg.module: cfg.title for cfg in self.tools}
+        self.tools_module_title_map = {cfg.module: cfg.title for cfg in self.tools}  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``tools`` rows, never None
 
     def _rebuild_tools_and_extensions(self) -> None:
         # Rebuild ``tools_list`` (union of the include lists across tools + mcp)
         # and ``tool_extensions`` from scratch. Shared by ``model_post_init`` and
         # ``replace_mcp`` so the two paths cannot drift.
-        self.tools_list = set()
+        self.tools_list = set()  # pyright: ignore[reportIncompatibleVariableOverride] - filled from the rows' includes, never None
         for cfg in self.tools + self.mcp:
             self.tools_list.update(cfg.include)
-        self.tool_extensions = self._build_tool_extensions()
+        self.tool_extensions = self._build_tool_extensions()  # pyright: ignore[reportIncompatibleVariableOverride] - the union built below, never None
 
     def _build_tool_extensions(self) -> dict[str, list[list[ExtensionElement]]]:
         # The attachment map is applied AFTER selection and independent of it, so a
@@ -240,9 +240,9 @@ class Manifest(ManifestContract):
             self.resolved_excludes.pop(("mcp", title), None)
         self.mcp = list(mcp)
         (
-            self.include_title_mcp_tools_map,
-            self.exclude_title_mcp_tools_map,
-            self.mcp_map,
+            self.include_title_mcp_tools_map,  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``mcp`` rows, never None
+            self.exclude_title_mcp_tools_map,  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``mcp`` rows, never None
+            self.mcp_map,  # pyright: ignore[reportIncompatibleVariableOverride] - built from the ``mcp`` rows, never None
         ) = self._build_map(self.mcp, key="title")
         self._rebuild_tools_and_extensions()
 

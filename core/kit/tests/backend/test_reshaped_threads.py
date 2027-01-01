@@ -16,6 +16,7 @@ import concurrent.futures
 import json
 import threading
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -115,6 +116,11 @@ DOORS = {
 }
 print(json.dumps(DOORS[door]()), flush=True)
 """
+
+
+def _chaining() -> Callable[[object, object], None]:
+    """What asyncio chains two futures with now."""
+    return asyncio.futures._chain_future  # pyright: ignore[reportAttributeAccessIssue] - the name the binding under test sets
 
 
 @pytest.mark.parametrize(
@@ -217,7 +223,7 @@ def test_chaining_refuses_what_is_not_a_future(which: str) -> None:
     source, destination = (object(), future) if which == "source" else (future, object())
 
     with pytest.raises(TypeError, match=f"A future is required for {which} argument"):
-        asyncio.futures._chain_future(source, destination)  # type: ignore[attr-defined]
+        _chaining()(source, destination)
 
 
 @pytest.mark.usefixtures("bound_future_chaining")
@@ -226,7 +232,7 @@ async def test_a_result_for_a_closed_loop_is_dropped() -> None:
     closed.close()
     destination = closed.create_future()
     source: concurrent.futures.Future[str] = concurrent.futures.Future()
-    asyncio.futures._chain_future(source, destination)  # type: ignore[attr-defined]
+    _chaining()(source, destination)
 
     await asyncio.to_thread(source.set_result, "late")
 
@@ -234,17 +240,17 @@ async def test_a_result_for_a_closed_loop_is_dropped() -> None:
 
 
 def test_binding_installs_the_platform_s_chaining_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    stock = asyncio.futures._chain_future  # type: ignore[attr-defined]
+    stock = _chaining()
     monkeypatch.setattr(asyncio.futures, "_chain_future", stock)
     assert not future_chaining_bound()
 
     bind_future_chaining()
-    bound = asyncio.futures._chain_future  # type: ignore[attr-defined]
+    bound = _chaining()
     bind_future_chaining()
 
     assert future_chaining_bound()
     assert bound is not stock
-    assert asyncio.futures._chain_future is bound  # type: ignore[attr-defined]
+    assert _chaining() is bound
 
 
 def test_binding_over_a_chaining_something_else_installed_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -255,5 +261,5 @@ def test_binding_over_a_chaining_something_else_installed_is_refused(monkeypatch
 
     with pytest.raises(RuntimeError, match=r"cannot bind asyncio's future chaining: .*foreign.*test_reshaped_threads"):
         bind_future_chaining()
-    assert asyncio.futures._chain_future is foreign  # type: ignore[attr-defined]
+    assert _chaining() is foreign
     assert not future_chaining_bound()

@@ -252,8 +252,8 @@ class _SiteCounts:
                 self.mode_expires += 1
             return await real_expire(key, seconds)
 
-        fake.eval = eval_  # type: ignore[method-assign]
-        fake.expire = expire  # type: ignore[method-assign]
+        fake.eval = eval_
+        fake.expire = expire
 
 
 @pytest.fixture

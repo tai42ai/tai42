@@ -20,7 +20,10 @@ from tai42_channel_whatsapp.flows import (
     build_form_flow,
     form_needs_endpoint,
 )
-from tai42_channel_whatsapp.flows_components import component_names, payload_labels
+from tai42_channel_whatsapp.flows_choices import choice_component_type
+from tai42_channel_whatsapp.flows_components import component_names, payload_labels, range_pairs
+from tai42_channel_whatsapp.flows_endpoint import ScreenAnswers, attach_field_reaction
+from tai42_channel_whatsapp.flows_resolve import slot_datanames
 from tai42_channel_whatsapp.flows_send_data import build_flow_data, field_init_value
 from tai42_channel_whatsapp.flows_visibility import form_ref
 
@@ -1559,8 +1562,6 @@ def test_array_prefill_defaults_to_empty_list():
 
 
 def test_per_send_options_on_array_field_populate_the_data_source():
-    from tai42_contract.interactions.models import FormOption  # noqa: F401  (shape documented inline)
-
     schema = {"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string"}}}}
     data = build_flow_data(schema, {}, {"tags": [{"value": "x", "label": "X"}]})
     assert data["tags__ds"] == [{"id": "x", "title": "X"}]
@@ -2967,9 +2968,6 @@ def test_options_on_a_non_choice_property_are_refused_in_flow_data():
 
 # -- branch coverage: choice-type, slots, conditions, reaction payloads -----------
 
-from tai42_channel_whatsapp.flows_choices import choice_component_type  # noqa: E402
-from tai42_channel_whatsapp.flows_resolve import slot_datanames  # noqa: E402
-
 
 def test_choice_component_type_classifies_an_array_as_checkbox():
     assert choice_component_type({"type": "array", "items": {"type": "string"}}) == "CheckboxGroup"
@@ -3192,9 +3190,6 @@ def test_build_flow_data_array_without_options_or_enum_is_refused():
 
 # -- branch coverage: choice-control refusal, button-label cap, merged-range edges ---------
 
-from tai42_channel_whatsapp.flows_components import range_pairs  # noqa: E402
-from tai42_channel_whatsapp.flows_endpoint import attach_field_reaction  # noqa: E402
-
 
 @pytest.mark.parametrize("control", ["chips", "dropdown", "radio"])
 def test_a_choice_control_with_no_list_at_the_send_is_refused(control: str):
@@ -3255,7 +3250,9 @@ def test_attach_field_reaction_on_a_non_selectable_control_is_refused():
     # is refused loudly.
     component = {"type": "TextInput", "name": "note", "label": "note"}
     with pytest.raises(ChannelInputError, match="selectable control"):
-        attach_field_reaction(component, "note", ["note"], [], {"note": "note"}, {"note": [("", [])]}, {}, {})
+        attach_field_reaction(
+            component, "note", ScreenAnswers(["note"], [], {"note": "note"}, {"note": [("", [])]}, {}), {}
+        )
 
 
 def test_merged_range_data_model_on_a_later_screen_omits_the_end_init():

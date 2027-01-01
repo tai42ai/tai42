@@ -10,6 +10,7 @@ import asyncio
 import importlib
 import threading
 import time
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -254,6 +255,7 @@ def test_each_celery_pool_is_classified(module: str, watched: tuple[str, bool, b
     watch = celery_app.job_watch
     assert watch is not None
     assert (watch.pool_name, watch.in_process, watch.green, watch.budget, watch.ticks_in_job) == watched
+    assert isinstance(watch.tick, partial)
     assert watch.tick.func is liveness_step.tick
 
 

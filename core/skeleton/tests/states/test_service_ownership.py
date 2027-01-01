@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import traceback
 from collections.abc import Awaitable, Callable, Iterator
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,7 +18,6 @@ from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import AttachBody, StateBatchWrite, TemplateJqCall, WriteOrigin
 from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
 
-from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.service import StatesService
@@ -28,7 +26,7 @@ from tai42_skeleton.states.service import gate as gate_module
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.live_principals import every_owner_live
 from .._fakes.ownership_check import every_role_reads_every_feature
-from .fake_service_store import _STATE, FakeStatesStore, _subject, _template_doc
+from .fake_service_store import _STATE, FakeStatesStore, _subject, _template_doc, fake_store_of, states_facet_over
 
 _ORIGIN = WriteOrigin(consumer="c")
 _S = _STATE.name
@@ -100,7 +98,7 @@ def owned(svc: StatesService) -> Iterator[StatesService]:
 
 
 def _store(svc: StatesService) -> FakeStatesStore:
-    return svc._store  # type: ignore[return-value]
+    return fake_store_of(svc)
 
 
 def _shared(owner: str, *people: str, enabled: bool = True) -> dict[str, Any]:
@@ -272,7 +270,7 @@ async def _refused_writes(svc: StatesService) -> None:
 
 async def test_the_facet_refuses_another_s_template_write_before_it_begins(owned: StatesService) -> None:
     await owned.put_template(_template_doc("t"), replace=False)
-    facet = StatesFacet(SimpleNamespace(_states_service=owned))  # type: ignore[arg-type]
+    facet = states_facet_over(owned)
     before = dict(_store(owned).templates)
     with bound_caller_identity("b"):
         with pytest.raises(RecordOutOfReachError):

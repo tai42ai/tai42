@@ -441,7 +441,7 @@ class TelegramChannel:
         *,
         recipient: str,
         sender_identity: str | None = None,
-        medium_message_id: str | None = None,
+        medium_message_id: str | None = None,  # noqa: ARG002 - passed by keyword; a chat's typing action names no message
         active: bool = True,
     ) -> None:
         """Show ``recipient`` a "working on it" typing action; refreshed by the skeleton loop.

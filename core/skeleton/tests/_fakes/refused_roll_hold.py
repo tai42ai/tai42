@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from .refused_entry import RefusedEntry
 
 
-@asynccontextmanager
-async def refused_roll_hold() -> AsyncIterator[None]:
+def refused_roll_hold() -> RefusedEntry:
     """Raise ``ConnectionError`` on entry; the body never runs."""
-    raise ConnectionError("the store refused the session")
-    yield
+    return RefusedEntry(lambda: ConnectionError("the store refused the session"))

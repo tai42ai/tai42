@@ -18,12 +18,12 @@ from tai42_e2e.session_log import turn_reply
 from tai42_e2e.session_route_targets import SESSION_TARGET_KINDS, route_session
 from tai42_e2e.session_setup import person_key
 
-from ..agent_templates._conversions_support import (  # noqa: TID252 the same conversions
+from ..agent_templates._conversions_support import (
     PDF_TO_TEXT,
     ended_conversions,
     listed_conversions,
 )
-from ..media_formats._media_formats_support import (  # noqa: TID252 the media formats' own names
+from ..media_formats._media_formats_support import (
     OWN,
     PDF,
     PNG,

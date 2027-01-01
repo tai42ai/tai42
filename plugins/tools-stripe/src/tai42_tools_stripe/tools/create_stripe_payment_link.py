@@ -17,6 +17,7 @@ from tai42_contract.connectors import call_connection
 from tai42_tools_stripe._internal.tools.stripe_client import (
     _assert_livemode,
     create_checkout_session,
+    require_charge,
 )
 
 
@@ -63,10 +64,7 @@ async def create_stripe_payment_link(
     Returns:
         ``{"link": <hosted payment URL>, "session_id": <session id>}``.
     """
-    if amount < 1:
-        raise ValueError(f"amount must be at least 1 (currency's smallest unit); got {amount}")
-    if not (isinstance(currency, str) and len(currency) == 3 and currency.isalpha() and currency.islower()):
-        raise ValueError(f"currency must be a 3-letter lowercase ISO code; got {currency!r}")
+    require_charge(amount, currency)
     if not product_name:
         raise ValueError("product_name is required and must be non-empty")
     if not success_url:
@@ -83,7 +81,7 @@ async def create_stripe_payment_link(
         if key.startswith("tai_"):
             raise ValueError(f"metadata key {key!r} is reserved: keys starting with 'tai_' are the tool's own stamps")
         if not isinstance(value, str):
-            raise ValueError(f"metadata value for key {key!r} must be a string; got {type(value).__name__}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+            raise ValueError(f"metadata value for key {key!r} must be a string; got {type(value).__name__}")  # noqa: TRY004 - a refused entry, as its key's refusals above
 
     stamps = {
         "tai_amount": str(amount),

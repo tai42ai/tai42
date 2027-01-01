@@ -31,8 +31,8 @@ import asyncio
 import contextlib
 import logging
 from types import SimpleNamespace
-from typing import Any, cast
-from unittest.mock import AsyncMock
+from typing import Any, ClassVar, cast
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
@@ -47,6 +47,7 @@ from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from .._fakes.bus import FakeBus
+from ._config_managers import EmptyStoreConfig
 from .conftest import record_reload_gate_at_apply
 
 
@@ -58,16 +59,8 @@ def _row(category: str = "error", message: str = "", http_status: int | None = N
 class _FakeMcpTool:
     name = "ping"
     description = "ping"
-    inputSchema = {"type": "object", "properties": {}}  # noqa: RUF012
-    outputSchema = {}  # noqa: RUF012
-
-
-class _NoManifestConfig:
-    """No external manifest file, so ``_refresh_manifest_mcp`` keeps the in-memory
-    MCP rows instead of re-reading."""
-
-    def read_manifest(self):
-        raise FileNotFoundError("no external manifest")
+    inputSchema: ClassVar[dict] = {"type": "object", "properties": {}}
+    outputSchema: ClassVar[dict] = {}
 
 
 def _stub_core() -> Any:
@@ -99,10 +92,14 @@ class _Mixin(TaiMCPLifecycleMixin):
         # stub core so ``_manifest``/``_failed_mcps``/``_mcp_bound_tools`` are read/written
         # here without a real epoch.
         self._scaffold_core = _stub_core()
-        self._config_manager = _NoManifestConfig()  # pyright: ignore[reportAttributeAccessIssue]
+        self._config_manager = EmptyStoreConfig()
         # No presets are bound in these network-free tests, so the post-reload
         # reconciliation is a no-op stub (a bare mixin has no preset manager).
-        self.preset_manager = cast("Any", SimpleNamespace(reconcile_bases=AsyncMock()))
+        self._presets = Mock(spec_set=["reconcile_bases"], reconcile_bases=AsyncMock())
+
+    @property
+    def preset_manager(self) -> Mock:
+        return self._presets
 
     def _mcp_tools(self, config, tools):
         self._mcp_bound_tools[config.title] = {f"{config.title}__t"}
@@ -141,7 +138,7 @@ async def test_recovering_title_binds_tools_and_leaves_failed_set(monkeypatch):
             raise _Stop
         return
 
-    m._reprobe_sleep = fake_sleep  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_reprobe_sleep", fake_sleep)
 
     with pytest.raises(_Stop):
         await m._reprobe_failed_mcps_loop()
@@ -170,7 +167,7 @@ async def test_backoff_doubles_caps_and_resets_on_recovery(monkeypatch):
             return [{"title": "a", "status": "ok"}], set(m._failed_mcps)
         return [{"title": "a", "status": "unavailable"}], set(m._failed_mcps)
 
-    m._probe_and_apply_failed = fake_probe_apply  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_probe_and_apply_failed", fake_probe_apply)
 
     intervals: list[float] = []
 
@@ -180,7 +177,7 @@ async def test_backoff_doubles_caps_and_resets_on_recovery(monkeypatch):
             raise _Stop
         return
 
-    m._reprobe_sleep = fake_sleep  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_reprobe_sleep", fake_sleep)
 
     with pytest.raises(_Stop):
         await m._reprobe_failed_mcps_loop()
@@ -202,7 +199,7 @@ async def test_new_failed_title_resets_backoff(monkeypatch):
     async def fake_probe_apply(_snapshot):
         return [{"title": t, "status": "unavailable"} for t in m._failed_mcps], set(m._failed_mcps)
 
-    m._probe_and_apply_failed = fake_probe_apply  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_probe_and_apply_failed", fake_probe_apply)
 
     intervals: list[float] = []
 
@@ -216,7 +213,7 @@ async def test_new_failed_title_resets_backoff(monkeypatch):
             raise _Stop
         return
 
-    m._reprobe_sleep = fake_sleep  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_reprobe_sleep", fake_sleep)
 
     with pytest.raises(_Stop):
         await m._reprobe_failed_mcps_loop()
@@ -242,7 +239,7 @@ async def test_a_pass_that_probes_nothing_leaves_the_backoff_alone(monkeypatch):
         probed.append(sorted(snapshot))
         return [{"title": t, "status": "unavailable"} for t in snapshot], set(m._failed_mcps)
 
-    m._probe_and_apply_failed = fake_probe_apply  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_probe_and_apply_failed", fake_probe_apply)
     intervals: list[float] = []
 
     async def fake_sleep(seconds):
@@ -253,7 +250,7 @@ async def test_a_pass_that_probes_nothing_leaves_the_backoff_alone(monkeypatch):
         if len(intervals) >= 6:
             raise _Stop
 
-    m._reprobe_sleep = fake_sleep  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_reprobe_sleep", fake_sleep)
 
     with pytest.raises(_Stop):
         await m._reprobe_failed_mcps_loop()
@@ -284,7 +281,7 @@ async def test_reprobe_snapshots_failed_set_under_the_gate_lock(monkeypatch, cap
         reload_ran.set()
         return [{"title": t, "status": "unavailable"} for t in sorted(m._failed_mcps)], set(m._failed_mcps)
 
-    m._probe_and_apply_failed = fake_probe_apply  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_probe_and_apply_failed", fake_probe_apply)
 
     slept = {"done": False}
 
@@ -294,7 +291,7 @@ async def test_reprobe_snapshots_failed_set_under_the_gate_lock(monkeypatch, cap
             return  # let the first pass run
         await asyncio.Event().wait()  # park until cancelled
 
-    m._reprobe_sleep = fake_sleep  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_reprobe_sleep", fake_sleep)
 
     # Hold the gate exactly as a concurrent reload would while it mutates the set.
     async with reload_gate.synchronized():
@@ -328,7 +325,7 @@ async def test_empty_failed_set_probes_nothing(monkeypatch):
     monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
 
     probe_apply = AsyncMock()
-    m._probe_and_apply_failed = probe_apply  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_probe_and_apply_failed", probe_apply)
 
     intervals: list[float] = []
 
@@ -338,7 +335,7 @@ async def test_empty_failed_set_probes_nothing(monkeypatch):
             raise _Stop
         return
 
-    m._reprobe_sleep = fake_sleep  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_reprobe_sleep", fake_sleep)
 
     with pytest.raises(_Stop):
         await m._reprobe_failed_mcps_loop()
@@ -358,9 +355,9 @@ async def test_a_pass_over_an_empty_failed_set_never_reads_as_a_reload(monkeypat
     m._failed_mcps = {}
     monkeypatch.setattr("tai42_skeleton.app.lifecycle.mcp_reprobe.CoreSettings", _settings(1.0, 8.0))
     seen: list[bool] = []
-    m._refresh_manifest_mcp = lambda: seen.append(reload_gate.reloading)  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_refresh_manifest_mcp", lambda: seen.append(reload_gate.reloading))
 
-    await _loop_pass(m)
+    await _loop_pass(m, monkeypatch)
 
     assert seen == [False]
 
@@ -426,7 +423,7 @@ async def test_in_flight_probe_does_not_block_gated_writes(monkeypatch):
         await park_until(release)  # stay mid-probe until the test lets go
         raise TimeoutError("never recovers")
 
-    m._probe_mcp = parked_probe  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_probe_mcp", parked_probe)
 
     sleeps = {"n": 0}
 
@@ -436,7 +433,7 @@ async def test_in_flight_probe_does_not_block_gated_writes(monkeypatch):
             return  # let the first pass run
         await asyncio.Event().wait()  # park until cancelled
 
-    m._reprobe_sleep = fake_sleep  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_reprobe_sleep", fake_sleep)
 
     assert not reload_gate.reloading
     task = asyncio.create_task(m._reprobe_failed_mcps_loop())
@@ -481,7 +478,7 @@ async def test_pass_error_is_logged_and_loop_survives(monkeypatch, caplog):
             raise RuntimeError("probe subsystem exploded")
         return [{"title": "a", "status": "unavailable"}], set(m._failed_mcps)
 
-    m._probe_and_apply_failed = fake_probe_apply  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_probe_and_apply_failed", fake_probe_apply)
 
     sleeps = {"n": 0}
 
@@ -491,7 +488,7 @@ async def test_pass_error_is_logged_and_loop_survives(monkeypatch, caplog):
             raise _Stop
         return
 
-    m._reprobe_sleep = fake_sleep  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_reprobe_sleep", fake_sleep)
 
     with caplog.at_level(logging.ERROR), pytest.raises(_Stop):
         await m._reprobe_failed_mcps_loop()
@@ -635,7 +632,7 @@ async def test_clean_return_of_perpetual_task_marks_returned(monkeypatch, caplog
 # -- the fleet op a connection's act fires: bind the named titles from their kept listings -------------
 
 
-async def test_bind_listed_titles_binds_each_named_title_whether_bound_or_failed_with_no_request_asked():
+async def test_bind_listed_titles_binds_each_named_title_whether_bound_or_failed_with_no_request_asked(monkeypatch):
     """Every named title in the manifest is probed without asking its server (its kept listing answers)
     and bound; a bound one is rebound, a failed one leaves the failed set; one not in the manifest
     answers ``error``."""
@@ -649,7 +646,7 @@ async def test_bind_listed_titles_binds_each_named_title_whether_bound_or_failed
         probed.append((config.title, ask_server))
         return [_FakeMcpTool()]
 
-    m._probe_mcp = probe  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_probe_mcp", probe)
 
     results = await m._bind_listed_titles(["bound", "failed", "gone"])
 
@@ -723,7 +720,7 @@ async def test_the_loop_the_reload_failed_door_and_a_late_start_share_one_apply_
     assert m._mcp_bound_tools == {"loop": {"loop__t"}, "door": {"door__t"}, "late": {"late__t"}}
 
 
-async def _loop_pass(m: _Mixin) -> None:
+async def _loop_pass(m: _Mixin, monkeypatch: pytest.MonkeyPatch) -> None:
     sleeps = {"n": 0}
 
     async def one_pass(_seconds):
@@ -731,7 +728,7 @@ async def _loop_pass(m: _Mixin) -> None:
         if sleeps["n"] >= 2:
             raise _Stop
 
-    m._reprobe_sleep = one_pass  # type: ignore[method-assign]
+    monkeypatch.setattr(m, "_reprobe_sleep", one_pass)
     with pytest.raises(_Stop):
         await m._reprobe_failed_mcps_loop()
 
@@ -744,7 +741,7 @@ async def test_the_reprobe_loop_leaves_a_title_whose_start_is_in_progress_to_tha
     m._record_failed_mcp(_cfg("svc"), McpStartPending("svc", 3.0, 15.0, start=StartId()))
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
 
-    await _loop_pass(m)
+    await _loop_pass(m, monkeypatch)
 
     m._probe_mcp.assert_not_awaited()
     assert m._failed_mcps["svc"]["category"] == "starting"

@@ -26,6 +26,7 @@ from tai42_skeleton.states.store import PostgresStatesStore
 from .._fakes.states_gate import set_states_service_gate
 from .conftest import FakeStatesPg
 from .fake_service_store import _FakeApp
+from .guarded_writes import redeclare
 from .owned_rows import STATE_OWNERSHIP
 
 pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
@@ -97,11 +98,12 @@ async def test_a_remote_attach_is_seen_by_the_write_path(services: tuple[StatesS
 async def test_a_delete_drops_the_entry(services: tuple[StatesService, StatesService]) -> None:
     a, b = services
     await a.put_declaration(_decl())
-    assert await a.get_declaration("alerts") is not None
+    held = await a._catalog.catalog_entry("alerts")
+    assert held is not None
     await b.delete_declaration("alerts")
     with pytest.raises(RecordOutOfReachError):
         await a.get_declaration("alerts")
-    assert a._catalog.entry_counts()[0] == 0
+    assert a._catalog.state_at("alerts", held.version) is None
 
 
 _INTEGER_N = {"type": "object", "properties": {"n": {"type": "integer"}}}
@@ -259,11 +261,15 @@ async def test_one_validator_per_version(
     _v, _kinds, first = await store.read_apply_context("alerts", catalog=catalog)
     await a.replace("alerts", _SUBJECT, {"n": 1}, origin=_ORIGIN)
     await a.replace("alerts", _SUBJECT, {"n": 2}, origin=_ORIGIN)
-    assert catalog.state_at("alerts", version).validator is first.validator  # type: ignore[union-attr]
+    entry = catalog.state_at("alerts", version)
+    assert entry is not None
+    assert entry.validator is first.validator
     # A catalog read at the same version keeps the write path's validator.
     await a.get_declaration("alerts")
-    assert catalog.state_at("alerts", version).validator is first.validator  # type: ignore[union-attr]
-    await store.upsert_declaration("alerts", "", _SCHEMA, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
+    entry = catalog.state_at("alerts", version)
+    assert entry is not None
+    assert entry.validator is first.validator
+    await redeclare(store, "alerts", _SCHEMA)
     await a.replace("alerts", _SUBJECT, {"n": 3}, origin=_ORIGIN)
     bumped = catalog.state_at("alerts", states_pg.declarations["alerts"]["version"])
     assert bumped is not None
@@ -344,7 +350,7 @@ async def test_a_failed_validator_build_leaves_no_entry(
     monkeypatch.setattr(catalog_mod, "schema_validator", flaky)
     with pytest.raises(RuntimeError, match="validator build failed"):
         await a.replace("alerts", _SUBJECT, {"n": 1}, origin=_ORIGIN)
-    assert a._catalog.entry_counts() == (0, 0)
+    assert a._catalog.state_at("alerts", states_pg.declarations["alerts"]["version"]) is None
     await a.replace("alerts", _SUBJECT, {"n": 1}, origin=_ORIGIN)
     assert calls["n"] == 2
 

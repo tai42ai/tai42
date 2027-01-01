@@ -1,16 +1,21 @@
-"""The worker holding a set's sessions: which process it is, its loss, its log, its graceful stop and its respawn,
-and a send its end leaves unanswered."""
+"""The worker holding a session: which process it is, its loss, its log, its graceful stop and its respawn, and a send
+its end leaves unanswered."""
 
 from __future__ import annotations
 
 import asyncio
 from typing import Any
 
+from tai42_e2e.session_store import stored_holder
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for, wait_for_async
+from tai42_e2e_fixtures.session_holder_names import SESSION_HOLDER_PATH
+from tai42_e2e_waiting import wait_for, wait_for_async
 
 #: How long a take-over is waited for: the respawn, the lease's lapse and a walk.
 TAKE_OVER_DEADLINE = 90.0
+
+#: How long the worker holding a session is looked for: a hold just taken is recorded before its holder runs.
+HOLD_DEADLINE = 10.0
 
 #: How long a worker's graceful stop runs before it is killed: the server's own cap on the requests it still serves,
 #: then the app's stop, the holders' bound among it.
@@ -20,61 +25,98 @@ STOP_GRACE = 60.0
 APP_STOP_LINE = "Waiting for application shutdown."
 
 
-def holding_process(stack: TaiStack) -> str:
-    """The process serving ``stack.port_a``, the port ``person`` sends through: a sender takes the hold of a session
-    none holds, so it holds every session the sets open there."""
-    serving = [name for name in stack.specs if stack.port_a in stack.ports_for(name)]
-    if len(serving) != 1:
-        raise RuntimeError(f"the {stack.config.name!r} stack has no one process serving port {stack.port_a}: {serving}")
-    return serving[0]
+def _app_processes(stack: TaiStack) -> list[str]:
+    """Every process that serves the app, in spawn order: a worker of any of them may hold a session."""
+    return [name for name in stack.specs if stack.serves_the_app(name)]
 
 
-def lose_the_holder(stack: TaiStack) -> None:
+async def _hold(stack: TaiStack, session_id: str) -> tuple[str, str]:
+    """The process whose worker holds the session, and its hold's token.
+
+    Any worker may hold a session: its sender and every worker's walk try the hold alike. The record names the holder
+    by its token, so the holding worker is the one that answers with that token.
+    """
+
+    async def holding() -> tuple[str, str] | None:
+        recorded = stored_holder(stack, session_id)
+        if recorded is None:
+            return None
+        for name in _app_processes(stack):
+            if not stack.process(name).is_running():
+                continue
+            [port] = stack.ports_for(name)
+            answer = await stack.api(port).get(SESSION_HOLDER_PATH.format(session_id=session_id))
+            if answer["token"] == recorded:
+                return name, recorded
+        return None
+
+    return await wait_for_async(holding, deadline=HOLD_DEADLINE, message=f"no worker holds session {session_id}")
+
+
+async def holding_process(stack: TaiStack, session_id: str) -> str:
+    """The process whose worker holds the session, which a set has held: its turn runs, its work is open or its engine
+    is kept up. A session no worker holds fails the wait."""
+    process, _ = await _hold(stack, session_id)
+    return process
+
+
+def port_beside(stack: TaiStack, process: str) -> int:
+    """The app port of the replica beside ``process``."""
+    [port] = [port for port in stack.app_ports if port not in stack.ports_for(process)]
+    return port
+
+
+async def kill_the_holder(stack: TaiStack, session_id: str) -> str:
+    """Kill the worker holding the session outright and leave it down; its process.
+
+    Raises where the record no longer names the killed worker's hold: it ended before the kill, and no holder was lost.
+    """
+    process, token = await _hold(stack, session_id)
+    stack.kill(process)
+    left = stored_holder(stack, session_id)
+    if left != token:
+        raise RuntimeError(f"session {session_id} lost no holder with {process}: its hold ended before the kill")
+    return process
+
+
+async def lose_the_holder(stack: TaiStack, session_id: str) -> None:
     """Kill the worker holding the session outright, then respawn it."""
-    holder = holding_process(stack)
-    stack.kill(holder)
-    stack.restart(holder)
+    stack.restart(await kill_the_holder(stack, session_id))
 
 
-def worker_log_size(stack: TaiStack) -> int:
-    """The size of the holding worker's log now: where what it writes from here begins."""
-    path = stack.process(holding_process(stack)).log_path
-    return path.stat().st_size if path.exists() else 0
+def worker_log_size(stack: TaiStack, process: str) -> int:
+    """The size of ``process``'s log now: where what it writes from here begins."""
+    return stack.process(process).log_size()
 
 
-def worker_log_since(stack: TaiStack, offset: int) -> str:
-    """What the holding worker wrote to its log from ``offset`` on."""
-    with stack.process(holding_process(stack)).log_path.open("rb") as log:
-        log.seek(offset)
-        return log.read().decode("utf-8", errors="replace")
+def worker_log_since(stack: TaiStack, process: str, offset: int) -> str:
+    """What ``process`` wrote to its log from ``offset`` on."""
+    return stack.process(process).log_since(offset)
 
 
-def begin_the_worker_s_stop(stack: TaiStack) -> asyncio.Future[None]:
-    """Stop the worker holding the session as its process manager does, a SIGTERM; the stop, done once it exited."""
-    handle = stack.process(holding_process(stack))
+def begin_the_worker_s_stop(stack: TaiStack, process: str) -> asyncio.Future[None]:
+    """Stop ``process`` as its process manager does, a SIGTERM; the stop, done once it exited."""
+    handle = stack.process(process)
     return asyncio.ensure_future(asyncio.to_thread(handle.terminate, sigterm_grace=STOP_GRACE))
 
 
-async def wait_for_the_app_s_stop(stack: TaiStack, offset: int) -> None:
-    """Return once the holding worker's app began its stop: ``APP_STOP_LINE`` in its log from ``offset`` on."""
+async def wait_for_the_app_s_stop(stack: TaiStack, process: str, offset: int) -> None:
+    """Return once ``process``'s app began its stop: ``APP_STOP_LINE`` in its log from ``offset`` on."""
 
     async def stopping() -> bool:
-        return APP_STOP_LINE in worker_log_since(stack, offset)
+        return APP_STOP_LINE in worker_log_since(stack, process, offset)
 
     await wait_for_async(stopping, deadline=STOP_GRACE, message="the worker's app never began its stop")
 
 
-def respawn_the_worker(stack: TaiStack) -> None:
-    """Start the holding worker again once it ended."""
-    stack.restart(holding_process(stack))
-
-
 def respawn_after_the_engine_ended_it(stack: TaiStack) -> None:
-    """Wait for the holding worker the fake kind ended, then respawn it."""
-    holder = holding_process(stack)
-    handle = stack.procs[holder]
-    wait_for(lambda: not handle.is_running() or None, deadline=60.0, message="the fake kind never ended its worker")
-    stack.restart(holder)
+    """Wait for the worker the fake kind ended, then respawn it: the kind runs in the worker holding its session and
+    ends that one, so the process that ended is the holder's."""
+
+    def ended() -> str | None:
+        return next((name for name in _app_processes(stack) if not stack.process(name).is_running()), None)
+
+    stack.restart(wait_for(ended, deadline=60.0, message="the fake kind never ended its worker"))
 
 
 async def send_abandoned(sending: asyncio.Future[Any]) -> None:
@@ -89,9 +131,10 @@ __all__ = [
     "TAKE_OVER_DEADLINE",
     "begin_the_worker_s_stop",
     "holding_process",
+    "kill_the_holder",
     "lose_the_holder",
+    "port_beside",
     "respawn_after_the_engine_ended_it",
-    "respawn_the_worker",
     "send_abandoned",
     "wait_for_the_app_s_stop",
     "worker_log_since",

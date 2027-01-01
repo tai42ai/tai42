@@ -60,13 +60,13 @@ def _file_pieces(path: str, size: int) -> Iterator[bytes]:
     yield tarfile.NUL * (-size % tarfile.BLOCKSIZE)
 
 
-class _ChunkReader:
+class _ChunkReader(io.RawIOBase):
     """Chunks of at most :data:`tarfile.RECORDSIZE` bytes as the file a tar stream is read from."""
 
     def __init__(self, chunks: Iterator[bytes]) -> None:
         self._chunks = chunks
 
-    def read(self, _size: int, /) -> bytes:
+    def read(self, _size: int = -1, /) -> bytes:
         return next(self._chunks, b"")
 
 
@@ -79,10 +79,9 @@ def unpack_tar(chunks: Iterator[bytes], destination: Path) -> None:
     """
     # The directories the last member lies in: each gets its modified time back once its last member is written.
     entered: list[tarfile.TarInfo] = []
-    # ``stream`` is what keeps no member; the type stubs lack it, and ask of a stream's file more than its ``read``.
-    with tarfile.open(  # pyright: ignore[reportCallIssue]
-        fileobj=_ChunkReader(chunks), mode="r|", bufsize=tarfile.RECORDSIZE, stream=True
-    ) as archive:
+    with tarfile.open(fileobj=_ChunkReader(chunks), mode="r|", bufsize=tarfile.RECORDSIZE) as archive:
+        # Without it the archive keeps every member it has read.
+        archive.stream = True
         for member in archive:
             while entered and not PurePosixPath(member.name).is_relative_to(entered[-1].name):
                 archive.extract(entered.pop(), destination, filter=_replacing_data_filter)

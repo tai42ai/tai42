@@ -33,14 +33,14 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_text, run_tai, table_rows
 from tai42_e2e.tool_runs import run_detached
 
-from ..media_formats._media_formats_support import (  # noqa: TID252 the media formats' own helpers
+from ..media_formats._media_formats_support import (
     OWN,
     PDF,
     TEXT,
     create_converting_preset,
     declare,
 )
-from ..model_call._model_call_support import (  # noqa: TID252 the model call's own helpers
+from ..model_call._model_call_support import (
     MODEL_CALL_TOOL,
     message_text,
     sent_messages,

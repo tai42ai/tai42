@@ -10,7 +10,7 @@ import ssl
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Self
+from typing import Any, Self, override
 
 import pytest
 import trustme
@@ -78,14 +78,14 @@ def _socks_route(
     )
 
 
-def _settings(monkeypatch: pytest.MonkeyPatch, **kwargs: object) -> ProxySettings:
-    settings = ProxySettings(**kwargs)  # type: ignore[arg-type]
+def _settings(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> ProxySettings:
+    settings = ProxySettings(**kwargs)
     monkeypatch.setattr(proxy_context_module, "proxy_settings", lambda: settings)
     return settings
 
 
-def _enable_guard(monkeypatch: pytest.MonkeyPatch, **kwargs: object) -> None:
-    settings = UrlGuardSettings(enabled=True, **kwargs)  # type: ignore[arg-type]
+def _enable_guard(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> None:
+    settings = UrlGuardSettings(enabled=True, **kwargs)
     monkeypatch.setattr(url_guard, "url_guard_settings", lambda: settings)
 
 
@@ -308,7 +308,8 @@ class _Hello(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *args: object) -> None:
+    @override
+    def log_message(self, format: str, *args: object) -> None:
         """Keep the test output quiet."""
 
 

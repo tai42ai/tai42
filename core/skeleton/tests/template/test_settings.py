@@ -16,13 +16,13 @@ def test_defaults() -> None:
 
 @pytest.mark.parametrize("raw", ["", "none", "null", "undefined", "NONE", "Null"])
 def test_empty_or_none_strings_coerce_to_none(raw: str) -> None:
-    settings = TemplateCacheSettings(ttl=raw, max_size=raw)  # type: ignore[arg-type]
+    settings = TemplateCacheSettings.model_validate({"ttl": raw, "max_size": raw})
     assert settings.ttl is None
     assert settings.max_size is None
 
 
 def test_numeric_strings_pass_through() -> None:
-    settings = TemplateCacheSettings(ttl="30", max_size="4")  # type: ignore[arg-type]
+    settings = TemplateCacheSettings.model_validate({"ttl": "30", "max_size": "4"})
     assert settings.ttl == 30
     assert settings.max_size == 4
 

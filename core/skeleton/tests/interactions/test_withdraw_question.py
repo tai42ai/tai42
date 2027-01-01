@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
@@ -15,7 +16,8 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
-from tai42_skeleton.interactions import ask, parked_runs, session_ask, withdrawal
+from tai42_skeleton.app.server import TaiMCP
+from tai42_skeleton.interactions import InteractionCancelledError, ask, parked_runs, session_ask, withdrawal
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.cancel_response import CANCEL_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import session_ask_held
@@ -27,7 +29,7 @@ from .._interactions_store import await_add_event, configure_interactions_store
 from ._continuation_support import make_wired
 from ._neutral_driver import NeutralDriver, neutral_driver
 
-facet = InteractionsFacet(SimpleNamespace())  # type: ignore[arg-type]
+facet = InteractionsFacet(Mock(spec=TaiMCP))
 
 
 @pytest.fixture
@@ -197,7 +199,7 @@ async def test_without_an_interactions_store_there_is_none_to_withdraw(monkeypat
 
 async def test_a_cancelled_question_ends_its_asker_s_wait_at_once_as_cancelled(wired: SimpleNamespace) -> None:
     async def _asked_and_waited() -> BaseException:
-        with pytest.raises(Exception) as raised:  # noqa: PT011 (the kind and the words are what is asserted)
+        with pytest.raises(InteractionCancelledError) as raised:
             await ask("proceed?", timeout=2 * WAIT_TIMEOUT_S)
         return raised.value
 

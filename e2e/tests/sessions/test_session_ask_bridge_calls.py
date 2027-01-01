@@ -137,7 +137,7 @@ async def test_a_bridge_call_s_ask_is_withdrawn_worker_lost_with_its_lost_call(
     asked = await event(api, session_id, "ask")
     ask_id, call_id = str(asked["data"]["ask_id"]), str(asked["data"]["call_id"])
 
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
 
     withdrawn = await event(api, session_id, "ask.withdrawn", deadline=TAKE_OVER_DEADLINE)
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "worker lost"}
@@ -175,7 +175,7 @@ async def test_a_lost_call_s_ask_is_withdrawn_alone_and_the_turn_s_own_ask_besid
     assert own["data"].get("call_id") is None
     await state(api, session_id, "waiting")
 
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
 
     withdrawn = await event(api, session_id, "ask.withdrawn", deadline=TAKE_OVER_DEADLINE)
     assert withdrawn["data"] == {"ask_id": call_ask_id, "cause": "worker lost"}

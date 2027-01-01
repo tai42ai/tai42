@@ -87,7 +87,7 @@ def test_a_text_that_does_not_hold_a_computes_markers_is_refused_naming_its_carr
 def test_the_presence_marker_is_its_name_with_its_value_and_reads_only() -> None:
     assert dict(PRESENCE_MARKER) == {"tai42.sandbox": "1"}
     with pytest.raises(TypeError):
-        PRESENCE_MARKER["tai42.sandbox"] = "0"  # pyright: ignore[reportIndexIssue]
+        PRESENCE_MARKER["tai42.sandbox"] = "0"  # pyright: ignore[reportIndexIssue] - the refused write is the test
 
 
 def test_a_durable_disk_carries_its_presence_its_key_and_its_durability() -> None:

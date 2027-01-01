@@ -102,7 +102,7 @@ describe('a submit press on its way', () => {
 
   it('takes no edit, keeps its sending word and posts the pressed value once', async () => {
     const user = userEvent.setup();
-    let accept = (): void => {};
+    let accept = (): void => undefined;
     const onAnswer = vi.fn(
       () =>
         new Promise<void>((resolve) => {
@@ -170,7 +170,7 @@ describe('a submit press on its way', () => {
 
   it('holds the fields of an ask-less card during its send alone', async () => {
     const user = userEvent.setup();
-    let accept = (): void => {};
+    let accept = (): void => undefined;
     const onSubmitForm = () =>
       new Promise<void>((resolve) => {
         accept = resolve;
@@ -326,7 +326,7 @@ describe('a form with a file field', () => {
 
   it('shows no file dropped on an ask-less card during its send', async () => {
     const user = userEvent.setup();
-    let accept = (): void => {};
+    let accept = (): void => undefined;
     const onSubmitForm = vi.fn(
       () =>
         new Promise<void>((resolve) => {

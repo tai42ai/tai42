@@ -18,7 +18,6 @@ from tai42_contract.channels import ReactionClaim
 from tai42_contract.conversations import INBOUND_FORM_MAX_BYTES
 from tai42_kit.interactions import CallbackUrlRefusedError
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
 from tai42_channel_web.routes.callback_pin import CallbackPrefixUnsetError
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping
-from re import _parser as _re_parser  # type: ignore[attr-defined]
+from re import _parser as _re_parser  # pyright: ignore[reportAttributeAccessIssue] - no public name parses a regex
 from typing import Any
 
 from tai42_skeleton.access_control.path_canon import MalformedPathError
@@ -112,7 +112,7 @@ def _emit_not_literal(arg: Any) -> str | None:
     return "a" if arg != ord("a") else "b"
 
 
-def _emit_any(arg: Any) -> str | None:
+def _emit_any(_arg: Any) -> str | None:
     return "x"
 
 
@@ -136,7 +136,7 @@ def _emit_branch(arg: Any) -> str | None:
     return None
 
 
-def _emit_at(arg: Any) -> str | None:
+def _emit_at(_arg: Any) -> str | None:
     return ""
 
 

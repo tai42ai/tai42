@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import override
 
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
@@ -32,9 +33,11 @@ class ThreadedScheduler(RQScheduler):
     A lost Redis connection does not end the thread (:meth:`work`).
     """
 
+    @override
     def _install_signal_handlers(self) -> None:
         """The worker process owns its signals; the stop arrives through :meth:`request_stop`."""
 
+    @override
     def work(self) -> None:
         """Run rq's scheduler loop until it is stopped, again after each Redis connection error, which is logged.
 
@@ -56,7 +59,7 @@ class ThreadedScheduler(RQScheduler):
             else:
                 return
 
-    def start(self) -> threading.Thread:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def start(self) -> threading.Thread:  # pyright: ignore[reportIncompatibleMethodOverride] - the thread it runs on, no fork
         """Run the scheduler loop on a daemon thread of this process, keeping the connection already built.
 
         rq drops the connection before it forks because a client cannot cross the fork; here the

@@ -89,10 +89,10 @@ _GEVENT_SIGNAL_SCRIPT = textwrap.dedent(
 
     monkey.patch_all()
 
-    import json, signal, sys, threading
+    import importlib, json, signal, sys, threading
 
     sys.path.insert(0, sys.argv[1])
-    import conftest  # noqa: F401
+    importlib.import_module("conftest")
     import fakeredis
     from rq import Queue
 
@@ -135,7 +135,7 @@ def test_the_gevent_pool_s_work_loop_thread_replaces_no_signal_handler():
 
 
 def test_mixin_bounds_the_dequeue_poll():
-    class Base:
+    class Base(BaseWorker):
         def __init__(self, queues: Any, *args: Any, **kwargs: Any) -> None:
             self.name = kwargs["name"]
 
@@ -467,17 +467,15 @@ def test_the_worker_connection_carries_the_kit_sync_retry(worker_env, monkeypatc
     the kit's re-entrant one."""
     from tai42_kit.clients.impl.redis import KitSyncRedis, ReentrantPubSub, _LoggedSyncRetry
 
-    from tai42_backend_rq.settings import rq_settings
-
     monkeypatch.setattr(worker_module, "KitSyncRedis", KitSyncRedis)
     monkeypatch.setenv("RQ_REDIS_URL", "redis://configured:6390/2")
     monkeypatch.setenv("RQ_RETRY_ATTEMPTS", "2")
     monkeypatch.setenv("RQ_SOCKET_TIMEOUT", "3")
-    rq_settings.cache_clear()
+    reset_all_settings()
     try:
         _worker, conn = worker_module._build_worker(None, "w1", 500, "solo", None, _no_report)
     finally:
-        rq_settings.cache_clear()
+        reset_all_settings()
 
     assert isinstance(conn, KitSyncRedis)
     assert isinstance(conn.pubsub(), ReentrantPubSub)
@@ -749,7 +747,7 @@ def test_an_idle_worker_stops_within_the_dequeue_poll_bound():
     """
     from rq.exceptions import StopRequested
 
-    class Base:
+    class Base(BaseWorker):
         def __init__(self) -> None:
             self.name = "w1"
             self.polls: list[Any] = []
@@ -887,10 +885,10 @@ def test_prefork_horse_monitor_ticks_while_the_job_runs(monkeypatch: pytest.Monk
     a live worker and RQ abandons the execution mid-run.
     """
     worker = worker_pools.CustomRQWorker.__new__(worker_pools.CustomRQWorker)
-    worker.job_monitoring_interval = 0.05  # type: ignore[attr-defined]
-    worker._horse_pid = 424242  # type: ignore[attr-defined]
-    worker._killed_horse_pid = 0  # type: ignore[attr-defined]
-    worker._report_progress = _no_report  # type: ignore[attr-defined]
+    monkeypatch.setattr(worker, "job_monitoring_interval", 0.05, raising=False)
+    worker._horse_pid = 424242
+    worker._killed_horse_pid = 0
+    worker._report_progress = _no_report
 
     # A horse that has not exited: WNOHANG keeps reporting "not reaped yet".
     monkeypatch.setattr(worker_pools.os, "wait4", lambda pid, flags: (0, 0, None))
@@ -903,10 +901,10 @@ def test_prefork_horse_monitor_ticks_while_the_job_runs(monkeypatch: pytest.Monk
 
 def test_prefork_horse_monitor_returns_the_reaped_horse(monkeypatch: pytest.MonkeyPatch) -> None:
     worker = worker_pools.CustomRQWorker.__new__(worker_pools.CustomRQWorker)
-    worker.job_monitoring_interval = 5  # type: ignore[attr-defined]
-    worker._horse_pid = 424242  # type: ignore[attr-defined]
-    worker._killed_horse_pid = 0  # type: ignore[attr-defined]
-    worker._report_progress = _no_report  # type: ignore[attr-defined]
+    monkeypatch.setattr(worker, "job_monitoring_interval", 5, raising=False)
+    worker._horse_pid = 424242
+    worker._killed_horse_pid = 0
+    worker._report_progress = _no_report
     monkeypatch.setattr(worker_pools.os, "wait4", lambda pid, flags: (424242, 0, "rusage"))
 
     assert worker.wait_for_horse() == (424242, 0, "rusage")
@@ -930,12 +928,12 @@ def test_simple_worker_refreshes_heartbeats_while_a_job_runs(monkeypatch: pytest
     Its heartbeat thread is what keeps both pools on ONE liveness contract."""
     worker = worker_pools.CustomRQSimpleWorker.__new__(worker_pools.CustomRQSimpleWorker)
     spy = _HeartbeatSpy()
-    worker.job_monitoring_interval = spy.job_monitoring_interval  # type: ignore[attr-defined]
-    worker._report_progress = _no_report  # type: ignore[attr-defined]
-    worker._execution_guard = unpatched.os_thread_lock()  # type: ignore[attr-defined]
-    worker._run_guard = unpatched.os_thread_lock()  # type: ignore[attr-defined]
-    worker._running_job_id = None  # type: ignore[attr-defined]
-    worker._stopped_job_id = None  # type: ignore[attr-defined]
+    monkeypatch.setattr(worker, "job_monitoring_interval", spy.job_monitoring_interval, raising=False)
+    worker._report_progress = _no_report
+    worker._execution_guard = unpatched.os_thread_lock()
+    worker._run_guard = unpatched.os_thread_lock()
+    worker._running_job_id = None
+    worker._stopped_job_id = None
     monkeypatch.setattr(worker_pools, "_REFRESH_TICK_SECONDS", 0.005)
     monkeypatch.setattr(type(worker), "maintain_heartbeats", lambda self, job: spy.maintain_heartbeats(job))
     monkeypatch.setattr(type(worker), "prepare_execution", lambda self, job: setattr(self, "execution", job))
@@ -954,14 +952,14 @@ def test_wait_for_horse_after_kill_does_not_self_timeout(monkeypatch: pytest.Mon
     current horse is killed, the poll blocks until it is reaped instead of timing out.
     """
     worker = worker_pools.CustomRQWorker.__new__(worker_pools.CustomRQWorker)
-    worker.job_monitoring_interval = 0.02  # type: ignore[attr-defined]
-    worker._horse_pid = 424242  # type: ignore[attr-defined]
-    worker._killed_horse_pid = 0  # type: ignore[attr-defined]
-    worker._report_progress = _no_report  # type: ignore[attr-defined]
+    monkeypatch.setattr(worker, "job_monitoring_interval", 0.02, raising=False)
+    worker._horse_pid = 424242
+    worker._killed_horse_pid = 0
+    worker._report_progress = _no_report
 
     # Simulate rq's kill_horse recording the target, then a horse that only gets
     # reaped after several polls (longer than job_monitoring_interval).
-    worker._killed_horse_pid = worker._horse_pid  # type: ignore[attr-defined]
+    worker._killed_horse_pid = worker._horse_pid
     calls = {"n": 0}
 
     def fake_wait4(pid: int, flags: int) -> tuple[int, int, object]:
@@ -979,10 +977,10 @@ def test_kill_horse_marks_the_horse_it_kills_so_its_reap_waits_for_it(monkeypatc
     """``kill_horse`` records the target before rq signals it; the reap of that horse then polls
     past ``job_monitoring_interval`` until the horse is gone instead of timing itself out."""
     worker = worker_pools.CustomRQWorker.__new__(worker_pools.CustomRQWorker)
-    worker.job_monitoring_interval = 0.02  # type: ignore[attr-defined]
-    worker._horse_pid = 424242  # type: ignore[attr-defined]
-    worker._killed_horse_pid = 0  # type: ignore[attr-defined]
-    worker._report_progress = _no_report  # type: ignore[attr-defined]
+    monkeypatch.setattr(worker, "job_monitoring_interval", 0.02, raising=False)
+    worker._horse_pid = 424242
+    worker._killed_horse_pid = 0
+    worker._report_progress = _no_report
     signalled: list[tuple[int, signal.Signals]] = []
     monkeypatch.setattr(
         worker_pools.Worker,
@@ -1008,10 +1006,10 @@ def test_kill_horse_marks_the_horse_it_kills_so_its_reap_waits_for_it(monkeypatc
 def test_prefork_horse_monitor_reads_an_already_reaped_horse_as_no_status(monkeypatch: pytest.MonkeyPatch) -> None:
     """A horse that is no longer this process's child is reported as rq reports a vanished horse."""
     worker = worker_pools.CustomRQWorker.__new__(worker_pools.CustomRQWorker)
-    worker.job_monitoring_interval = 5  # type: ignore[attr-defined]
-    worker._horse_pid = 424242  # type: ignore[attr-defined]
-    worker._killed_horse_pid = 0  # type: ignore[attr-defined]
-    worker._report_progress = _no_report  # type: ignore[attr-defined]
+    monkeypatch.setattr(worker, "job_monitoring_interval", 5, raising=False)
+    worker._horse_pid = 424242
+    worker._killed_horse_pid = 0
+    worker._report_progress = _no_report
 
     def _no_child(pid: int, flags: int) -> tuple[int, int, object]:
         raise ChildProcessError(10, "No child processes")
@@ -1035,7 +1033,7 @@ def test_the_worker_applies_the_current_job_budget_to_every_job_it_runs(
 
     prepared: list[Any] = []
 
-    class Base:
+    class Base(BaseWorker):
         def __init__(self, queues: Any, *args: Any, **kwargs: Any) -> None:
             self.name = kwargs["name"]
             self.default_result_ttl = 500
@@ -1072,12 +1070,12 @@ def test_importing_the_worker_loads_no_gevent() -> None:
     """Only ``--pool gevent`` loads gevent (its process prelude), never the import."""
     script = textwrap.dedent(
         """
+        import importlib
         import sys
 
         sys.path.insert(0, sys.argv[1])
-        import conftest  # noqa: F401
-
-        from tai42_backend_rq import worker  # noqa: F401
+        importlib.import_module("conftest")
+        importlib.import_module("tai42_backend_rq.worker")
 
         print(sorted(name for name in sys.modules if name.split(".")[0] == "gevent"))
         """

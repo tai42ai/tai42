@@ -24,6 +24,7 @@ from tests._fakes.stated_languages import StatedLanguages
 from tests._fakes.target_configs import NoTargetConfigs
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOPIC
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.turn import event_door
@@ -32,10 +33,11 @@ from tai42_skeleton.hooks import manager_reach
 from .._fakes.hooks_manager import RecordingHooksManager
 
 
-class _FakeApp:
+class _FakeApp(TaiMCP):
     """Stands in for ``TaiMCP`` — records what the facet forwards to the core."""
 
     def __init__(self) -> None:
+        super().__init__(name="conversations-facet")
         self.accepted: list[tuple] = []
         self.reactions: list[tuple] = []
         self.receipts: list[tuple] = []
@@ -78,11 +80,11 @@ class _FakeApp:
     async def _conversation_accept_reaction(self, channel, our_identity, client_address, cap_key, reaction) -> None:
         self.reactions.append((channel, our_identity, client_address, cap_key, reaction))
 
-    async def _conversation_record_delivery_status(self, channel, provider_message_id, status, *, errors) -> None:
+    async def _conversation_record_delivery_status(self, channel, provider_message_id, status, *, errors=None) -> None:
         self.receipts.append((channel, provider_message_id, status, errors))
 
     async def _conversation_notify_inbound_rejected(
-        self, *, channel_id, recipient, sender_identity, kind, reason, locale
+        self, *, channel_id, recipient, sender_identity, kind, reason, locale=None
     ) -> None:
         self.rejections.append(
             SimpleNamespace(
@@ -99,13 +101,13 @@ class _FakeApp:
 def test_the_facet_satisfies_the_contract_protocol():
     # A channel adapter type-checks against the contract Protocol alone; the runtime
     # conformance check stands in for that here.
-    facet = ConversationsFacet(_FakeApp())  # type: ignore[arg-type]
+    facet = ConversationsFacet(_FakeApp())
     assert isinstance(facet, AppConversations)
 
 
 async def test_channel_side_accept_forwards_to_the_core():
     app = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app)
     message_id = await facet.accept(
         "twilio",
         "+15550001111",
@@ -125,7 +127,7 @@ async def test_channel_side_accept_forwards_to_the_core():
 
 async def test_channel_side_accept_forwards_the_quoted_message_id_through_the_facet_hop():
     app = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app)
     await facet.accept(
         "twilio",
         "+15550001111",
@@ -143,7 +145,7 @@ async def test_channel_side_accept_forwards_the_quoted_message_id_through_the_fa
 
 async def test_channel_side_accept_forwards_params_through_the_facet_hop():
     app = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app)
     params = {"token": "abc-123"}
     await facet.accept(
         "twilio",
@@ -163,7 +165,7 @@ async def test_channel_side_accept_forwards_params_through_the_facet_hop():
 
 async def test_channel_side_accept_forwards_form_through_the_facet_hop():
     app = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app)
     form = {"name": "Alice"}
     await facet.accept(
         "twilio",
@@ -183,7 +185,7 @@ async def test_channel_side_accept_forwards_form_through_the_facet_hop():
 
 async def test_channel_side_accept_forwards_form_tag_through_the_facet_hop():
     app = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app)
     form = {"name": "Alice"}
     await facet.accept(
         "twilio",
@@ -216,7 +218,7 @@ async def test_channel_side_accept_forwards_form_tag_through_the_facet_hop():
 
 async def test_channel_side_accept_reaction_forwards_to_the_core():
     app = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app)
     reaction = MessageReactionIn(
         event_id="R-1", emoji="👍", removed=False, participant="alice", medium_message_id="M-1"
     )
@@ -241,14 +243,14 @@ async def test_accept_reaction_runs_from_the_facet_to_the_reaction_door(monkeypa
 
 async def test_channel_side_record_delivery_status_forwards_to_the_core():
     app = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app)
     await facet.record_delivery_status("twilio", "out-9", DeliveryReceipt.FAILED)
     assert app.receipts == [("twilio", "out-9", DeliveryReceipt.FAILED, None)]
 
 
 async def test_channel_side_accept_forwards_the_medium_message_id_through_the_facet_hop():
     app = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app)
     await facet.accept(
         "twilio",
         "+15550001111",
@@ -266,7 +268,7 @@ async def test_channel_side_accept_forwards_the_medium_message_id_through_the_fa
 
 async def test_channel_side_record_delivery_status_forwards_the_provider_errors():
     app = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app)
     errors = [{"code": 30008, "title": "Unknown error"}]
     await facet.record_delivery_status("twilio", "out-9", DeliveryReceipt.FAILED, errors=errors)
     assert app.receipts == [("twilio", "out-9", DeliveryReceipt.FAILED, errors)]
@@ -274,7 +276,7 @@ async def test_channel_side_record_delivery_status_forwards_the_provider_errors(
 
 async def test_channel_side_notify_inbound_rejected_forwards_to_the_core():
     app_stub = _FakeApp()
-    facet: AppConversations = ConversationsFacet(app_stub)  # type: ignore[arg-type]
+    facet: AppConversations = ConversationsFacet(app_stub)
     await facet.notify_inbound_rejected(
         channel_id="twilio",
         recipient="+15550002222",
@@ -301,7 +303,7 @@ def test_a_non_conforming_object_is_not_the_protocol():
     "method", ["accept", "accept_reaction", "record_delivery_status", "notify_inbound_rejected", "send_recorded"]
 )
 def test_the_facet_exposes_exactly_the_channel_surface(method):
-    facet = ConversationsFacet(_FakeApp())  # type: ignore[arg-type]
+    facet = ConversationsFacet(_FakeApp())
     assert callable(getattr(facet, method))
 
 

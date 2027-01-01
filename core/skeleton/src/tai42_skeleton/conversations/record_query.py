@@ -16,9 +16,10 @@ from typing import Literal
 from redis.asyncio import Redis as AsyncRedis
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.record_keys import _member, _record_matches, _thread_address_suffix
+from tai42_skeleton.conversations.record_keys import _record_matches, _thread_address_suffix
 from tai42_skeleton.conversations.record_pages import (
     MessageSearchPage,
     RouteSearchPosition,
@@ -600,7 +601,7 @@ class RecordQueryMixin(RecordStoreBase):
         """
         thread_key = self.settings.keyspace.thread_index_key(route_name, thread_id)
         for member in await awaited(r.zrevrange(thread_key, 0, _THREAD_SUMMARY_SCAN - 1)):
-            message_id = _member(member)
+            message_id = redis_text(member)
             hashed = await awaited(r.hgetall(self.settings.keyspace.record_key(message_id)))
             if not hashed:
                 continue

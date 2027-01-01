@@ -157,7 +157,7 @@ async def _caller(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[httpx.
     async with instance.app.app_context(manifest):
         monkeypatch.setattr(importlib.import_module(_SCHEDULE_TOOLS), "store", {})
         set_states_service_gate(monkeypatch, configured=True)
-        service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+        service = StatesService(store=FakeStatesStore())
         monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
         register_platform_attach_validators()
         reset_route_index()

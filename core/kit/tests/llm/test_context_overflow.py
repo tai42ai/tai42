@@ -1,7 +1,7 @@
-import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import patch
 
 import pytest
@@ -13,7 +13,8 @@ from langchain.agents.middleware.context_editing import ClearToolUsesEdit
 from langchain.agents.middleware.summarization import DEFAULT_SUMMARY_PROMPT
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.language_models.fake_chat_models import FakeListChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
+from langgraph.graph.message import Messages, add_messages
 from langgraph.runtime import Runtime
 from pydantic import Field
 from tai42_contract.app import tai42_app
@@ -22,7 +23,6 @@ from tai42_contract.template import TemplatedText, TemplateNotFoundError
 from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.llm.middleware.context_overflow import (
     HistorySummarizationMiddleware,
-    areduce_context,
     context_overflow_middlewares,
 )
 from tai42_kit.llm.middleware.trimming import TrimmingMiddleware
@@ -33,7 +33,6 @@ from tai42_kit.llm.settings import (
     SummarizationMiddlewareSettings,
     TrimmingMiddlewareSettings,
 )
-from tai42_kit.settings import reset_all_settings
 
 
 @contextmanager
@@ -129,78 +128,6 @@ class TestMiddlewareFactory:
             await context_overflow_middlewares(_summary_model(), settings=settings)
 
 
-class TestAreduceContext:
-    def test_no_change_returns_none(self):
-        # Trigger far above this tiny history -> nothing to do.
-        mw = ContextEditingMiddleware(edits=[ClearToolUsesEdit(trigger=1_000_000)])
-        msgs = _tool_heavy_history()
-        result = asyncio.run(areduce_context(msgs, _summary_model(), middlewares=[mw]))
-        assert result is None
-
-    def test_context_editing_clears_oldest_tool_output(self):
-        mw = ContextEditingMiddleware(edits=[ClearToolUsesEdit(trigger=20, keep=1)])
-        msgs = _tool_heavy_history()
-        result = asyncio.run(areduce_context(msgs, _summary_model(), middlewares=[mw]))
-        assert result is not None
-        by_id = {m.id: m for m in result}
-        assert by_id["3"].content == "[cleared]"  # oldest tool result cleared
-        assert by_id["5"].content == "Y" * 400  # most recent tool result kept
-
-    async def test_with_no_middlewares_given_it_reduces_as_the_installation_says(self, monkeypatch):
-        monkeypatch.setenv("CONTEXT_OVERFLOW_METHODS", '["context_editing"]')
-        monkeypatch.setenv("CONTEXT_EDITING_TRIGGER_TOKENS", "20")
-        monkeypatch.setenv("CONTEXT_EDITING_KEEP_TOOL_RESULTS", "1")
-        reset_all_settings()
-        try:
-            result = await areduce_context(_tool_heavy_history(), _summary_model())
-        finally:
-            monkeypatch.undo()
-            reset_all_settings()
-        assert result is not None
-        assert [m.content for m in result if isinstance(m, ToolMessage)] == ["[cleared]", "Y" * 400]
-
-    def test_trimming_drops_old_messages(self):
-        mw = TrimmingMiddleware(settings=TrimmingMiddlewareSettings(max_tokens=80))
-        msgs = [
-            HumanMessage("aaaa " * 20, id=str(i)) if i % 2 == 0 else AIMessage("bbbb " * 20, id=str(i))
-            for i in range(8)
-        ]
-        result = asyncio.run(areduce_context(msgs, _summary_model(), middlewares=[mw]))
-        assert result is not None
-        assert len(result) < len(msgs)
-        # The invariant holds through areduce_context too: the newest human survives.
-        assert "6" in {m.id for m in result}
-
-    def test_summarization_replaces_history_with_summary(self):
-        mw = SummarizationMiddleware(
-            model=_summary_model("CONDENSED"),
-            trigger=("tokens", 10),
-            keep=("messages", 2),
-        )
-        msgs = [
-            HumanMessage("hello " * 10, id=str(i)) if i % 2 == 0 else AIMessage("world " * 10, id=str(i))
-            for i in range(8)
-        ]
-        result = asyncio.run(areduce_context(msgs, _summary_model(), middlewares=[mw]))
-        assert result is not None
-        assert "CONDENSED" in result[0].content
-        # recent messages preserved verbatim after the summary
-        assert result[-1].id == "7"
-
-    def test_composed_editing_then_summarization(self):
-        editing = ContextEditingMiddleware(edits=[ClearToolUsesEdit(trigger=20, keep=1)])
-        summarizing = SummarizationMiddleware(
-            model=_summary_model("CONDENSED"),
-            trigger=("tokens", 10),
-            keep=("messages", 2),
-        )
-        result = asyncio.run(
-            areduce_context(_tool_heavy_history(), _summary_model(), middlewares=[editing, summarizing])
-        )
-        assert result is not None
-        assert "CONDENSED" in result[0].content
-
-
 def _history_with_a_large_file() -> list:
     """A short history whose first tool result is a file of 40,000 encoded characters."""
     file = {"type": "file", "base64": "A" * 40_000, "mime_type": "application/pdf"}
@@ -225,10 +152,28 @@ class _RecordingSummaryModel(FakeListChatModel):
         return super()._call(messages, *arguments, **options)
 
 
+async def _sent(history, middlewares):
+    """The messages a model call is sent after ``middlewares`` ran on ``history``; ``None`` where none changed it."""
+    sent: list[AnyMessage] = list(history)
+    for middleware in middlewares:
+        update = await middleware.abefore_model({"messages": sent}, Runtime())
+        if update:
+            sent = cast("list[AnyMessage]", add_messages(cast("Messages", sent), update["messages"]))
+
+    async def answer(request):
+        sent[:] = request.messages
+        return ModelResponse(result=[AIMessage("done")])
+
+    for middleware in middlewares:
+        if isinstance(middleware, ContextEditingMiddleware):
+            await middleware.awrap_model_call(ModelRequest(model=_summary_model(), messages=list(sent)), answer)
+    return None if sent == history else sent
+
+
 async def _reduced(messages, model, settings):
     with _bound_manager():
         middlewares = await context_overflow_middlewares(model, settings=settings)
-        return await areduce_context(messages, model, middlewares=middlewares)
+        return await _sent(messages, middlewares)
 
 
 class TestSummary:
@@ -246,27 +191,10 @@ class TestSummary:
             chat, settings=_settings(["summarization"]), summary_model=summary
         )
         history = [HumanMessage("a" * 800, id="1"), HumanMessage("now", id="2")]
-        reduced = await areduce_context(history, chat, middlewares=middlewares)
+        reduced = await _sent(history, middlewares)
         assert reduced is not None
         assert "BY THE OTHER" in reduced[0].text
         assert (len(chat.prompts), len(summary.prompts)) == (0, 1)
-
-    async def test_a_raw_graphs_summary_is_written_by_the_summary_model_it_gives(self, monkeypatch):
-        monkeypatch.setenv("CONTEXT_OVERFLOW_METHODS", '["summarization"]')
-        monkeypatch.setenv("SUMMARIZATION_MIDDLEWARE_TRIGGER_TOKENS", "100")
-        monkeypatch.setenv("SUMMARIZATION_MIDDLEWARE_KEEP_MESSAGES", "1")
-        reset_all_settings()
-        chat, summary = _RecordingSummaryModel(), _RecordingSummaryModel()
-        history = [HumanMessage("a" * 800, id="1"), HumanMessage("now", id="2")]
-        try:
-            await areduce_context(history, chat, summary_model=summary)
-            asked = (len(chat.prompts), len(summary.prompts))
-            await areduce_context(history, chat)
-        finally:
-            monkeypatch.undo()
-            reset_all_settings()
-        assert asked == (0, 1)
-        assert (len(chat.prompts), len(summary.prompts)) == (1, 1)
 
     @pytest.mark.parametrize(
         ("prompt", "opening"),
@@ -371,10 +299,6 @@ class TestAFileInTheHistory:
         [editing] = await context_overflow_middlewares(_summary_model(), settings=settings)
         await editing.awrap_model_call(ModelRequest(model=_summary_model(), messages=history), answer)
         assert [message.content for message in sent] == [message.content for message in history]
-
-    async def test_a_raw_graph_clears_no_result_for_it(self):
-        settings = _settings(["context_editing"], clear_at=1000)
-        assert await _reduced(_history_with_a_large_file(), _summary_model(), settings) is None
 
     async def test_it_alone_brings_no_summary(self):
         model = _RecordingSummaryModel()

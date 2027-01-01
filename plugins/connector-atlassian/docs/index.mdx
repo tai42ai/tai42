@@ -1,6 +1,6 @@
 ---
-title: "Atlassian connector"
-description: "Set up the Atlassian 3LO app, granular scopes, and credentials for the Jira, Confluence, and Compass connector."
+title: 'Atlassian connector'
+description: 'Set up the Atlassian 3LO app, granular scopes, and credentials for the Jira, Confluence, and Compass connector.'
 ---
 
 Registers the `atlassian` connector: one Atlassian OAuth 2.0 (3LO) connection per
@@ -61,11 +61,11 @@ host.
 Atlassian refuses an app that mixes classic and granular scopes, so every scope below
 is granular.
 
-| Product | Scopes |
-| --- | --- |
-| Jira | `read:issue:jira`, `read:issue-meta:jira`, `read:project:jira`, `read:comment:jira`, `read:attachment:jira`, `read:issue-worklog:jira`, `read:jql:jira`, `read:board-scope:jira-software`, `read:sprint:jira-software`, `write:issue:jira`, `write:comment:jira`, `write:issue-worklog:jira`, `delete:issue:jira`, `write:sprint:jira-software` |
-| Confluence | `read:page:confluence`, `read:hierarchical-content:confluence`, `read:comment:confluence`, `read:space:confluence`, `write:page:confluence`, `read:content-details:confluence` |
-| Compass | `read:component:compass`, `write:component:compass` |
+| Product    | Scopes                                                                                                                                                                                                                                                                                                                                          |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Jira       | `read:issue:jira`, `read:issue-meta:jira`, `read:project:jira`, `read:comment:jira`, `read:attachment:jira`, `read:issue-worklog:jira`, `read:jql:jira`, `read:board-scope:jira-software`, `read:sprint:jira-software`, `write:issue:jira`, `write:comment:jira`, `write:issue-worklog:jira`, `delete:issue:jira`, `write:sprint:jira-software` |
+| Confluence | `read:page:confluence`, `read:hierarchical-content:confluence`, `read:comment:confluence`, `read:space:confluence`, `write:page:confluence`, `read:content-details:confluence`                                                                                                                                                                  |
+| Compass    | `read:component:compass`, `write:component:compass`                                                                                                                                                                                                                                                                                             |
 
 The sign-in also asks for `offline_access`: it is what makes the refresh token available,
 so a connection survives the access token's expiry. The authorize request adds
@@ -74,9 +74,9 @@ so a connection survives the access token's expiry. The authorize request adds
 Atlassian serves all three products at `https://mcp.atlassian.com/v1/mcp/authv2`.
 
 <Warning>
-Atlassian publishes no 3LO revocation endpoint, so disconnecting removes the stored
-token from this deployment but cannot revoke it at Atlassian. Revoke the app's access
-from the Atlassian account's connected-apps screen when that matters.
+  Atlassian publishes no 3LO revocation endpoint, so disconnecting removes the stored token from
+  this deployment but cannot revoke it at Atlassian. Revoke the app's access from the Atlassian
+  account's connected-apps screen when that matters.
 </Warning>
 
 ## Connect an account

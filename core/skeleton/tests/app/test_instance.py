@@ -319,7 +319,7 @@ def test_apply_logging_settings_applies_configured_level(monkeypatch, root_logge
     # A root handler with the kit format (which names the logger) is installed.
     formatter = root_logger_restored.handlers[0].formatter
     assert formatter is not None
-    assert "%(name)s" in formatter._fmt  # type: ignore[union-attr]
+    assert "%(name)s" in formatter._fmt
 
 
 def test_apply_logging_settings_reapplies_after_level_change(monkeypatch, root_logger_restored):

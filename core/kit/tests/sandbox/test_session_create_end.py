@@ -6,10 +6,10 @@ The end leaves no compute, keeps the disks, and leaves the key as the create's t
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from tai42_contract.sandbox import SandboxCreateTakenOverError, SandboxError, SandboxWorkspaceHeldError
@@ -368,7 +368,7 @@ async def _taken_by_another(sandbox: FakeSandbox) -> None:
     row = await row_of(sandbox)
     assert row is not None
     async with sandbox._store.client() as redis:
-        await redis.hset(sandbox.session_ledger._row_key(row.id), "claim", "another")  # pyright: ignore[reportGeneralTypeIssues]
+        await cast("Awaitable[int]", redis.hset(sandbox.session_ledger._row_key(row.id), "claim", "another"))
 
 
 @pytest.mark.parametrize("way", _EVERY_WAY)

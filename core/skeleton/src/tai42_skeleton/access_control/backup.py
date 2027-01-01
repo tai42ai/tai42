@@ -241,15 +241,10 @@ async def _restore_token(token: dict[str, Any], report: BackupSectionReport) -> 
         report.details["skipped_existing"] += 1
         return
     owner_user_id = (token.get("policy_data") or {}).get(OWNER_USER_ID_CLAIM)
-    if state != "orphaned" and not (isinstance(owner_user_id, str) and owner_user_id):
-        report.errors.append(f"token {user_id!r}: no owner claim (ownerless key; re-initialize the deployment)")
-        report.skipped += 1
-        return
     try:
         if state == "orphaned":
             api_key = await api_key_lifecycle.remint_orphaned_api_key(user_id, description)
-        else:
-            assert isinstance(owner_user_id, str)  # noqa: S101 — narrowed by the guard above
+        elif isinstance(owner_user_id, str) and owner_user_id:
             stored_condition = token.get("condition")
             # Parse the stored templated-text document back through the contract so a
             # malformed one is refused here, never restored as a silently dropped condition.
@@ -271,6 +266,10 @@ async def _restore_token(token: dict[str, Any], report: BackupSectionReport) -> 
                 owner_may_be_disabled=True,
                 key_fingerprint=(token.get("policy_data") or {}).get(KEY_FINGERPRINT_CLAIM),
             )
+        else:
+            report.errors.append(f"token {user_id!r}: no owner claim (ownerless key; re-initialize the deployment)")
+            report.skipped += 1
+            return
     except ValueError as exc:
         # Per-token failure (collided id, absent scope, bad condition) surfaced loudly.
         report.errors.append(f"token {user_id!r}: {exc}")

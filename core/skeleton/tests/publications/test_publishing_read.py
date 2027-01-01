@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from tai42_skeleton.operations.errors import NotSupportedError
@@ -18,6 +16,7 @@ from tai42_skeleton.publications.publishing_read import (
 )
 
 from .._deployment_settings import set_public_base_url, set_publish_domain, turn_default_database_on
+from ._pages import PagesKind
 
 
 @pytest.fixture(autouse=True)
@@ -132,7 +131,7 @@ def test_the_page_kinds_stand_beside_the_facts(monkeypatch: pytest.MonkeyPatch) 
     reset_page_kind_registry()
     try:
         for name in ("poll", "board"):
-            register_page_kind(SimpleNamespace(name=name))  # pyright: ignore[reportArgumentType]
+            register_page_kind(PagesKind(name))
         require_publishing()
         assert [kind.name for kind in installed_page_kinds()] == ["board", "poll"]
     finally:

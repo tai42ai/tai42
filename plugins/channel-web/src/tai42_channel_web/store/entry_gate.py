@@ -10,10 +10,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from tai42_kit.clients.impl.redis import glob_escape, queue_window_count, scan_iter
+from tai42_kit.clients.redis_text import redis_text
 from tai42_kit.conversations.pending_reply import seconds_until
 
 from tai42_channel_web.settings import web_settings
-from tai42_channel_web.store.connection import _as_str, _now_iso, _redis
+from tai42_channel_web.store.connection import _now_iso, _redis
 
 _GATE_PREFIX = "channel:web:entry_gate:"
 _CODE_PREFIX = "channel:web:entry_code:"
@@ -115,15 +116,6 @@ async def mint_entry_code(identity: str, label: str | None, expires_at: datetime
     return raw_code, code_id
 
 
-async def get_entry_code(identity: str, code_id: str) -> EntryCode | None:
-    """The stored record for one code id, or ``None`` when it is unknown or expired."""
-    async with _redis() as redis:
-        raw = await redis.get(_entry_code_key(identity, code_id))
-    if raw is None:
-        return None
-    return _decode_entry_code(code_id, raw)
-
-
 async def _scan_records(pattern: str, prefix: str) -> AsyncIterator[tuple[str, str]]:
     """Each stored record under ``pattern``: its key after ``prefix``, and its value.
 
@@ -131,10 +123,10 @@ async def _scan_records(pattern: str, prefix: str) -> AsyncIterator[tuple[str, s
     """
     async with _redis() as redis:
         async for key in scan_iter(redis, pattern):
-            key_str = _as_str(key)
+            key_str = redis_text(key)
             raw = await redis.get(key_str)
             if raw is not None:
-                yield key_str[len(prefix) :], _as_str(raw)
+                yield key_str[len(prefix) :], redis_text(raw)
 
 
 def _oldest_first(codes: list[EntryCode]) -> list[EntryCode]:

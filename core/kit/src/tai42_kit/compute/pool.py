@@ -29,6 +29,7 @@ import weakref
 from collections.abc import Callable
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
+from typing import override
 
 from pebble import ProcessExpired, ProcessPool
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
@@ -57,7 +58,8 @@ class _PipeRecordingContext(multiprocessing.context.SpawnContext):
         super().__init__()
         self.pipe_ends: list[multiprocessing.connection.Connection] = []
 
-    def Pipe(  # noqa: N802 - the multiprocessing context's method name
+    @override
+    def Pipe(
         self, duplex: bool = True
     ) -> tuple[multiprocessing.connection.Connection, multiprocessing.connection.Connection]:
         with _pipes_lock:

@@ -21,6 +21,7 @@ from tai42_kit.settings import KeyMaterial, TaiBaseSettings
 
 from tai42_e2e_fixtures.probe_record import ProbeRedisSettings, push_probe_record
 from tai42_e2e_fixtures.tool_display import E2E_ECHO_ANNOTATIONS, E2E_ECHO_TITLE
+from tai42_e2e_fixtures.tools.length_bound import require_length_within
 
 
 class E2eProbeSecretSettings(TaiBaseSettings):
@@ -231,6 +232,9 @@ def _require_hold_bound(tool: str, seconds: float) -> None:
         raise ValueError(f"{tool} needs 0 < seconds <= {_HOLD_BOUND_SECONDS}, got {seconds}")
 
 
+_SLEEP_BOUND_SECONDS = 30
+
+
 @tai42_app.tools.tool(tags={"e2e"})
 async def e2e_record(key: str, value: str) -> str:
     """RPUSH ``{"value", "pid"}`` onto the Redis list ``e2e:rec:{key}`` so the
@@ -295,9 +299,8 @@ async def e2e_sleep(seconds: float) -> str:
     the target of background tool-run tests."""
     import asyncio
 
-    if seconds > 30:
-        raise ValueError(f"e2e_sleep bound exceeded: {seconds} > 30 seconds")
-    await asyncio.sleep(seconds)  # noqa: TID251 — the observed work under test, bounded above
+    require_length_within("e2e_sleep", seconds, _SLEEP_BOUND_SECONDS)
+    await asyncio.sleep(seconds)  # noqa: TID251 - the tool is a call of this length
     return "slept"
 
 
@@ -316,10 +319,9 @@ async def e2e_slow_task(key: str, seconds: float) -> str:
     back is caused by the crash, not by a self-completing sleep."""
     import asyncio
 
-    if seconds > 30:
-        raise ValueError(f"e2e_slow_task bound exceeded: {seconds} > 30 seconds")
+    require_length_within("e2e_slow_task", seconds, _SLEEP_BOUND_SECONDS)
     await _push_marker(key, "started")
-    await asyncio.sleep(seconds)  # noqa: TID251 — the observed in-flight work, bounded above
+    await asyncio.sleep(seconds)  # noqa: TID251 - the job a test finds in flight
     return "done"
 
 
@@ -331,10 +333,9 @@ async def e2e_blocking_task(key: str, seconds: float) -> str:
     under a green pool's patching the sleep is cooperative instead."""
     import time
 
-    if seconds > 30:
-        raise ValueError(f"e2e_blocking_task bound exceeded: {seconds} > 30 seconds")
+    require_length_within("e2e_blocking_task", seconds, _SLEEP_BOUND_SECONDS)
     await _push_marker(key, "started")
-    time.sleep(seconds)  # noqa: TID251 — the observed blocked work, bounded above
+    time.sleep(seconds)  # noqa: TID251 - blocks its thread, as the liveness probe must see
     return "done"
 
 
@@ -379,7 +380,7 @@ async def e2e_drain_hold(key: str, seconds: int = 300) -> str:
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
 
-    from tai42_e2e.waiting import wait_for_async
+    from tai42_e2e_waiting import wait_for_async
 
     _require_hold_bound("e2e_drain_hold", seconds)
 
@@ -416,10 +417,9 @@ async def e2e_drain_probe(key: str, seconds: float) -> str:
     client on the epoch current when it runs."""
     import asyncio
 
-    if seconds > 30:
-        raise ValueError(f"e2e_drain_probe bound exceeded: {seconds} > 30 seconds")
+    require_length_within("e2e_drain_probe", seconds, _SLEEP_BOUND_SECONDS)
     await _push_marker(key, "started")
-    await asyncio.sleep(seconds)  # noqa: TID251 — the observed in-flight work, bounded above
+    await asyncio.sleep(seconds)  # noqa: TID251 - the span between the marks a drain must cover
     await _push_marker(key, "done")
     return "done"
 

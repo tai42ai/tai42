@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 from tai42_contract.states import StateSubject
 from tai42_contract.tools import RetryLevel, ToolRetry
 
+from tai42_skeleton.operations.tool_call_fields import ToolCallFields
+
 # The machine-readable code + message the tool-run OFF refusal carries when the
 # store is unconfigured. Hoisted so the submit refusal reads one way.
 _NOT_CONFIGURED_CODE = "tool-runs-not-configured"
@@ -33,7 +35,7 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-class ToolRunSubmission(BaseModel):
+class ToolRunSubmission(ToolCallFields):
     """A background tool-run submission: the ``tool_name``, its ``arguments``, an optional subject and a retry choice.
 
     Mirrors the shape ``read_tool_call`` enforces at runtime.
@@ -42,8 +44,6 @@ class ToolRunSubmission(BaseModel):
     supervisor deposits it as the run's ``StateContext``); a run whose tool never parks ignores it.
     """
 
-    tool_name: str = Field(min_length=1, description="Registered tool name.")
-    arguments: dict[str, object] = Field(default_factory=dict, description="Tool keyword arguments.")
     subject: StateSubject | None = Field(
         default=None, description="The addressed subject an async park of the detached run indexes under."
     )

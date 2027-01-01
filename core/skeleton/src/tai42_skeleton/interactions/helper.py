@@ -218,22 +218,15 @@ async def ask(
     ``pydantic.ValidationError``, and one naming a stored media the ask may not take
     ``BadRequestError``, each before any state is written.
 
+    Each argument means what :class:`~tai42_contract.interactions.Ask` says of it; what follows is what
+    this implementation does with it.
+
     ``link`` is required for ``answer_format="external"`` (unless a ``channel``
     delivers the question) and forbidden otherwise.
 
-    ``verifier`` (a :class:`~tai42_contract.hooks.TopicVerifierBinding`, or its
-    ``{"verifier", "config"}`` mapping validated into one before any state is written)
-    binds a registered webhook verifier to the external callback so the signed
-    server-to-server answer is authenticated before it is recorded; it is only valid
-    with ``answer_format="external"`` (a verifier is meaningless without the external
-    callback route). It is stashed
+    ``verifier`` given as a mapping is validated into a
+    :class:`~tai42_contract.hooks.TopicVerifierBinding` before any state is written. It is stashed
     server-side in the ``format_payload`` and stripped from the client frame.
-
-    ``sensitive`` marks the answer body as not-to-be-persisted AND wraps the
-    returned ``answer`` in a ``SecretValue``: the caller reaches the real answer only
-    through ``reveal()`` (its repr and JSON dump refuse to expose it), while the
-    durable answered record keeps only the status (no response body). Use it for
-    credentials or personal data.
 
     ``channel`` names a registered channel that delivers the question to a human
     on an external medium; ``None`` keeps the default Studio-inbox-only surface.
@@ -275,37 +268,15 @@ async def ask(
     is forbidden when ``channel`` is ``None`` (an address is meaningless
     without a channel to send on).
 
-    ``on_mismatch`` is the per-ask digression policy the shared inbound-answer
-    ladder reads when a LIVE channel-delivered ask REFUSES a participant reply
-    (the reply did not fit the format).
-    ``AnswerMismatchPolicy.RETRY`` (the default) keeps the ask
-    parked and tells the participant what is expected so they answer again in place;
-    ``AnswerMismatchPolicy.BRIDGE`` treats an unmatched reply as a DIGRESSION —
-    keep the ask parked with NO participant notice and hand the reply to the
-    conversation as a fresh routed turn, so the ask ends only by a real answer or
-    its timeout. It rides both the durable ``InteractionRequest`` (attribution) and
+    ``on_mismatch`` rides both the durable ``InteractionRequest`` (attribution) and
     the ``ChannelDelivery`` the channel copies onto the ``Correlation`` it parks
-    (the ladder's authoritative read). It takes effect only on a channel-delivered
-    ask; an inbox-only ask records it but never reaches the ladder.
+    (the inbound-answer ladder's authoritative read).
 
-    ``audience`` is the principal the question is addressed to; the write clamp decides it by
-    the asker's role (unset: a non-administrator's ask addresses their own principal, an
-    administrator's none) and the record carries its kind beside it. It is the isolation axis — a WHO, distinct from
-    ``recipient`` (a channel delivery address — a WHERE) — and the two may be set
-    together (address the question to principal A AND deliver it over a channel).
+    The record carries the kind of the ``audience`` beside it.
 
-    ``media`` is optional display content rendered WITH the question — a list of
-    ``MediaItem`` (or their dict form) each ``{"kind": "image"|"link", "url",
-    "caption"?}``. An ``image`` url is an absolute ``https`` URL or a ``data:image/*``
-    URI; a ``link`` url is an absolute ``http(s)`` URL; ``caption`` is the image alt
-    text / link label. Bounded by a loose item count within a per-question total URI
-    budget. It never becomes part of the answer — the human still answers via
-    ``answer_format``. It renders in the Studio inbox AND, when a ``channel`` delivers
-    the question, rides the delivery (as ``ChannelDelivery.media`` — the SAME stored
-    items, each served reference as the channel's reader fetches it) so the
-    channel shows it alongside the question text. Media is an ENHANCEMENT, not
-    structure, so it rides no capability flag: a channel that renders only text simply
-    ignores ``delivery.media`` and shows the question, never refusing the send.
+    ``media`` rides a ``channel`` delivery as ``ChannelDelivery.media``: the same stored items, each
+    served reference as the channel's reader fetches it. It rides no capability flag: a channel that
+    renders only text shows the question without it, never refusing the send.
     An item, or a form page's image, naming a stored media by its served reference may be the asking principal's
     pending upload where the question is delivered into a conversation, whose record then
     owns it; any other question takes only a media the platform already holds.
@@ -316,64 +287,26 @@ async def ask(
     nothing). It is stored on the question and rides a ``channel`` delivery alike; it is
     forbidden on ``confirm``/``form``/``external``.
 
-    ``data`` and ``pages`` enrich a ``form`` ask for ONE send (forbidden on every other
-    format, refused loudly). ``data`` (a ``FormData`` or its dict) prefills ``values``
-    into the form's controls and supplies per-send ``options`` — a choice list that
-    REPLACES a property's schema ``enum`` for this send only, so a variant needs no
-    re-published form. ``pages`` (a list of ``FormPage`` or their dicts) splits the form
-    into ordered steps, each naming the top-level properties it collects; every property
-    appears exactly once and absent ``pages`` means one page. Both are validated against
-    the form's schema when the ``InteractionRequest`` is built (before any state is
-    written) and, on a ``channel`` ask, ride the delivery so the channel renders the
-    prefill, the per-send choices and the steps; the answer is the union of all fields.
+    ``data`` and ``pages`` are validated against the form's schema when the ``InteractionRequest`` is
+    built, before any state is written. On a ``channel`` ask they ride the delivery, so the channel
+    renders the prefill, the per-send choices and the steps.
 
-    ``reaction_tool`` and ``reactions`` make a FORM ask REACT while it is open (forbidden on
-    every other format). ``reaction_tool`` names a registered tool run — under the park's
-    rebound identity and state context — whenever a declared trigger fires; ``reactions``
-    (a ``FormReactions`` or its dict) declares those triggers (``field_changed``,
-    ``page_advanced``, ``submitted``), the ``choices`` fields a reaction may re-supply and the
-    ``deadline_seconds`` one reaction may take (absent, the installation's).
-    The two are halves of one declaration: each requires the other, a reacting form must be
-    ``mode="async"``, and any ``choices`` field requires the ``submitted`` trigger (the request
-    model enforces all three loudly). A reacting form over a ``channel`` requires that channel
-    to advertise ``supports_form_reaction`` (refused loudly otherwise); a ``channel=None``
-    reacting form is served by the in-app reaction door. Absent both is a static form.
+    The request model refuses a ``reaction_tool`` without ``reactions`` and ``reactions`` without a
+    ``reaction_tool``, a reacting form that is not ``mode="async"``, and a ``choices`` field without the
+    ``submitted`` trigger.
 
-    ``wording`` (a ``Wording`` or its dict) is the OPTIONAL per-send catalogue of the question's
-    platform-drawn texts — a form's chrome, a choice list's control words, a non-form question's
-    answer controls, the lines of the delivery message, the pages a link opens, and status copy —
-    grouped by what each decorates. Each member is admitted only on a send that draws it (a member a
-    format has no control for is refused loudly, never silently dropped); absent, every surface
-    shows its own word. It rides a ``channel`` delivery so the channel draws the caller's text.
+    ``wording`` rides a ``channel`` delivery, so the channel draws the caller's text.
 
-    ``time_zone`` is the IANA time zone of the people asked: a form's moving dates are counted from
-    its day (absent, from UTC's), and a date and time answered without an offset is read in it.
+    An async ask persists (and optionally delivers) the question exactly as a sync one does, and a later
+    answer or expiry runs the current driver's resume continuation. It requires a resuming driver bound
+    in the ``resume_continuation_tool`` context and a bound execution identity to rebind that
+    continuation as: both are raised loudly when absent, never silently degraded to a blocking wait. One
+    that would park a call deferred past the reply raises
+    :class:`~tai42_contract.states.errors.DeferredCallRefusedError`. ``expiry_at`` is forbidden with
+    ``mode="sync"``.
 
-    ``mode`` selects the wait discipline. ``"sync"`` (the default) blocks and
-    returns the typed answer as described above. ``"async"`` PARKS the caller: it
-    persists (and optionally delivers) the question exactly as sync does but
-    returns a ``SuspendedInteraction`` sentinel IMMEDIATELY instead of blocking,
-    and a later answer OR expiry resumes work out of band by running the CURRENT
-    driver's resume continuation. An async ask requires a resuming driver bound in
-    the ``resume_continuation_tool`` context AND a bound execution identity to
-    rebind that continuation as — both are raised loudly when absent, never
-    silently degraded to a blocking wait. One that would park a call deferred past the reply raises
-    :class:`~tai42_contract.states.errors.DeferredCallRefusedError`. ``expiry_at`` is the async park deadline
-    (when the parked question expires); it is mutually exclusive with a sync
-    ``timeout`` (``check_ask_timing`` enforces it) and forbidden with ``mode="sync"``.
-
-    ``to`` addresses the ask. ``"user"`` (the default) is a human answered through the
-    inbox/callback/channel surfaces. ``"caller"`` addresses another RUN: the ask carries NO
-    out-of-band delivery — no callback ticket, no channel send, no notification — it parks the
-    asking run and its answer is handed back by the run that resolves it. A ``"caller"`` ask is
-    always ``mode="async"`` (a sync one is refused) and requires an ambient state context.
-
-    ``payload`` is a structured value a ``"caller"`` ask hands the resolving run in place of (or
-    beside) ``question``; when given, ``question`` may be empty. Forbidden on a ``"user"`` ask.
-
-    ``on_expiry`` selects what the expiry reaper does when a parked ask's deadline lapses
-    unanswered: ``"kill"`` (the default) tears the whole run chain down; ``"resume"`` resumes the
-    continuation with the expiry marker. Read only for an async park.
+    A ``to="caller"`` ask mints no callback ticket, sends over no channel and notifies nobody; a sync one
+    is refused. ``on_expiry`` is read only for an async park.
 
     Inside a session (the session deposited its asker around the act) the ask is the session's:
     addressed to its owner and delivered through its door, so an ``audience`` naming anyone else, a

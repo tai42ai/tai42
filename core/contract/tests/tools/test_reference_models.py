@@ -8,6 +8,8 @@ from pydantic import ValidationError
 from tai42_contract import tools
 from tai42_contract.tools import ComposedToolRef, ReferenceHolder
 
+from .._refusals import assert_frozen
+
 
 def test_reference_holder_round_trips():
     holder = ReferenceHolder(
@@ -49,8 +51,7 @@ def test_reference_holder_refuses_an_unknown_key():
 
 def test_reference_holder_is_frozen():
     holder = ReferenceHolder(kind="hook", tag="hooks", name="h", summary="hook 'h'")
-    with pytest.raises(ValidationError):
-        holder.name = "other"  # type: ignore[misc]
+    assert_frozen(holder)
 
 
 def test_composed_tool_ref_round_trips():

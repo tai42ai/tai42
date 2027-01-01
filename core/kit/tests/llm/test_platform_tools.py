@@ -10,8 +10,9 @@ from typing import Any
 import pytest
 from fastmcp.utilities.types import Audio, File, Image
 from langchain.agents.middleware import ToolCallRequest
-from langchain_core.messages import ToolMessage
+from langchain_core.messages import ToolCall, ToolMessage
 from langchain_core.tools import ToolException
+from langgraph.prebuilt import ToolRuntime
 from mcp.types import Annotations, BlobResourceContents, EmbeddedResource, ResourceLink, TextContent
 from pydantic import AnyUrl
 from pydantic_core import to_jsonable_python
@@ -47,8 +48,8 @@ class _RecordingCall:
         return self.result
 
 
-def _tool_call(name: str, args: dict[str, Any]) -> dict[str, Any]:
-    return {"type": "tool_call", "id": "call-1", "name": name, "args": args}
+def _tool_call(name: str, args: dict[str, Any]) -> ToolCall:
+    return ToolCall(type="tool_call", id="call-1", name=name, args=args)
 
 
 def _b64(data: bytes) -> str:
@@ -402,7 +403,10 @@ def test_a_name_bound_twice_is_refused_by_the_first_repeat() -> None:
 
 
 def _request() -> ToolCallRequest:
-    return ToolCallRequest(tool_call=_tool_call("lookup", {}), tool=None, state={}, runtime=None)  # type: ignore[arg-type]
+    runtime: ToolRuntime[None, dict[str, Any]] = ToolRuntime(
+        state={}, context=None, config={}, stream_writer=lambda _chunk: None, tool_call_id="call-1", store=None
+    )
+    return ToolCallRequest(tool_call=_tool_call("lookup", {}), tool=None, state={}, runtime=runtime)
 
 
 def test_on_error_answers_a_tool_exception_with_its_text() -> None:

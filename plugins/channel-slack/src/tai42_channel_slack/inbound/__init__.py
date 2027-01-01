@@ -10,4 +10,6 @@ their own decoders and register their routes.
 Importing this package registers both doors as a side effect via the imports below.
 """
 
-from tai42_channel_slack.inbound import events, interactive  # noqa: F401  (route-registration side-effect)
+from tai42_channel_slack.inbound import events, interactive
+
+__all__ = ["events", "interactive"]

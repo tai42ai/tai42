@@ -28,7 +28,7 @@ from tai42_kit.access_control.registry import (
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
+def _clean_registry() -> Iterator[None]:
     """Run each test against an empty identity registry.
 
     The registry is module-global state. Each test runs it fresh; the process's own registrations,

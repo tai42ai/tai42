@@ -5,6 +5,7 @@ Plus the reads of the op-ledger and default record retention windows from the st
 
 from __future__ import annotations
 
+from psycopg import sql
 from psycopg.rows import dict_row
 from tai42_contract.states.errors import StatesError
 from tai42_contract.states.models import MAX_RETENTION_DAYS
@@ -49,13 +50,15 @@ class _RetentionStore:
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "  # noqa: S608 constant status predicates, no input
-                "AND COALESCE(d.retention_days, %(default)s) IS NOT NULL "
-                "AND now() - r.updated_at > make_interval(days => COALESCE(d.retention_days, %(default)s)) "
-                "AND NOT EXISTS (SELECT 1 FROM state_outbox CROSS JOIN LATERAL unnest(record_keys) AS written "
-                f"WHERE {UNAPPLIED} AND written::jsonb = jsonb_build_array("
-                "r.state, r.target_kind, r.target_name, r.subject_kind, r.subject_key)) "
-                "RETURNING r.state",
+                sql.SQL(
+                    "DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "
+                    "AND COALESCE(d.retention_days, %(default)s) IS NOT NULL "
+                    "AND now() - r.updated_at > make_interval(days => COALESCE(d.retention_days, %(default)s)) "
+                    "AND NOT EXISTS (SELECT 1 FROM state_outbox CROSS JOIN LATERAL unnest(record_keys) AS written "
+                    "WHERE {unapplied} AND written::jsonb = jsonb_build_array("
+                    "r.state, r.target_kind, r.target_name, r.subject_kind, r.subject_key)) "
+                    "RETURNING r.state"
+                ).format(unapplied=UNAPPLIED),
                 {"default": default_retention_days},
             )
             counts: dict[str, int] = {}

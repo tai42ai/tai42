@@ -3,32 +3,35 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any, Final, LiteralString, cast
+from typing import Any, Final
 
+from psycopg import sql
 from psycopg.rows import dict_row
 from tai42_contract.sandbox_profiles import SandboxProfile
 from tai42_kit.clients.impl.postgres import read_connection
-from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, remove_owned_rows
+from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, read_owned_rows, remove_owned_rows
 
 _STORE: Final = "sandbox profile store"
 
 #: The columns an edit changes, each a field of the record.
 _VALUES: Final = ("description", "network", "cpu", "memory_mb", "disk_class", "idle_seconds")
 _WRITTEN: Final = ("name", *_VALUES, "ownership")
-_COLUMNS: Final = f"{', '.join(_WRITTEN)}, created_at, updated_at"
+_COLUMNS: Final = sql.SQL(", ").join(map(sql.Identifier, (*_WRITTEN, "created_at", "updated_at")))
 
-_SELECT: Final = f"SELECT {_COLUMNS} FROM sandbox_profiles "  # noqa: S608 constant columns
-_INSERT: Final = (
-    f"INSERT INTO sandbox_profiles ({', '.join(_WRITTEN)}) "  # noqa: S608 constant columns
-    f"VALUES ({', '.join(f'%({column})s' for column in _WRITTEN)}) ON CONFLICT (name) "
+_LIST: Final = sql.SQL("SELECT {columns} FROM sandbox_profiles ORDER BY name").format(columns=_COLUMNS)
+_READ: Final = sql.SQL("SELECT {columns} FROM sandbox_profiles WHERE name = %s").format(columns=_COLUMNS)
+_INSERT: Final = sql.SQL("INSERT INTO sandbox_profiles ({written}) VALUES ({values}) ON CONFLICT (name) ").format(
+    written=sql.SQL(", ").join(map(sql.Identifier, _WRITTEN)),
+    values=sql.SQL(", ").join(map(sql.Placeholder, _WRITTEN)),
 )
-_CREATE: Final = f"{_INSERT}DO NOTHING RETURNING {_COLUMNS}"
-_REPLACE: Final = (
-    f"{_INSERT}DO UPDATE SET {', '.join(f'{column} = EXCLUDED.{column}' for column in _WRITTEN[1:])}, "
-    f"updated_at = now() RETURNING {_COLUMNS}"
+_CREATE: Final = sql.SQL("{insert}DO NOTHING RETURNING {columns}").format(insert=_INSERT, columns=_COLUMNS)
+_REPLACE: Final = sql.SQL("{insert}DO UPDATE SET {assignments}, updated_at = now() RETURNING {columns}").format(
+    insert=_INSERT,
+    assignments=sql.SQL(", ").join(
+        sql.SQL("{column} = EXCLUDED.{column}").format(column=sql.Identifier(column)) for column in _WRITTEN[1:]
+    ),
+    columns=_COLUMNS,
 )
 
 
@@ -38,23 +41,19 @@ def _record(row: Mapping[str, Any]) -> SandboxProfile:
 
 async def list_profiles() -> list[SandboxProfile]:
     """Every sandbox profile, in name order; a deployment with no skeleton database holds none."""
-    if not component_store_configured(SKELETON_COMPONENT):
-        return []
-    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(_SELECT + "ORDER BY name")
-        return [_record(row) for row in await cur.fetchall()]
+    return [_record(row) for row in await read_owned_rows(_STORE, _LIST)]
 
 
 async def read_profile(name: str) -> SandboxProfile | None:
     """The sandbox profile ``name``, or ``None`` where none stands."""
     async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(_SELECT + "WHERE name = %s", (name,))
+        await cur.execute(_READ, (name,))
         row = await cur.fetchone()
     return None if row is None else _record(row)
 
 
-async def _write(cur: Any, statement: str, params: Mapping[str, Any]) -> SandboxProfile | None:
-    await cur.execute(cast("LiteralString", statement), params)
+async def _write(cur: Any, statement: sql.Composed, params: Mapping[str, Any]) -> SandboxProfile | None:
+    await cur.execute(statement, params)
     row = await cur.fetchone()
     return None if row is None else _record(row)
 
@@ -72,11 +71,18 @@ async def create_profile(profile: SandboxProfile) -> SandboxProfile | None:
 async def edit_profile(name: str, values: Mapping[str, Any]) -> SandboxProfile | None:
     """Set the fields ``values`` holds of the profile ``name`` and nothing else of it; ``None`` where none stands."""
     changed = [column for column in _VALUES if column in values]
-    assigned = "".join(f"{column} = %({column})s, " for column in changed)
+    assigned = sql.Composed(
+        [
+            sql.SQL("{column} = {value}, ").format(column=sql.Identifier(column), value=sql.Placeholder(column))
+            for column in changed
+        ]
+    )
     async with owned_rows_pool(_STORE) as pool, pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         return await _write(
             cur,
-            f"UPDATE sandbox_profiles SET {assigned}updated_at = now() WHERE name = %(name)s RETURNING {_COLUMNS}",  # noqa: S608 constant columns
+            sql.SQL(
+                "UPDATE sandbox_profiles SET {assigned}updated_at = now() WHERE name = %(name)s RETURNING {columns}"
+            ).format(assigned=assigned, columns=_COLUMNS),
             {**{column: values[column] for column in changed}, "name": name},
         )
 

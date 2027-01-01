@@ -42,8 +42,8 @@ describe('a question that ended elsewhere', () => {
     feed.push(frame('chat.settled', { id: 's1', interaction_id: 'int-1', end, ts: TS }));
 
     expect(await screen.findByText(badge)).toBeInTheDocument();
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Yes' })).not.toBeInTheDocument(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Yes' })).not.toBeInTheDocument();
+    });
   });
 });

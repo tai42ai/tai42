@@ -68,8 +68,7 @@ def check_plain_json(schema: Any, *, subject: str) -> None:
         if _not_finite(value):
             raise ValueError(f"{_value_at(_steps(place), subject)} that is not a finite number ({value})")
         if isinstance(value, Iterator):
-            # A refusal of the schema the caller passed, raised as every schema refusal is.
-            raise ValueError(  # noqa: TRY004
+            raise ValueError(  # noqa: TRY004 - a schema's refusal; what checks a schema catches ``ValueError``
                 f"{_value_at(_steps(place), subject)} that is an iterator ({type(value).__name__}); "
                 "a schema must be plain JSON, and reading an iterator to check it uses it up"
             )

@@ -6,7 +6,7 @@ stamps the active version, and save numbering is MAX+1."""
 from __future__ import annotations
 
 import asyncio
-from contextlib import nullcontext
+from contextlib import contextmanager
 
 import pytest
 from tai42_contract.presets.errors import PresetNotFoundError
@@ -29,15 +29,15 @@ def test_spec_map_serves_active_baked_kwargs(versioning_pg: FakeVersioningPg):
             await _create_versioned("ver", "weather", {"units": "v1"}, [], description="Version one")
 
             # The spec map is the source of truth for baked kwargs.
-            assert mgr.baked_kwargs("eph") == {"units": "eph"}
-            assert mgr.baked_kwargs("ver") == {"units": "v1"}
+            assert mgr.get_spec("eph").fixed_kwargs == {"units": "eph"}
+            assert mgr.get_spec("ver").fixed_kwargs == {"units": "v1"}
             assert mgr.get_spec("ver").description == "Version one"
             assert set(mgr.registered_names()) == {"eph", "ver"}
 
             # The map stays in lockstep with the active version after an edit.
             await app.presets.store.save_version("ver", fixed_kwargs={"units": "v2"})
             await mgr.reload("ver")
-            assert mgr.baked_kwargs("ver") == {"units": "v2"}
+            assert mgr.get_spec("ver").fixed_kwargs == {"units": "v2"}
 
             with pytest.raises(PresetNotFoundError):
                 mgr.get_spec("nope")
@@ -185,9 +185,10 @@ def test_run_tool_stamps_registered_preset_with_active_version(versioning_pg: Fa
         def current_trace_id(self):
             return "t"
 
-        def trace_attributes(self, *, name, tags, metadata, user_id=None, session_id=None):
+        @contextmanager
+        def trace_attributes(self, *, name=None, tags=None, metadata=None, user_id=None, session_id=None):
             self.stamps.append({"tags": tags, "metadata": metadata})
-            return nullcontext()
+            yield
 
     class _SpyMonitoring:
         def __init__(self, writer) -> None:

@@ -111,7 +111,7 @@ class RecordingWorkerTools(RecordingTools):
         self.retries: list[RetryLevel] = []
         self.reply: Callable[[str, dict[str, Any]], Awaitable[Any]] = self._result_or_error
 
-    async def _result_or_error(self, key: str, arguments: dict[str, Any]) -> Any:
+    async def _result_or_error(self, _key: str, _arguments: dict[str, Any]) -> Any:
         if self.run_error is not None:
             raise self.run_error
         return self.run_result
@@ -122,8 +122,8 @@ class RecordingWorkerTools(RecordingTools):
         arguments: dict[str, Any],
         *,
         offload_sync: bool = False,
-        extras: dict[str, Any] | None = None,
-        raise_failed_result: bool = False,
+        extras: dict[str, Any] | None = None,  # noqa: ARG002 - the facet's argument; the recording answers alike with any
+        raise_failed_result: bool = False,  # noqa: ARG002 - the facet's argument; the answer is what ``reply`` gives
         retry: RetryLevel = RetryLevel.NEVER_REACHED,
     ) -> Any:
         """Record the run and what it saw, then answer through ``reply``."""
@@ -323,7 +323,7 @@ class StoredTemplates:
         """Start with no template stored."""
         self.templates: dict[str, str] = {}
 
-    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:  # noqa: ARG002 - the facet's argument; the recorded templates have one language
         """Render ``text`` from its inline content or its stored template."""
         if text.content is not None:
             return text.content
@@ -350,7 +350,7 @@ class RecordingFireStore:
         """The held row, under ``name``."""
         return self.schedule.model_copy(update={"name": name})
 
-    async def set_fire_outcome(self, name: str, outcome: Any, *, read: Any) -> bool:
+    async def set_fire_outcome(self, name: str, outcome: Any, *, read: Any) -> bool:  # noqa: ARG002 - the store's argument; the one row has no error newer than it
         """Record the outcome written; the row is always there, with no error written since ``read``."""
         self.fire_errors.append((name, outcome))
         return True

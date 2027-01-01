@@ -102,7 +102,7 @@ _locks: WeakKeyDictionary[AbstractEventLoop, WeakValueDictionary[str, asyncio.Lo
 
 
 @asynccontextmanager
-async def _held_in_process(thread: CallThread, bound: WaitBound, lost: _Lost) -> AsyncIterator[None]:
+async def _held_in_process(thread: CallThread, bound: WaitBound, _lost: _Lost) -> AsyncIterator[None]:
     per_loop = _locks.setdefault(asyncio.get_running_loop(), WeakValueDictionary())
     lock = per_loop.get(thread.key)
     if lock is None:

@@ -28,6 +28,7 @@ from .conftest import (
     REBUILT,
     FileIOSubclass,
     OnceRebindableHandler,
+    OpenText,
     Register,
     SavedStreamHandler,
     StreamFixedHandler,
@@ -45,12 +46,12 @@ from .conftest import (
 
 
 def test_streams_it_cannot_rebuild_or_rebind_are_left_and_named_after_the_rest_is_rebuilt(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ):
     left, right = socket.socketpair()
     over_a_socket = left.makefile("w", encoding="utf-8")
     socket_handler = logging.StreamHandler(over_a_socket)
-    private = open(tmp_path / "private.log", "w", encoding="utf-8")  # noqa: SIM115
+    private = open_text(tmp_path / "private.log")
     saved_handler = SavedStreamHandler(private)
     file_handler = logging.FileHandler(tmp_path / "file.log", encoding="utf-8")
     old = text_stream(file_handler.stream)
@@ -79,13 +80,14 @@ def test_streams_it_cannot_rebuild_or_rebind_are_left_and_named_after_the_rest_i
 
 
 def test_a_step_that_fails_leaves_its_stream_open_and_every_other_stream_is_rebuilt(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    register: Register, open_text: OpenText, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     failing = logging.FileHandler(tmp_path / "failing.log", encoding="utf-8")
     failing_stream = text_stream(failing.stream)
-    stderr = open(tmp_path / "stderr.log", "w", encoding="utf-8")  # noqa: SIM115
+    stderr = open_text(tmp_path / "stderr.log")
     monkeypatch.setattr(sys, "stderr", stderr)
-    last_resort = logging._StderrHandler(logging.WARNING)  # pyright: ignore[reportAttributeAccessIssue]
+    last_resort = logging.lastResort
+    assert last_resort is not None
     later = logging.FileHandler(tmp_path / "later.log", encoding="utf-8")
     later_stream = text_stream(later.stream)
     register(failing, last_resort, later)
@@ -192,18 +194,15 @@ class _TextSubclass(io.TextIOWrapper):
 def test_a_text_stream_subclass_is_left_and_named(
     register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ):
-    stream = _TextSubclass(open(tmp_path / "subclass.log", "wb"), encoding="utf-8")  # noqa: SIM115
-    handler = logging.StreamHandler(stream)
-    register(handler)
+    with open(tmp_path / "subclass.log", "wb") as binary, _TextSubclass(binary, encoding="utf-8") as stream:
+        handler = logging.StreamHandler(stream)
+        register(handler)
 
-    try:
         fork_safety._after_in_child()
 
         assert reported_on(capfd) == [f"TypeError: {named(handler)}: not rebuilt, {stream!r} is a _TextSubclass"]
         assert handler.stream is stream
         assert not stream.closed
-    finally:
-        stream.close()
 
 
 def test_a_raw_layer_subclass_is_left_and_named(register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str]):
@@ -225,14 +224,14 @@ def test_a_raw_layer_subclass_is_left_and_named(register: Register, tmp_path: Pa
 
 @pytest.mark.parametrize("where", ["a pipe", "the start of a file"])
 def test_a_byte_order_mark_stream_where_the_mark_cannot_be_read_is_left_and_named(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str], where: str
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str], where: str
 ):
     if where == "a pipe":
         reader, writer = os.pipe()
         os.close(reader)
-        stream = open(writer, "w", encoding="utf-8-sig")  # noqa: SIM115
+        stream = open_text(writer, encoding="utf-8-sig")
     else:
-        stream = open(tmp_path / "marked.log", "w", encoding="utf-8-sig")  # noqa: SIM115
+        stream = open_text(tmp_path / "marked.log", encoding="utf-8-sig")
     handler = logging.StreamHandler(stream)
     register(handler)
 
@@ -250,10 +249,10 @@ def test_a_byte_order_mark_stream_where_the_mark_cannot_be_read_is_left_and_name
 
 
 def test_a_handler_that_does_not_read_back_its_rebuilt_stream_is_named_and_its_stream_left_as_it_was(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    register: Register, open_text: OpenText, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     path = tmp_path / "stderr.log"
-    stderr = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    stderr = open_text(path)
     monkeypatch.setattr(sys, "stderr", stderr)
     saved = SavedStreamHandler(stderr)
     register(saved)
@@ -286,14 +285,14 @@ class _StreamLostOnSetHandler(logging.StreamHandler[TextIO]):
         self.stream_lost = False
         super().__init__(saved)
 
-    @property  # pyright: ignore[reportIncompatibleVariableOverride]
+    @property
     def stream(self) -> TextIO:
         if self.stream_lost:
             raise self.lost
         return self._saved
 
     @stream.setter
-    def stream(self, value: TextIO) -> None:
+    def stream(self, value: TextIO) -> None:  # pyright: ignore[reportIncompatibleVariableOverride] - a set loses the stream, which a read then tells
         if "_saved" in vars(self):
             self.stream_lost = True
         else:
@@ -301,9 +300,9 @@ class _StreamLostOnSetHandler(logging.StreamHandler[TextIO]):
 
 
 def test_a_handler_whose_stream_raises_attribute_error_when_read_back_is_named_with_that_raise(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ):
-    old = open(tmp_path / "file.log", "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(tmp_path / "file.log")
     lost = _StreamLostOnSetHandler(old)
     register(lost)
 
@@ -325,13 +324,13 @@ def test_a_handler_whose_stream_raises_attribute_error_when_read_back_is_named_w
 
 
 def test_a_rolled_back_stream_that_owns_its_descriptor_leaves_it_open_for_the_next_stream_over_it(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ):
     path = tmp_path / "file.log"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT)
-    owning = open(fd, "w", encoding="utf-8")  # noqa: SIM115
+    owning = open_text(fd)
     saved = SavedStreamHandler(owning)
-    borrowing = logging.StreamHandler(open(fd, "w", encoding="utf-8", closefd=False))  # noqa: SIM115
+    borrowing = logging.StreamHandler(open_text(fd, closefd=False))
     old = text_stream(borrowing.stream)
     register(saved, borrowing)
 
@@ -361,7 +360,7 @@ def _a_text_proxy_whose_buffer_raises() -> UnreadableTextProxy:
 
 
 def _a_text_stream_over_a_buffer_proxy_whose_raw_raises() -> io.TextIOWrapper:
-    return io.TextIOWrapper(UnreadableBufferProxy(), encoding="utf-8")  # pyright: ignore[reportArgumentType]
+    return io.TextIOWrapper(UnreadableBufferProxy(), encoding="utf-8")  # pyright: ignore[reportArgumentType] - a text stream takes a partial buffer
 
 
 @pytest.mark.parametrize(
@@ -432,10 +431,10 @@ def test_a_stream_that_raises_while_it_is_told_apart_is_named_and_every_other_st
 
 
 def test_a_raise_after_the_rebind_puts_every_binding_back_and_leaves_its_stream_as_it_was(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    register: Register, open_text: OpenText, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     path = tmp_path / "stderr.log"
-    stderr = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    stderr = open_text(path)
     monkeypatch.setattr(sys, "stderr", stderr)
     handler = logging.StreamHandler(stderr)
     register(handler)
@@ -466,10 +465,14 @@ def test_a_raise_after_the_rebind_puts_every_binding_back_and_leaves_its_stream_
 
 
 def test_handlers_that_refuse_the_rebind_stay_on_their_inherited_stream_and_every_other_stream_over_it_is_rebuilt(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register,
+    open_text: OpenText,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
 ):
     path = tmp_path / "file.log"
-    old = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(path)
     fixed = [StreamFixedHandler(old), StreamFixedHandler(old)]
     fixed[0].set_name("h1")
     fixed[1].set_name("h2")
@@ -484,7 +487,7 @@ def test_handlers_that_refuse_the_rebind_stay_on_their_inherited_stream_and_ever
     # The raw layer the hook builds copies this ``flush``, so the first close to run, the one of the raw
     # layer built for the rolled-back stream, raises.
     monkeypatch.setattr(raw_of(old), "flush", flush_failing_once)
-    borrowing = logging.StreamHandler(open(fd, "w", encoding="utf-8", closefd=False))  # noqa: SIM115
+    borrowing = logging.StreamHandler(open_text(fd, closefd=False))
     borrowing_old = text_stream(borrowing.stream)
     register(*fixed, borrowing)
 
@@ -523,10 +526,10 @@ class _StreamSetRaisingHandler(logging.StreamHandler[TextIO]):
 
 
 def test_a_handler_whose_stream_set_raises_anything_but_attribute_error_rolls_back_every_binding_over_its_file(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ):
     path = tmp_path / "file.log"
-    old = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(path)
     plain, raising = logging.StreamHandler(old), _StreamSetRaisingHandler(old)
     plain.set_name("plain")
     raising.set_name("raising")
@@ -561,19 +564,19 @@ class _StderrGuardedModule(types.ModuleType):
 
 
 def test_a_sys_name_whose_set_raises_attribute_error_rolls_back_every_binding_over_its_file(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    register: Register, open_text: OpenText, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     path = tmp_path / "stderr.log"
-    stderr = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    stderr = open_text(path)
     monkeypatch.setattr(sys, "stderr", stderr)
     handler = logging.StreamHandler(stderr)
     handler.set_name("h")
     register(handler)
 
-    module_type = type(sys)
-    sys.__class__ = _StderrGuardedModule  # pyright: ignore[reportAttributeAccessIssue]
     try:
-        fork_safety._after_in_child()
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "__class__", _StderrGuardedModule)
+            fork_safety._after_in_child()
 
         assert sys.stderr is stderr
         assert handler.stream is stderr
@@ -581,7 +584,6 @@ def test_a_sys_name_whose_set_raises_attribute_error_rolls_back_every_binding_ov
         handler.emit(record("left as it was"))
         bound_back = [bound_now(who, INHERITED, raw_of(stderr)) for who in ("sys.stderr", named(handler))]
     finally:
-        sys.__class__ = module_type  # pyright: ignore[reportAttributeAccessIssue]
         handler.stream.close()
         stderr.close()
     assert reported(path.read_text(encoding="utf-8")) == (
@@ -596,9 +598,9 @@ def test_a_sys_name_whose_set_raises_attribute_error_rolls_back_every_binding_ov
 
 @pytest.mark.parametrize("another_handler", [True, False])
 def test_a_handler_that_refuses_the_rollback_is_left_on_its_closed_rebuilt_stream_and_every_other_is_put_back(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str], another_handler: bool
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str], another_handler: bool
 ):
-    old = open(tmp_path / "file.log", "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(tmp_path / "file.log")
     refusing = OnceRebindableHandler(old)
     refusing.set_name("refusing")
     plain = logging.StreamHandler(old)
@@ -668,9 +670,9 @@ class _ElsewhereOnRollbackHandler(logging.StreamHandler[TextIO]):
 
 @pytest.mark.parametrize("left_on", ["another stream", "a stream whose repr raises", "a raise"])
 def test_a_binding_the_rollback_leaves_on_a_stream_the_hook_did_not_build_is_reported_as_it_reads(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str], left_on: str
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str], left_on: str
 ):
-    old = open(tmp_path / "file.log", "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(tmp_path / "file.log")
     elsewhere = {"another stream": io.StringIO(), "a stream whose repr raises": _UnreadableRepr(), "a raise": None}[
         left_on
     ]
@@ -711,16 +713,16 @@ _OVER_A_BYTES_IO = "not rebuilt, its buffered writer is a BufferedWriter over a 
 class _ClassRaisingHandler(logging.StreamHandler[TextIO]):
     """A handler whose ``__class__`` raises when read, as ``isinstance`` reads it against any other type."""
 
-    @property  # pyright: ignore[reportIncompatibleMethodOverride]
-    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleVariableOverride]
+    @property
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride] - a handler's class is never set
         raise RuntimeError("the class cannot be read")
 
 
 @pytest.mark.parametrize("rebuilt", [True, False])
 def test_telling_a_handler_from_a_sys_name_runs_none_of_the_handler_s_code(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str], rebuilt: bool
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str], rebuilt: bool
 ):
-    stream = open(tmp_path / "file.log", "w", encoding="utf-8") if rebuilt else _over_a_bytes_io()  # noqa: SIM115
+    stream = open_text(tmp_path / "file.log") if rebuilt else _over_a_bytes_io()
     handler = _ClassRaisingHandler(stream)
     register(handler)
 
@@ -749,12 +751,12 @@ class _ReprRaisingHandler(logging.StreamHandler[TextIO]):
 class _NameRaisingHandler(logging.StreamHandler[TextIO]):
     """A handler whose ``name`` raises when read."""
 
-    @property  # pyright: ignore[reportIncompatibleVariableOverride]
+    @property
     def name(self) -> str:
         raise RuntimeError("the name cannot be read")
 
     @name.setter
-    def name(self, value: str) -> None:
+    def name(self, value: str) -> None:  # pyright: ignore[reportIncompatibleVariableOverride] - the name takes every set and no read
         del value
 
 
@@ -786,7 +788,7 @@ class _UnreadableWithItsOwnNotesHandler(logging.Handler):
     @property
     def stream(self) -> TextIO:
         error = RuntimeError("the stream cannot be read")
-        error.__notes__ = ("a note of its own",)  # pyright: ignore[reportAttributeAccessIssue]
+        error.__notes__ = ("a note of its own",)  # pyright: ignore[reportAttributeAccessIssue] - a foreign exception's notes need be no list
         raise error
 
 
@@ -794,7 +796,7 @@ class _UnformattableType(type):
     """A metaclass whose classes' ``__module__`` raises when read, so no exception of theirs can be formatted."""
 
     @property
-    def __module__(cls) -> str:  # pyright: ignore[reportIncompatibleVariableOverride]
+    def __module__(cls) -> str:  # pyright: ignore[reportIncompatibleVariableOverride] - only a property raises when the module is read
         raise RuntimeError("the module cannot be read")
 
 

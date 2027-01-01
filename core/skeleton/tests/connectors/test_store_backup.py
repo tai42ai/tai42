@@ -24,6 +24,7 @@ from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.store.backup as store_backup
 import tai42_skeleton.connectors.store.client_store as client_store
+from tai42_skeleton.backup.registry import BackupMode
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError
 from tai42_skeleton.connectors.store.backup import (
@@ -37,6 +38,7 @@ from tai42_skeleton.connectors.store.backup import (
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
+from ..db.statement_text import Query, statement_text
 from ._connections_pg import FakePg, FlakyRedis, _violation, stored, wire_store
 from .client_store_fake import FakeClientStore
 from .conftest import CID, CID2
@@ -57,8 +59,8 @@ class _FakeCursor:
     async def __aexit__(self, *exc):
         return False
 
-    async def execute(self, sql, params=()):
-        norm = " ".join(sql.split())
+    async def execute(self, query: Query, params=()):
+        norm = " ".join(statement_text(query).split())
         self._pg.executed.append(norm)
         self._result_all = []
         pg = self._pg
@@ -365,7 +367,7 @@ async def test_client_rows_export_their_sealed_blob_verbatim(client_store_fake: 
 
 @pytest.mark.parametrize("mode", ["skip", "overwrite"])
 async def test_client_rows_import_through_the_store_and_count_each_outcome(
-    client_store_fake: FakeClientStore, mode: str
+    client_store_fake: FakeClientStore, mode: BackupMode
 ):
     kept = client_store_fake.add_row(
         connector_id="remote", issuer="https://as.example.com", client_id="a", source="dynamic"
@@ -381,7 +383,7 @@ async def test_client_rows_import_through_the_store_and_count_each_outcome(
     payload = [*exported, *[e for e in await export_connector_oauth_clients() if e["client_id"] == "b"]]
     client_store_fake.rows.remove(fresh)
 
-    report = await import_connector_oauth_clients(payload, mode)  # type: ignore[arg-type]
+    report = await import_connector_oauth_clients(payload, mode)
 
     assert "restore" in client_store_fake.calls
     if mode == "skip":
@@ -438,8 +440,8 @@ class _ClientsTable:
     async def cursor(self):
         yield self
 
-    async def execute(self, sql: str, params: tuple) -> None:
-        if sql.startswith("INSERT"):
+    async def execute(self, query: Query, params: tuple) -> None:
+        if statement_text(query).startswith("INSERT"):
             if len(self._work) + 1 == self._fails_at:
                 raise ConnectionError("the database went away")
             self._work.append(params[0])

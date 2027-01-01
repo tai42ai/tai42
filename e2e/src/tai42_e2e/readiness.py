@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from tai42_e2e.child_env import needs_bus
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping, Sequence

@@ -9,9 +9,9 @@ its row. Each write sets the row's dates and answers the record as it then stand
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from typing import Any, Final, LiteralString, cast
+from typing import Any, Final, LiteralString
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.errors import UniqueViolation
 from psycopg.rows import dict_row
 from tai42_contract.connectors.types import CUSTOM_CONNECTOR_KIND, CustomConnectorRecord
@@ -32,14 +32,22 @@ from tai42_skeleton.tools.naming import name_taken_refusal
 
 _NAME_INDEX: Final = "custom_connectors_name_unique"
 
-_SELECT: Final = f"SELECT {', '.join(COLUMNS)} FROM custom_connectors"  # noqa: S608 constant columns
-_INSERT: Final = (
-    f"INSERT INTO custom_connectors ({', '.join(WRITTEN_COLUMNS)}) "  # noqa: S608 constant columns
-    f"VALUES ({', '.join(f'%({name})s' for name in WRITTEN_COLUMNS)}) RETURNING {', '.join(COLUMNS)}"
+_ROW: Final = sql.SQL(", ").join(map(sql.Identifier, COLUMNS))
+_SELECT: Final = sql.SQL("SELECT {row} FROM custom_connectors").format(row=_ROW)
+_INSERT: Final = sql.SQL("INSERT INTO custom_connectors ({columns}) VALUES ({values}) RETURNING {row}").format(
+    columns=sql.SQL(", ").join(map(sql.Identifier, WRITTEN_COLUMNS)),
+    values=sql.SQL(", ").join(map(sql.Placeholder, WRITTEN_COLUMNS)),
+    row=_ROW,
 )
-_UPDATE: Final = (
-    f"UPDATE custom_connectors SET {', '.join(f'{name} = %({name})s' for name in WRITTEN_COLUMNS)}, "  # noqa: S608 constant columns
-    f"updated_at = now() WHERE connector_id = %(connector_id)s RETURNING {', '.join(COLUMNS)}"
+_UPDATE: Final = sql.SQL(
+    "UPDATE custom_connectors SET {assignments}, updated_at = now() "
+    "WHERE connector_id = %(connector_id)s RETURNING {row}"
+).format(
+    assignments=sql.SQL(", ").join(
+        sql.SQL("{column} = {value}").format(column=sql.Identifier(name), value=sql.Placeholder(name))
+        for name in WRITTEN_COLUMNS
+    ),
+    row=_ROW,
 )
 
 
@@ -51,10 +59,12 @@ class ConnectorNameTakenError(ConflictError):
         super().__init__(name_taken_refusal(name, f"connector {name}"))
 
 
-async def _read(where: str, params: Sequence[Any], conn: AsyncConnection[Any] | None) -> list[CustomConnectorRecord]:
+async def _read(
+    where: LiteralString, params: Sequence[Any], conn: AsyncConnection[Any] | None
+) -> list[CustomConnectorRecord]:
     if not component_store_configured(SKELETON_COMPONENT):
         return []
-    statement = cast("LiteralString", f"{_SELECT} {where}ORDER BY connector_id")
+    statement = sql.SQL("{select} {where}ORDER BY connector_id").format(select=_SELECT, where=sql.SQL(where))
     async with skeleton_reading(conn) as reading, reading.cursor(row_factory=dict_row) as cur:
         await cur.execute(statement, params)
         return [record_of(row) for row in await cur.fetchall()]
@@ -93,10 +103,12 @@ async def read_custom_connector(
     return next(iter(await _read("WHERE connector_id = %s ", (connector_id,), conn)), None)
 
 
-async def _write(conn: AsyncConnection[Any], statement: str, record: CustomConnectorRecord) -> dict[str, Any] | None:
+async def _write(
+    conn: AsyncConnection[Any], statement: sql.Composed, record: CustomConnectorRecord
+) -> dict[str, Any] | None:
     async with conn.cursor(row_factory=dict_row) as cur:
         try:
-            await cur.execute(cast("LiteralString", statement), row_values(record))
+            await cur.execute(statement, row_values(record))
         except UniqueViolation as exc:
             if exc.diag.constraint_name != _NAME_INDEX:
                 raise

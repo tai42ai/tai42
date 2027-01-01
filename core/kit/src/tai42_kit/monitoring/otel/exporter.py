@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, override
 
 from opentelemetry.sdk.metrics import Counter
 from opentelemetry.sdk.metrics.export import (
@@ -50,7 +50,6 @@ class CountingSpanExporter(SpanExporter):
             result = self._exporter.export(spans)
         except Exception as exc:
             self._health.add_export_failure(len(spans), repr(exc))
-            logger.error("monitoring export failed for %d spans", len(spans))  # noqa: TRY400 - the processor logs the traceback
             raise
         if result is SpanExportResult.FAILURE:
             self._health.add_export_failure(len(spans), f"export of {len(spans)} spans returned FAILURE")
@@ -74,6 +73,7 @@ class QueueDropMetricExporter(MetricExporter):
         super().__init__(preferred_temporality={Counter: AggregationTemporality.DELTA})
         self._health = health
 
+    @override
     def export(self, metrics_data: MetricsData, timeout_millis: float = 10_000, **kwargs: Any) -> MetricExportResult:
         """Add every queue-full data point of the processed-spans counter to ``spans_dropped``."""
         dropped = 0
@@ -91,6 +91,7 @@ class QueueDropMetricExporter(MetricExporter):
             logger.error("monitoring dropped %d spans: the export queue was full", dropped)
         return MetricExportResult.SUCCESS
 
+    @override
     def force_flush(self, timeout_millis: float = 10_000) -> bool:
         """Nothing is buffered here."""
         return True

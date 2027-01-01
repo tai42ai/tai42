@@ -31,7 +31,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> InMemoryBytesStorage:
     for path, data in {"dir/a.j2": b"A", "dir/sub/b.j2": b"B", "dirx/c.j2": b"C", "top.j2": b"T"}.items():
         recording.stage_stored_file(path, data, "text/plain")
     registry = StorageRegistry()
-    registry.register_storage(lambda: recording)  # type: ignore[arg-type]
+    registry._provider = recording
     monkeypatch.setattr(app._serving_core, "_storage_registry", registry)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
     set_ownership_gate(monkeypatch, enable=False)

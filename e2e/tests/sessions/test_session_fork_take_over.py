@@ -24,6 +24,7 @@ from tai42_e2e.holding_worker import (
     TAKE_OVER_DEADLINE,
     holding_process,
     lose_the_holder,
+    port_beside,
     respawn_after_the_engine_ended_it,
 )
 from tai42_e2e.httpapi import ApiClient
@@ -34,7 +35,7 @@ from tai42_e2e.session_log import event, event_names, input_reply, turn_reply
 from tai42_e2e.session_rows import state
 from tai42_e2e.session_setup import close, opened, person, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 
@@ -199,7 +200,7 @@ async def test_a_fork_whose_holder_was_lost_right_after_its_end_is_taken_as_any_
     forked = (await api.post(f"/api/sessions/{source}/fork", json={}))["id"]
     await event(api, forked, "session.opened")
     await event(api, source, "session.forked")
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, forked)
 
     # The walk takes the new session's lapsed lease and reattaches its engine.
     await attach_acknowledged(api, forked)
@@ -217,14 +218,14 @@ async def test_a_source_holder_stopped_by_its_fence_writes_nothing_more_on_the_f
     stack = sessions_takeover_stack
     owner = uniq("session-owner").replace("_", "-")
     key = seed_editor_principal(stack.infra, stack.resources, owner_id=owner, key_id=f"{owner}-key")
-    holding = key.api(stack.base_url(stack.port_a))
-    other = key.api(stack.base_url(stack.port_b))
+    api = key.api(stack.base_url())
     script = held_call_script(tmp_path, "fork", record_engine_acts=True)
-    source = await opened(holding, await template(holding, uniq, kind_settings=script))
-    forked = (await holding.post(f"/api/sessions/{source}/fork", json={}))["id"]
+    source = await opened(api, await template(api, uniq, kind_settings=script))
+    forked = (await api.post(f"/api/sessions/{source}/fork", json={}))["id"]
     wait_for_held_call(tmp_path, "fork")
     # The source's holder stalls inside kind.fork past its lease; the other replica's walk runs the fork on.
-    holder = holding_process(stack)
+    holder = await holding_process(stack, source)
+    other = key.api(stack.base_url(port_beside(stack, holder)))
     stack.freeze(holder)
     try:
         await event(other, forked, "session.opened", deadline=TAKE_OVER_DEADLINE)

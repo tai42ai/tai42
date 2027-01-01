@@ -1,6 +1,6 @@
 ---
-title: "Standard toolbox"
-description: "The tools and extensions this package provides and the BATCH, CACHE, and PROXY extension settings."
+title: 'Standard toolbox'
+description: 'The tools and extensions this package provides and the BATCH, CACHE, and PROXY extension settings.'
 ---
 
 The standard toolbox: seven general-purpose tools and six tool extensions, each loaded
@@ -13,14 +13,14 @@ The base install stays light: a module with a heavy dependency needs its package
 A module whose extra is missing fails loudly with the install hint, for example
 `pip install 'tai42-toolbox[prometheus]'`.
 
-| Module | Extra |
-| --- | --- |
-| `request` | `http` |
-| `classify` | `classifier` |
-| `generate_embeddings` | `embeddings` |
-| `chain` | `chain` |
-| `prometheus_metrics` | `prometheus` |
-| `proxy` (SOCKS proxies only; HTTP and HTTPS proxies need none) | `proxy` |
+| Module                                                         | Extra        |
+| -------------------------------------------------------------- | ------------ |
+| `request`                                                      | `http`       |
+| `classify`                                                     | `classifier` |
+| `generate_embeddings`                                          | `embeddings` |
+| `chain`                                                        | `chain`      |
+| `prometheus_metrics`                                           | `prometheus` |
+| `proxy` (SOCKS proxies only; HTTP and HTTPS proxies need none) | `proxy`      |
 
 ## Tools
 
@@ -68,10 +68,10 @@ the call answers with that pause and not with a list. Once it is answered, the o
 results are not returned, though those items ran. When more than one item pauses, the call
 fails, and the pauses already made are not undone.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `BATCH_DEFAULT_MAX_CONCURRENT` | `5` | Concurrency for a parallel call that names no `max_concurrent`, floored to the input size. |
-| `BATCH_MAX_BATCH_SIZE` | `100` | Hard ceiling on the params per call; an over-limit call raises loudly. |
+| Variable                       | Default | Effect                                                                                     |
+| ------------------------------ | ------- | ------------------------------------------------------------------------------------------ |
+| `BATCH_DEFAULT_MAX_CONCURRENT` | `5`     | Concurrency for a parallel call that names no `max_concurrent`, floored to the input size. |
+| `BATCH_MAX_BATCH_SIZE`         | `100`   | Hard ceiling on the params per call; an over-limit call raises loudly.                     |
 
 ### cache
 
@@ -82,9 +82,9 @@ that differs in any of these runs the tool.
 A tool whose result holds an iterator inside another value must make it a list first: a
 cached copy of it is empty.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `CACHE_MAX_ENTRIES` | `1024` | Live entries a single cache branch retains before evicting LRU. |
+| Variable            | Default | Effect                                                          |
+| ------------------- | ------- | --------------------------------------------------------------- |
+| `CACHE_MAX_ENTRIES` | `1024`  | Live entries a single cache branch retains before evicting LRU. |
 
 ### chain
 
@@ -117,7 +117,7 @@ extensions:
         config:
           labels:
             area: north
-            source: {jq: .event.source}
+            source: { jq: .event.source }
 ```
 
 A value that is no text is written as JSON. Where the expression finds nothing or fails, the
@@ -143,10 +143,10 @@ A connection already open before the call stays on the way it was opened.
 
 The proxy's kind decides who looks up the site's name:
 
-| Proxy | Who looks the name up |
-| --- | --- |
-| `http`, `https`, `socks5h`, `socks4a` | the proxy, which is given the name |
-| `socks5`, `socks4` | the server, which gives the proxy an address |
+| Proxy                                 | Who looks the name up                        |
+| ------------------------------------- | -------------------------------------------- |
+| `http`, `https`, `socks5h`, `socks4a` | the proxy, which is given the name           |
+| `socks5`, `socks4`                    | the server, which gives the proxy an address |
 
 Whatever the kind, a tool that checks an address with the platform's URL guard has the name
 looked up by the server for that check.
@@ -156,11 +156,11 @@ driver psycopg, cannot connect by name under a proxy that is given names: give i
 instead (psycopg: `hostaddr`, or an IP address as `host`). Under a `socks5` or `socks4` proxy it
 connects directly, not through the proxy.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `PROXY_POOL` | empty | Proxy URLs the pool routes over. |
+| Variable                  | Default | Effect                                         |
+| ------------------------- | ------- | ---------------------------------------------- |
+| `PROXY_POOL`              | empty   | Proxy URLs the pool routes over.               |
 | `PROXY_ALLOW_CALLER_URLS` | `false` | Whether a caller may supply its own proxy URL. |
-| `PROXY_CONNECT_TIMEOUT` | `30` | Connect timeout in seconds; must be positive. |
+| `PROXY_CONNECT_TIMEOUT`   | `30`    | Connect timeout in seconds; must be positive.  |
 
 ## See also
 

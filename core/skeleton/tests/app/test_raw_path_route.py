@@ -11,7 +11,7 @@ record door is a ``RawPathRoute``.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from starlette.routing import Match, Route
@@ -155,6 +155,21 @@ def test_the_doors_of_one_titled_entry_are_marked_raw_path_matched() -> None:
     assert {m.path for m in doors if m.raw_path_matched} == titled
 
 
+class _TableServer:
+    """A server whose custom routes are already in its table."""
+
+    def __init__(self, table: list[Route]) -> None:
+        self._additional_http_routes = table
+
+    def custom_route(self, path: str, methods: list[str], name: str | None, include_in_schema: bool) -> NoReturn:
+        raise AssertionError("the table is upgraded in place; nothing registers a route")
+
+
+class _App:
+    def __init__(self, table: list[Route]) -> None:
+        self._fast_mcp = _TableServer(table)
+
+
 def test_use_raw_path_key_upgrades_the_served_routes_to_raw_path_routes() -> None:
     # The served-table counterpart: registering the record doors into an app and applying
     # ``use_raw_path_key`` upgrades every one of them to a ``RawPathRoute`` in place.
@@ -167,13 +182,9 @@ def test_use_raw_path_key_upgrades_the_served_routes_to_raw_path_routes() -> Non
     ]
     table: list[Route] = [Route(path, endpoint=_endpoint, methods=["GET"]) for path in endpoints]
 
-    class _App:
-        def __init__(self) -> None:
-            self._fast_mcp = type("_FMcp", (), {"_additional_http_routes": table})()
-
     from tai42_skeleton.app.http import HttpSurface
 
-    surface = HttpSurface(_App())  # type: ignore[arg-type]
+    surface = HttpSurface(_App(table))
     surface.use_raw_path_key(_RECORD)
     upgraded = [r for r in table if getattr(r, "path", "").startswith(_RECORD_PREFIX)]
     assert len(upgraded) == len(endpoints)
@@ -222,11 +233,7 @@ def test_use_spa_fallback_route_upgrades_the_catch_all_in_place() -> None:
         Route(_SPA, endpoint=_endpoint, methods=["GET"]),
     ]
 
-    class _App:
-        def __init__(self) -> None:
-            self._fast_mcp = type("_FMcp", (), {"_additional_http_routes": table})()
-
-    surface = HttpSurface(_App())  # type: ignore[arg-type]
+    surface = HttpSurface(_App(table))
     surface.use_spa_fallback_route(_SPA)
     assert isinstance(table[1], SpaFallbackRoute)
     assert not isinstance(table[0], SpaFallbackRoute)  # only the catch-all is upgraded

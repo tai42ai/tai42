@@ -46,7 +46,7 @@ def test_a_value_s_json_reads_back_as_the_value_the_row_holds(value: Any) -> Non
     ids=["nan", "infinity", "surrogate", "an integer past the digits json.loads reads"],
 )
 def test_a_value_its_reader_or_the_wire_refuses_is_refused(encode: Any, refused: Any, beside: Any) -> None:
-    with pytest.raises(ValueError):  # noqa: PT011 -- the message is the encoder's own
+    with pytest.raises(ValueError):  # noqa: PT011 - the text is the encoder's own and differs by the refused value
         encode({"held": [refused], "beside": beside})
 
 

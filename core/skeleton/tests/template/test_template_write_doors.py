@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.ownership import RecordOutOfReachError
-from tai42_contract.template import TemplateNotFoundError
+from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
 import tai42_skeleton.operations.storage as storage_ops
 import tai42_skeleton.operations.templates as templates_ops
@@ -112,13 +112,13 @@ async def test_a_variant_created_through_the_door_is_rendered_next(monkeypatch: 
     bus = FakeBus(remotes=["serve-w1"])
     manager, _store = _install(monkeypatch, {"welcome": "default"}, bus)
     assert (
-        await manager.render_by_id("welcome", locales=("he-IL", "he")) == "default"
+        await manager.render_templated_text(TemplatedText(id="welcome"), ("he-IL", "he")) == "default"
     )  # the variants are remembered absent
 
     write, fleet_op = _CREATING_DOORS[door]
     await write(monkeypatch)
 
-    assert await manager.render_by_id("welcome", locales=("he-IL", "he")) == "shalom"
+    assert await manager.render_templated_text(TemplatedText(id="welcome"), ("he-IL", "he")) == "shalom"
     # Every other worker is told to drop the same state.
     assert [call[0] for call in bus.publish_calls] == [fleet_op]
 
@@ -128,13 +128,15 @@ async def test_an_include_target_created_through_the_door_is_rendered_next(
     monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
     manager, store = _install(monkeypatch, {"page": "[{% include 'welcome@he' ignore missing %}]"}, FakeBus())
-    assert await manager.render_by_id("page") == "[]"  # the include target is remembered absent
+    assert (
+        await manager.render_templated_text(TemplatedText(id="page")) == "[]"
+    )  # the include target is remembered absent
     manager.evict_compiled("page")  # recompile the page so only the include target's state decides
 
     await _CREATING_DOORS[door][0](monkeypatch)
 
     assert store.items["welcome@he"] == b"shalom"
-    assert await manager.render_by_id("page") == "[shalom]"
+    assert await manager.render_templated_text(TemplatedText(id="page")) == "[shalom]"
 
 
 async def test_a_bare_id_created_through_the_storage_door_after_a_failed_render_is_rendered_next(
@@ -142,11 +144,11 @@ async def test_a_bare_id_created_through_the_storage_door_after_a_failed_render_
 ) -> None:
     manager, _store = _install(monkeypatch, {}, FakeBus())
     with pytest.raises(TemplateNotFoundError):
-        await manager.render_by_id("welcome@he")
+        await manager.render_templated_text(TemplatedText(id="welcome@he"))
 
     await storage_ops.upload_resource("welcome@he", content_text="shalom")
 
-    assert await manager.render_by_id("welcome@he") == "shalom"
+    assert await manager.render_templated_text(TemplatedText(id="welcome@he")) == "shalom"
 
 
 async def _templates_delete(_monkeypatch: pytest.MonkeyPatch) -> None:
@@ -179,13 +181,13 @@ async def test_a_template_deleted_through_the_door_is_not_rendered_next(
 ) -> None:
     bus = FakeBus(remotes=["serve-w1"])
     manager, _store = _install(monkeypatch, {"dir/welcome": "hello"}, bus)
-    assert await manager.render_by_id("dir/welcome") == "hello"  # compiled and cached
+    assert await manager.render_templated_text(TemplatedText(id="dir/welcome")) == "hello"  # compiled and cached
 
     delete, fleet_op = _DELETING_DOORS[door]
     await delete(monkeypatch)
 
     with pytest.raises(TemplateNotFoundError):
-        await manager.render_by_id("dir/welcome")
+        await manager.render_templated_text(TemplatedText(id="dir/welcome"))
     assert [call[0] for call in bus.publish_calls] == [fleet_op]
 
 
@@ -221,10 +223,10 @@ async def test_the_storage_upload_door_applies_locally_then_broadcasts(monkeypat
 
 async def test_a_sibling_applying_the_fleet_op_renders_the_created_variant(monkeypatch: pytest.MonkeyPatch) -> None:
     manager, store = _install(monkeypatch, {"welcome": "default"}, FakeBus())
-    assert await manager.render_by_id("welcome", locales=("he",)) == "default"
+    assert await manager.render_templated_text(TemplatedText(id="welcome"), ("he",)) == "default"
 
     # Another worker wrote the store through a door and broadcast the op this worker applies.
     store.items["welcome@he"] = b"shalom"
     await instance.app._apply_bus_op({"op": "evict_template", "path": "welcome@he"}, deadline=1e9)
 
-    assert await manager.render_by_id("welcome", locales=("he",)) == "shalom"
+    assert await manager.render_templated_text(TemplatedText(id="welcome"), ("he",)) == "shalom"

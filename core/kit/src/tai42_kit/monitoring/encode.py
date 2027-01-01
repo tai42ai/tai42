@@ -20,6 +20,7 @@ import ipaddress
 import pathlib
 import re
 import uuid
+from collections.abc import Callable
 from datetime import date, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -142,49 +143,6 @@ def _text_key(key: Any) -> Any:
     raise MonitoringEncodeError(f"cannot encode a key of type {type(key).__qualname__} for monitoring")
 
 
-def _form(obj: Any) -> Any:  # noqa: C901, PLR0912 - one flat type dispatch
-    if isinstance(obj, enum.Enum):
-        return obj.value
-    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        names = (field.name for field in dataclasses.fields(obj) if not field.name.startswith("_"))
-        # A field left out of ``__init__`` may not be set yet.
-        return {name: getattr(obj, name) for name in names if hasattr(obj, name)}
-    if isinstance(obj, (date, time)):
-        return obj.isoformat()
-    if isinstance(obj, uuid.UUID):
-        return str(obj)
-    if isinstance(obj, PayloadRefValue):
-        return {PAYLOAD_REF_KEY: obj.ref.model_dump(exclude_none=True)}
-    if isinstance(obj, UnrecordedValue):
-        return {UNRECORDED_KEY: True}
-    if isinstance(obj, SecretValue):
-        return SECRET_PLACEHOLDER
-    if isinstance(obj, BaseModel):
-        # Each model inside is written by its own class; a field its author covers with a serializer stays covered.
-        return obj.model_dump(mode="python", polymorphic_serialization=True)
-    if isinstance(obj, Decimal):
-        return str(obj)
-    if isinstance(obj, timedelta):
-        return obj.total_seconds()
-    if isinstance(obj, (set, frozenset, collections.deque)):
-        return list(obj)  # pyright: ignore[reportUnknownArgumentType]
-    if isinstance(obj, (bytes, bytearray)):
-        return {BYTES_KEY: base64.b64encode(obj).decode()}
-    if isinstance(obj, BaseException):
-        return {"error_type": type(obj).__qualname__, "message": str(obj)}
-    if isinstance(obj, pathlib.PurePath):
-        return str(obj)
-    if isinstance(obj, re.Pattern):
-        return obj.pattern  # pyright: ignore[reportUnknownMemberType]
-    if isinstance(obj, _IP_TYPES):
-        return str(obj)
-    if isinstance(obj, _ONE_HOST_URL_TYPES):
-        return _url_text(obj, [obj.password])
-    if isinstance(obj, _MANY_HOST_URL_TYPES):
-        return _url_text(obj, [host["password"] for host in obj.hosts()])
-    raise MonitoringEncodeError(f"cannot encode a value of type {type(obj).__qualname__} for monitoring")
-
-
 def _url_text(url: Any, passwords: list[str | None]) -> str:
     """``url`` as its text, each of its ``passwords``, given in their order, as the placeholder."""
     text = str(url)
@@ -194,3 +152,43 @@ def _url_text(url: Any, passwords: list[str | None]) -> str:
             # password's own place.
             text = text.replace(f":{password}@", f":{SECRET_PLACEHOLDER}@", 1)
     return text
+
+
+# A value is given the form of the first entry whose types hold it. Each model inside a model is written by its own
+# class; a field its author covers with a serializer stays covered.
+_FORMS: tuple[tuple[tuple[type[Any], ...], Callable[[Any], Any]], ...] = (
+    ((date, time), lambda value: value.isoformat()),
+    ((uuid.UUID,), str),
+    ((PayloadRefValue,), lambda value: {PAYLOAD_REF_KEY: value.ref.model_dump(exclude_none=True)}),
+    ((UnrecordedValue,), lambda _value: {UNRECORDED_KEY: True}),
+    ((SecretValue,), lambda _value: SECRET_PLACEHOLDER),
+    ((BaseModel,), lambda value: value.model_dump(mode="python", polymorphic_serialization=True)),
+    ((Decimal,), str),
+    ((timedelta,), timedelta.total_seconds),
+    ((set, frozenset, collections.deque), list),
+    ((bytes, bytearray), lambda value: {BYTES_KEY: base64.b64encode(value).decode()}),
+    ((BaseException,), lambda value: {"error_type": type(value).__qualname__, "message": str(value)}),
+    ((pathlib.PurePath,), str),
+    ((re.Pattern,), lambda value: value.pattern),
+    (_IP_TYPES, str),
+    (_ONE_HOST_URL_TYPES, lambda value: _url_text(value, [value.password])),
+    (_MANY_HOST_URL_TYPES, lambda value: _url_text(value, [host["password"] for host in value.hosts()])),
+)
+# The form of a value of exactly this type, found in one step.
+_FORM_BY_TYPE: dict[type[Any], Callable[[Any], Any]] = {kind: form for types, form in _FORMS for kind in types}
+
+
+def _form(obj: Any) -> Any:
+    exact = _FORM_BY_TYPE.get(type(obj))
+    if exact is not None:
+        return exact(obj)
+    if isinstance(obj, enum.Enum):
+        return obj.value
+    if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
+        names = (field.name for field in dataclasses.fields(obj) if not field.name.startswith("_"))
+        # A field left out of ``__init__`` may not be set yet.
+        return {name: getattr(obj, name) for name in names if hasattr(obj, name)}
+    for types, form in _FORMS:
+        if isinstance(obj, types):
+            return form(obj)
+    raise MonitoringEncodeError(f"cannot encode a value of type {type(obj).__qualname__} for monitoring")

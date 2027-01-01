@@ -579,7 +579,6 @@ class _TemplateMixin(_StatesServiceBase):
             template=template,
             fragment=template.schema,
             bodies=bodies,
-            declarations_check=check,
             input_order=tuple(order),
             sibling_prelude=sibling_prelude(inputs, order),
             served=served,

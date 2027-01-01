@@ -13,7 +13,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Json
 
@@ -23,28 +23,34 @@ from tai42_skeleton.states.store.person_gate import PersonAdmission, lock_person
 
 from .keys import subject_of_record_key
 from .models import OutboxCall, OutboxItem, OutboxRow, OutboxSubject, PendingSavesFilter
+from .predicates import CALLS_CLAIMABLE as _CALLS_CLAIMABLE
 from .predicates import DUE as _DUE
 from .predicates import HELD as _HELD
 from .predicates import outstanding_for as _outstanding_for
+from .predicates import outstanding_or_parked_for as _outstanding_or_parked_for
 from .predicates import own_turn as _own_turn
-from .predicates import status_in as _status_in
+from .predicates import pending_save_on as _pending_save_on
 from .predicates import unapplied_for as _unapplied_for
 
-_COLUMNS = (
+_COLUMNS = sql.SQL(
     "id, status, record_keys, subject_keys, targets, states, run_id, trace_id, parent_span_id, records, subjects, "
     "calls, calls_done, attempts, next_attempt_at, claimed_by, lease_until, last_error, failed_phase, created_at, "
     "applicable_at, records_applied_at, failed_at, turn_id, landed_status"
 )
 
 # Seconds until a row's next attempt, on the database's clock: NULL when no backoff is set, negative once it is due.
-_RETRY_IN = "extract(epoch FROM next_attempt_at - clock_timestamp())::float8 AS retry_in"
+_RETRY_IN = sql.SQL("extract(epoch FROM next_attempt_at - clock_timestamp())::float8 AS retry_in")
 
-_ROW_AND_DUE = f"SELECT {_COLUMNS}, {_DUE} AS due, {_RETRY_IN} FROM state_outbox WHERE id = %s"  # noqa: S608 constant column list and status predicates, no input
+_ROW_AND_DUE = sql.SQL("SELECT {columns}, {due} AS due, {retry_in} FROM state_outbox WHERE id = %s").format(
+    columns=_COLUMNS, due=_DUE, retry_in=_RETRY_IN
+)
 
 
-def _within(states: Collection[str] | None) -> tuple[str, list[Any]]:
+def _within(states: Collection[str] | None) -> tuple[sql.SQL, list[Any]]:
     """The predicate keeping the rows that write a state, and none outside ``states``, with its parameters."""
-    return ("TRUE", []) if states is None else ("states <> '{}' AND states <@ %s::text[]", [sorted(states)])
+    if states is None:
+        return sql.SQL("TRUE"), []
+    return sql.SQL("states <> '{}' AND states <@ %s::text[]"), [sorted(states)]
 
 
 def outbox_row(row: dict[str, Any]) -> OutboxRow:
@@ -107,7 +113,9 @@ class _OutboxStore(_StoreBase):
         failed or its records are unapplied; one whose calls are still to run stays.
         """
         await cur.execute(
-            f"SELECT {_COLUMNS} FROM state_outbox WHERE states @> ARRAY[%s]::text[] ORDER BY id FOR UPDATE",  # noqa: S608 constant column list, no input
+            sql.SQL(
+                "SELECT {columns} FROM state_outbox WHERE states @> ARRAY[%s]::text[] ORDER BY id FOR UPDATE"
+            ).format(columns=_COLUMNS),
             (state,),
         )
         rows = [outbox_row(row) for row in await cur.fetchall()]
@@ -157,16 +165,18 @@ class _OutboxStore(_StoreBase):
         turn the save was written in, so it orders after what that turn holds for its reply only once
         the reply lands.
         """
-        status_sql = "'pending', NULL" if records else "'calls', clock_timestamp()"
+        status_sql = sql.SQL("'pending', NULL" if records else "'calls', clock_timestamp()")
         staged = [s for item in subjects for s in (item.subject, item.canonical, *item.aliases)]
         async with self._write_cursor(conn) as cur:
             await self._hold_states(cur, states)
             await admit_persons_in_txn(await lock_person_gates_shared(cur, staged))
             await cur.execute(
-                "INSERT INTO state_outbox (status, records_applied_at, applicable_at, record_keys, subject_keys, "  # noqa: S608 constant column list and status predicates, no input
-                "targets, states, run_id, trace_id, parent_span_id, records, subjects, calls, turn_id) "
-                f"VALUES ({status_sql}, clock_timestamp(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-                "RETURNING id",
+                sql.SQL(
+                    "INSERT INTO state_outbox (status, records_applied_at, applicable_at, record_keys, subject_keys, "
+                    "targets, states, run_id, trace_id, parent_span_id, records, subjects, calls, turn_id) "
+                    "VALUES ({status}, clock_timestamp(), %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                    "RETURNING id"
+                ).format(status=status_sql),
                 (
                     list(record_keys),
                     list(subject_keys),
@@ -239,8 +249,9 @@ class _OutboxStore(_StoreBase):
         """Every row held for ``turn_id``'s reply, awaiting or parked, locked on the caller's transaction."""
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                f"SELECT {_COLUMNS} FROM state_outbox WHERE turn_id = %s AND {_HELD} "  # noqa: S608 constant column list and status predicates, no input
-                "ORDER BY id FOR UPDATE",
+                sql.SQL(
+                    "SELECT {columns} FROM state_outbox WHERE turn_id = %s AND {held} ORDER BY id FOR UPDATE"
+                ).format(columns=_COLUMNS, held=_HELD),
                 (turn_id,),
             )
             return [outbox_row(r) for r in await cur.fetchall()]
@@ -259,11 +270,13 @@ class _OutboxStore(_StoreBase):
         A row with writes turns ``pending``; a calls-only row turns ``calls`` with its (empty) record
         part marked applied. Either becomes applicable now, so its ``applicable_at`` is set.
         """
-        status_sql = "'pending'" if records else "'calls', records_applied_at = clock_timestamp()"
+        status_sql = sql.SQL("'pending'" if records else "'calls', records_applied_at = clock_timestamp()")
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                f"UPDATE state_outbox SET status = {status_sql}, applicable_at = clock_timestamp(), "  # noqa: S608 constant status predicates, no input
-                f"landed_status = %s, records = %s, calls = %s WHERE id = %s AND {_HELD}",
+                sql.SQL(
+                    "UPDATE state_outbox SET status = {status}, applicable_at = clock_timestamp(), "
+                    "landed_status = %s, records = %s, calls = %s WHERE id = %s AND {held}"
+                ).format(status=status_sql, held=_HELD),
                 (
                     landed_status,
                     Json([item.model_dump(mode="json") for item in records]),
@@ -275,7 +288,9 @@ class _OutboxStore(_StoreBase):
     async def outbox_finish_unmade(self, turn_id: str) -> int:
         """Delete every row held for ``turn_id``'s reply, awaiting or parked, applying none; the number deleted."""
         async with self._write_cursor(None) as cur:
-            await cur.execute(f"DELETE FROM state_outbox WHERE turn_id = %s AND {_HELD}", (turn_id,))  # noqa: S608 constant status predicates, no input
+            await cur.execute(
+                sql.SQL("DELETE FROM state_outbox WHERE turn_id = %s AND {held}").format(held=_HELD), (turn_id,)
+            )
             return cur.rowcount
 
     async def outbox_park(self, turn_id: str) -> int:
@@ -294,9 +309,11 @@ class _OutboxStore(_StoreBase):
         """
         async with self._write_cursor(None) as cur:
             await cur.execute(
-                "UPDATE state_outbox SET turn_id = %s, status = 'parked', "  # noqa: S608 constant status predicates, no input
-                "subject_keys = ARRAY(SELECT DISTINCT k FROM unnest(subject_keys || %s::text[]) AS k) "
-                f"WHERE turn_id = %s AND {_HELD}",
+                sql.SQL(
+                    "UPDATE state_outbox SET turn_id = %s, status = 'parked', "
+                    "subject_keys = ARRAY(SELECT DISTINCT k FROM unnest(subject_keys || %s::text[]) AS k) "
+                    "WHERE turn_id = %s AND {held}"
+                ).format(held=_HELD),
                 (to_turn, list(subject_keys), from_turn),
             )
             return cur.rowcount
@@ -305,7 +322,9 @@ class _OutboxStore(_StoreBase):
         """On the caller's transaction: delete every row parked on ``turn_id`` and return them, oldest first."""
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                f"DELETE FROM state_outbox WHERE turn_id = %s AND status = 'parked' RETURNING {_COLUMNS}",  # noqa: S608 constant column list, no input
+                sql.SQL("DELETE FROM state_outbox WHERE turn_id = %s AND status = 'parked' RETURNING {columns}").format(
+                    columns=_COLUMNS
+                ),
                 (turn_id,),
             )
             return sorted((outbox_row(r) for r in await cur.fetchall()), key=lambda row: row.id)
@@ -314,7 +333,9 @@ class _OutboxStore(_StoreBase):
     async def outbox_row(self, row_id: int) -> OutboxRow | None:
         """The row ``row_id`` as it stands, or ``None`` when it is gone."""
         async with self._read_cursor(None) as cur:
-            await cur.execute(f"SELECT {_COLUMNS} FROM state_outbox WHERE id = %s", (row_id,))  # noqa: S608 constant column list and status predicates, no input
+            await cur.execute(
+                sql.SQL("SELECT {columns} FROM state_outbox WHERE id = %s").format(columns=_COLUMNS), (row_id,)
+            )
             row = await cur.fetchone()
             return None if row is None else outbox_row(row)
 
@@ -351,8 +372,10 @@ class _OutboxStore(_StoreBase):
         """
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                "SELECT id, status FROM state_outbox WHERE id < %s AND record_keys && %s::text[] "  # noqa: S608 constant column list and status predicates, no input
-                f"AND {_unapplied_for('(SELECT turn_id FROM state_outbox WHERE id = %s)')} ORDER BY id LIMIT 1",
+                sql.SQL(
+                    "SELECT id, status FROM state_outbox WHERE id < %s AND record_keys && %s::text[] "
+                    "AND {unapplied} ORDER BY id LIMIT 1"
+                ).format(unapplied=_unapplied_for("(SELECT turn_id FROM state_outbox WHERE id = %s)")),
                 (row_id, list(keys), row_id),
             )
             row = await cur.fetchone()
@@ -364,7 +387,7 @@ class _OutboxStore(_StoreBase):
         Beside it, the seconds until its next attempt is due: ``None`` when it is due.
         """
         async with conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(f"{_ROW_AND_DUE} FOR UPDATE", (row_id,))
+            await cur.execute(_ROW_AND_DUE + sql.SQL(" FOR UPDATE"), (row_id,))
             return _row_and_due(await cur.fetchone())
 
     async def outbox_finish_records(self, conn: AsyncConnection[Any], row_id: int, *, has_calls: bool) -> None:
@@ -402,19 +425,23 @@ class _OutboxStore(_StoreBase):
         """
         retry_status = "pending" if phase == "records" else "calls"
         expect = (
-            f"status = 'pending' AND {_DUE}" if phase == "records" else "status = 'running' AND claimed_by = %(claim)s"
+            sql.SQL("status = 'pending' AND {due}").format(due=_DUE)
+            if phase == "records"
+            else sql.SQL("status = 'running' AND claimed_by = %(claim)s")
         )
-        retry = "%(retryable)s AND attempts + %(inc)s < %(max)s"
+        retry = sql.SQL("%(retryable)s AND attempts + %(inc)s < %(max)s")
         async with self._write_cursor(None) as cur:
             await cur.execute(
-                "UPDATE state_outbox SET attempts = attempts + %(inc)s, last_error = %(error)s, "  # noqa: S608 constant column list and status predicates, no input
-                f"status = CASE WHEN {retry} THEN %(retry)s ELSE 'failed' END, "
-                f"next_attempt_at = CASE WHEN {retry} THEN clock_timestamp() "
-                "+ make_interval(secs => LEAST(%(cap)s, %(base)s * power(2, attempts + %(inc)s - 1))) END, "
-                f"failed_phase = CASE WHEN {retry} THEN NULL ELSE %(phase)s END, "
-                f"failed_at = CASE WHEN {retry} THEN NULL ELSE clock_timestamp() END, "
-                "claimed_by = NULL, lease_until = NULL "
-                f"WHERE id = %(id)s AND {expect} RETURNING status, attempts, {_RETRY_IN}",
+                sql.SQL(
+                    "UPDATE state_outbox SET attempts = attempts + %(inc)s, last_error = %(error)s, "
+                    "status = CASE WHEN {retry} THEN %(retry)s ELSE 'failed' END, "
+                    "next_attempt_at = CASE WHEN {retry} THEN clock_timestamp() "
+                    "+ make_interval(secs => LEAST(%(cap)s, %(base)s * power(2, attempts + %(inc)s - 1))) END, "
+                    "failed_phase = CASE WHEN {retry} THEN NULL ELSE %(phase)s END, "
+                    "failed_at = CASE WHEN {retry} THEN NULL ELSE clock_timestamp() END, "
+                    "claimed_by = NULL, lease_until = NULL "
+                    "WHERE id = %(id)s AND {expect} RETURNING status, attempts, {retry_in}"
+                ).format(retry=retry, expect=expect, retry_in=_RETRY_IN),
                 {
                     "inc": 1 if phase == "records" else 0,
                     "error": error,
@@ -466,14 +493,19 @@ class _OutboxStore(_StoreBase):
             if locked is None:
                 return None
             await cur.execute(
-                "UPDATE state_outbox SET status = 'running', claimed_by = %(claim)s, "  # noqa: S608 constant column list and status predicates, no input
-                "lease_until = clock_timestamp() + make_interval(secs => %(lease)s), attempts = attempts + 1 "
-                f"WHERE id = %(id)s AND ((status = 'calls' AND {_DUE}) "
-                "OR (status = 'running' AND lease_until < clock_timestamp())) "
-                "AND NOT EXISTS (SELECT 1 FROM state_outbox o WHERE o.id < %(id)s "
-                "AND o.subject_keys && state_outbox.subject_keys "
-                f"AND {_outstanding_for('state_outbox.turn_id', alias='o.')}) "
-                f"RETURNING {_COLUMNS}",
+                sql.SQL(
+                    "UPDATE state_outbox SET status = 'running', claimed_by = %(claim)s, "
+                    "lease_until = clock_timestamp() + make_interval(secs => %(lease)s), attempts = attempts + 1 "
+                    "WHERE id = %(id)s AND ({claimable}) "
+                    "AND NOT EXISTS (SELECT 1 FROM state_outbox o WHERE o.id < %(id)s "
+                    "AND o.subject_keys && state_outbox.subject_keys "
+                    "AND {outstanding}) "
+                    "RETURNING {columns}"
+                ).format(
+                    claimable=_CALLS_CLAIMABLE,
+                    outstanding=_outstanding_for("state_outbox.turn_id", alias="o."),
+                    columns=_COLUMNS,
+                ),
                 {"id": row_id, "claim": claim, "lease": lease_seconds},
             )
             row = await cur.fetchone()
@@ -517,8 +549,9 @@ class _OutboxStore(_StoreBase):
         """
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                "SELECT id, status FROM state_outbox WHERE record_keys && %s::text[] "  # noqa: S608 constant column list and status predicates, no input
-                f"AND {_unapplied_for('%s::text')} ORDER BY id",
+                sql.SQL(
+                    "SELECT id, status FROM state_outbox WHERE record_keys && %s::text[] AND {unapplied} ORDER BY id"
+                ).format(unapplied=_unapplied_for("%s::text")),
                 (list(keys), _own_turn()),
             )
             return [(int(r["id"]), r["status"]) for r in await cur.fetchall()]
@@ -527,28 +560,34 @@ class _OutboxStore(_StoreBase):
         """Every row with unapplied records writing ``state``, in id order."""
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT {_COLUMNS} FROM state_outbox WHERE states @> ARRAY[%s]::text[] "  # noqa: S608 constant column list and status predicates, no input
-                f"AND {_unapplied_for('%s::text')} ORDER BY id",
+                sql.SQL(
+                    "SELECT {columns} FROM state_outbox WHERE states @> ARRAY[%s]::text[] AND {unapplied} ORDER BY id"
+                ).format(columns=_COLUMNS, unapplied=_unapplied_for("%s::text")),
                 (state, _own_turn()),
             )
             return [outbox_row(r) for r in await cur.fetchall()]
 
     async def outbox_outstanding_on_subjects(self, keys: Sequence[str]) -> list[tuple[int, str, list[str]]]:
         """``(id, status, subject_keys)`` of every outstanding row on any of ``keys``, in id order."""
-        async with self._read_cursor(None) as cur:
-            await cur.execute(
-                "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "  # noqa: S608 constant column list and status predicates, no input
-                f"AND {_outstanding_for('%s::text')} ORDER BY id",
-                (list(keys), _own_turn()),
-            )
-            return [(int(r["id"]), r["status"], list(r["subject_keys"])) for r in await cur.fetchall()]
+        return await self._rows_on_subjects(keys, _outstanding_for("%s::text"))
 
     async def outbox_outstanding_or_parked_on_subjects(self, keys: Sequence[str]) -> list[tuple[int, str, list[str]]]:
         """``(id, status, subject_keys)`` of every outstanding or parked row on any of ``keys``, in id order."""
+        return await self._rows_on_subjects(keys, _outstanding_or_parked_for("%s::text"))
+
+    async def _rows_on_subjects(
+        self, keys: Sequence[str], standing: sql.Composable
+    ) -> list[tuple[int, str, list[str]]]:
+        """``(id, status, subject_keys)`` of the rows on any of ``keys`` the filter ``standing`` leaves, in id order.
+
+        ``standing`` has one placeholder, the ambient turn's.
+        """
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "  # noqa: S608 constant column list and status predicates, no input
-                f"AND ({_outstanding_for('%s::text')} OR {_status_in('parked')}) ORDER BY id",
+                sql.SQL(
+                    "SELECT id, status, subject_keys FROM state_outbox WHERE subject_keys && %s::text[] "
+                    "AND {standing} ORDER BY id"
+                ).format(standing=standing),
                 (list(keys), _own_turn()),
             )
             return [(int(r["id"]), r["status"], list(r["subject_keys"])) for r in await cur.fetchall()]
@@ -559,9 +598,10 @@ class _OutboxStore(_StoreBase):
         """``(id, status, subject_keys, targets)`` of each outstanding or parked row under one of ``targets``, by id."""
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                "SELECT id, status, subject_keys, targets FROM state_outbox WHERE targets && %s::text[] "  # noqa: S608 constant column list and status predicates, no input
-                f"AND ({_outstanding_for('%s::text')} OR {_status_in('parked')}) "
-                "ORDER BY id",
+                sql.SQL(
+                    "SELECT id, status, subject_keys, targets FROM state_outbox WHERE targets && %s::text[] "
+                    "AND {outstanding_or_parked} ORDER BY id"
+                ).format(outstanding_or_parked=_outstanding_or_parked_for("%s::text")),
                 (list(targets), _own_turn()),
             )
             return [
@@ -590,8 +630,10 @@ class _OutboxStore(_StoreBase):
         """
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                "SELECT id, status, subject_keys FROM state_outbox WHERE id < %s AND subject_keys && %s::text[] "  # noqa: S608 constant column list and status predicates, no input
-                f"AND {_outstanding_for('(SELECT turn_id FROM state_outbox WHERE id = %s)')} ORDER BY id LIMIT 1",
+                sql.SQL(
+                    "SELECT id, status, subject_keys FROM state_outbox WHERE id < %s AND subject_keys && %s::text[] "
+                    "AND {outstanding} ORDER BY id LIMIT 1"
+                ).format(outstanding=_outstanding_for("(SELECT turn_id FROM state_outbox WHERE id = %s)")),
                 (row_id, list(subject_keys), row_id),
             )
             row = await cur.fetchone()
@@ -601,8 +643,9 @@ class _OutboxStore(_StoreBase):
         """Whether any row has unapplied records on ``keys`` — on the caller's transaction."""
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
-                "SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] "  # noqa: S608 constant column list and status predicates, no input
-                f"AND {_unapplied_for('%s::text')}) AS pending",
+                sql.SQL("SELECT {pending} AS pending").format(
+                    pending=_pending_save_on("%s::text[]", _unapplied_for("%s::text"))
+                ),
                 (list(keys), _own_turn()),
             )
             row = await cur.fetchone()
@@ -612,8 +655,9 @@ class _OutboxStore(_StoreBase):
         """Every state some row with unapplied records writes."""
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT DISTINCT unnest(states) AS state FROM state_outbox WHERE {_unapplied_for('%s::text')} "  # noqa: S608 constant column list and status predicates, no input
-                "ORDER BY state",
+                sql.SQL(
+                    "SELECT DISTINCT unnest(states) AS state FROM state_outbox WHERE {unapplied} ORDER BY state"
+                ).format(unapplied=_unapplied_for("%s::text")),
                 (_own_turn(),),
             )
             return [r["state"] for r in await cur.fetchall()]
@@ -623,7 +667,9 @@ class _OutboxStore(_StoreBase):
         """Ids of the ``pending`` rows due for an apply, oldest first."""
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT id FROM state_outbox WHERE status = 'pending' AND {_DUE} ORDER BY id LIMIT %s",  # noqa: S608 constant predicate, no input
+                sql.SQL("SELECT id FROM state_outbox WHERE status = 'pending' AND {due} ORDER BY id LIMIT %s").format(
+                    due=_DUE
+                ),
                 (limit,),
             )
             return [int(r["id"]) for r in await cur.fetchall()]
@@ -632,9 +678,9 @@ class _OutboxStore(_StoreBase):
         """Ids of the rows whose calls are due or whose claim lapsed, oldest first."""
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT id FROM state_outbox WHERE (status = 'calls' AND {_DUE}) "  # noqa: S608 constant predicate, no input
-                "OR (status = 'running' AND lease_until < clock_timestamp()) "
-                "ORDER BY id LIMIT %s",
+                sql.SQL("SELECT id FROM state_outbox WHERE {claimable} ORDER BY id LIMIT %s").format(
+                    claimable=_CALLS_CLAIMABLE
+                ),
                 (limit,),
             )
             return [int(r["id"]) for r in await cur.fetchall()]
@@ -649,8 +695,10 @@ class _OutboxStore(_StoreBase):
         within, params = _within(states)
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                "SELECT status, count(*) AS n, min(applicable_at) AS oldest FROM state_outbox "  # noqa: S608 constant predicate, no input
-                f"WHERE {within} GROUP BY status",
+                sql.SQL(
+                    "SELECT status, count(*) AS n, min(applicable_at) AS oldest FROM state_outbox "
+                    "WHERE {within} GROUP BY status"
+                ).format(within=within),
                 params,
             )
             return [(r["status"], int(r["n"]), r["oldest"]) for r in await cur.fetchall()]
@@ -672,17 +720,19 @@ class _OutboxStore(_StoreBase):
         some of them and no other state.
         """
         within, params = _within(states)
-        where = [within]
+        where: list[sql.Composable] = [within]
         if status is not None and status != "outstanding":
-            where.append("status = %s")
+            where.append(sql.SQL("status = %s"))
             params.append(status)
         if before is not None:
-            where.append("id < %s")
+            where.append(sql.SQL("id < %s"))
             params.append(before)
         params.append(limit)
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT {_COLUMNS} FROM state_outbox WHERE {' AND '.join(where)} ORDER BY id DESC LIMIT %s",  # noqa: S608 constant column list and status predicates, no input
+                sql.SQL("SELECT {columns} FROM state_outbox WHERE {where} ORDER BY id DESC LIMIT %s").format(
+                    columns=_COLUMNS, where=sql.SQL(" AND ").join(where)
+                ),
                 tuple(params),
             )
             return [outbox_row(r) for r in await cur.fetchall()]
@@ -694,11 +744,13 @@ class _OutboxStore(_StoreBase):
         """
         async with self._write_cursor(None) as cur:
             await cur.execute(
-                "UPDATE state_outbox SET status = "  # noqa: S608 constant column list and status predicates, no input
-                "CASE WHEN records_applied_at IS NULL THEN 'pending' ELSE 'calls' END, "
-                "applicable_at = clock_timestamp(), attempts = 0, next_attempt_at = NULL, last_error = NULL, "
-                "failed_phase = NULL, failed_at = NULL "
-                f"WHERE id = %s AND status = 'failed' RETURNING {_COLUMNS}",
+                sql.SQL(
+                    "UPDATE state_outbox SET status = "
+                    "CASE WHEN records_applied_at IS NULL THEN 'pending' ELSE 'calls' END, "
+                    "applicable_at = clock_timestamp(), attempts = 0, next_attempt_at = NULL, last_error = NULL, "
+                    "failed_phase = NULL, failed_at = NULL "
+                    "WHERE id = %s AND status = 'failed' RETURNING {columns}"
+                ).format(columns=_COLUMNS),
                 (row_id,),
             )
             row = await cur.fetchone()
@@ -708,8 +760,9 @@ class _OutboxStore(_StoreBase):
         """Delete a ``failed`` row, or one held for its turn's reply, and return it; ``None`` when neither."""
         async with self._write_cursor(None) as cur:
             await cur.execute(
-                f"DELETE FROM state_outbox WHERE id = %s AND (status = 'failed' OR {_HELD}) "  # noqa: S608 constant column list and status predicates, no input
-                f"RETURNING {_COLUMNS}",
+                sql.SQL(
+                    "DELETE FROM state_outbox WHERE id = %s AND (status = 'failed' OR {held}) RETURNING {columns}"
+                ).format(held=_HELD, columns=_COLUMNS),
                 (row_id,),
             )
             row = await cur.fetchone()

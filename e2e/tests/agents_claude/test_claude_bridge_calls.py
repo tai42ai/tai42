@@ -162,7 +162,7 @@ async def test_a_call_presented_again_after_a_take_over_is_answered_from_the_log
     number = await sent_turn(api, session_id, "sleep")
     made = await event(api, session_id, "bridge.call")
     call_id = made["data"]["call_id"]
-    api = lose_the_holder_for_good(takeover_stack, api)
+    api = await lose_the_holder_for_good(takeover_stack, api, session_id)
 
     ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
     assert ended["data"]["stopped"] is False

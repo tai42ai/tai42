@@ -287,7 +287,7 @@ async def test_the_turns_end_stops_its_working_signal_on_every_outcome(outcome, 
     monkeypatch.setattr(schedule_module, "spawn_delivery", lambda message_id: None)
     monkeypatch.setattr(schedule_module, "_spawn_intake_resolution", lambda message_id: None)
 
-    schedule_module._spawn_delivery_on_success(_finished_turn(outcome), "m-turn")  # type: ignore[arg-type]
+    schedule_module._spawn_delivery_on_success(_finished_turn(outcome), "m-turn")
 
     assert stopped == ["m-turn"]
 

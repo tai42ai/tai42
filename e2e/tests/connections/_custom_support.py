@@ -15,10 +15,10 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from tai42_e2e._threaded import ThreadedServer
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_key_for, signed_in_member
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.ports import allocate_port
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_calls import answer_of, call_as, refusal_text
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 #: What ``ping`` answers on every server here.
 PONG = {"ok": "pong"}

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Collection, Iterator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -26,7 +26,9 @@ from tai42_kit.states.apply import apply_ops as apply_path_ops
 from tai42_kit.states.apply import partition_guarded
 from tai42_kit.states.record_validation import validate_document
 
-from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
+from tai42_skeleton.app.facets.states import StatesFacet
+from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.store import PostgresStatesStore, _traced_paths, stamp_trace, trace_stamp
 from tai42_skeleton.states.store.declarations import DeclarationScalars
 from tai42_skeleton.states.store.held_saves import HeldUnderLock
 from tai42_skeleton.states.store.restore import RestoreOutcome
@@ -55,7 +57,7 @@ def _record_of(attachment: dict[str, Any]) -> str:
     return attachment.get("template_id", attachment["template"])
 
 
-class FakeStatesStore:
+class FakeStatesStore(PostgresStatesStore):
     """An in-memory stand-in for :class:`PostgresStatesStore` covering the methods the
     service drives — enough to pin the service's validate+apply logic. Every read returns a
     deep copy, as a database read is a snapshot a later write never changes in place. Its
@@ -70,8 +72,6 @@ class FakeStatesStore:
         self.applied_origins: list[Any] = []
         self.migrations: dict[str, list[dict[str, Any]]] = {}
         self.upsert_attach_calls = 0
-        self.update_decl_calls = 0
-        self.upsert_template_calls = 0
         self.op_ledger_stale = 0
         self.prune_ops_days: int | None = None
         self.locked: list[list[str]] = []
@@ -171,7 +171,7 @@ class FakeStatesStore:
         return copy.deepcopy(decl), await catalog.write_entry(None, state, decl.get("version", 1))
 
     @asynccontextmanager
-    async def begin(self):
+    async def begin(self) -> AsyncIterator[Any]:
         """A transaction boundary: snapshot the tables on enter, restore them on any
         exception (a real rollback), so a reconcile + attach write commit or roll back as
         one — the atomicity the real store gives through a shared connection."""
@@ -275,7 +275,9 @@ class FakeStatesStore:
     async def list_migrations(self, state):
         return copy.deepcopy(self.migrations.get(state, []))
 
-    async def stream_state_records(self, conn, state):
+    async def stream_state_records(  # pyright: ignore[reportIncompatibleMethodOverride] - the base streams off the connection, this store off its own rows
+        self, conn, state
+    ):
         for (name, target_kind, target_name, kind, key), data in sorted(self.records.items(), key=lambda kv: kv[0]):
             if name == state:
                 yield {
@@ -317,14 +319,14 @@ class FakeStatesStore:
         return [(name, row.get("ownership", TEMPLATE_OWNERSHIP)) for name, row in sorted(self.templates.items())]
 
     @asynccontextmanager
-    async def attached_template_write(self, names, *, declarations=()):
+    async def attached_template_write(self, names, *, declarations=()) -> AsyncIterator[Any]:
         states = {state for state, template in self.attachments if template in names}
         async with self.begin() as conn:
             await self.lock_declarations([*states, *declarations], conn=conn)
             yield conn
             await self.restamp_attached(names, conn=conn)
 
-    async def restamp_attached(self, templates, *, conn):
+    async def restamp_attached(self, templates: Collection[str], *, conn):
         for state in {state for state, template in self.attachments if template in templates}:
             self._bump(state)
 
@@ -345,7 +347,6 @@ class FakeStatesStore:
         return copy.deepcopy(rows[start : start + limit])
 
     async def upsert_template(self, name, body, shipped_hash, *, programs, jq_source, ownership, conn=None):
-        self.upsert_template_calls += 1
         version = self._next_version()
         held = self.templates.get(name)
         kept = uuid4().hex if held is None else held.get("id", name)
@@ -421,7 +422,6 @@ class FakeStatesStore:
         }
 
     async def update_attachment_declarations(self, state, template, declarations, *, conn=None):
-        self.update_decl_calls += 1
         self.attachments[(state, template)]["declarations"] = declarations
 
     async def delete_attachment(self, state, template, *, conn=None):
@@ -580,8 +580,7 @@ class FakeStatesStore:
         ]
         return rows[:limit]
 
-    async def prune_expired(self, default):
-        self.prune_default = default
+    async def prune_expired(self, default_retention_days):
         return {"alerts": 2} if self.records else {}
 
     # the pending-save outbox: always empty
@@ -639,9 +638,26 @@ class _FakeApp:
         self.storage = _FakeStorage()
 
 
+def fake_store_of(service: StatesService) -> FakeStatesStore:
+    """The in-memory store ``service`` was built over."""
+    store = service._store
+    assert isinstance(store, FakeStatesStore)
+    return store
+
+
+def app_of(**parts: object) -> Any:
+    """An app holding ``parts`` alone: what the code under test reads of one."""
+    return SimpleNamespace(**parts)
+
+
+def states_facet_over(service: StatesService) -> StatesFacet:
+    """The states facet of an app whose states service is ``service``."""
+    return StatesFacet(app_of(_states_service=service))
+
+
 def binding_app(svc: Any) -> Any:
     """The app a state binding's render seam reaches: ``svc`` as its states, inline slots rendered to themselves."""
-    return SimpleNamespace(
+    return app_of(
         states=svc, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()), on_serving_loop=lambda: False
     )
 
@@ -663,7 +679,7 @@ def serve_only_the_known_person(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_skeleton.conversations.settings import ConversationsSettings
 
     manager = RedisConversationsManager(ConversationsSettings())
-    manager.persons = _FakePersonStore()  # type: ignore[assignment]  # the accessor serves the double
+    monkeypatch.setitem(vars(manager), "persons", _FakePersonStore())
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
 
 

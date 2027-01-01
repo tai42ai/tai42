@@ -16,7 +16,7 @@ whose named tool is the caller's and is checked by the write doors' reference ch
 needs no backend and answers unconditionally. A typed ``OperationError`` from the
 dispatch seam passes through untouched — a ``PermissionDeniedError`` 403, or the retriable
 ``OperationSurfaceUnsettledError`` (503) the seam's execution authorization raises while
-the operation surface is being rebuilt.
+the operation surface is empty.
 
 These doors are authed but not admin-fenced, so the 500s pin a BOUNDED message: the
 door's own sentence plus the failure's exception class (or the inner tool's name),
@@ -50,7 +50,7 @@ from tai42_contract.backend import (
     ScheduleCreate,
 )
 from tai42_contract.errors import UnavailableError
-from tai42_contract.interactions import AnswerFormat, InteractionRequest, SuspendedInteraction
+from tai42_contract.interactions import AnswerFormat, InteractionRequest, SuspendedInteraction, VisitOutcome
 from tai42_contract.interactions.door_contract import DoorContractError
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateContext
@@ -174,7 +174,6 @@ class _FakeScheduleInteractions:
         binding_owner=None,
         receives_outcome=True,
     ):
-        from tai42_contract.interactions import VisitOutcome
         from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
 
         result = None
@@ -293,7 +292,7 @@ async def test_list_permission_denied_passes_through(install, caplog) -> None:
 
 
 async def test_list_unsettled_operation_surface_is_503(install, caplog) -> None:
-    # Mid-rebuild the dispatch seam's execution authorization cannot decide either way, so
+    # On an empty operation surface the dispatch seam's execution authorization cannot decide either way, so
     # it refuses with the retriable ``OperationSurfaceUnsettledError`` — an
     # ``UnavailableError`` (503) and a typed ``OperationError``, so it reaches the caller
     # retriable rather than flattened into a 500, and records nothing.
@@ -595,7 +594,7 @@ async def test_create_denied_tool_is_refused_before_scheduling(install, monkeypa
 
 
 async def test_create_unsettled_operation_surface_is_503(install, monkeypatch) -> None:
-    # Mid-rebuild the submitted-tool authorization cannot decide either way, so it refuses
+    # On an empty operation surface the submitted-tool authorization cannot decide either way, so it refuses
     # with the retriable ``OperationSurfaceUnsettledError`` — an ``UnavailableError``
     # (503), the second source of the status this door declares. It fires before the
     # dispatch, so nothing is scheduled, and it reaches the caller retriable rather than
@@ -696,7 +695,7 @@ async def test_delete_permission_denied_passes_through(install, caplog) -> None:
 
 
 async def test_delete_unsettled_operation_surface_is_503(install, caplog) -> None:
-    # Mid-rebuild the dispatch seam's execution authorization cannot decide either way, so
+    # On an empty operation surface the dispatch seam's execution authorization cannot decide either way, so
     # it refuses with the retriable ``OperationSurfaceUnsettledError`` — an
     # ``UnavailableError`` (503) and a typed ``OperationError``, so it reaches the caller
     # retriable rather than flattened into a 500, and records nothing.
@@ -859,7 +858,7 @@ class _OutcomeInteractions(_FakeScheduleInteractions):
     ``VisitOutcome.kind`` a fired door can produce.
     """
 
-    def __init__(self, outcome: object) -> None:
+    def __init__(self, outcome: VisitOutcome) -> None:
         self._outcome = outcome
 
     async def visit(
@@ -1041,8 +1040,6 @@ async def test_run_once_without_a_subject_answers_with_its_tools_question(
 
 async def test_run_once_returns_the_park_notice_for_a_parked_outcome(monkeypatch, serve_tools) -> None:
     # A run-once fire whose door parks a user ask maps to the park notice: the parked interaction ids.
-    from tai42_contract.interactions import VisitOutcome
-
     _install_with_interactions(
         monkeypatch,
         serve_tools,

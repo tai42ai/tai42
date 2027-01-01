@@ -175,9 +175,9 @@ class RedisHooksManager(BaseHooksManager):
 
             results = await pipe.execute()
 
-            for name, hook_json in zip(names, results, strict=True):
-                if hook_json:
-                    hooks[name] = HookParams.model_validate_json(hook_json)
+            for name, stored in zip(names, results, strict=True):
+                if stored:
+                    hooks[name] = HookParams.model_validate_json(stored)
         return hooks
 
     async def set_topic_verifier(self, topic: str, binding: dict[str, Any]) -> None:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from tai42_contract.states.models import StateSubject
 from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 
@@ -9,6 +11,21 @@ from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 def _subject_cols(subject: StateSubject) -> tuple[str, str, str, str]:
     """A subject's four addressing columns ``(target_kind, target_name, kind, key)``."""
     return (subject.target_kind, subject.target_name, subject.kind, subject.key)
+
+
+def subject_fields(row: dict[str, Any]) -> dict[str, Any]:
+    """A record row's four addressing columns, under the names a subject has them by."""
+    return {
+        "target_kind": row["target_kind"],
+        "target_name": row["target_name"],
+        "kind": row["subject_kind"],
+        "key": row["subject_key"],
+    }
+
+
+def row_subject(row: dict[str, Any]) -> StateSubject:
+    """The subject a record row's four addressing columns name."""
+    return StateSubject(**subject_fields(row))
 
 
 def _subject_identity(target_kind: str, target_name: str, kind: str, key: str) -> tuple[str, str, str, str]:

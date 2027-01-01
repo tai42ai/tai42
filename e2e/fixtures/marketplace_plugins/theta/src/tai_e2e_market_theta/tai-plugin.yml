@@ -6,7 +6,7 @@ version: 0.0.0
 description: "Installable marketplace fixture plugin: an HTTP router whose declared route shape-collides with epsilon's."
 license: Apache-2.0
 repository: https://github.com/tai42ai/tai-e2e
-contract: ">=0.4,<0.5"
+contract: '>=0.4,<0.5'
 categories: [utilities]
 tags: [router, theta]
 permissions:

@@ -10,7 +10,7 @@ import pytest
 from tai42_kit.process_stat import process_stat_fields
 
 from tai42_e2e import procs
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 pytestmark = pytest.mark.needs("no-stack")
 

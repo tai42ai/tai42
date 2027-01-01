@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal, cast
 
+from psycopg import sql
 from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.connectors import CONNECTION_KIND
 from tai42_contract.sessions import SESSION_KIND
@@ -21,7 +22,8 @@ from tai42_contract.tools import ReferenceHolder
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.db.transactions import skeleton_transaction
-from tai42_skeleton.ownership.holds import LAPSED, LEASE_AHEAD, lease_seconds
+from tai42_skeleton.ownership.holds import lease_seconds
+from tai42_skeleton.sessions.lease_terms import LAPSED, LEASE_AHEAD
 
 EndKind = Literal["disabled", "removed"]
 
@@ -181,20 +183,21 @@ class EndRow:
         return self.performed_by == self.principal
 
 
-_COLUMNS: Final = (
+_COLUMN_NAMES: Final = (
     "id, principal, principal_name, principal_kind, performed_by, performed_by_name, administrator, "
     "administrator_name, administrator_kind, kind, works_on, holders, expired, revoked, removed_with_account, passed, "
     "needs_key, released, written_at, done_at, administrator_told_at, owner_told_at"
 )
 
-_INSERT_SQL: Final = (
-    "INSERT INTO principal_ends (id, principal, principal_name, principal_kind, performed_by, performed_by_name, "  # noqa: S608 -- constant fragments
+_COLUMNS: Final = sql.SQL(_COLUMN_NAMES)
+
+_INSERT_SQL: Final = sql.SQL(
+    "INSERT INTO principal_ends (id, principal, principal_name, principal_kind, performed_by, performed_by_name, "
     "administrator, administrator_name, administrator_kind, kind, works_on, holders, holder, lease_until) "
     "VALUES (%(id)s, %(principal)s, %(principal_name)s, %(principal_kind)s, %(performed_by)s, %(performed_by_name)s, "
     "%(administrator)s, %(administrator_name)s, %(administrator_kind)s, %(kind)s, %(works_on)s, %(holders)s, "
-    "%(holder)s, "
-    f"{LEASE_AHEAD}) RETURNING {_COLUMNS}"
-)
+    "%(holder)s, {lease_ahead}) RETURNING {columns}"
+).format(columns=_COLUMNS, lease_ahead=LEASE_AHEAD)
 
 _REPOINT_SQL: Final = (
     "UPDATE principal_ends SET administrator = %(to)s, administrator_name = %(name)s, administrator_kind = %(kind)s "
@@ -205,35 +208,37 @@ _RECEIPTS_SQL: Final = (
     "SELECT works_on FROM principal_ends WHERE administrator = %(principal)s AND administrator_told_at IS NULL"
 )
 
-_OPEN_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM principal_ends WHERE principal = %(principal)s AND done_at IS NULL "  # noqa: S608 -- constant fragment
+_OPEN_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM principal_ends WHERE principal = %(principal)s AND done_at IS NULL "
     "ORDER BY written_at FOR UPDATE"
-)
+).format(columns=_COLUMNS)
 
-_TALLIES: Final = (
+_TALLIES: Final = sql.SQL(
     "expired = %(expired)s, revoked = %(revoked)s, removed_with_account = %(removed_with_account)s, "
     "passed = %(passed)s, needs_key = %(needs_key)s, released = %(released)s"
 )
 
 # Unfenced: it runs under the guard's exclusive lock, where no step of any record is in flight.
-_CLOSE_SQL: Final = f"UPDATE principal_ends SET {_TALLIES}, done_at = now(), holder = NULL WHERE id = %(id)s"  # noqa: S608 -- constant fragment
+_CLOSE_SQL: Final = sql.SQL(
+    "UPDATE principal_ends SET {tallies}, done_at = now(), holder = NULL WHERE id = %(id)s"
+).format(tallies=_TALLIES)
 
 _WORKS_ON_SQL: Final = "UPDATE principal_ends SET works_on = %(works_on)s WHERE id = %(id)s"
 
 _NAMES_SQL: Final = "UPDATE principal_ends SET works_on = %(works_on)s, holders = %(holders)s WHERE id = %(id)s"
 
-_READ_SQL: Final = f"SELECT {_COLUMNS} FROM principal_ends WHERE id = %(id)s"  # noqa: S608 -- constant fragment
+_READ_SQL: Final = sql.SQL("SELECT {columns} FROM principal_ends WHERE id = %(id)s").format(columns=_COLUMNS)
 
 _ENDED_PARTY_SQL: Final = (
     "SELECT principal, principal_name, principal_kind FROM principal_ends WHERE principal = %(principal)s "
     "ORDER BY written_at DESC LIMIT 1"
 )
 
-_STEP_SQL: Final = (
-    f"UPDATE principal_ends SET {_TALLIES}, "  # noqa: S608 -- constant fragments
-    f"done_at = CASE WHEN %(done)s THEN now() ELSE NULL END, lease_until = {LEASE_AHEAD} "
+_STEP_SQL: Final = sql.SQL(
+    "UPDATE principal_ends SET {tallies}, "
+    "done_at = CASE WHEN %(done)s THEN now() ELSE NULL END, lease_until = {lease_ahead} "
     "WHERE id = %(id)s AND holder = %(holder)s AND done_at IS NULL"
-)
+).format(tallies=_TALLIES, lease_ahead=LEASE_AHEAD)
 
 # A told write releases the hold unless the record's other tell is still owed and written next by this worker;
 # the administrator's lands only on the record still naming the administrator told.
@@ -249,30 +254,32 @@ _OWNER_TOLD_SQL: Final = (
 
 _RELEASE_SQL: Final = "UPDATE principal_ends SET holder = NULL WHERE id = %(id)s AND holder = %(holder)s"
 
-_RENEW_SQL: Final = f"UPDATE principal_ends SET lease_until = {LEASE_AHEAD} WHERE id = %(id)s AND holder = %(holder)s"  # noqa: S608 -- constant fragment
+_RENEW_SQL: Final = sql.SQL(
+    "UPDATE principal_ends SET lease_until = {lease_ahead} WHERE id = %(id)s AND holder = %(holder)s"
+).format(lease_ahead=LEASE_AHEAD)
 
 # A record owed: not done; done and its administrator's tell not written while its reader stands enabled
 # (the remaining administrators, who stand, for a self-ended principal's); a ``disabled`` record done whose
 # principal stands enabled again and is not yet told. The candidates are read off the three partial indexes
 # into an array first, so the take never scans the records done and told. One record is taken, the oldest
 # not in ``passed``, so a hold is taken only when its record is worked.
-_TAKE_OWED_SQL: Final = (
-    f"UPDATE principal_ends SET holder = %(holder)s, lease_until = {LEASE_AHEAD} "  # noqa: S608 -- constant fragment
+_TAKE_OWED_SQL: Final = sql.SQL(
+    "UPDATE principal_ends SET holder = %(holder)s, lease_until = {lease_ahead} "
     "WHERE id = (SELECT e.id FROM principal_ends e "
     "WHERE e.id = ANY(ARRAY(SELECT id FROM principal_ends WHERE done_at IS NULL "
     "UNION SELECT id FROM principal_ends WHERE administrator_told_at IS NULL "
     "UNION SELECT id FROM principal_ends WHERE kind = 'disabled' AND owner_told_at IS NULL)) "
-    f"AND NOT (e.id = ANY(%(passed)s::uuid[])) AND {LAPSED} AND (e.done_at IS NULL "
+    "AND NOT (e.id = ANY(%(passed)s::uuid[])) AND {lapsed} AND (e.done_at IS NULL "
     "OR (e.administrator_told_at IS NULL AND (e.performed_by = e.principal OR EXISTS "
     "(SELECT 1 FROM access_control_principals p WHERE p.user_id = e.administrator AND NOT p.disabled))) "
     "OR (e.kind = 'disabled' AND e.owner_told_at IS NULL AND EXISTS "
     "(SELECT 1 FROM access_control_principals p WHERE p.user_id = e.principal AND NOT p.disabled))) "
-    f"ORDER BY e.written_at LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING {_COLUMNS}"
-)
+    "ORDER BY e.written_at LIMIT 1 FOR UPDATE OF e SKIP LOCKED) RETURNING {columns}"
+).format(columns=_COLUMNS, lease_ahead=LEASE_AHEAD, lapsed=LAPSED)
 
 
 def _row(values: tuple[Any, ...]) -> EndRow:
-    named = dict(zip((column.strip() for column in _COLUMNS.split(",")), values, strict=True))
+    named = dict(zip((column.strip() for column in _COLUMN_NAMES.split(",")), values, strict=True))
     return EndRow(
         id=str(named["id"]),
         principal=named["principal"],

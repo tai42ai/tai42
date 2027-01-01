@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 from collections.abc import AsyncIterator, Mapping, Sequence
-from typing import Any
+from typing import Any, override
 
 import pytest
 from langgraph.checkpoint.base import (
@@ -32,7 +32,7 @@ from tai42_contract.monitoring import (
 from tai42_kit.llm.checkpoint.timing import TimedSaver
 from tai42_kit.monitoring.otel import OtelWriter
 
-from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
+from ..stream_drain import drain
 from .conftest import finished_observations
 
 PROVIDER = "probe"
@@ -71,11 +71,12 @@ class FakeSaver(BaseCheckpointSaver):
         self._call("aget_tuple")
         return _tuple()
 
+    @override
     async def alist(
         self,
         config: Any,
         *,
-        filter: dict[str, Any] | None = None,  # noqa: A002 -- the library's parameter name
+        filter: dict[str, Any] | None = None,
         before: Any = None,
         limit: int | None = None,
     ) -> AsyncIterator[CheckpointTuple]:
@@ -232,7 +233,7 @@ async def test_alist_left_early_still_ends_its_span(
     with writer.start_span(name="graph", kind=SpanKind.CHAIN):
         items = saver.alist(_config())
         first = await anext(items)
-        await items.aclose()  # pyright: ignore[reportAttributeAccessIssue]
+        await items.aclose()
     assert first == _tuple("t1")
     assert [o.name for o in finished_observations(writer, exporter)].count("checkpoint:list") == 1
 

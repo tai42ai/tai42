@@ -107,7 +107,7 @@ _INSTALL_ONLY_KINDS: dict[str, str] = {
 }
 
 
-def _add_router(provides: Provides, entry: dict, module: str) -> None:
+def _add_router(provides: Provides, _entry: dict, module: str) -> None:
     provides.routers.append(module)
 
 
@@ -120,7 +120,7 @@ def _add_channel(provides: Provides, entry: dict, module: str) -> None:
     provides.channels.append((entry.get("name") or "", module))
 
 
-def _add_extension(provides: Provides, entry: dict, module: str) -> None:
+def _add_extension(provides: Provides, _entry: dict, module: str) -> None:
     if module not in provides.extensions:
         provides.extensions.append(module)
 
@@ -131,7 +131,7 @@ def _add_identity(provides: Provides, entry: dict, module: str) -> None:
         provides.lifecycle.append(module)
 
 
-def _add_agent_kind(provides: Provides, entry: dict, module: str) -> None:
+def _add_agent_kind(provides: Provides, _entry: dict, module: str) -> None:
     if module not in provides.agents:
         provides.agents.append(module)
 

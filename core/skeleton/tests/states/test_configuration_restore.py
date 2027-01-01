@@ -26,7 +26,7 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.build import build_app
-from tai42_skeleton.backup.registry import import_mode
+from tai42_skeleton.backup.registry import BackupMode, import_mode
 from tai42_skeleton.states import backup as backup_mod
 from tai42_skeleton.states import configuration_restore
 from tai42_skeleton.states.backup import import_states
@@ -166,13 +166,13 @@ async def _source(svc: StatesService) -> dict[str, Any]:
     }
 
 
-async def _restored(payload: dict[str, Any], mode: str = "overwrite") -> Any:
-    with import_mode(mode):  # type: ignore[arg-type]
+async def _restored(payload: dict[str, Any], mode: BackupMode = "overwrite") -> Any:
+    with import_mode(mode):
         return await import_states(payload)
 
 
 def _fresh() -> StatesService:
-    fresh = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+    fresh = StatesService(store=FakeStatesStore())
     instance.app._serving_core._states_service = fresh
     return fresh
 

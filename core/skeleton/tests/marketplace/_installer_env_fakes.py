@@ -7,7 +7,7 @@ import copy
 import shutil
 import tempfile
 import weakref
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +22,7 @@ from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.errors import OrphanEnvWriteError
 from tai42_skeleton.config.service.results import ApplyResult, BuiltGeneration, PersistedChange
 from tai42_skeleton.marketplace.installer import Installer
+from tai42_skeleton.marketplace.pip import PipRunner
 from tai42_skeleton.marketplace.store import InstallRecord
 
 from ._installer_fakes import listed_versions, no_name_held
@@ -201,12 +202,13 @@ class Harness:
         self.plugins_dir = Path(tempfile.mkdtemp(prefix="tai42-plugins-"))
         weakref.finalize(self, shutil.rmtree, self.plugins_dir, True)
         self.registry = _FakeRegistry()
-        self.pip = _FakePip()
+        self.pip: PipRunner = _FakePip()
         self.store = _FakeStore()
         self.cm = _FakeCM(manifest, env)
         self.svc = _FakeSvc(self.cm)
 
-    def installer(self) -> Installer:
+    def installer(self, *, plugins_dir: Callable[[], Path | None] | None = None) -> Installer:
+        """The installer over the harness's own plugins directory, or over the one ``plugins_dir`` names."""
         return Installer(
             registry=cast(Any, self.registry),
             pip_runner=self.pip,
@@ -214,6 +216,6 @@ class Harness:
             config_service=cast(Any, self.svc),
             fleet_lock=FakeFleetLock(),
             config_manager=self.cm,
-            plugins_dir=lambda: self.plugins_dir,
+            plugins_dir=plugins_dir or (lambda: self.plugins_dir),
             name_holders=no_name_held,
         )

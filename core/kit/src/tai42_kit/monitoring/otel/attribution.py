@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, override
 
 from opentelemetry.context import Context
 from opentelemetry.sdk.trace import Span as SdkSpan
@@ -89,6 +89,7 @@ class AttributionSpanProcessor(SpanProcessor):
         """Encode JSON-valued attributes with ``encode``."""
         self._encode = encode
 
+    @override
     def on_start(self, span: SdkSpan, parent_context: Context | None = None) -> None:
         """Set the merged attribution attributes on ``span``."""
         stamped = merged_attributes(self._encode, span.name)

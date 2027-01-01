@@ -543,6 +543,14 @@ class _ScannedSaver(GuardedAsyncRedisSaver):
 
     after_read: Any = None
 
+    def __init__(self, **clients: Any) -> None:
+        super().__init__(**clients)
+        self.rounds: list[bool] = []
+
+    async def _delete_whole(self, thread_id: str, stored: str, values: RedisCheckpointValueStore | None) -> bool:
+        self.rounds.append(await super()._delete_whole(thread_id, stored, values))
+        return self.rounds[-1]
+
     async def thread_key_pages(self, thread_id: str) -> AsyncIterator[list[str]]:
         yield [key.decode() async for key in self._redis.scan_iter(match=f"checkpoint:{thread_id}:*")]
         meanwhile, self.after_read = self.after_read, None
@@ -606,24 +614,15 @@ async def test_a_redis_delete_takes_the_documents_and_the_values_together(redis_
 
 @pytest.mark.parametrize("lands", [True, False], ids=["whole", "values alone"])
 async def test_a_redis_delete_a_write_comes_into_begins_again(redis_acts: RedisActs, lands: bool) -> None:
-    rounds: list[bool] = []
-
     async def _write_meanwhile() -> None:
         write = await redis_acts.written()
         if lands:
             await redis_acts.registration.save(write, lambda _saver: redis_acts.land("c2"))
 
-    whole = redis_acts.saver._delete_whole
-
-    async def _counted(*arguments: Any) -> bool:
-        rounds.append(await whole(*arguments))
-        return rounds[-1]
-
-    redis_acts.saver._delete_whole = _counted  # pyright: ignore[reportAttributeAccessIssue]
     await redis_acts.registration.save(await redis_acts.written(), lambda _saver: redis_acts.land())
     redis_acts.saver.after_read = _write_meanwhile
     await redis_acts.delete()
-    assert rounds == [False, True]
+    assert redis_acts.saver.rounds == [False, True]
     assert await redis_acts.keys() == set()
 
 

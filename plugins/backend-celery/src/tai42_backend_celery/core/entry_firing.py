@@ -27,7 +27,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import MINYEAR, datetime
-from typing import Any, cast
+from typing import Any, cast, override
 
 from celery import Celery
 from celery.beat import SchedulingError
@@ -84,7 +84,8 @@ class ScheduledEntry(RedBeatSchedulerEntry):
         It is read only as it is sent: the beat loads every near entry at once, and one it could not
         load would stop them all.
         """
-        assert self.held_call is not None  # noqa: S101 every held job is stored with its call
+        if self.held_call is None:
+            raise RuntimeError(f"the held job {self.name} is stored without its call")
         content_type, encoding, body = self.held_call
         try:
             call = cast("dict[str, Any]", loads(body, content_type, encoding))
@@ -177,6 +178,7 @@ class EntryFiringScheduler(RedBeatScheduler):
 
     Entry = ScheduledEntry
 
+    @override
     def maybe_due(self, entry: ScheduledEntry, **kwargs: Any) -> float:
         """Send the schedule ``entry`` names when it is due as stored now, its next run written first.
 

@@ -573,7 +573,7 @@ def test_post_invalid_manifest_after_edit_400(cfg, monkeypatch):
             def boom(_: object) -> object:
                 raise ValueError("bad manifest")
 
-            monkeypatch.setattr(router.Manifest, "model_validate", boom)
+            monkeypatch.setattr(Manifest, "model_validate", boom)
             before = deepcopy(cfg["manifest"])
             resp = await _post("shout", [["marka"]])
             assert resp.status_code == 400
@@ -788,7 +788,7 @@ def test_post_combos_invalid_manifest_after_edit_400(cfg, monkeypatch):
             def boom(_: object) -> object:
                 raise ValueError("bad manifest")
 
-            monkeypatch.setattr(router.Manifest, "model_validate", boom)
+            monkeypatch.setattr(Manifest, "model_validate", boom)
             before = deepcopy(cfg["manifest"])
             resp = await _post_combos("shout", add=[["marka"]])
             assert resp.status_code == 400

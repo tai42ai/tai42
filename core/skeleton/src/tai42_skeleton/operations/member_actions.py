@@ -177,7 +177,7 @@ async def list_member_actions() -> MemberActionCatalog:
 async def invoke_member_action(
     action_key: str,
     target_handle: str | None,
-    input: dict[str, Any],  # noqa: A002 the parameter mirrors the InvokeMemberActionRequest wire field name
+    input: dict[str, Any],  # noqa: A002 - the field's name in a member action's request
 ) -> InvokeMemberActionResult:
     """Invoke one declared member action by its opaque key (admin only).
 

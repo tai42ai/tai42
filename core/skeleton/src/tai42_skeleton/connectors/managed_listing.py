@@ -243,7 +243,7 @@ async def _keep(
     The catalog's overlay rows of each tool the new listing lacks, and of its branches, go first: a
     failure there keeps the old listing, so the next listing finds the tool lacking again.
     """
-    # Imported here: the binding package's modules import this one.
+    # Imported here: it loads the binding package, whose load reads this module.
     from tai42_skeleton.tools.binding.branch import branch_names
 
     listed = {normalized_name(prefix, tool.name) for tool in tools}

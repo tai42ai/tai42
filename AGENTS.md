@@ -4,19 +4,19 @@ Contributor and agent rules for this repository. Terse by design.
 
 This is one uv workspace: `core/*` (contract, kit, cli, skeleton), `plugins/*`, and
 `e2e`. Workspace siblings resolve in-tree — never from the index. `e2e/playwright-target`
-is an npm package, in the pnpm workspace `e2e/` with the browser suite `e2e/ui`; its
-checks are `pnpm typecheck` and `pnpm test` in its directory.
+is an npm package, in the pnpm workspace `e2e/` with the browser suite `e2e/ui`;
+`pnpm test` in its directory runs its tests.
 
 ## Commits
 
 Conventional Commits, scoped by package directory. The type sets the release:
 
-| Type | Release |
-| --- | --- |
-| `fix:` | patch |
-| `feat:` | minor |
-| `feat!:` or a `BREAKING CHANGE:` footer | major |
-| `chore:` `docs:` `test:` `ci:` `refactor:` `perf:` `build:` `style:` | none |
+| Type                                                                 | Release |
+| -------------------------------------------------------------------- | ------- |
+| `fix:`                                                               | patch   |
+| `feat:`                                                              | minor   |
+| `feat!:` or a `BREAKING CHANGE:` footer                              | major   |
+| `chore:` `docs:` `test:` `ci:` `refactor:` `perf:` `build:` `style:` | none    |
 
 release-please runs in manifest mode: it parses merged commits, raises one
 release PR, and on merge tags each changed package `tai42-<name>-v<version>` and
@@ -30,18 +30,35 @@ are parsed as HTML, so write placeholders without angle brackets.
 ## Build, test, lint
 
 ```sh
-uv sync --locked
+uv sync --locked --package <package> <the row's flags, if it has any>
 uv run --package <package> ruff check .
 uv run --package <package> ruff format --check .
 uv run --package <package> pyright
 uv run --package <package> pytest --cov --cov-report=term-missing
 ```
 
+The row is the package's in the member table of `.github/workflows/ci.yml`; its
+`sync_extra` column holds the flags, extras and groups.
+
 Run each package's checks with its own directory as cwd so its coverage floor,
-`filterwarnings`, markers, ruff, and pyright configs bind. `pyright` from the
-repository root is unsupported: no root config, so it falls back to defaults and
-reports hundreds of false positives. Always run it per package so that member's
-`[tool.pyright]` binds; `scripts/pyright-all.sh` sweeps every member as CI does.
+`filterwarnings`, markers, ruff, and pyright configs bind. `ruff` and `pyright`
+from the repository root read the root's own files alone (`scripts`, `tests`,
+`conftest.py`); `scripts/pyright-all.sh` sweeps every member as CI does.
+
+Every lint CI runs, from the repository root, with a checkout of
+`tai42ai/tai42-lint` at the tag `ci.yml` names as `<lint>`:
+
+```sh
+# one package after its sync above, or the root, `.`, after `uv sync --locked`
+python3 <lint>/scripts/lint.py --check false --run python --directory <dir>
+# a folder with a lock file of npm or pnpm, after `npm ci` or `pnpm install --frozen-lockfile` in it
+python3 <lint>/scripts/lint.py --check false --run typescript --directory <dir>
+# circular imports and repeated code, over the whole repository
+python3 <lint>/scripts/lint.py --check false --run repo --directory .
+```
+
+Unused Python code and the layers are scanned at the root alone. Each command
+prints the tools it starts, so one can be run again by itself.
 
 ## Comments and docs
 
@@ -71,5 +88,6 @@ per-kind duplicate test.
   Scope and registry are action inputs; it self-skips when no matching
   dependency is present.
 - The workspace makes every package physically importable from every other, so
-  the per-package ruff `banned-api` walls (e.g. plugins ban `tai42_skeleton`) are
-  the only guard against illegal cross-package imports — never delete them.
+  the layers contract in the root `pyproject.toml` (`[tool.importlinter]`) is the
+  guard against illegal cross-package imports. `uv run --no-sync lint-imports`
+  from the root checks it.

@@ -145,7 +145,7 @@ class ManagedSandboxSession(ABC):
         base :class:`~tai42_contract.sandbox.SandboxError` for any other kind.
         """
 
-    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
+    async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:  # noqa: ARG002 - what an overrider unpacks and where; the default refuses every put
         """Unpack ``tar_stream`` as it is into the resolved directory ``path``.
 
         Refused until the provider implements it. ``path`` is an existing directory or one to be made with the
@@ -157,7 +157,7 @@ class ManagedSandboxSession(ABC):
         """
         raise self._verb_not_supported("_put_directory")
 
-    async def _finish_directory_put(self, path: str, landed: Mapping[str, tarfile.TarInfo]) -> None:
+    async def _finish_directory_put(self, path: str, landed: Mapping[str, tarfile.TarInfo]) -> None:  # noqa: ARG002 - what an overrider's put left undone; the default's put leaves nothing
         """Do what :meth:`_put_directory` left undone of the tar it unpacked into the resolved directory ``path``.
 
         Called once it returned; nothing is left undone unless a provider says so here. ``landed`` holds the last
@@ -166,13 +166,13 @@ class ManagedSandboxSession(ABC):
         """
         return
 
-    async def _get_directory(self, path: str) -> bytes:
+    async def _get_directory(self, path: str) -> bytes:  # noqa: ARG002 - the directory an overrider reads; the default refuses every read
         """The resolved directory ``path`` as the tar stream ``tar -c -C <path> .`` writes, every entry.
 
         Refused until the provider implements it.
         """
         raise self._verb_not_supported("_get_directory")
 
-    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:
+    async def _list_dir(self, path: str) -> list[SandboxDirEntry]:  # noqa: ARG002 - the directory an overrider lists; the default refuses every listing
         """Every entry of the resolved directory ``path``; refused until the provider implements it."""
         raise self._verb_not_supported("_list_dir")

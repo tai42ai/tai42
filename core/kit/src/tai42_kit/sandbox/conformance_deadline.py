@@ -12,7 +12,7 @@ closed its output. An exec whose output a process it started still holds is
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
 from tai42_contract.byte_text import byte_count_text
 from tai42_contract.sandbox import (
@@ -167,30 +167,53 @@ async def check_late_read_after_exit(sandbox: ManagedSandbox, config: SandboxCon
     that had not given its output by half its deadline leaves the case unjudged
     (:func:`_given_by_half_deadline`).
     """
+    await _judge_late_read(
+        sandbox, config, _LATE_READ_ARGV, _assert_echo_read_whole, what="the late-read case", stdin=b"conf-late\n"
+    )
+
+
+async def _assert_echo_read_whole(handle: SandboxExecHandle) -> None:
+    """Read the output of ``handle``, the late-read case's exec, and assert it is the echo and the exit."""
+    try:
+        items = [item async for item in handle.output]
+    except SandboxExecTimeoutError as exc:
+        raise AssertionError("an exec that ended within its deadline timed out when read after it") from exc
+    chunks = [item for item in items if isinstance(item, SandboxStreamChunk)]
+    stdout = b"".join(chunk.data for chunk in chunks if chunk.stream == "stdout")
+    if b"conf-late" not in stdout:
+        raise AssertionError("an exec that ended within its deadline lost its output when read after it")
+    if items[-1:] != [SandboxStreamExit(exit_code=0)]:
+        raise AssertionError("an exec that ended within its deadline did not end with its exit when read after it")
+
+
+async def _judge_late_read(
+    sandbox: ManagedSandbox,
+    config: SandboxConformanceConfig,
+    argv: Sequence[str],
+    read: Callable[[SandboxExecHandle], Awaitable[None]],
+    *,
+    what: str,
+    stdin: bytes | None = None,
+) -> None:
+    """Run ``argv``, its whole input ``stdin`` where given, and ``read`` it once its deadline and half again has passed.
+
+    The exec leaves :data:`_GIVEN_MARKER` as its last act; one that had not given its output by half
+    its deadline leaves the case, ``what``, unjudged (:func:`_given_by_half_deadline`).
+    """
     session = await sandbox.create_session(conformance_spec(config))
     try:
 
         async def _case(deadline_seconds: float) -> None:
             started = await remove_leftovers_and_read_clock(session, _GIVEN_MARKER)
-            handle = await session.exec_start(list(_LATE_READ_ARGV), timeout_seconds=deadline_seconds)
-            await handle.write_stdin(b"conf-late\n")
-            await handle.close_stdin()
+            handle = await session.exec_start(list(argv), timeout_seconds=deadline_seconds)
+            if stdin is not None:
+                await handle.write_stdin(stdin)
+                await handle.close_stdin()
             await _given_by_half_deadline(session, handle, started, deadline_seconds)
             await sleep_until(started + deadline_seconds * 1.5)
-            try:
-                items = [item async for item in handle.output]
-            except SandboxExecTimeoutError as exc:
-                raise AssertionError("an exec that ended within its deadline timed out when read after it") from exc
-            chunks = [item for item in items if isinstance(item, SandboxStreamChunk)]
-            stdout = b"".join(chunk.data for chunk in chunks if chunk.stream == "stdout")
-            if b"conf-late" not in stdout:
-                raise AssertionError("an exec that ended within its deadline lost its output when read after it")
-            if items[-1:] != [SandboxStreamExit(exit_code=0)]:
-                raise AssertionError(
-                    "an exec that ended within its deadline did not end with its exit when read after it"
-                )
+            await read(handle)
 
-        await judge_at_growing_deadlines(_case, _LATE_READ_TIMEOUT_SECONDS, "the late-read case")
+        await judge_at_growing_deadlines(_case, _LATE_READ_TIMEOUT_SECONDS, what)
     finally:
         await session.destroy()
 
@@ -243,19 +266,11 @@ async def _assert_large_output_read_late(
     that had not given its output by half its deadline leaves the case unjudged
     (:func:`_given_by_half_deadline`).
     """
-    session = await sandbox.create_session(conformance_spec(config))
-    try:
 
-        async def _case(deadline_seconds: float) -> None:
-            started = await remove_leftovers_and_read_clock(session, _GIVEN_MARKER)
-            handle = await session.exec_start(list(_LARGE_OUTPUT_ARGV), timeout_seconds=deadline_seconds)
-            await _given_by_half_deadline(session, handle, started, deadline_seconds)
-            await sleep_until(started + deadline_seconds * 1.5)
-            await _assert_read_whole(handle, pause_seconds=pause_seconds, reading=reading)
+    async def _read(handle: SandboxExecHandle) -> None:
+        await _assert_read_whole(handle, pause_seconds=pause_seconds, reading=reading)
 
-        await judge_at_growing_deadlines(_case, _LATE_READ_TIMEOUT_SECONDS, f"the large-output case {reading}")
-    finally:
-        await session.destroy()
+    await _judge_late_read(sandbox, config, _LARGE_OUTPUT_ARGV, _read, what=f"the large-output case {reading}")
 
 
 async def _assert_read_whole(handle: SandboxExecHandle, *, pause_seconds: float, reading: str) -> None:

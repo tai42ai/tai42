@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import datetime
 import math
-import re
 from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final, TypeGuard
@@ -24,6 +23,7 @@ from tai42_contract.interactions.models.form_dates import (
     TIME_OF_KEY,
     closed_period,
     days_from_today,
+    is_iso_date,
 )
 from tai42_contract.states.ops import json_equal
 
@@ -165,17 +165,6 @@ def resolve_moving_dates(schema: dict[str, Any], today: datetime.date) -> dict[s
     return fields.rewritten(lambda shape: ((node, _with_dates_written(node, today)) for node in shape.nodes))
 
 
-def _written_date(value: Any) -> str | None:
-    # A ``format: date`` value that names a real calendar day, else None.
-    if not isinstance(value, str) or re.fullmatch(FORMAT_PATTERNS["date"], value) is None:
-        return None
-    try:
-        datetime.date.fromisoformat(value)
-    except ValueError:
-        return None
-    return value
-
-
 def range_end_floors(properties: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, str]:
     """The lower bound each date-range END draws from its START's current value, by END name.
 
@@ -196,9 +185,9 @@ def range_end_floors(properties: Mapping[str, Any], values: Mapping[str, Any]) -
         start = properties.get(start_name)
         if not isinstance(start, Mapping) or start.get("format") != "date":
             continue
-        date = _written_date(values.get(start_name))
+        date = values.get(start_name)
         own_min = end.get("minDate")
-        if date is not None and not (isinstance(own_min, str) and own_min >= date):
+        if isinstance(date, str) and is_iso_date(date) and not (isinstance(own_min, str) and own_min >= date):
             floors[str(name)] = date
     return floors
 

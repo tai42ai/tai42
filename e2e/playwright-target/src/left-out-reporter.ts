@@ -7,7 +7,7 @@
  * once, per reason, how many tests it left out; a test counts once per project it would
  * have run in. The selection holds only where this reporter is in the run's reporter list.
  */
-import type { FullConfig, Reporter, Suite, TestRun } from '@playwright/test/reporter';
+import type { Reporter } from '@playwright/test/reporter';
 
 import { fetchKinds, type Kinds } from './kinds.js';
 import { BUILT_NEEDS, DECLARED_NEEDS, declaredNeeds, splitNeed } from './needs.js';
@@ -58,7 +58,9 @@ export default class LeftOutReporter implements Reporter {
 
   constructor({ targetsDir }: LeftOutReporterOptions) {
     if (typeof targetsDir !== 'string' || targetsDir === '') {
-      throw new Error('the left-out reporter needs its `targetsDir` option: the directory of the target files');
+      throw new Error(
+        'the left-out reporter needs its `targetsDir` option: the directory of the target files',
+      );
     }
     this.#targetsDir = targetsDir;
   }
@@ -66,11 +68,7 @@ export default class LeftOutReporter implements Reporter {
   async preprocess({
     suite,
     testRun,
-  }: {
-    config: FullConfig;
-    suite: Suite;
-    testRun: TestRun;
-  }): Promise<void> {
+  }: Parameters<NonNullable<Reporter['preprocess']>>[0]): Promise<void> {
     const target = resolveTarget(this.#targetsDir);
     if (target === undefined) return;
     const kinds = await fetchKinds(target);

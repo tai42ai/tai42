@@ -233,7 +233,7 @@ def _stored_at_the_environment_build(world: SkillWorld, installer: Installer) ->
         seen.append(world.stored(installed_skill_item_folder("notes")))
         return await prepare(*args, **kwargs)
 
-    installer._prepare_environment = recording  # type: ignore[method-assign]
+    installer._prepare_environment = recording
     return seen
 
 

@@ -6,4 +6,6 @@ module ``routes`` captures its mount base at import, so only its own router entr
 under its binding, may import it.
 """
 
-from foreign_role_plugin import provider  # noqa: F401  (lifecycle-role side-effect)
+import importlib
+
+importlib.import_module("foreign_role_plugin.provider")

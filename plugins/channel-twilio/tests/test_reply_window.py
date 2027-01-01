@@ -9,8 +9,6 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import AnswerForwardError, ChannelDeliveryError, InboundAnswerOutcome, ReplyWindow
 
-import tai42_channel_twilio.inbound  # noqa: F401  (route registration side-effect)
-
 from .conftest import DEFAULT_CONNECTION_ID, FakeHttpx, FakeRedis, StubConnectors, make_channel, signed_request
 
 pytestmark = pytest.mark.usefixtures("twilio_env")

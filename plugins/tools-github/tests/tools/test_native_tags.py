@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-import pytest
+import importlib
 
-# Importing the tool modules runs their registration through the null app bound in
-# conftest, which records the declared tags.
-from tai42_tools_github.tools import (  # noqa: F401
-    create_github_webhook,
-    delete_github_webhook,
-    list_github_webhooks,
-)
+import pytest
 
 _GITHUB_TOOLS = [
     "create_github_webhook",
     "delete_github_webhook",
     "list_github_webhooks",
 ]
+
+# Importing the tool modules runs their registration through the null app bound in conftest, which
+# records the declared tags.
+for _name in _GITHUB_TOOLS:
+    importlib.import_module(f"tai42_tools_github.tools.{_name}")
 
 
 @pytest.mark.parametrize("name", _GITHUB_TOOLS)

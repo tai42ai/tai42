@@ -29,6 +29,7 @@ from rq.job import Job, JobStatus
 from tai42_kit.backend import BackendInspection
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient, SyncRedisClient
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_backend_rq.job_outcome import (
     JobEnded,
@@ -61,10 +62,6 @@ def _sync_redis() -> AbstractAsyncContextManager[Any]:
     return client_ctx(SyncRedisClient, **rq_client_kwargs())
 
 
-def _text(value: bytes | str) -> str:
-    return value.decode() if isinstance(value, bytes) else value
-
-
 def _decoded(mapping: dict[Any, Any]) -> dict[str, str]:
     return {k.decode(): v.decode() for k, v in mapping.items() if isinstance(k, bytes)}
 
@@ -73,14 +70,14 @@ async def _worker_names(r: Any, settings: RqSettings) -> list[str]:
     """Every registered worker's bare name, sorted (RQ's registry set stores ``rq:worker:<name>`` keys)."""
     members = await r.smembers(settings.rq_workers_key)
     prefix = settings.rq_worker_key("")
-    return sorted(_text(m).removeprefix(prefix) for m in members)
+    return sorted(redis_text(m).removeprefix(prefix) for m in members)
 
 
 async def _queue_names(r: Any, settings: RqSettings) -> list[str]:
     """Every registered queue's bare name, sorted (RQ's registry set stores ``rq:queue:<name>`` keys)."""
     members = await r.smembers(settings.rq_queues_key)
     prefix = settings.rq_queue_key("")
-    return sorted(_text(m).removeprefix(prefix) for m in members)
+    return sorted(redis_text(m).removeprefix(prefix) for m in members)
 
 
 async def _workers(r: Any, settings: RqSettings, worker_name: str | None) -> list[str]:
@@ -107,7 +104,7 @@ def _cancel_unclaimed(r: Any, job: Job) -> tuple[bool, JobStatus | None]:
                 raw = pipe.hget(job.key, "status")
                 if raw is None:
                     return False, None
-                status = JobStatus(_text(raw))
+                status = JobStatus(redis_text(raw))
                 claimed = status == JobStatus.QUEUED and pipe.lpos(queue_key, job.id) is None
                 if claimed or status == JobStatus.STARTED or status in ENDED_STATUSES:
                     return False, status
@@ -134,7 +131,7 @@ async def _status_once_not(task_id: str, status: JobStatus, deadline: float) -> 
             raw = await r.hget(job_key, "status")
             if raw is None:
                 return None
-            current = JobStatus(_text(raw))
+            current = JobStatus(redis_text(raw))
             if current != status or time.monotonic() >= deadline:
                 return current
             await asyncio.sleep(_POLL_SECONDS)
@@ -214,7 +211,7 @@ class RqInspection(BackendInspection):
         async with _async_redis() as r:
             for w in await _workers(r, settings, worker_name):
                 hb = await r.hget(settings.rq_worker_key(w), "last_heartbeat")
-                if hb and heartbeat_fresh(datetime.fromisoformat(_text(hb))):
+                if hb and heartbeat_fresh(datetime.fromisoformat(redis_text(hb))):
                     ping[w] = "pong"
         return ping
 
@@ -227,7 +224,7 @@ class RqInspection(BackendInspection):
         settings = rq_settings()
         async with _async_redis() as r:
             status_raw = await r.hget(settings.rq_job_key(task_id), "status")
-        return "unknown" if status_raw is None else _text(status_raw)
+        return "unknown" if status_raw is None else redis_text(status_raw)
 
     async def task_result(self, task_id: str, timeout: float | None) -> tuple[bool, str, Any]:
         """The task's ``(ready, status, value)``, re-reading the job until ``timeout`` elapses.
@@ -319,7 +316,7 @@ class RqInspection(BackendInspection):
             for w in await _workers(r, settings, worker_name):
                 cj = await r.hget(settings.rq_worker_key(w), "current_job")
                 if cj:
-                    current[w] = _text(cj)
+                    current[w] = redis_text(cj)
         if not current:
             return {}
         async with _sync_redis() as r:
@@ -336,7 +333,7 @@ class RqInspection(BackendInspection):
         reserved: dict[str, list[str]] = {}
         async with _async_redis() as r:
             for q in await _queue_names(r, settings):
-                reserved[q] = [_text(jid) for jid in await r.lrange(settings.rq_queue_key(q), 0, -1)]
+                reserved[q] = [redis_text(jid) for jid in await r.lrange(settings.rq_queue_key(q), 0, -1)]
         return reserved
 
     async def scheduled_tasks(self) -> dict[str, float]:
@@ -349,7 +346,7 @@ class RqInspection(BackendInspection):
         async with _async_redis() as r:
             for q in await _queue_names(r, settings):
                 for member, score in await r.zrange(settings.rq_scheduled_registry_key(q), 0, -1, withscores=True):
-                    scheduled[_text(member)] = float(score)
+                    scheduled[redis_text(member)] = float(score)
         return scheduled
 
     async def worker_stats(self, worker_name: str | None) -> dict[str, Any]:
@@ -369,6 +366,6 @@ class RqInspection(BackendInspection):
             for w in await _workers(r, settings, worker_name):
                 queues = await r.hget(settings.rq_worker_key(w), "queues")
                 if queues:
-                    text = _text(queues)
+                    text = redis_text(queues)
                     queues_by_worker[w] = json.loads(text) if text.startswith("[") else text.split(",")
         return queues_by_worker

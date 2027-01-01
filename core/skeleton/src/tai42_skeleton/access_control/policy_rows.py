@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from psycopg import sql
 from tai42_contract.access_control import DISABLED_CLAIM, KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_kit.clients.impl.postgres import Json
 
@@ -19,7 +20,13 @@ if TYPE_CHECKING:
     from tai42_skeleton.access_control.store import PostgresAccessControlStore
 
 # The policy body shape enforcement reads and the management surface writes.
-POLICY_COLUMNS = "scopes, policy_data, condition"
+POLICY_COLUMNS = sql.SQL("scopes, policy_data, condition")
+
+#: One user's policy row.
+POLICY_SQL = sql.SQL("SELECT {columns} FROM access_control_policies WHERE user_id = %s").format(columns=POLICY_COLUMNS)
+
+#: One user's policy row, locked for the caller's transaction.
+LOCKED_POLICY_SQL = sql.SQL("{policy} FOR UPDATE").format(policy=POLICY_SQL)
 
 # The ``policy_data`` claim naming one creation of an account: a removed account's id may be created
 # again, its anchor may not. Its value is never a key's fingerprint, each of which is a bare hex.
@@ -121,6 +128,14 @@ def policy_body_from_row(row: tuple[Any, ...]) -> dict[str, Any]:
     }
 
 
+async def insert_policy_body(cur: Any, user_id: str, body: dict[str, Any]) -> None:
+    """Insert ``body`` as ``user_id``'s policy row on the caller's cursor; a row that stands raises."""
+    await cur.execute(
+        "INSERT INTO access_control_policies (user_id, scopes, policy_data, condition) VALUES (%s, %s, %s, %s)",
+        (user_id, body["scopes"], Json(body["policy_data"]), Json(body["condition"])),
+    )
+
+
 async def write_policy_body(cur: Any, user_id: str, body: dict[str, Any]) -> None:
     """Overwrite ``user_id``'s policy row with ``body`` on the caller's cursor (no row, no write)."""
     await cur.execute(
@@ -147,10 +162,7 @@ async def resolve_policy_update(
     """
     if updates.get("scopes"):
         await store._lock_and_validate_scopes(cur, updates["scopes"])
-    await cur.execute(
-        f"SELECT {POLICY_COLUMNS} FROM access_control_policies WHERE user_id = %s FOR UPDATE",  # noqa: S608 query built from constant, code-defined identifiers, not user input
-        (user_id,),
-    )
+    await cur.execute(LOCKED_POLICY_SQL, (user_id,))
     row = await cur.fetchone()
     if row is None:
         return None
@@ -206,10 +218,7 @@ async def resolve_policy_restore(cur: Any, user_id: str, body: dict[str, Any]) -
         "policy_data": dict(body.get("policy_data") or {}),
         "condition": body.get("condition"),
     }
-    await cur.execute(
-        f"SELECT {POLICY_COLUMNS} FROM access_control_policies WHERE user_id = %s FOR UPDATE",  # noqa: S608 query built from constant, code-defined identifiers, not user input
-        (user_id,),
-    )
+    await cur.execute(LOCKED_POLICY_SQL, (user_id,))
     row = await cur.fetchone()
     if row is None:
         return None

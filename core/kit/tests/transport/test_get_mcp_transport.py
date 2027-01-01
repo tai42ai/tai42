@@ -31,7 +31,9 @@ from .served_mcp import served_on_a_port
 
 def _pool_of(client: httpx.AsyncClient) -> Any:
     """The httpcore connection pool the client's transport sends through."""
-    return client._transport._pool  # type: ignore[attr-defined]
+    transport = client._transport
+    assert isinstance(transport, httpx.AsyncHTTPTransport)
+    return transport._pool
 
 
 def test_uds_transports_satisfy_contract_protocol():
@@ -173,7 +175,7 @@ async def test_a_connected_remote_transports_client_has_no_read_timeout(
 
 def test_the_kit_client_refuses_an_unknown_keyword():
     with pytest.raises(TypeError):
-        mcp_http_client(verify=False)  # type: ignore[call-arg]
+        mcp_http_client(verify=False)  # pyright: ignore[reportCallIssue] - the keyword is the unknown one
 
 
 @pytest.mark.parametrize("value", ["0", "-1"])

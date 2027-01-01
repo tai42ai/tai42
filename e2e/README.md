@@ -48,8 +48,8 @@ A target file is small (see `targets/example.yml`):
 
 ```yaml
 url: https://stack.example.com
-key_env: TAI_E2E_KEY   # the NAME of the variable holding the login key, never the key
-provides:              # facts the stack cannot report about itself
+key_env: TAI_E2E_KEY # the NAME of the variable holding the login key, never the key
+provides: # facts the stack cannot report about itself
   - probe-tools
   - mutable
 ```
@@ -65,12 +65,12 @@ Postgres.
 Every test declares what it needs from the stack, in one vocabulary shared by pytest and
 Playwright:
 
-| Need | Met by | Examples |
-|------|--------|----------|
-| `kind:<kind>`, `kind:<kind>:<name>` | the stack reports that kind on (and names `<name>`) | `kind:storage`, `kind:channels:web` |
-| `off:<kind>`, in a browser spec only | the stack reports that kind off | `off:monitoring` |
-| `probe-tools`, `mutable`, `package-runners` | the target file lists it under `provides` | the probe tools are loaded; the test changes stack-wide state; the stack can launch `uvx` and `npx` packages |
-| `process`, `store`, `files`, `helper`, `setting`, `topology`, `cli`, `metrics`, `second-stack`, `fixture-page`, `no-stack` | only a stack the run builds | `helper:llm`, `store:redis`, `setting:ACCESS_CONTROL_ENABLE=false` |
+| Need                                                                                                                       | Met by                                              | Examples                                                                                                     |
+| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `kind:<kind>`, `kind:<kind>:<name>`                                                                                        | the stack reports that kind on (and names `<name>`) | `kind:storage`, `kind:channels:web`                                                                          |
+| `off:<kind>`, in a browser spec only                                                                                       | the stack reports that kind off                     | `off:monitoring`                                                                                             |
+| `probe-tools`, `mutable`, `package-runners`                                                                                | the target file lists it under `provides`           | the probe tools are loaded; the test changes stack-wide state; the stack can launch `uvx` and `npx` packages |
+| `process`, `store`, `files`, `helper`, `setting`, `topology`, `cli`, `metrics`, `second-stack`, `fixture-page`, `no-stack` | only a stack the run builds                         | `helper:llm`, `store:redis`, `setting:ACCESS_CONTROL_ENABLE=false`                                           |
 
 ```python
 pytestmark = pytest.mark.needs("kind:storage", "mutable")   # a module
@@ -86,7 +86,9 @@ import { needs } from '@tai42/e2e-playwright-target';
 // the file, in an untitled group that leaves the test titles as written
 test.describe('', { tag: needs('kind:identity') }, () => {
   // a group that needs more adds its own
-  test.describe('an owned key', { tag: needs('mutable') }, () => { /* ... */ });
+  test.describe('an owned key', { tag: needs('mutable') }, () => {
+    /* ... */
+  });
 });
 ```
 
@@ -152,11 +154,11 @@ Every stack is rendered through a plugin VARIANT triple, selected per pytest
 process and printed in the run header. An unknown value fails loudly, naming the
 valid set.
 
-| Env var | Values | Default |
-|---------|--------|---------|
-| `TAI_E2E_BACKEND` | `arq` \| `rq` \| `celery` | `arq` |
+| Env var            | Values                                                      | Default |
+| ------------------ | ----------------------------------------------------------- | ------- |
+| `TAI_E2E_BACKEND`  | `arq` \| `rq` \| `celery`                                   | `arq`   |
 | `TAI_E2E_IDENTITY` | `redis` \| `fixture` (PG-backed, from `tai42_e2e_fixtures`) | `redis` |
-| `TAI_E2E_STORAGE` | `local` \| `fixture` (own on-disk layout) | `local` |
+| `TAI_E2E_STORAGE`  | `local` \| `fixture` (own on-disk layout)                   | `local` |
 
 ```bash
 # the rq and celery backend legs — celery needs its broker
@@ -190,24 +192,24 @@ docker compose --profile checkpoint-redis up -d
 
 ## Bug classes
 
-| Bug class | Test dir |
-|-----------|----------|
-| Multiproc-metrics writer/reader split across processes | `tests/metrics/` |
-| Import-order / module-freeze of `prometheus_client` | `tests/metrics/` |
-| Cross-entrypoint lifecycle on the shared mmap dir | `tests/metrics/` |
-| Cross-worker registry divergence (sub-MCP, presets, tool-extensions) | `tests/crossworker/` |
-| Cross-process lost-update on shared config files | `tests/crossworker/` |
-| Cross-worker config-write exclusion (a marker on a key a concurrent profile drops) | `tests/crossworker/` |
-| Real-Redis / real-Postgres semantics (rate limit, AC, interactions, connectors) | `tests/redis_semantics/`, `tests/interactions/`, `tests/connections/` |
-| Cross-repo running-service contract (model calls, webhooks, tool-runs, storage, monitoring) | `tests/model_call/`, `tests/webhooks/`, ... |
-| Process-global socket-state bleed (proxy extension) | `tests/proxy/` |
-| Reload / control-plane fan-out divergence | `tests/reload/` |
-| Plugin-switch (backend / identity / storage variants, broker isolation) | `tests/backend/`, `tests/storage/` |
-| Infra failure injection (worker crash, Redis/Postgres outage) | `tests/failures/` |
-| Scheduling across backends (`schedule_task`, the scheduler process) | `tests/scheduling/` |
-| Correctness under width (4 uvicorn workers, ≥32 in-flight) | `tests/scale/` |
-| Tool extensions through the stack (cache, chain, monitor, ask_external, output_schema) | `tests/extensions/` |
-| Memory of a long-lived serve under a repeated jq load (compute-pool children held and replaced, serve growth across passes, memory returned once idle) | `tests/memory/` |
+| Bug class                                                                                                                                              | Test dir                                                              |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- |
+| Multiproc-metrics writer/reader split across processes                                                                                                 | `tests/metrics/`                                                      |
+| Import-order / module-freeze of `prometheus_client`                                                                                                    | `tests/metrics/`                                                      |
+| Cross-entrypoint lifecycle on the shared mmap dir                                                                                                      | `tests/metrics/`                                                      |
+| Cross-worker registry divergence (sub-MCP, presets, tool-extensions)                                                                                   | `tests/crossworker/`                                                  |
+| Cross-process lost-update on shared config files                                                                                                       | `tests/crossworker/`                                                  |
+| Cross-worker config-write exclusion (a marker on a key a concurrent profile drops)                                                                     | `tests/crossworker/`                                                  |
+| Real-Redis / real-Postgres semantics (rate limit, AC, interactions, connectors)                                                                        | `tests/redis_semantics/`, `tests/interactions/`, `tests/connections/` |
+| Cross-repo running-service contract (model calls, webhooks, tool-runs, storage, monitoring)                                                            | `tests/model_call/`, `tests/webhooks/`, ...                           |
+| Process-global socket-state bleed (proxy extension)                                                                                                    | `tests/proxy/`                                                        |
+| Reload / control-plane fan-out divergence                                                                                                              | `tests/reload/`                                                       |
+| Plugin-switch (backend / identity / storage variants, broker isolation)                                                                                | `tests/backend/`, `tests/storage/`                                    |
+| Infra failure injection (worker crash, Redis/Postgres outage)                                                                                          | `tests/failures/`                                                     |
+| Scheduling across backends (`schedule_task`, the scheduler process)                                                                                    | `tests/scheduling/`                                                   |
+| Correctness under width (4 uvicorn workers, ≥32 in-flight)                                                                                             | `tests/scale/`                                                        |
+| Tool extensions through the stack (cache, chain, monitor, ask_external, output_schema)                                                                 | `tests/extensions/`                                                   |
+| Memory of a long-lived serve under a repeated jq load (compute-pool children held and replaced, serve growth across passes, memory returned once idle) | `tests/memory/`                                                       |
 
 ## Layout
 
@@ -216,9 +218,11 @@ docker compose --profile checkpoint-redis up -d
   (`redisx.py`, `pg.py`, `rabbitx.py`), the plugin-variant adapters (`variants/`),
   manifest/env profile builders (`manifests/`), the scripted LLM stub on the
   OpenAI and the Anthropic Messages wires (`llmstub.py`), the severable TCP relay the outage specs inject with
-  (`tcprelay.py`), the single waiting primitive (`waiting.py`), failure diagnostics
+  (`tcprelay.py`), failure diagnostics
   (`diagnostics.py`), the per-process resident memory of a stack's serve tree
   (`rss.py`), and the memory budget a serve is held to (`memory_budget.py`).
+- `src/tai42_e2e_waiting/` — the single waiting primitive, read by the harness, the tests and the
+  SUT-side modules, so it imports none of them.
 - `src/tai42_e2e_fixtures/` — SUT-SIDE modules the spawned server imports via its
   manifest: the probe tools (`tools/`, the large structured document of the memory
   suite among them), the managed MCP server the fixture

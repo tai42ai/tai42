@@ -139,7 +139,7 @@ def _refusals(
     declaration: _Declaration, *, shipped: frozenset[str] = frozenset(), item_fallback: str | None = None
 ) -> list[str]:
     return kind_registration_refusals(
-        declaration,  # type: ignore[arg-type]
+        declaration,  # pyright: ignore[reportArgumentType] - the checks read the declared settings alone, all of which the stand-in has
         shipped_connectors=shipped,
         item_signin_fallback_setting=item_fallback,
     )

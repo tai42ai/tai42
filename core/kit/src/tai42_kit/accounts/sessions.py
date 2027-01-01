@@ -13,7 +13,7 @@ import secrets
 
 from tai42_kit.utils.data.string_util import hash_api_key
 
-SESSION_TOKEN_PREFIX = "tai-sess-"  # noqa: S105 constant identifier, not a secret value
+SESSION_TOKEN_PREFIX = "tai-sess-"  # noqa: S105 - the public prefix every session token opens with, no token
 
 
 def new_session_token() -> str:

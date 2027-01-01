@@ -21,7 +21,7 @@ from tai42_kit.compute.testing import one_compute_worker
 from tai42_kit.fork_gate import ForkGate
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound_blocking
 
-from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
+from ..bound_monitoring import bound_monitoring_writer
 from .preludes import RESHAPING_PRELUDES, run_reshaped
 
 
@@ -109,7 +109,7 @@ def test_installing_the_guard_shares_the_compute_pool_first(
         order.append(f"guard after {len(shares)} share(s)")
         real_guard(**kwargs)
 
-    gate.guard_forks = guarded  # type: ignore[method-assign]
+    gate.guard_forks = guarded
     fork_safety.guard_forks(gate, timeout=WAIT_TIMEOUT_S)
 
     assert order == ["guard after 1 share(s)"]

@@ -9,9 +9,9 @@ import pytest
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.managed_mcp import ManagedHttpMcpServer
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.started_servers import started
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 from ._custom_support import HeaderMcpServer
 

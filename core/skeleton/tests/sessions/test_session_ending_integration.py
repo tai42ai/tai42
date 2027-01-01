@@ -92,10 +92,10 @@ async def test_an_input_queued_past_the_deadline_is_dropped_once_by_the_expire_r
 async def test_an_expire_read_first_that_fails_writes_its_error_and_the_input_is_dropped_once(
     world: SessionWorld,
 ) -> None:
-    async def failing_sleep(sandbox_session_id: str) -> None:
+    async def failing_sleep(session_id: str) -> None:
         raise RuntimeError("provider down")
 
-    world.sandbox.sleep_session = failing_sleep  # type: ignore[method-assign]
+    world.sandbox.sleep_session = failing_sleep
     session_id, input_id = await _a_queued_input_past_the_deadline(world)
     (failed,) = await world.until_event(session_id, "error")
     assert (failed.turn, failed.data) == (0, {"code": "expire_failed", "message": "provider down"})
@@ -142,7 +142,7 @@ async def _an_engine_turn_ended_at_its_interrupt(world: SessionWorld) -> str:
         world.kind.calls.append("interrupt")
         await turn.end()
 
-    world.kind.interrupt = interrupt  # type: ignore[method-assign]
+    world.kind.interrupt = interrupt
     return session_id
 
 
@@ -193,7 +193,7 @@ def _shutdown_failing_first(world: SessionWorld, cause: str | None, hold: asynci
         calls.append("end")
         return ShutdownResult(failure=cause if number == 1 else None)
 
-    world.kind.shutdown = shutdown  # type: ignore[method-assign]
+    world.kind.shutdown = shutdown
     return calls
 
 
@@ -229,7 +229,7 @@ async def test_an_engine_turn_the_kind_ends_from_its_own_task_meets_one_shutdown
     async def interrupt(rt: SessionRuntime) -> None:
         ending.append(asyncio.create_task(end_later()))
 
-    world.kind.interrupt = interrupt  # type: ignore[method-assign]
+    world.kind.interrupt = interrupt
     calls = _shutdown_failing_first(world, None)
     await _expire_in(session_id, -1)
     await walked(session_id)
@@ -317,7 +317,7 @@ async def _an_engine_turn_whose_end_waits(world: SessionWorld) -> tuple[str, Tur
     async def interrupt(rt: SessionRuntime) -> None:
         interrupted.set()
 
-    world.kind.interrupt = interrupt  # type: ignore[method-assign]
+    world.kind.interrupt = interrupt
     return session_id, turn, interrupted
 
 

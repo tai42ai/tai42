@@ -15,6 +15,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any, Literal
 
@@ -446,6 +447,9 @@ class _StubApp:
 _stub_app = _StubApp()
 tai42_app.bind(_stub_app)
 keep_mount_base(MOUNT_BASE)
+# The doors register on the bound handle as their modules load.
+import_module("tai42_channel_whatsapp.inbound")
+import_module("tai42_channel_whatsapp.signup_page")
 
 
 class FakeHttpx:
@@ -571,11 +575,7 @@ class FakeRedis(CorrelationStoreRedis):
         self,
         name: str,
         timeout: float | None = None,
-        sleep: float = 0.1,
-        blocking: bool = True,
         blocking_timeout: float | None = None,
-        lock_class: Any = None,
-        thread_local: bool = True,
     ) -> FakeRedisLock:
         lock = FakeRedisLock(self, name, timeout, blocking_timeout)
         self.locks.append(lock)
@@ -859,7 +859,7 @@ def build_request(
 
 
 def signed_request(
-    payload: dict[str, Any],
+    payload: dict[str, Any] | list[Any],
     *,
     secret: str = APP_SECRET,
     signature: str | None = None,
@@ -1168,6 +1168,14 @@ def _read(match: re.Match[str], entered: Mapping[str, Any], data: Mapping[str, A
     return (entered if match.group(1) == "form" else data).get(match.group(2), "")
 
 
+def _side(side: str, entered: Mapping[str, Any], data: Mapping[str, Any]) -> Any:
+    if side == "''":
+        return ""
+    match = _REFERENCE.fullmatch(side)
+    assert match is not None, side
+    return _read(match, entered, data)
+
+
 def _drawn_names(node: object, entered: Mapping[str, Any], data: Mapping[str, Any], out: set[str]) -> None:
     # The control names the phone draws: an ``If`` branch only when its one ``<reference> == <reference>``
     # (or ``!= ''``) comparison holds for the entered values and the screen's data.
@@ -1177,10 +1185,7 @@ def _drawn_names(node: object, entered: Mapping[str, Any], data: Mapping[str, An
     elif isinstance(node, dict):
         if node.get("type") == "If":
             controller, operator, compared = node["condition"].split(" ", 2)
-            sides = [
-                "" if side == "''" else _read(_REFERENCE.fullmatch(side), entered, data)  # type: ignore[arg-type]
-                for side in (controller, compared)
-            ]
+            sides = [_side(side, entered, data) for side in (controller, compared)]
             if (sides[0] == sides[1]) == (operator == "=="):
                 _drawn_names(node["then"], entered, data, out)
             return

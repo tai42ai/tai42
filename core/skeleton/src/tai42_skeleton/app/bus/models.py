@@ -297,7 +297,7 @@ class FleetResult(BaseModel):
     results: list[WorkerResult] = Field(default_factory=list)
     error: str | None = None
 
-    @computed_field  # type: ignore[prop-decorator]
+    @computed_field
     @property
     def ok(self) -> bool:
         """True when the bus was reachable and every worker applied."""

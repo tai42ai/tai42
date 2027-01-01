@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from tai42_kit.clients.redis_text import redis_text
+
 from tai42_backend_arq.settings import arq_settings
 
 
@@ -13,7 +15,7 @@ async def read_schedule_hashes(redis: Any) -> dict[str, dict[bytes, bytes]]:
     hashes: dict[str, dict[bytes, bytes]] = {}
     keys = [key async for key in redis.scan_iter(match=settings.arq_schedule_pattern.encode())]
     for key in keys:
-        raw = key.decode() if isinstance(key, bytes) else key
+        raw = redis_text(key)
         data = await redis.hgetall(raw)
         if data:
             hashes[raw.removeprefix(settings.arq_schedule_hash)] = data

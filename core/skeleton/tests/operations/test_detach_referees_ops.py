@@ -228,7 +228,7 @@ def test_a_referee_answering_anything_but_holders_fails_the_detach_naming_it(mon
         async with instance.app.app_context(_manifest()):
             instance.app._detach_referee_registry.reset()
             detached = _patch_detach(monkeypatch)
-            instance.app.tools.register_detach_referee(_plain_line)  # type: ignore[arg-type]
+            instance.app.tools.register_detach_referee(_plain_line)  # pyright: ignore[reportArgumentType] - a referee answering no holders is what the detach refuses
             with pytest.raises(TypeError, match=r"_plain_line answered \['a plain line'\]"):
                 await states_ops.detach_state_template("status", "t1")
             with pytest.raises(TypeError, match="a referee answers a list of ReferenceHolder"):

@@ -114,7 +114,7 @@ def answer_record(
         error=error,
         message_id=message_id,
         route_name=route_name,
-        door=door,  # type: ignore[arg-type]
+        door=door,
         thread_id=thread_id or f"bridge:{route_name}:{message_id}",
         client_address=client_address,
         inbound_text=f"ask {message_id}",

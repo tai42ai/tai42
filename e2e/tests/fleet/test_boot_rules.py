@@ -42,7 +42,7 @@ from tai42_e2e.binaries import spawn_expect_refusal, tai_bin, uvicorn_bin
 from tai42_e2e.ports import allocate_port, release_port
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import Infra
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 pytestmark = pytest.mark.backendless
 

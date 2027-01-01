@@ -23,7 +23,7 @@ from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 
 from tai42_kit.monitoring import MonitoringEncodeError, encode_payload, payload_ref, unrecorded
 
-from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
+from .._nested_values import nested
 
 _RESERVED_MESSAGE = 'reserved prefix "$tai42_"'
 
@@ -325,7 +325,7 @@ def test_a_value_in_a_model_is_written_by_its_own_class():
 
 def test_a_prompt_value_keeps_the_tool_call_and_its_result():
     call = {"name": "look", "args": {"q": "x"}, "id": "c1", "type": "tool_call"}
-    value = ChatPromptValue(messages=[AIMessage("", tool_calls=[call]), ToolMessage("found", tool_call_id="c1")])  # type: ignore[list-item]
+    value = ChatPromptValue(messages=[AIMessage("", tool_calls=[call]), ToolMessage("found", tool_call_id="c1")])
     asked, answered = _round_trip(value)["messages"]
     assert asked["tool_calls"] == [call]
     assert (answered["content"], answered["tool_call_id"]) == ("found", "c1")

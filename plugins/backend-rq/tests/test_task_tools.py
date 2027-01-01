@@ -14,6 +14,7 @@ from rq.exceptions import InvalidJobOperation
 from rq.job import Job, JobStatus
 from rq.registry import CanceledJobRegistry, ScheduledJobRegistry
 from tai42_contract.backend import ScheduledTask
+from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_rq import inspection
 from tai42_backend_rq.schedules import scheduler_for
@@ -544,7 +545,7 @@ async def test_cancel_task_with_terminate_reports_a_stop_not_confirmed(monkeypat
     """A stop the worker does not carry out within the task timeout is reported with the status the
     job still reads, never as stopped."""
     monkeypatch.setenv("RQ_TASK_TIMEOUT", "1")
-    rq_settings.cache_clear()
+    reset_all_settings()
     sent: list[str] = []
     monkeypatch.setattr(inspection, "send_stop_job_command", lambda conn, job_id, serializer=None: sent.append(job_id))
     job = _enqueue(rq_server)
@@ -554,7 +555,7 @@ async def test_cancel_task_with_terminate_reports_a_stop_not_confirmed(monkeypat
         out = await tools.backend_cancel_task(job.id, terminate=True)
     finally:
         monkeypatch.delenv("RQ_TASK_TIMEOUT")
-        rq_settings.cache_clear()
+        reset_all_settings()
     assert out == f"Task {job.id} stop requested but not confirmed (status: started)"
     assert sent == [job.id]
 
@@ -563,7 +564,7 @@ async def test_cancel_task_with_terminate_reports_a_claimed_job_not_started_in_t
     """A claimed job that does not start within the task timeout reads as a stop not confirmed, the
     same as a running job the stop does not end in time."""
     monkeypatch.setenv("RQ_TASK_TIMEOUT", "1")
-    rq_settings.cache_clear()
+    reset_all_settings()
     job = _enqueue(rq_server)
     _claim(rq_server, job)
 
@@ -571,7 +572,7 @@ async def test_cancel_task_with_terminate_reports_a_claimed_job_not_started_in_t
         out = await tools.backend_cancel_task(job.id, terminate=True)
     finally:
         monkeypatch.delenv("RQ_TASK_TIMEOUT")
-        rq_settings.cache_clear()
+        reset_all_settings()
     assert out == f"Task {job.id} stop requested but not confirmed (status: queued)"
     assert stops == []
 

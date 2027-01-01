@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, type Mock, vi } from 'vitest';
 
 import { AttachTray } from '@/attach-tray';
 import type { AttachItem } from '@/uploads';
@@ -86,7 +86,8 @@ describe('a ready attachment', () => {
   it('shows the image preview from its data URL', () => {
     renderTray();
 
-    const thumb = document.querySelector('.tcw-attach-thumb') as HTMLImageElement;
+    const thumb = document.querySelector<HTMLImageElement>('.tcw-attach-thumb');
+    assert.exists(thumb);
     expect(thumb.src).toMatch(/^data:image\/png/);
   });
 

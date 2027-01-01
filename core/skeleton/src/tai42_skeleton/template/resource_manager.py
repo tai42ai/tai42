@@ -105,7 +105,7 @@ class ResourceManager:
     manager or an evicted stored template re-renders. Every eviction seam ends by calling
     ``on_evicted`` with what it dropped, after every cache of the manager is dropped.
 
-    Every stored id a render, a fetch, a schema read or a source load reads is checked by a
+    Every stored id a render, a schema read or a source load reads is checked by a
     :class:`StoredUses` from ``stored_uses`` first, before any cache or shared read answers it: its
     check raises ``FileNotFoundError`` for an id the reader may not use, which then answers as one
     not stored, and is never remembered absent. What a stored text includes by a literal name is
@@ -314,7 +314,7 @@ class ResourceManager:
         if not getattr(self._render_loop, "active", False):
             raise RuntimeError(
                 f"template dependency '{template_id}' was resolved outside a render: a dependency resolves only "
-                "while render_by_id or render_templated_text drives the render"
+                "while render_templated_text drives the render"
             )
         try:
             check = self._render_loop.includes.check(template_id, naming)
@@ -328,7 +328,7 @@ class ResourceManager:
     async def _load_by_id(self, template_id: str) -> str:
         """Read a template by its bare storage id, root-contained.
 
-        Every by-id read — render/fetch/schema/``{% include %}``, not only the media
+        Every by-id read — render/schema/``{% include %}``, not only the media
         ``load`` seam — funnels through here so the id (a storage path) is passed
         through :func:`safe_template_path` before it reaches the provider. That is the
         app-layer defense against traversal for a backend that does not self-guard: an
@@ -380,7 +380,7 @@ class ResourceManager:
         if not getattr(self._render_loop, "active", False):
             raise RuntimeError(
                 f"template dependency '{template_id}' was loaded outside a render: a dependency loads only "
-                "while render_by_id or render_templated_text drives the render"
+                "while render_templated_text drives the render"
             )
         try:
             source = self._render_loop.preload.answer(template_id)
@@ -395,18 +395,6 @@ class ResourceManager:
         except Exception as exc:
             self._render_loop.loader_fault = exc
             raise
-
-    async def fetch_template(self, template_id: str) -> str:
-        """Return the raw (uncompiled) template text for ``template_id``.
-
-        A missing template raises :class:`~tai42_contract.template.TemplateNotFoundError` rather
-        than leaking storage's ``FileNotFoundError``; so does an id the use check refuses as not stored.
-        """
-        await self._check_stored(template_id, self._stored_uses())
-        try:
-            return await self._load_by_id(template_id)
-        except FileNotFoundError as exc:
-            raise TemplateNotFoundError(f"Template '{template_id}' not found.") from exc
 
     async def load(self, source: str, *, with_mime: bool = True) -> tuple[bytes, str | None]:
         """Resolve ``source`` to ``(bytes, mime)``.
@@ -449,9 +437,7 @@ class ResourceManager:
     def clear_cache(self) -> None:
         """Drop every compiled template and every engine-cached dependency.
 
-        The compiled-template clear is a no-op when that cache is off; the engine's
-        dependency cache (``{% include %}``/``{% extends %}`` targets) is always
-        present and is cleared whole, so no re-uploaded dependency is served stale.
+        What goes is what the render cache's ``clear`` drops, and every load in flight is forgotten with it.
         """
         self.generation += 1
         self._render_cache.clear()
@@ -492,22 +478,14 @@ class ResourceManager:
         """The compiled-template cache's live size and bound, or ``None`` when caching is disabled."""
         return self._render_cache.info()
 
-    async def render_by_id(
-        self, template_id: str, kwargs: dict[str, Any] | None = None, locales: tuple[str, ...] = ()
-    ) -> str:
-        """Render the stored template ``template_id`` for the languages ``locales`` with ``kwargs`` as its context.
-
-        Every id it tries, a variant per language and the bare one, is recorded as read before it resolves, so a later
-        write of a variant that is missing now is seen by a reads recorder too. A template that
-        cannot be rendered as authored raises a :class:`TemplateRenderError` whose text names
-        ``template_id``; every other failure propagates as itself.
-        """
-        return await self._render_stored(template_id, kwargs or {}, locales, self._stored_uses())
-
     async def _render_stored(
         self, template_id: str, kwargs: dict[str, Any], locales: tuple[str, ...], uses: StoredUses
     ) -> str:
-        """:meth:`render_by_id`, its stored ids checked by ``uses``."""
+        """Render the stored template ``template_id`` for the languages ``locales``, its stored ids checked by ``uses``.
+
+        Every id it tries, a variant per language and the bare one, is recorded as read before it resolves, so a later
+        write of a variant that is missing now is seen by a reads recorder too.
+        """
         try:
             guarded = _guarded_id(template_id)
             probes = locale_variant_ids(guarded, locales)
@@ -565,7 +543,7 @@ class ResourceManager:
 
         Rendered with its own ``kwargs`` as the render context.
 
-        A stored id resolves through :meth:`render_by_id` (locale variants included). A text that
+        A stored id resolves with its locale variants. A text that
         cannot be rendered as authored raises a :class:`TemplateRenderError` (a missing id or
         include, a stored item that is not text, a body that does not parse or render) whose text
         names the stored id or says the text is inline; every other failure (storage, the network,
@@ -640,11 +618,7 @@ class ResourceManager:
         await self._store_writes.upload_template(path, content)
 
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        """Store raw ``data`` at ``path`` with ``content_type`` and evict its compiled entry.
-
-        The bytes twin of :meth:`upload_template`. A text-only provider
-        refuses bytes that are not UTF-8 with ``UnicodeDecodeError``, which propagates.
-        """
+        """Store ``data`` at ``path`` as :meth:`~tai42_skeleton.template.store_writes.StoreWrites.upload_bytes` does."""
         await self._store_writes.upload_bytes(path, data, content_type)
 
     async def delete_object(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:

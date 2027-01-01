@@ -56,7 +56,7 @@ def test_an_undeclared_name_is_refused() -> None:
 def test_a_lookup_touches_no_store() -> None:
     # The registry holds a plain dict per generation; a lookup reads it and nothing else.
     doors.register_door(_door())
-    committed = door_registry._DOORS.committed()  # pyright: ignore[reportPrivateUsage]
+    committed = door_registry._DOORS.committed()
     assert type(committed) is dict
     assert doors.lookup_door("api:presets") is committed["api:presets"]
 

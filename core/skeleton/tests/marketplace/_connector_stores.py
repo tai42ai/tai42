@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 
 import mcp.types
 import pytest
@@ -58,9 +59,9 @@ class ConnectorStores:
         self.let_go.append((record.connection_id, means))
         return RevokeOutcome(outcome="success")
 
-    def connect(self, connection_id: str, **facts: object) -> None:
+    def connect(self, connection_id: str, **facts: Any) -> None:
         """Keep an ``oauth`` connection of ``facts``."""
-        self._pg.keep(sealed_connection(make_oauth_record(connection_id=connection_id, **facts)))  # type: ignore[arg-type]
+        self._pg.keep(sealed_connection(make_oauth_record(connection_id=connection_id, **facts)))
 
     def connection(self, connection_id: str) -> ConnectionFacts:
         return self._pg.held(connection_id).facts

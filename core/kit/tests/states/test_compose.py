@@ -250,7 +250,7 @@ async def test_compose_checks_a_large_fragment_a_bounded_number_of_times(monkeyp
     }
     template = validate_template(_doc(name="m", schema=fragment))
     calls: list[str] = []
-    original = Draft202012Validator.check_schema.__func__  # type: ignore[attr-defined]
+    original = Draft202012Validator.check_schema.__func__
 
     def counting(cls, schema, format_checker=None):
         calls.append("fragment")

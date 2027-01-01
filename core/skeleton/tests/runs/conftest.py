@@ -41,6 +41,7 @@ from psycopg.errors import UniqueViolation
 import tai42_skeleton.runs.store as store_module
 
 from .._fakes.client_ctx import serve_fake_postgres
+from ..db.statement_text import Query, statement_text
 
 
 def _dt(value: Any) -> Any:
@@ -105,9 +106,9 @@ class _FakeCursor:
     async def __aexit__(self, *exc) -> bool:
         return False
 
-    async def execute(self, sql: str, params: Any = ()) -> _FakeCursor:
-        """Run ``sql`` on the fake's rows; the cursor itself, as psycopg's ``execute`` returns it."""
-        norm = " ".join(sql.split())
+    async def execute(self, query: Query, params: Any = ()) -> _FakeCursor:
+        """Run ``query`` on the fake's rows; the cursor itself, as psycopg's ``execute`` returns it."""
+        norm = " ".join(statement_text(query).split())
         pg = self._pg
         pg.executed.append(norm)
         self._all = []

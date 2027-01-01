@@ -27,7 +27,7 @@ from collections.abc import AsyncIterator, Sequence
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import (
     ExecResult,
     SandboxDirEntry,

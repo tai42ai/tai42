@@ -6,8 +6,9 @@
  * owns, a viewer session reads a preset shared with it with the no-grant line in place of
  * "New version". A preset whose name a tool took shows why and is freed by its rename.
  */
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   API_KEY,
   apiHeaders,
@@ -40,7 +41,9 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
 
   /** A detail body card: the `section` headed by its `h3` title. */
   function bodyCard(page: Page, title: string): Locator {
-    return page.locator('section').filter({ has: page.getByRole('heading', { level: 3, name: title, exact: true }) });
+    return page
+      .locator('section')
+      .filter({ has: page.getByRole('heading', { level: 3, name: title, exact: true }) });
   }
 
   /**
@@ -84,7 +87,10 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
     await expect(page.getByTestId('version-row-2')).toBeVisible();
   }
 
-  test('create a preset over e2e_echo; UI detail + API list + live tool', async ({ page, request }) => {
+  test('create a preset over e2e_echo; UI detail + API list + live tool', async ({
+    page,
+    request,
+  }) => {
     const name = uniq('preset');
     const payload = uniq('payload');
 
@@ -102,7 +108,7 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
     // API: the presets list carries it.
     const list = await request.get('/api/presets', { headers: apiHeaders() });
     expect(list.status(), await list.text()).toBe(200);
-    const listBody = (await list.json()) as { data: Array<{ name: string; active_version: number }> };
+    const listBody = (await list.json()) as { data: { name: string; active_version: number }[] };
     const row = listBody.data.find((r) => r.name === name);
     expect(row, `preset ${name} missing from /api/presets`).toBeTruthy();
     expect(row?.active_version).toBe(1);
@@ -112,9 +118,15 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
     expect(result).toBe(payload);
   });
 
-  test('author the input and output maps in the create dialog; the detail shows their cards', async ({ page }) => {
+  test('author the input and output maps in the create dialog; the detail shows their cards', async ({
+    page,
+  }) => {
     const name = uniq('preset');
-    const inputSchema = { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] };
+    const inputSchema = {
+      type: 'object',
+      properties: { text: { type: 'string' } },
+      required: ['text'],
+    };
     const inputMap = '{payload: .text}';
     const outputMap = '{echoed: .}';
 
@@ -129,12 +141,16 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
     // The input map is a jq expression: its visual-editor button opens the editor over the
     // typed program, and closing it unedited leaves the program as typed. The dialog's
     // accessible name is the editor's title, so finding it by name proves which editor opened.
-    await dialog.getByRole('button', { name: 'Open the visual editor for Input map', exact: true }).click();
+    await dialog
+      .getByRole('button', { name: 'Open the visual editor for Input map', exact: true })
+      .click();
     const editor = page.getByRole('dialog', { name: 'Input map — Editor', exact: true });
     await expect(editor).toBeVisible();
     await editor.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(editor).toBeHidden();
-    await expect(dialog.getByTestId('binding-jq-input-map').getByRole('textbox').first()).toHaveValue(inputMap);
+    await expect(
+      dialog.getByTestId('binding-jq-input-map').getByRole('textbox').first(),
+    ).toHaveValue(inputMap);
     await dialog.getByTestId('binding-jq-output-map').getByRole('textbox').first().fill(outputMap);
     await dialog.getByRole('button', { name: 'Create preset' }).click();
     await expect(dialog).toBeHidden();
@@ -148,7 +164,9 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
     await expect(bodyCard(page, 'Output map').locator('pre code')).toContainText(outputMap);
   });
 
-  test('the base-tool picker narrows its tools to the search and picks the match', async ({ page }) => {
+  test('the base-tool picker narrows its tools to the search and picks the match', async ({
+    page,
+  }) => {
     await seedCredential(page);
     await page.goto('/presets');
     await page.getByRole('button', { name: 'Create preset' }).click();
@@ -193,12 +211,14 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
 
     test.afterEach(async ({ request }) => {
       await waitForReloadSettle(request);
-      const removed = await request.delete(`/api/tools-config/entries/${ENTRY}`, { headers: apiHeaders() });
+      const removed = await request.delete(`/api/tools-config/entries/${ENTRY}`, {
+        headers: apiHeaders(),
+      });
       expect(removed.status(), await removed.text()).toBe(200);
       await waitForReloadSettle(request);
       const listed = await request.get('/api/presets', { headers: apiHeaders() });
       expect(listed.status(), await listed.text()).toBe(200);
-      for (const { name } of ((await listed.json()) as { data: Array<{ name: string }> }).data) {
+      for (const { name } of ((await listed.json()) as { data: { name: string }[] }).data) {
         if (name !== TAKEN && name !== renamed) continue;
         const deleted = await request.delete(`/api/presets/${name}`, { headers: apiHeaders() });
         expect(deleted.status(), await deleted.text()).toBe(200);
@@ -253,46 +273,60 @@ test.describe('', { tag: needs('kind:versioning', 'probe-tools', 'mutable') }, (
   });
 
   const callerAccess = needs('kind:identity', 'kind:accounts', 'kind:tool_meta');
-  test.describe('the preset write controls follow the caller\'s access', { tag: callerAccess }, () => {
-    test('an editor reaches every write control with no read-only line', async ({ page, request }) => {
-      const name = uniq('preset');
-      // A preset is private to its owner, and its writes are the owner's alone.
-      const editor = await createMemberSession(request, 'editor');
-      await createTwoVersionPreset(request, name, editor);
-      await seedCredential(page, editor);
-      await openPresetDetail(page, name);
+  test.describe(
+    "the preset write controls follow the caller's access",
+    { tag: callerAccess },
+    () => {
+      test('an editor reaches every write control with no read-only line', async ({
+        page,
+        request,
+      }) => {
+        const name = uniq('preset');
+        // A preset is private to its owner, and its writes are the owner's alone.
+        const editor = await createMemberSession(request, 'editor');
+        await createTwoVersionPreset(request, name, editor);
+        await seedCredential(page, editor);
+        await openPresetDetail(page, name);
 
-      await expect(page.getByRole('button', { name: 'New version' })).toBeVisible();
-      await expect(page.getByRole('button', { name: `Edit details for ${name}` })).toBeVisible();
-      await expect(page.getByRole('button', { name: `Rename preset ${name}` })).toBeVisible();
-      await expect(page.getByRole('button', { name: `Delete preset ${name}` })).toBeVisible();
-      // Every history row carries its roll back; the current version's is disabled.
-      await expect(page.getByRole('button', { name: 'Roll back to version 1' })).toBeEnabled();
-      await expect(page.getByRole('button', { name: 'Roll back to version 2' })).toBeDisabled();
-      await expect(page.getByRole('status').filter({ hasText: 'is outside your access' })).toHaveCount(0);
-    });
-
-    test('a viewer reads the preset with the no-grant line and no write control', async ({ page, request }) => {
-      const name = uniq('preset');
-      // A preset is private until its owner shares it, and only a signed-in member shares with everyone.
-      const owner = await createMemberSession(request, 'editor');
-      await createTwoVersionPreset(request, name, owner);
-      const shared = await request.post(`/api/presets/${name}/share`, {
-        headers: apiHeaders(owner),
-        data: { with: '*' },
+        await expect(page.getByRole('button', { name: 'New version' })).toBeVisible();
+        await expect(page.getByRole('button', { name: `Edit details for ${name}` })).toBeVisible();
+        await expect(page.getByRole('button', { name: `Rename preset ${name}` })).toBeVisible();
+        await expect(page.getByRole('button', { name: `Delete preset ${name}` })).toBeVisible();
+        // Every history row carries its roll back; the current version's is disabled.
+        await expect(page.getByRole('button', { name: 'Roll back to version 1' })).toBeEnabled();
+        await expect(page.getByRole('button', { name: 'Roll back to version 2' })).toBeDisabled();
+        await expect(
+          page.getByRole('status').filter({ hasText: 'is outside your access' }),
+        ).toHaveCount(0);
       });
-      expect(shared.status(), await shared.text()).toBe(200);
-      await seedCredential(page, await createMemberSession(request, 'viewer'));
-      await openPresetDetail(page, name);
 
-      await expect(page.getByRole('status').filter({ hasText: 'Saving a new version' })).toHaveText(
-        'Saving a new version is outside your access — this preset is shown read-only.',
-      );
-      await expect(page.getByRole('button', { name: 'New version' })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: `Edit details for ${name}` })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: `Rename preset ${name}` })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: `Delete preset ${name}` })).toHaveCount(0);
-      await expect(page.getByRole('button', { name: /^Roll back to version / })).toHaveCount(0);
-    });
-  });
+      test('a viewer reads the preset with the no-grant line and no write control', async ({
+        page,
+        request,
+      }) => {
+        const name = uniq('preset');
+        // A preset is private until its owner shares it, and only a signed-in member shares with everyone.
+        const owner = await createMemberSession(request, 'editor');
+        await createTwoVersionPreset(request, name, owner);
+        const shared = await request.post(`/api/presets/${name}/share`, {
+          headers: apiHeaders(owner),
+          data: { with: '*' },
+        });
+        expect(shared.status(), await shared.text()).toBe(200);
+        await seedCredential(page, await createMemberSession(request, 'viewer'));
+        await openPresetDetail(page, name);
+
+        await expect(
+          page.getByRole('status').filter({ hasText: 'Saving a new version' }),
+        ).toHaveText(
+          'Saving a new version is outside your access — this preset is shown read-only.',
+        );
+        await expect(page.getByRole('button', { name: 'New version' })).toHaveCount(0);
+        await expect(page.getByRole('button', { name: `Edit details for ${name}` })).toHaveCount(0);
+        await expect(page.getByRole('button', { name: `Rename preset ${name}` })).toHaveCount(0);
+        await expect(page.getByRole('button', { name: `Delete preset ${name}` })).toHaveCount(0);
+        await expect(page.getByRole('button', { name: /^Roll back to version / })).toHaveCount(0);
+      });
+    },
+  );
 });

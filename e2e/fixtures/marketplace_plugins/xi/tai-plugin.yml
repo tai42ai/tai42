@@ -3,7 +3,7 @@ namespace: tai42
 name: e2e-xi
 package: tai-e2e-market-xi
 version: 0.0.0
-description: "Installable marketplace fixture plugin: an mcp-server package declaring the console script the eta fixture declares."
+description: 'Installable marketplace fixture plugin: an mcp-server package declaring the console script the eta fixture declares.'
 license: Apache-2.0
 repository: https://github.com/tai42ai/tai-e2e
 categories: [utilities]

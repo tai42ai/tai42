@@ -13,7 +13,7 @@ import dataclasses
 import json
 import operator
 import uuid
-from typing import Annotated, Any, TypedDict, cast
+from typing import Annotated, Any, TypedDict, cast, override
 from uuid import UUID
 
 import meteorjson
@@ -50,7 +50,7 @@ from tai42_kit.monitoring import encode_payload, is_payload_ref, open_run_trace,
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.testing import InMemoryOtelReader, span_to_observation
 
-from ..monitoring.conftest import finished  # noqa: TID252 shared with the monitoring tests
+from ..monitoring.conftest import finished
 from ._provider_stub import ScriptedProvider
 from .conftest import finished_observations
 
@@ -93,7 +93,6 @@ class _Capture(BaseCallbackHandler):
         self.name_of: dict[UUID, str] = {}
         self.inputs: dict[str, Any] = {}
         self.outputs: dict[str, Any] = {}
-        self.node_spans: dict[str, list[str]] = {}
 
     def on_chain_start(
         self, serialized: Any, inputs: Any, *, run_id: UUID, metadata: Any = None, **kwargs: Any
@@ -147,10 +146,11 @@ class _ScriptedChatModel(BaseChatModel):
     _calls: list[int] = PrivateAttr(default_factory=list)
 
     @property
+    @override
     def _llm_type(self) -> str:
         return "scripted"
 
-    def bind_tools(self, tools: Any, **kwargs: Any) -> _ScriptedChatModel:  # type: ignore[override]
+    def bind_tools(self, tools: Any, **kwargs: Any) -> _ScriptedChatModel:
         return self
 
     def _generate(

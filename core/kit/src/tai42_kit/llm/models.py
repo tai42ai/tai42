@@ -138,7 +138,7 @@ def chat_build(provider: str) -> ProviderBuild[BaseChatModel]:
 
 
 def _anthropic_class() -> type[Any]:
-    from langchain_anthropic import ChatAnthropic  # pyright: ignore[reportMissingImports]
+    from langchain_anthropic import ChatAnthropic
 
     return ChatAnthropic
 
@@ -164,7 +164,7 @@ class _OwnHttpClient:
 
 
 def _mistral_class() -> type[Any]:
-    from langchain_mistralai import ChatMistralAI  # pyright: ignore[reportMissingImports]
+    from langchain_mistralai import ChatMistralAI
 
     return ChatMistralAI
 
@@ -201,7 +201,7 @@ def _build_openai_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
 
 
 def _google_class() -> type[Any]:
-    from langchain_google_genai import ChatGoogleGenerativeAI  # pyright: ignore[reportMissingImports]
+    from langchain_google_genai import ChatGoogleGenerativeAI
 
     return ChatGoogleGenerativeAI
 
@@ -222,7 +222,7 @@ def google_connection(cls: type[Any]) -> Connection:
 
 
 def _refuse_vertex_mode(given: Mapping[str, Any]) -> None:
-    from langchain_google_genai._common import _will_use_vertexai  # pyright: ignore[reportMissingImports]
+    from langchain_google_genai._common import _will_use_vertexai
 
     if _will_use_vertexai(dict(given)):
         raise ValueError(
@@ -233,7 +233,7 @@ def _refuse_vertex_mode(given: Mapping[str, Any]) -> None:
 
 
 def _xai_class() -> type[Any]:
-    from langchain_xai import ChatXAI  # pyright: ignore[reportMissingImports]
+    from langchain_xai import ChatXAI
 
     return ChatXAI
 
@@ -256,13 +256,13 @@ def _build_xai_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
 
 
 def _ollama_class() -> type[Any]:
-    from langchain_ollama import ChatOllama  # pyright: ignore[reportMissingImports]
+    from langchain_ollama import ChatOllama
 
     return ChatOllama
 
 
 def _huggingface_class() -> type[Any]:
-    from langchain_huggingface import ChatHuggingFace  # pyright: ignore[reportMissingImports]
+    from langchain_huggingface import ChatHuggingFace
 
     return ChatHuggingFace
 
@@ -303,8 +303,8 @@ def _anthropic_call_parameters(
     one otherwise (``ChatAnthropic._create``); the kit builds that request, without tools, on a model
     built with the same settings.
     """
-    from anthropic.resources import Messages  # pyright: ignore[reportMissingImports]
-    from anthropic.resources.beta import Messages as BetaMessages  # pyright: ignore[reportMissingImports]
+    from anthropic.resources import Messages
+    from anthropic.resources.beta import Messages as BetaMessages
 
     probe = _probe(model_cls, built, forwarded)
     payload = probe._get_request_payload([HumanMessage("")])
@@ -382,8 +382,8 @@ def _build_huggingface_chat(
     ``huggingface_hub.InferenceClient.chat_completion`` accepts. The endpoint's own sampling and
     length defaults are not sent: only configured settings are.
     """
-    from huggingface_hub import InferenceClient  # pyright: ignore[reportMissingImports]
-    from langchain_huggingface import HuggingFaceEndpoint  # pyright: ignore[reportMissingImports]
+    from huggingface_hub import InferenceClient
+    from langchain_huggingface import HuggingFaceEndpoint
 
     request = parameters(InferenceClient.chat_completion) - _HUGGINGFACE_MANAGED
     chat_fields = declared_names(BaseChatModel) | _HUGGINGFACE_CHAT_FIELDS
@@ -509,6 +509,16 @@ def supports_native_structured_output(provider: str) -> bool:
     raise ValueError(f"Unsupported chat model provider: '{provider}'")
 
 
+def _no_native_binding(provider: str) -> ValueError:
+    """The refusal of a ``provider`` that :func:`supports_native_structured_output` answers ``False`` for.
+
+    A caller asks that function first, so reaching this is a bug. A provider the kit does not build is refused as
+    such.
+    """
+    supports_native_structured_output(provider)
+    return ValueError(f"provider '{provider}' has no native structured-output binding")
+
+
 def shape_native_schema(provider: str, schema: dict[str, Any]) -> dict[str, Any]:
     """The schema to send to ``provider``'s native grammar: the shape its binder carries.
 
@@ -519,19 +529,15 @@ def shape_native_schema(provider: str, schema: dict[str, Any]) -> dict[str, Any]
     adaptations (:func:`~tai42_kit.utils.data.json_schema_util.adapt_native_schema`): a
     nullable/multi ``"type"`` array becomes an ``anyOf`` of single-type members, a
     single-type type-less ``enum``/``const`` gets its type, and a mixed type-less ``enum``
-    is left bare (reported non-representable, never inflated). The ``match`` names
-    every provider :func:`_build_llm` builds, so a provider name never leaves this module. A provider with no
-    native binding (and an unknown one) raises loudly — the caller gates on
-    :func:`supports_native_structured_output` first.
+    is left bare (reported non-representable, never inflated). A provider
+    with no native binding raises.
     """
     match provider:
         case "anthropic":
             return copy.deepcopy(schema)
         case "openai" | "xai" | "google":
             return adapt_native_schema(schema)
-        case "mistral" | "ollama" | "huggingface":
-            raise ValueError(f"provider '{provider}' has no native structured-output binding")
-    raise ValueError(f"Unsupported chat model provider: '{provider}'")
+    raise _no_native_binding(provider)
 
 
 def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, Any]) -> dict[str, Any]:
@@ -542,10 +548,7 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
     schema directly and verbatim through its ``output_config``; ``openai``/``xai`` take the
     OpenAI-shaped ``response_format`` with the named ``json_schema``, the schema titled ``name``
     too, which is where the library reads the name it sends; ``google`` takes its own
-    ``response_json_schema``. The ``match`` names every provider :func:`_build_llm` builds. A provider with no
-    native binding (and an unknown one) raises loudly — the caller gates on
-    :func:`supports_native_structured_output` first, so reaching a non-native provider here is
-    a bug, never a silent no-op bind.
+    ``response_json_schema``. A provider with no native binding raises.
     """
     match provider:
         case "anthropic":
@@ -555,9 +558,7 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
             return {"response_format": {"type": "json_schema", "json_schema": named}}
         case "google":
             return {"response_mime_type": "application/json", "response_json_schema": schema}
-        case "mistral" | "ollama" | "huggingface":
-            raise ValueError(f"provider '{provider}' has no native structured-output binding")
-    raise ValueError(f"Unsupported chat model provider: '{provider}'")
+    raise _no_native_binding(provider)
 
 
 # The series a Gemini model's name gives; some names, such as an alias of the latest release, give none.
@@ -690,10 +691,8 @@ def native_representability_reason_for_provider(provider: str, schema: dict[str,
     (:func:`_anthropic_representability_reason`), since its binder carries the authored schema
     verbatim; ``openai``/``xai``/``google`` are judged by the generic native-grammar check
     (:func:`~tai42_kit.utils.data.json_schema_util.native_representability_reason`) over the
-    shaped schema, ``openai``/``xai`` by the shape of its root first. The ``match`` names every
-    provider :func:`_build_llm` builds, so a provider name never leaves this module. A provider with
-    no native binding (and an unknown one) raises loudly — the caller gates on
-    :func:`supports_native_structured_output` first.
+    shaped schema, ``openai``/``xai`` by the shape of its root first. A provider with no
+    native binding raises.
     """
     match provider:
         case "anthropic":
@@ -702,9 +701,7 @@ def native_representability_reason_for_provider(provider: str, schema: dict[str,
             return _openai_root_reason(schema) or native_representability_reason(schema)
         case "google":
             return native_representability_reason(schema)
-        case "mistral" | "ollama" | "huggingface":
-            raise ValueError(f"provider '{provider}' has no native structured-output binding")
-    raise ValueError(f"Unsupported chat model provider: '{provider}'")
+    raise _no_native_binding(provider)
 
 
 def requires_leading_user_turn(provider: str) -> bool:

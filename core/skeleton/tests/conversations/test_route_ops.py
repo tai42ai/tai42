@@ -78,7 +78,7 @@ async def _seed_thread_on(route_name: str, *, door: str, thread_id: str) -> None
         ConversationRecord(
             message_id=f"m-{thread_id}",
             route_name=route_name,
-            door=door,  # type: ignore[arg-type]
+            door=door,
             thread_id=thread_id,
             client_address="alice/user-1",
             caller_principal="alice" if door == "api:conversations-messages" else None,

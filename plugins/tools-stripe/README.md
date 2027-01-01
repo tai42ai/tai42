@@ -44,16 +44,16 @@ uv add --editable ../tai42/plugins/tools-stripe
 
 ## Catalog
 
-| Tool | Description |
-| --- | --- |
-| `create_stripe_checkout` | Creates a Stripe Checkout Session and returns its hosted payment URL, usable directly as the `link` builder for an external ask. |
-| `confirm_stripe_payment` | Webhook bridge: answers a paid checkout ask from a projected Stripe event. Not a user/agent tool — it holds the bridge secret. |
-| `reconcile_stripe_payments` | Recovery layer: re-answers paid sessions the webhook path lost, re-derived from Stripe's own session list. Not a user/agent tool. |
-| `create_stripe_payment_link` | Flexible-amount, non-blocking: mints a hosted payment link with no callback and returns its URL and session id. Deployment-fenced to deterministic (non-model) callers. |
-| `expire_stripe_checkout` | Expires an `open` Checkout Session early and returns its id and post-expire status; a non-open (completed/expired) session raises Stripe's 400. |
-| `create_stripe_webhook_endpoint` | Provisions a Stripe webhook endpoint and returns its id and one-time signing secret (returned to the caller, never persisted here). |
-| `list_stripe_webhook_endpoints` | Lists the account's webhook endpoints (id, url, status, events); Stripe never returns signing secrets post-creation. |
-| `delete_stripe_webhook_endpoint` | Deletes a webhook endpoint by id and returns Stripe's deletion confirmation. |
+| Tool                             | Description                                                                                                                                                             |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create_stripe_checkout`         | Creates a Stripe Checkout Session and returns its hosted payment URL, usable directly as the `link` builder for an external ask.                                        |
+| `confirm_stripe_payment`         | Webhook bridge: answers a paid checkout ask from a projected Stripe event. Not a user/agent tool — it holds the bridge secret.                                          |
+| `reconcile_stripe_payments`      | Recovery layer: re-answers paid sessions the webhook path lost, re-derived from Stripe's own session list. Not a user/agent tool.                                       |
+| `create_stripe_payment_link`     | Flexible-amount, non-blocking: mints a hosted payment link with no callback and returns its URL and session id. Deployment-fenced to deterministic (non-model) callers. |
+| `expire_stripe_checkout`         | Expires an `open` Checkout Session early and returns its id and post-expire status; a non-open (completed/expired) session raises Stripe's 400.                         |
+| `create_stripe_webhook_endpoint` | Provisions a Stripe webhook endpoint and returns its id and one-time signing secret (returned to the caller, never persisted here).                                     |
+| `list_stripe_webhook_endpoints`  | Lists the account's webhook endpoints (id, url, status, events); Stripe never returns signing secrets post-creation.                                                    |
+| `delete_stripe_webhook_endpoint` | Deletes a webhook endpoint by id and returns Stripe's deletion confirmation.                                                                                            |
 
 ## The payment ask (checkout / confirm / reconcile)
 
@@ -126,8 +126,7 @@ the pin. Bake all six as fixed constants a caller can neither supply nor overrid
     "answer_schema": {
       "type": "object",
       "required": ["amount_total", "currency"],
-      "properties": {"amount_total": {"const": 50000},
-                     "currency": {"const": "usd"}}
+      "properties": { "amount_total": { "const": 50000 }, "currency": { "const": "usd" } }
     }
   }
 }
@@ -214,6 +213,7 @@ The run returns a summary in which `selected` is the sum of the outcomes:
    `--runs-as` is the api key the hook fires as; leave it out where access control is off. The
    `start_expr` builds the `event` argument of `confirm_stripe_payment`. The `condition` asks for the
    session's `tai_callback_url`, so a payment made through a plain payment link starts no run.
+
 5. Register the account webhook endpoint at `<public address>/universal_webhook/payments` for
    `checkout.session.completed`, at the same API version the tools pin (the endpoint's own API
    version governs the event payload shape), and set its signing secret in the variable `secret_env`
@@ -271,14 +271,20 @@ Three tools manage the account's Stripe webhook endpoints through the same clien
 returns the endpoint and its **one-time signing secret**:
 
 ```json
-{ "endpoint_id": "we_...", "secret": "whsec_...", "url": "https://…", "enabled_events": ["checkout.session.completed"], "status": "enabled" }
+{
+  "endpoint_id": "we_...",
+  "secret": "whsec_...",
+  "url": "https://…",
+  "enabled_events": ["checkout.session.completed"],
+  "status": "enabled"
+}
 ```
 
 **The signing secret is revealed by Stripe only at creation.** This tool RETURNS it and writes it
 nowhere — no config, no env, no file. Persisting it (through the platform's config API) is the
 caller's job; a lost secret cannot be re-fetched. Call the tool directly, never as a background run:
 a background run records its result with the secret masked as `[secret]` and hands the value to
-nobody, so the endpoint has to be deleted and created again. The `url` is where Stripe delivers events *to*
+nobody, so the endpoint has to be deleted and created again. The `url` is where Stripe delivers events _to_
 us, so it is validated as an `https` URL with a host and is **not** run through the outbound
 callback pin (that pin guards URLs this process dials; this one is dialed by Stripe). The
 created endpoint's `livemode` is asserted against the key's mode.
@@ -294,13 +300,13 @@ together enable it.
 
 ## Configuration
 
-| Setting | Env var | Default | Purpose |
-| --- | --- | --- | --- |
-| API base | `STRIPE_API_BASE` | `https://api.stripe.com` | Stripe REST base. Privileged — receives the `Authorization` header. |
-| Request timeout | `STRIPE_REQUEST_TIMEOUT_SECONDS` | `20` | Per-request timeout. |
-| Reconcile pacing | `STRIPE_RECONCILE_ANSWER_INTERVAL_SECONDS` | `1.2` | Delay between reconcile answers. |
-| Bridge secret | `TAI_BRIDGE_CALLBACK_SECRET` | — | Authenticates the bridge to the callback door. Required for confirm/reconcile. |
-| Public base | `TAI_PUBLIC_BASE_URL` | — | Read by the platform, which mints the callback URL the POST is pinned to. Required for confirm/reconcile. |
+| Setting          | Env var                                    | Default                  | Purpose                                                                                                   |
+| ---------------- | ------------------------------------------ | ------------------------ | --------------------------------------------------------------------------------------------------------- |
+| API base         | `STRIPE_API_BASE`                          | `https://api.stripe.com` | Stripe REST base. Privileged — receives the `Authorization` header.                                       |
+| Request timeout  | `STRIPE_REQUEST_TIMEOUT_SECONDS`           | `20`                     | Per-request timeout.                                                                                      |
+| Reconcile pacing | `STRIPE_RECONCILE_ANSWER_INTERVAL_SECONDS` | `1.2`                    | Delay between reconcile answers.                                                                          |
+| Bridge secret    | `TAI_BRIDGE_CALLBACK_SECRET`               | —                        | Authenticates the bridge to the callback door. Required for confirm/reconcile.                            |
+| Public base      | `TAI_PUBLIC_BASE_URL`                      | —                        | Read by the platform, which mints the callback URL the POST is pinned to. Required for confirm/reconcile. |
 
 Secrets live only in the environment. A missing or empty required secret raises loudly (fails
 closed) — never a silently-unauthenticated request.

@@ -170,7 +170,8 @@ async def _hand_out(loaded: tuple[ConnectionRecord, StoredConnection], connector
     except ConnectorStateRefusedError as exc:
         named = f"{whose} {connector.descriptor.noun.one} for {connector.display_name}"
         raise ConnectionRefusedByResolverError(_state_refusal(named, record, exc)) from exc
-    assert served is not None  # noqa: S101 serve_record answers a record whenever it may refresh
+    if served is None:
+        raise AssertionError("a record that may be refreshed is served or refused")
     return resolved_of(served)
 
 

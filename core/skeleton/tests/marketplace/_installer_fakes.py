@@ -505,9 +505,9 @@ def another_door_writes_and_the_reload_fails(h: Harness, entry: dict[str, Any]) 
     """The next change lands, another config door appends ``entry`` to the manifest's tools, then its reload fails."""
     converge = h.svc.converge
 
-    async def _converge(_persisted: PersistedChange) -> ApplyResult:
-        h.svc.converge = converge  # type: ignore[method-assign]
+    async def _converge(persisted: PersistedChange) -> ApplyResult:
+        h.svc.converge = converge
         await h.svc.apply_change(lambda document: document.setdefault("tools", []).append(entry))
         raise FleetBroadcastError("reload_config", _fleet_report(), RuntimeError("reload failed"))
 
-    h.svc.converge = _converge  # type: ignore[method-assign]
+    h.svc.converge = _converge

@@ -8,7 +8,6 @@ from __future__ import annotations
 import pytest
 from tai42_contract.states.errors import RegimeViolationError, TemplateValidationError
 from tai42_contract.states.models import AttachBody, WriteOrigin
-from tai42_kit.states.templates import validate_template
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.states.service import StatesService
@@ -16,7 +15,7 @@ from tai42_skeleton.states.service import StatesService
 from .._fakes.states_gate import set_states_service_gate
 from .._process_app import run_in_app_context
 from .conftest import serve_fake_states_pg
-from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject, _template_doc
+from .fake_service_store import _ORIGIN, _STATE, _subject, _template_doc, fake_store_of
 
 pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
 
@@ -69,7 +68,7 @@ async def test_update_declarations_runs_reconciler_with_previous_and_options(svc
     assert ctx.new_declarations == {"n": 2}
     assert ctx.options == {"close": {"n": 1}}
     # options are a per-operation directive passed to the reconciler, never stored.
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert "options" not in store.attachments[("alerts", "m")]
 
 
@@ -82,7 +81,7 @@ async def test_raising_reconciler_refuses_the_attach_and_writes_nothing(svc: Sta
     svc.register_attach_reconciler(_refuse)
     with pytest.raises(TemplateValidationError, match="points at a value"):
         await _attach_template(svc, declarations={"n": 1})
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert ("alerts", "m") not in store.attachments
 
 
@@ -98,7 +97,7 @@ async def test_reconciler_writes_are_visible_after_the_attach_commits(svc: State
 
     svc.register_attach_reconciler(_close_open)
     await _attach_template(svc, declarations={"n": 1})
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert ("alerts", "m") in store.attachments
     view = await svc.read("alerts", _subject(key="open1"))
     assert view is not None
@@ -118,7 +117,7 @@ async def test_reconciler_merge_then_raise_rolls_back_the_record_and_the_attach(
     svc.register_attach_reconciler(_write_then_refuse)
     with pytest.raises(TemplateValidationError, match="points at a value"):
         await _attach_template(svc, declarations={"n": 1})
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
     assert ("alerts", "m") not in store.attachments
     view = await svc.read("alerts", _subject(key="open1"))
     assert view is not None
@@ -294,15 +293,3 @@ def test_a_started_server_settles_open_records_at_a_declarations_update(monkeypa
         assert view.data["entries"] == [{"id": 1}, {"id": 2, "closed": True}]
 
     run_in_app_context({}, body)
-
-
-async def test_regime_for_path(svc: StatesService) -> None:
-    template = validate_template(
-        {
-            "kind": "state-template",
-            "name": "m",
-            "schema": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object"}}}},
-            "regimes": [{"path": ["items"], "regime": "composing"}],
-        }
-    )
-    assert svc.regime_for_path(template, ["items"]) == "composing"

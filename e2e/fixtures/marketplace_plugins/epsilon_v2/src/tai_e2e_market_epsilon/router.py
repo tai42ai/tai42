@@ -5,7 +5,8 @@ the item's declared ``e2e-epsilon`` mount base: an authed ``GET /ping``, a publi
 ``GET /open``, an authed ``POST /open`` sharing that path (the per-method pin), and
 a public ``GET /probe`` that the prior version did not declare. The auth posture of
 each route comes from the ``tai-plugin.yml`` ``public`` flag, not a ``custom_route``
-argument."""
+argument.
+"""
 
 from __future__ import annotations
 
@@ -50,7 +51,7 @@ register_door(PUBLIC_PLUGIN_DOOR)
     response_model=OpaqueJson,
     action="read",
 )
-async def epsilon_ping(request: Request) -> Response:
+async def epsilon_ping(_request: Request) -> Response:
     """Return a fixed marker payload identifying the epsilon fixture router."""
     return JSONResponse({"data": {"epsilon": "pong", "pid": os.getpid()}})
 
@@ -63,7 +64,7 @@ async def epsilon_ping(request: Request) -> Response:
     tags=["e2e-epsilon"],
     response_model=OpaqueJson,
 )
-async def epsilon_open(request: Request) -> Response:
+async def epsilon_open(_request: Request) -> Response:
     """Return a fixed marker payload from the fixture's declared-public route."""
     return JSONResponse({"data": {"epsilon": "open", "pid": os.getpid()}})
 
@@ -77,7 +78,7 @@ async def epsilon_open(request: Request) -> Response:
     response_model=OpaqueJson,
     action="write",
 )
-async def epsilon_open_write(request: Request) -> Response:
+async def epsilon_open_write(_request: Request) -> Response:
     """Return a fixed marker from the authed POST sibling of the public GET /open."""
     return JSONResponse({"data": {"epsilon": "open-write", "pid": os.getpid()}})
 
@@ -90,6 +91,6 @@ async def epsilon_open_write(request: Request) -> Response:
     tags=["e2e-epsilon"],
     response_model=OpaqueJson,
 )
-async def epsilon_probe(request: Request) -> Response:
+async def epsilon_probe(_request: Request) -> Response:
     """Return a fixed marker payload from the public route the bumped version adds."""
     return JSONResponse({"data": {"epsilon": "probe", "pid": os.getpid()}})

@@ -19,7 +19,7 @@ import redis as redis_lib
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 pytestmark = pytest.mark.needs("kind:identity", "store:redis", "store:postgres", "process")
 

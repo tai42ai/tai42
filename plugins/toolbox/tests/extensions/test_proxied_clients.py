@@ -6,6 +6,7 @@ import socket
 import ssl
 import urllib.request
 from collections.abc import Awaitable, Callable, Iterator
+from typing import Any
 
 import httpx
 import pytest
@@ -53,7 +54,7 @@ def _proxy_of(scheme: str, site: _Site, ca: trustme.CA) -> _TunnelProxy:
     return _TunnelProxy(scheme, site.port, ca.issue_cert("127.0.0.1") if scheme == "https" else None)
 
 
-def _call(tool: Callable[..., object], proxy_url: str, monkeypatch, loop_factory=None) -> object:
+def _call(tool: Callable[..., object], proxy_url: str, monkeypatch, loop_factory=None) -> Any:
     _settings(monkeypatch, pool=[proxy_url], connect_timeout=10)
     with asyncio.Runner(loop_factory=loop_factory) as runner:
         return runner.run(proxy(tool, "tool", "desc")())
@@ -172,6 +173,6 @@ def test_a_cancelled_async_connect_ends_at_once_and_the_loop_serves_meanwhile(lo
         return ticks, loop.time() - started
 
     with _HangingProxy() as server:
-        ticks, waited = _call(tool, f"http://127.0.0.1:{server.port}", monkeypatch, loop_factory)  # type: ignore[misc]
+        ticks, waited = _call(tool, f"http://127.0.0.1:{server.port}", monkeypatch, loop_factory)
     assert ticks == 10
     assert waited < 2

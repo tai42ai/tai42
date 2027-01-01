@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 import re
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import pytest
 from tai42_contract.interactions import (
@@ -131,12 +132,14 @@ async def _seed_user(store: InteractionStore, fake_redis, iid: str, **kwargs) ->
     await store.add(fake_redis, _park(store, iid, candidates=cands, **kwargs), idle_ttl=86400, to="user")
 
 
-async def _seed_outcome(store: InteractionStore, fake_redis, cid: str, status: str, result) -> None:
+async def _seed_outcome(
+    store: InteractionStore, fake_redis, cid: str, status: Literal["finished", "failed"], result
+) -> None:
     await store.add_outcome(
         fake_redis,
         completion_id=cid,
         interaction_id=cid,
-        status=status,  # type: ignore[arg-type]
+        status=status,
         result=result,
         candidates=_candidates(),
         retention_ttl=3600,

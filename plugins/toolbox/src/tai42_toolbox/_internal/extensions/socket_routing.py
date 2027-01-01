@@ -16,10 +16,11 @@ re-routed.
 from __future__ import annotations
 
 import functools
+import inspect
 import os
 import socket
 import ssl
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from ipaddress import ip_address
 from typing import Any, cast
@@ -27,6 +28,9 @@ from typing import Any, cast
 from tai42_kit.clients import connection_scope
 
 from tai42_toolbox._internal.extensions.proxy_tunnel import RouteConfig, open_tunnel
+
+# What ``socket.getaddrinfo`` takes.
+_LOOKUP = inspect.signature(socket.getaddrinfo)
 
 
 def current_route() -> RouteConfig | None:
@@ -102,26 +106,27 @@ def settle(sock: socket.socket, replacement: socket.socket | None, timeout: floa
     sock.settimeout(timeout)
 
 
-def named_target(host, port, *, family: int = 0, type: int = 0, proto: int = 0, flags: int = 0) -> list[Any] | None:
+def named_target(host, port, options: Mapping[str, int]) -> list[Any] | None:
     """Answer a lookup made to connect with the name itself, for the proxy to resolve.
 
     ``None`` leaves the lookup to be made here: no route is active or its proxy takes addresses,
     ``host`` is an address already, or the answer is not one to open a TCP connection with. A lookup
     that names no port is of that last kind: it asks for the host's addresses alone, as a check of
-    where a name leads does.
+    where a name leads does. ``options`` are the lookup's own, by the names ``socket.getaddrinfo`` gives them.
     """
     cfg = current_route()
     if cfg is None or not cfg.rdns or not host or not port:
         return None
-    if type not in (0, socket.SOCK_STREAM) or proto not in (0, socket.IPPROTO_TCP):
+    proto = options.get("proto", 0)
+    if options.get("type", 0) not in (0, socket.SOCK_STREAM) or proto not in (0, socket.IPPROTO_TCP):
         return None
-    if flags & (socket.AI_NUMERICHOST | socket.AI_PASSIVE):
+    if options.get("flags", 0) & (socket.AI_NUMERICHOST | socket.AI_PASSIVE):
         return None
     name = host.decode("ascii") if isinstance(host, bytes) else host.encode("idna").decode("ascii")
     if _is_address(name):
         return None
     # The socket opened on the answer goes to the proxy, so a proxy's IPv6 address asks for one of that family.
-    family = family or (socket.AF_INET6 if ":" in cfg.connect_address else socket.AF_INET)
+    family = options.get("family", 0) or (socket.AF_INET6 if ":" in cfg.connect_address else socket.AF_INET)
     # The lookup of an address, which asks no server, gives the entry its form and the port its number.
     loopback = "::1" if family == socket.AF_INET6 else "127.0.0.1"
     entries = socket.getaddrinfo(loopback, port, family, socket.SOCK_STREAM, proto)
@@ -137,9 +142,10 @@ def _is_address(host: str) -> bool:
 
 
 def _routed_getaddrinfo(unrouted: Callable[..., Any]) -> Callable[..., Any]:
-    def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
-        named = named_target(host, port, family=family, type=type, proto=proto, flags=flags)
-        return unrouted(host, port, family, type, proto, flags) if named is None else named
+    def getaddrinfo(*args, **kwargs):
+        options = _LOOKUP.bind(*args, **kwargs).arguments
+        named = named_target(options.pop("host"), options.pop("port"), options)
+        return unrouted(*args, **kwargs) if named is None else named
 
     return getaddrinfo
 

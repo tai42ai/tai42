@@ -6,13 +6,12 @@ from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from typing import Any, LiteralString
 
-from psycopg.rows import dict_row
 from psycopg.types.json import Json
 from tai42_contract.states.models import PERSON_KIND, CompletedOrigin, StateSubject
 from tai42_kit.states.record_validation import validate_document
 
 from .base import ApplyEntrySource, _StoreBase
-from .connection import _pool, _settings
+from .cursors import row_subject
 from .person_gate import PersonAdmission, lock_person_gates_shared
 
 _RECORD_INSERT: LiteralString = (
@@ -101,13 +100,6 @@ def _planned_links(
     return {m: link for m, link in flat.items() if stored.get(m) != link}, RestoreOutcome(skipped, refused)
 
 
-def _row_subject(row: dict[str, Any]) -> StateSubject:
-    """The subject a record row restores."""
-    return StateSubject(
-        target_kind=row["target_kind"], target_name=row["target_name"], kind=row["subject_kind"], key=row["subject_key"]
-    )
-
-
 class _RestoreStore(_StoreBase):
     """The backup section's write-through restore paths for records and subject aliases."""
 
@@ -131,24 +123,19 @@ class _RestoreStore(_StoreBase):
         validated. A row written whose document the schema refuses rolls the whole restore back.
         Records one write per row written.
         """
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._write_cursor(None) as cur:
             version, _kinds = await self._lock_declaration(cur, state, "SHARE")
             entry = await catalog.write_entry(cur, state, version)
-            await admit_persons_in_txn(await lock_person_gates_shared(cur, (_row_subject(row) for row in rows)))
+            await admit_persons_in_txn(await lock_person_gates_shared(cur, (row_subject(row) for row in rows)))
             statement = _RECORD_RESTORE_REPLACING if overwrite else _RECORD_RESTORE_KEEPING
-            survivors = await self._survivors_of(cur, [(state, _row_subject(row)) for row in rows])
+            survivors = await self._survivors_of(cur, [(state, row_subject(row)) for row in rows])
             skipped = 0
             refused: list[str] = []
             for row in rows:
                 data = row["data"]
                 tk, tn = row["target_kind"], row["target_name"]
                 kind, key = row["subject_kind"], row["subject_key"]
-                survivor = survivors.get((state, _row_subject(row)))
+                survivor = survivors.get((state, row_subject(row)))
                 if survivor is not None:
                     refused.append(
                         f"record of subject {_shown((tk, tn, kind, key))}: the subject is merged into "
@@ -187,12 +174,7 @@ class _RestoreStore(_StoreBase):
             )
             for row in rows
         ]
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._write_cursor(None) as cur:
             await self._lock_declaration(cur, state, "UPDATE")
             await cur.execute(
                 "SELECT target_kind, target_name, alias_kind, alias_key, canonical_kind, canonical_key, mode "

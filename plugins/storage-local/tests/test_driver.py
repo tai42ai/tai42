@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -1013,11 +1014,8 @@ async def test_a_partial_file_that_cannot_be_removed_raises_its_removal_error_fr
     def _replace_fails(_src, _dst):
         raise OSError("the rename failed")
 
-    def _unlink_fails(self, missing_ok=False):
-        raise PermissionError("the partial file is held")
-
     monkeypatch.setattr(driver_module.os, "replace", _replace_fails)
-    monkeypatch.setattr(driver_module.Path, "unlink", _unlink_fails)
+    monkeypatch.setattr(driver_module.Path, "unlink", Mock(side_effect=PermissionError("the partial file is held")))
 
     with pytest.raises(PermissionError, match="the partial file is held") as caught:
         await _driver(tmp_path).write_bytes("a.bin", b"new")

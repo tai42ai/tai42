@@ -74,6 +74,7 @@ async def media(request: Request) -> Response:
     }
     if record.kind is MediaKind.DOCUMENT:
         # Documents download as attachments; image/audio/video stay inline for players.
-        assert record.filename is not None  # noqa: S101 — only the inbound store holds documents, each with a filename
+        if record.filename is None:
+            raise AssertionError("only the inbound store holds documents, each with a filename")
         headers["Content-Disposition"] = _content_disposition(record.filename)
     return _reply(record.data, media_type=record.mime, headers=headers, head=head)

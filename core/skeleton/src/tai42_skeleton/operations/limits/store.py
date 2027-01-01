@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Final, Protocol
 
-from psycopg import AsyncConnection, AsyncCursor
+from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.rows import TupleRow
 from pydantic import BaseModel, ConfigDict, Field
 from tai42_kit.clients import client_ctx
@@ -41,21 +41,21 @@ class PersonLimitsOverride(BaseModel):
 #: The override's fields, in the order the statements below name the table's columns.
 OVERRIDE_FIELDS: Final = tuple(PersonLimitsOverride.model_fields)
 
-_COLUMNS: Final = (
+_COLUMNS: Final = sql.SQL(
     "max_open_sessions, max_agents, max_lifetime_seconds, network_reach, environment_reach, share_with_everyone, "
     "max_publications, max_apps, max_publication_version_bytes, publish_not_live"
 )
 
-_SELECT_ROW: Final = f"SELECT {_COLUMNS} FROM person_limits WHERE person = %s"  # noqa: S608 constant column list, not user input
+_SELECT_ROW: Final = sql.SQL("SELECT {columns} FROM person_limits WHERE person = %s").format(columns=_COLUMNS)
 
-_SELECT_ROWS: Final = f"SELECT person, {_COLUMNS} FROM person_limits ORDER BY person"  # noqa: S608 constant column list, not user input
+_SELECT_ROWS: Final = sql.SQL("SELECT person, {columns} FROM person_limits ORDER BY person").format(columns=_COLUMNS)
 
 # The update locks a standing row and changes nothing of it; a row removed while the statement waits
 # for it is inserted again, so the statement always answers a row its transaction holds.
-_CLAIM_ROW: Final = (
-    "INSERT INTO person_limits (person) VALUES (%s) "  # noqa: S608 constant column list, not user input
-    f"ON CONFLICT (person) DO UPDATE SET person = EXCLUDED.person RETURNING {_COLUMNS}"
-)
+_CLAIM_ROW: Final = sql.SQL(
+    "INSERT INTO person_limits (person) VALUES (%s) "
+    "ON CONFLICT (person) DO UPDATE SET person = EXCLUDED.person RETURNING {columns}"
+).format(columns=_COLUMNS)
 
 _DELETE_ROW: Final = "DELETE FROM person_limits WHERE person = %s"
 

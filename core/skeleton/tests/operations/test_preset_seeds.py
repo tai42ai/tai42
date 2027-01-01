@@ -634,7 +634,7 @@ def test_a_seed_bound_to_a_state_that_does_not_exist_is_refused_by_name(versioni
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             set_states_service_gate(monkeypatch, configured=True)
-            service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+            service = StatesService(store=FakeStatesStore())
             monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
             bound = binding(state="no-such-state", templates=[TEMPLATE])
             instance.app.presets.register_seed(

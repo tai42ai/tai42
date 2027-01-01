@@ -18,7 +18,7 @@ from __future__ import annotations
 import base64
 import logging
 import mimetypes
-from typing import Final, NamedTuple
+from typing import Final, NamedTuple, override
 from urllib.parse import quote
 
 import httpx
@@ -337,7 +337,7 @@ class GithubStorage(Storage):
             _raise_for_status(resp, "listing", prefix or "/", url)
             data = resp.json()
             if not isinstance(data, dict):
-                raise RuntimeError(f"Expected a tree object from {url}, got {type(data).__name__}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+                raise RuntimeError(f"Expected a tree object from {url}, got {type(data).__name__}")  # noqa: TRY004 - GitHub's answer is off, no argument of the caller
             if data.get("truncated"):
                 raise RuntimeError(f"GitHub tree listing was truncated; the tree is too large to list safely: {url}")
             base = "".join(f"{segment}/" for segment in segments)
@@ -356,6 +356,7 @@ class GithubStorage(Storage):
         """Write ``content`` (UTF-8) to ``path`` via the Contents API."""
         await self._put_contents(path, content.encode("utf-8"))
 
+    @override
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
         """Write ``data`` to ``path`` via the Contents API; ``content_type`` is unused (GitHub stores none)."""
         # GitHub stores no per-object content-type; content_type is unused.

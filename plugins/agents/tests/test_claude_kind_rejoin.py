@@ -148,7 +148,9 @@ def test_a_call_of_the_turn_the_relays_ended_is_answered_ended_and_the_turn_is_s
 
 
 @pytest.mark.parametrize("cut", [False, True], ids=["the act raises", "an act beside it fails"])
-def test_a_join_after_an_acts_failure_tells_the_engine_what_the_log_holds_and_writes_no_frame_twice(cut: bool) -> None:
+def test_a_join_after_an_acts_failure_tells_the_engine_what_the_log_holds_and_writes_no_frame_twice(
+    cut: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(kind, rt)
         running = asyncio.create_task(turn(kind, rt, 1))
@@ -168,14 +170,14 @@ def test_a_join_after_an_acts_failure_tells_the_engine_what_the_log_holds_and_wr
             await written.wait()
             raise OSError("the call broke")
 
-        work.emit = emit_and_fail  # type: ignore[method-assign]
+        monkeypatch.setattr(work, "emit", emit_and_fail)
         event = replace(final(2, 1, "Written"), work_id="w")
         if cut:
-            rt.bridge.call = call_fails  # type: ignore[method-assign]
+            monkeypatch.setattr(rt.bridge, "call", call_fails)
             send(relay, CallFrame(seq=1, turn=1, call_id="c1", name="relay_send", arguments={}))
         send(relay, event)
         await running
-        work.emit = write  # type: ignore[method-assign]
+        monkeypatch.setattr(work, "emit", write)
 
         placing = asyncio.create_task(kind.place_credentials(rt))
         relay = await next_relay(rt)
@@ -213,7 +215,7 @@ def test_an_engine_turn_whose_number_the_engine_had_not_read_is_refused_at_the_j
 
 
 async def lose_relays_in_an_engine_turn_with_slow_writes(
-    kind: ClaudeCodeKind, rt: FakeSessionRuntime, *calls: CallFrame
+    monkeypatch: pytest.MonkeyPatch, kind: ClaudeCodeKind, rt: FakeSessionRuntime, *calls: CallFrame
 ) -> FakeTurnRuntime:
     """The engine's turn 1 being ended as its relays end, each write of its end slower than a join; its runtime.
 
@@ -233,7 +235,7 @@ async def lose_relays_in_an_engine_turn_with_slow_writes(
         await let_run(1000)
         await emit(event)
 
-    ending.emit = slow_emit  # type: ignore[method-assign]
+    monkeypatch.setattr(ending, "emit", slow_emit)
     rt.sandbox.start_error = SandboxError("no answer")
     relay.exit(1)
     await writing.wait()
@@ -241,9 +243,11 @@ async def lose_relays_in_an_engine_turn_with_slow_writes(
     return ending
 
 
-def test_a_join_before_an_engine_turns_end_is_written_reads_its_refusal_and_never_its_number() -> None:
+def test_a_join_before_an_engine_turns_end_is_written_reads_its_refusal_and_never_its_number(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
-        ending = await lose_relays_in_an_engine_turn_with_slow_writes(kind, rt)
+        ending = await lose_relays_in_an_engine_turn_with_slow_writes(monkeypatch, kind, rt)
         answering = asyncio.create_task(kind.answer(rt, "ask-1", AskExpired()))
         relay = await next_relay(rt)
         await read_frame(relay, "attach")
@@ -258,10 +262,12 @@ def test_a_join_before_an_engine_turns_end_is_written_reads_its_refusal_and_neve
     run(scenario)
 
 
-def test_a_join_before_an_engine_turns_end_is_written_stops_it_with_its_calls_answered() -> None:
+def test_a_join_before_an_engine_turns_end_is_written_stops_it_with_its_calls_answered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def scenario(kind: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         call = CallFrame(seq=2, turn=1, call_id="c1", name="relay_send", arguments={})
-        ending = await lose_relays_in_an_engine_turn_with_slow_writes(kind, rt, call)
+        ending = await lose_relays_in_an_engine_turn_with_slow_writes(monkeypatch, kind, rt, call)
         answering = asyncio.create_task(kind.answer(rt, "ask-1", AskExpired()))
         relay = await next_relay(rt)
         await read_frame(relay, "attach")

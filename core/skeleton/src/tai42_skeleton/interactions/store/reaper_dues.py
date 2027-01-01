@@ -14,11 +14,10 @@ from datetime import datetime
 from typing import Any, cast
 
 from redis.asyncio import Redis
-from tai42_contract.interactions import CallerAskLanding, DeferredBinding, DeliveryAddress, RunFollowUp
+from tai42_contract.interactions import CallerAskLanding, DeferredBinding, RunFollowUp
 from tai42_contract.presets import PresetParkStages
-from tai42_contract.states import StateContext
 
-from . import scripts, serde, ttl
+from . import records, scripts, serde, ttl
 from .keys import _StoreKeys
 from .records import (
     CONTINUATION_DROPPED,
@@ -115,9 +114,7 @@ class _StoreReaperDues(_StoreKeys):
             return CONTINUATION_DROPPED
         it = iter(cast("list[Any]", raw))
         fields = {serde.as_str(k): serde.as_str(v) for k, v in zip(it, it, strict=True)}
-        raw_context = fields.get("state_context")
         raw_asked_by = fields.get("asked_by")
-        raw_delivery = fields.get("delivery")
         raw_landing = fields.get("caller_ask_landing")
         raw_binding = fields.get("deferred_binding")
         raw_params = fields.get("params")
@@ -134,9 +131,9 @@ class _StoreReaperDues(_StoreKeys):
             attempts=int(fields["attempts"]),
             deadline_ms=int(fields["deadline_ms"]),
             giveup_since=int(raw_giveup_since) if raw_giveup_since is not None else None,
-            state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
+            state_context=records.decode_state_context(fields),
             asked_by=json.loads(raw_asked_by) if raw_asked_by is not None else [],
-            delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
+            delivery=records.decode_delivery(fields),
             run_delivery_id=fields.get("run_delivery_id"),
             caller_ask_landing=CallerAskLanding.model_validate_json(raw_landing) if raw_landing is not None else None,
             deferred_binding=DeferredBinding.model_validate_json(raw_binding) if raw_binding is not None else None,

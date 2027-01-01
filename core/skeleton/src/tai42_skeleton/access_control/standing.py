@@ -53,7 +53,7 @@ STANDING_REFUSALS = {
 }
 
 
-class StandingDenied(Exception):  # noqa: N818 (a refusal outcome each door maps onto its own error)
+class StandingDenied(Exception):  # noqa: N818 - an outcome each door turns into its own error
     """A principal (or its owner) cannot carry authority. ``subject`` is the user id the defect is on."""
 
     def __init__(self, reason: StandingDenyReason, *, principal: str, subject: str) -> None:

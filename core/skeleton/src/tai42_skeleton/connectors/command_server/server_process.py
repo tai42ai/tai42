@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, override
 
 from fastmcp import Client
 from pydantic import SecretStr
@@ -182,13 +182,15 @@ class ServerProcessClient(FastMCPClient):
         return ClientConnectError(f"the MCP server did not start within the start budget {seconds}s")
 
     def _idle_seconds(self, client: Client) -> float | None:
-        assert isinstance(client, ServerProcess)  # noqa: S101 this pool creates no other client
+        if not isinstance(client, ServerProcess):
+            raise TypeError("the pool of server processes creates no other client")
         return client.idle_seconds
 
     def _identity(self, **kwargs: Any) -> dict:
         start: ServerStart = kwargs["start"]
         return start.identity()
 
+    @override
     def _build_options(self, **kwargs: Any) -> dict:
         # The identity holds all a process is started from: two starts of one identity are one start.
         return {}

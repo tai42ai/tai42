@@ -395,13 +395,12 @@ class _StoreWrites(_StoreWritesBase):
             run_parks_key = self.run_parks_key(run_delivery_id)
             pipe.sadd(run_parks_key, request.interaction_id)
             index_keys.append(run_parks_key)
-        subjects_field = state_mapping.get("subjects")
-        if subjects_field is not None:
+        descriptor = records.decode_subjects(state_mapping)
+        if descriptor is not None:
             # Join the subject index for each of the run's subject keys (user asks
             # included): the interaction id in each per-subject SET, and the scope
             # in each ``(kind, key)`` scopes SET. Rides THIS atomic pipeline; the SET
             # TTLs are set-or-extended below.
-            descriptor = json.loads(subjects_field)
             for target_kind, target_name, kind, key in records.iter_subject_keys(descriptor):
                 pipe.sadd(self.subject_parks_key(target_kind, target_name, kind, key), request.interaction_id)
                 pipe.sadd(self.subject_scopes_key(kind, key), f"{target_kind}:{target_name}")

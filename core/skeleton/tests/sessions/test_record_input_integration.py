@@ -44,6 +44,7 @@ from tai42_skeleton.sessions.input_shaping import ShapedInput
 from tai42_skeleton.sessions.inputs import find_input, read_input, release_input_media
 from tai42_skeleton.sessions.store import read_record
 
+from ._media_claims import claims_of
 from .conftest import SessionWorld
 
 pytestmark = pytest.mark.integration
@@ -276,7 +277,7 @@ async def test_a_stored_input_naming_an_expired_media_is_refused_and_an_edit_lea
         "input",
     )
     assert await _owner(media_store, a) == (True, None, None)
-    assert (await media_store.get(a)).claims == ()  # type: ignore[union-attr]
+    assert await claims_of(media_store, a) == ()
 
     await written([a], [])
     assert await _owner(media_store, a) == (False, "hook", "beacon")
@@ -307,7 +308,7 @@ async def test_a_write_not_written_leaves_the_claim_its_record_s_written_unsettl
         ):
             raise ConnectionError("the backend went away")
 
-    assert (await media_store.get(a)).claims == (MediaClaim(kind="hook", record_id="beacon"),)  # type: ignore[union-attr]
+    assert await claims_of(media_store, a) == (MediaClaim(kind="hook", record_id="beacon"),)
 
 
 async def test_a_run_once_schedule_at_an_agent_is_the_caller_s_input_at_its_door_with_no_origin(

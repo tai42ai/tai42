@@ -86,8 +86,8 @@ async def _asked(door, query: str) -> Any:
     return await handler(http_request("GET", path, query=query, path_params=path_params))
 
 
-class _PageSizeRead(Exception):  # noqa: N818 - the stand-in's answer, not a failure
-    pass
+class _PageSizeRead(Exception):  # noqa: N818 - a stop the test raises where the size is read, no error
+    """A page size was read: the read stops there."""
 
 
 @pytest.fixture

@@ -20,14 +20,13 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import feature_reach
 from tai42_skeleton.app import attach_validators
-from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import record_reach
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.template.stored_uses import TextHolder
 from tai42_skeleton.tools.programs_attach_guard import BindingHolder
 
 from .._fakes.states_gate import set_states_service_gate
-from ..states.fake_service_store import _STATE, FakeStatesStore
+from ..states.fake_service_store import _STATE, FakeStatesStore, states_facet_over
 
 TEMPLATE = "rows-view"
 STATE = _STATE
@@ -122,16 +121,11 @@ def guarded_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
     readable_holders(monkeypatch, lambda _name: True)
     monkeypatch.setattr(feature_reach, "readable_feature_tags", every_tag)
     with tai42_app.bound(_App()):
-        service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+        service = StatesService(store=FakeStatesStore())
         service.register_attach_validator(attach_validators.refuse_custom_slots_on_programs_attach)
         yield service
 
 
 def door_app(svc: StatesService) -> Any:
     """The binding door's app: the states facet over ``svc`` and the inline storage."""
-    states = StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
-    return SimpleNamespace(states=states, storage=InlineStorage(), on_serving_loop=lambda: False)
-
-
-def fake_store(svc: StatesService) -> FakeStatesStore:
-    return svc._store  # type: ignore[return-value]  # the fake the service was built over
+    return SimpleNamespace(states=states_facet_over(svc), storage=InlineStorage(), on_serving_loop=lambda: False)

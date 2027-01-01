@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, override
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import (
@@ -113,11 +113,12 @@ class ProbeSaver(BaseCheckpointSaver[int]):
             return None
         return self._tuple(thread, ns, checkpoint_id)
 
+    @override
     async def alist(
         self,
         config: RunnableConfig | None,
         *,
-        filter: dict[str, Any] | None = None,  # noqa: A002 -- the library's parameter name
+        filter: dict[str, Any] | None = None,
         before: RunnableConfig | None = None,
         limit: int | None = None,
     ) -> AsyncIterator[CheckpointTuple]:

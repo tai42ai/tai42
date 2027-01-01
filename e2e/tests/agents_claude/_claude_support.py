@@ -25,7 +25,7 @@ from tai42_kit.process_stat import process_stat_fields
 from tai42_e2e.connections import start_connect
 from tai42_e2e.engine_code import bridge_names, protocol
 from tai42_e2e.engine_home_files import engine_home_in
-from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, holding_process
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE, kill_the_holder, port_beside
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import CLAUDE_CODE
@@ -34,8 +34,8 @@ from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import events, events_named, input_turn
 from tai42_e2e.session_setup import opened, person, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for, wait_for_async
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING, home_disk, workspace_disk
+from tai42_e2e_waiting import wait_for, wait_for_async
 
 #: A set on ``claude_agent_stack``: the mock leg of the ``claude_agent`` seam, its model calls answered by the
 #: scripted ``llm_stub``. With the seam real they reach Anthropic, which follows no script.
@@ -266,15 +266,15 @@ RESTARTED_STACK_CASE_TIMEOUT: Final = 300
 TAKE_OVER_CASE_TIMEOUT: Final = TAKE_OVER_DEADLINE + 2 * SESSION_DEADLINE + 60
 
 
-def lose_the_holder_for_good(stack: TaiStack, api: ApiClient) -> ApiClient:
+async def lose_the_holder_for_good(stack: TaiStack, api: ApiClient, session_id: str) -> ApiClient:
     """Kill the worker holding the session and leave it down; ``api``'s person through the other replica, whose walk
     takes the session over.
 
     The fake sandbox's compute is held by a holder process of its own, so the compute and its engine stand through
     the worker's death.
     """
-    stack.kill(holding_process(stack))
-    return api.at(stack.base_url(stack.port_b))
+    lost = await kill_the_holder(stack, session_id)
+    return api.at(stack.base_url(port_beside(stack, lost)))
 
 
 async def _ask_kept(api: ApiClient, ask_id: str) -> None:
@@ -288,12 +288,12 @@ async def _ask_kept(api: ApiClient, ask_id: str) -> None:
 
 
 async def answered_by_the_next_holder(
-    stack: TaiStack, api: ApiClient, ask_id: str, answer: dict[str, Any]
+    stack: TaiStack, api: ApiClient, session_id: str, ask_id: str, answer: dict[str, Any]
 ) -> ApiClient:
     """Lose the session's holder for good once the ask ``ask_id`` is kept, and post ``answer`` to it through the
     other replica; the person's client there."""
     await _ask_kept(api, ask_id)
-    api = lose_the_holder_for_good(stack, api)
+    api = await lose_the_holder_for_good(stack, api, session_id)
     await api.post(f"/api/interactions/{ask_id}/answer", json={"answer": answer})
     return api
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import uuid
 from collections.abc import AsyncIterator
+from importlib import import_module
 from typing import Any, Literal
 
 import pytest
@@ -22,8 +23,6 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-import tai42_skeleton.access_control.policy_store
-import tai42_skeleton.access_control.role_apply  # noqa: F401 (with policy_store: each registers its kind on import)
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
@@ -33,6 +32,11 @@ from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains
 from .._refused_text import each_refused_text
 from .._written_order import DOCUMENT, FORM, written
+
+import_module("tai42_skeleton.access_control.policy_store")  # registers the access policies' kind
+import_module(
+    "tai42_skeleton.access_control.role_apply"
+)  # registers the role kind's reader and its bind after a restore
 
 pytestmark = pytest.mark.integration
 

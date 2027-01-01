@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pickle
+from typing import Any
 
 import pytest
 from tai42_contract.jq_library import FunctionText
@@ -44,9 +45,9 @@ def _library(readers: dict[str, frozenset[str] | None] = _READERS) -> JqLibrary:
     return build_library(_FILES, owners=_OWNERS, readers=readers)
 
 
-async def _run_as(principal: str, program: str, library: JqLibrary | None = None, **run: object) -> object:
+async def _run_as(principal: str, program: str, library: JqLibrary | None = None, **run: Any) -> object:
     with pinned((library or _library()).view_of(principal)):
-        return await run_jq_first(program, None, **run)  # type: ignore[arg-type]
+        return await run_jq_first(program, None, **run)
 
 
 async def test_a_program_calls_the_defs_of_its_view() -> None:
@@ -320,7 +321,7 @@ async def test_a_use_of_a_def_whose_callee_is_gone_is_told_at_the_line_and_colum
 
 
 def test_the_refusal_of_a_file_crosses_the_worker_whole() -> None:
-    crossed = pickle.loads(pickle.dumps(JqLibraryFileError("b.jq", ": gone/0 is not defined")))  # noqa: S301 - its own bytes
+    crossed = pickle.loads(pickle.dumps(JqLibraryFileError("b.jq", ": gone/0 is not defined")))  # noqa: S301 - the refusal pickled on this line
     assert (crossed.file, crossed.reason) == ("b.jq", ": gone/0 is not defined")
     assert str(crossed) == "jq library file 'b.jq': gone/0 is not defined"
 

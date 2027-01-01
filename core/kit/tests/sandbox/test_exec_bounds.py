@@ -8,7 +8,7 @@ from tai42_contract.sandbox import SandboxExecHandle, SandboxStreamChunk, Sandbo
 
 from tai42_kit.sandbox.exec_bounds import BoundedExecHandle
 
-from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
+from ..stream_drain import drain
 
 
 class _ScriptedHandle(SandboxExecHandle):

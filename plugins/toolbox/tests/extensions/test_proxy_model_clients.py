@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, override
 from unittest.mock import MagicMock
 
 import pytest
@@ -70,7 +70,8 @@ def _provider() -> Iterator[tuple[int, list[tuple[str, int]]]]:
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *args: object) -> None:
+        @override
+        def log_message(self, format: str, *args: object) -> None:
             """Keep the test output quiet."""
 
     with ThreadingHTTPServer(("127.0.0.1", 0), _Provider) as server:

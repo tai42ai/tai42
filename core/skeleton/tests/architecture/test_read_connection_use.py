@@ -38,6 +38,30 @@ def _strings(node: ast.AST) -> list[str]:
     return [sub.value for sub in ast.walk(node) if isinstance(sub, ast.Constant) and isinstance(sub.value, str)]
 
 
+def _names(node: ast.AST) -> set[str]:
+    return {sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name)}
+
+
+def _constants(tree: ast.Module) -> dict[str, list[str]]:
+    """The texts of each constant of the module: its own and those of the constants it is composed from."""
+    values: dict[str, ast.expr] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name):
+                    values[target.id] = node.value
+    texts: dict[str, list[str]] = {}
+    for name in values:
+        reached = {name}
+        todo = [name]
+        while todo:
+            composed_from = (_names(values[todo.pop()]) & values.keys()) - reached
+            reached |= composed_from
+            todo += composed_from
+        texts[name] = [text for part in values if part in reached for text in _strings(values[part])]
+    return texts
+
+
 def _opens_pool_connection(node: ast.AST) -> bool:
     return any(
         isinstance(sub, ast.Call)
@@ -60,7 +84,7 @@ def _sql_of(
 ) -> list[str]:
     """Every SQL text ``fn`` runs: its own literals, the module constants it names, the module methods it calls."""
     texts = _strings(fn)
-    for name in {node.id for node in ast.walk(fn) if isinstance(node, ast.Name)}:
+    for name in _names(fn):
         texts += constants.get(name, [])
     for call in ast.walk(fn):
         if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in methods:
@@ -70,34 +94,36 @@ def _sql_of(
     return [text for text in texts if _SQL.match(text)]
 
 
-def _standalone_reads_on_pool_connection() -> list[str]:
+def _standalone_reads_of(tree: ast.Module, relative: str) -> list[str]:
     offenders: list[str] = []
-    for path in sorted(_SKELETON_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        relative = path.relative_to(_SKELETON_SRC).as_posix()
-        constants: dict[str, list[str]] = {}
-        for node in tree.body:
-            if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
-                for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                    if isinstance(target, ast.Name):
-                        constants[target.id] = _strings(node.value)
-        functions = _functions(tree)
-        methods = {fn.name: fn for fn in functions}
-        for fn in functions:
-            nested = [inner for inner in _functions(fn) if inner is not fn]
-            if not _opens_pool_connection(fn) or any(_opens_pool_connection(inner) for inner in nested):
-                continue
-            if (relative, fn.name) in _EXCEPTIONS:
-                continue
-            opens_transaction = any(
-                isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "transaction"
-                for call in ast.walk(fn)
-            )
-            sql = _sql_of(fn, constants, methods)
-            if opens_transaction or any(_NOT_A_PLAIN_SELECT.search(text) for text in sql):
-                continue
-            offenders.append(f"{relative}:{fn.lineno} {fn.name}")
+    constants = _constants(tree)
+    functions = _functions(tree)
+    methods = {fn.name: fn for fn in functions}
+    for fn in functions:
+        nested = [inner for inner in _functions(fn) if inner is not fn]
+        if not _opens_pool_connection(fn) or any(_opens_pool_connection(inner) for inner in nested):
+            continue
+        if (relative, fn.name) in _EXCEPTIONS:
+            continue
+        opens_transaction = any(
+            isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr == "transaction"
+            for call in ast.walk(fn)
+        )
+        sql = _sql_of(fn, constants, methods)
+        if opens_transaction or any(_NOT_A_PLAIN_SELECT.search(text) for text in sql):
+            continue
+        offenders.append(f"{relative}:{fn.lineno} {fn.name}")
     return offenders
+
+
+def _standalone_reads_on_pool_connection() -> list[str]:
+    return [
+        offender
+        for path in sorted(_SKELETON_SRC.rglob("*.py"))
+        for offender in _standalone_reads_of(
+            ast.parse(path.read_text(encoding="utf-8")), path.relative_to(_SKELETON_SRC).as_posix()
+        )
+    ]
 
 
 def test_every_standalone_read_runs_on_read_connection() -> None:
@@ -114,3 +140,21 @@ def test_the_scan_sees_a_standalone_read() -> None:
     (fn,) = _functions(tree)
     assert _opens_pool_connection(fn)
     assert _sql_of(fn, {}, {}) == ["SELECT 1"]
+
+
+def test_the_scan_reads_a_statement_through_the_constants_it_is_composed_from() -> None:
+    tree = ast.parse(
+        "_COLUMNS = sql.SQL('name, body')\n"
+        "_INSERT = sql.SQL('INSERT INTO things ({columns}) ').format(columns=_COLUMNS)\n"
+        "_KEPT = sql.SQL('{insert}ON CONFLICT ').format(insert=_INSERT)\n"
+        "_CREATE = sql.SQL('{kept}DO NOTHING').format(kept=_KEPT)\n"
+        "_FROM = sql.SQL('SELECT {columns} FROM things').format(columns=_COLUMNS)\n"
+        "_READ = sql.SQL('{chosen} WHERE name = %s').format(chosen=_FROM)\n"
+        "async def create(pool):\n"
+        "    async with pool.connection() as conn:\n"
+        "        await conn.execute(_CREATE)\n"
+        "async def read(pool):\n"
+        "    async with pool.connection() as conn:\n"
+        "        await conn.execute(_READ)\n"
+    )
+    assert _standalone_reads_of(tree, "things.py") == ["things.py:10 read"]

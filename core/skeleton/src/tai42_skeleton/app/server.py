@@ -465,7 +465,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         # boot-abort reaches the caller.
         install_error_handlers(base_app)
 
-        return self._http_surface.finalize(base_app)
+        return self._http_surface.finalize(base_app, self._mcp_sub_app_router)
 
     def http_app(
         self,
@@ -510,7 +510,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         # boot-abort reaches the caller.
         install_error_handlers(base_app)
 
-        return self._http_surface.finalize(base_app)
+        return self._http_surface.finalize(base_app, self._mcp_sub_app_router)
 
     async def run_async(
         self, transport: Transport | None = None, show_banner: bool | None = None, **transport_kwargs: Any

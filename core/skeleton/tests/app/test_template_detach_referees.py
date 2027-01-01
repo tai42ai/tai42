@@ -137,7 +137,7 @@ def _patch_configs(
 
     # A durable manager so the referee proceeds past its feature-off guard.
     manager = RedisConversationsManager(ConversationsSettings())
-    manager.target_configs = _FakeConfigStore()  # type: ignore[assignment]  # the accessor serves the double
+    monkeypatch.setitem(vars(manager), "target_configs", _FakeConfigStore())
     monkeypatch.setattr(cache_mod, "get_conversations_manager", lambda: manager)
 
 

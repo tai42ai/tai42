@@ -15,7 +15,7 @@ from ._manager_fixtures import _manager
 
 async def test_include_resolves_via_sync_loader() -> None:
     manager, _ = _manager({"child.j2": "CHILD", "parent.j2": 'P[{% include "child.j2" %}]'})
-    assert await manager.render_by_id("parent.j2") == "P[CHILD]"
+    assert await manager.render_templated_text(TemplatedText(id="parent.j2")) == "P[CHILD]"
 
 
 async def test_an_include_loads_on_the_loop_that_drives_the_render() -> None:
@@ -31,8 +31,8 @@ async def test_an_include_loads_on_the_loop_that_drives_the_render() -> None:
         loaded_on[path] = asyncio.get_running_loop()
         return await read(path)
 
-    store.load = recording_load  # type: ignore[method-assign]
-    assert await manager.render_by_id("parent.j2") == "P[CHILD]"
+    store.load = recording_load
+    assert await manager.render_templated_text(TemplatedText(id="parent.j2")) == "P[CHILD]"
     rendered = await manager.render_templated_text(TemplatedText(content='I[{% include "inline_child.j2" %}]'))
     assert rendered == "I[INLINE]"
     loop = asyncio.get_running_loop()
@@ -43,7 +43,7 @@ async def test_include_missing_with_ignore_missing_renders_blank() -> None:
     """A genuinely missing include (FileNotFoundError -> None) keeps
     ``ignore missing`` working rather than masking other failures."""
     manager, _ = _manager({"m.j2": 'X[{% include "nope.j2" ignore missing %}]'})
-    assert await manager.render_by_id("m.j2") == "X[]"
+    assert await manager.render_templated_text(TemplatedText(id="m.j2")) == "X[]"
 
 
 async def test_an_include_named_by_an_expression_loads_through_the_bridge_on_the_driving_loop() -> None:
@@ -57,7 +57,7 @@ async def test_an_include_named_by_an_expression_loads_through_the_bridge_on_the
         loaded_on[path] = asyncio.get_running_loop()
         return await read(path)
 
-    store.load = recording_load  # type: ignore[method-assign]
-    assert await manager.render_by_id("page.j2", {"name": "lib/a.j2"}) == "P[A]"
+    store.load = recording_load
+    assert await manager.render_templated_text(TemplatedText(id="page.j2", kwargs={"name": "lib/a.j2"})) == "P[A]"
     loop = asyncio.get_running_loop()
     assert loaded_on == {"page.j2": loop, "lib/a.j2": loop}

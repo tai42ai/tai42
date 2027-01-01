@@ -107,7 +107,7 @@ def manager() -> FakeTemplateRenderer:
 @pytest.fixture
 def svc(states_pg: FakeStatesPg, manager: FakeTemplateRenderer, monkeypatch: pytest.MonkeyPatch):
     set_states_service_gate(monkeypatch, configured=True)
-    with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
+    with tai42_app.bound(_App(manager)):
         yield StatesService(store=PostgresStatesStore())
 
 
@@ -261,7 +261,7 @@ async def test_a_disabled_manager_cache_disables_this_one(
 ) -> None:
     set_states_service_gate(monkeypatch, configured=True)
     manager = FakeTemplateRenderer(_STORED, cache_enabled=False)
-    with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
+    with tai42_app.bound(_App(manager)):
         svc = StatesService(store=PostgresStatesStore())
         await _setup(svc)
         manager.rendered.clear()
@@ -305,7 +305,7 @@ async def test_a_rerender_with_new_text_changes_the_token(
     monkeypatch.setattr(templates_mod.time, "monotonic", lambda: clock[0])
     monkeypatch.setitem(_STORED, "stored-check", "true")
     manager = FakeTemplateRenderer(_STORED, cache_enabled=cache_enabled)
-    with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
+    with tai42_app.bound(_App(manager)):
         svc = StatesService(store=PostgresStatesStore())
         await _setup(svc)
         first = (await svc.rendered_attachments("alerts"))[0]
@@ -385,7 +385,7 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
     monkeypatch.setattr(ResourceManager, "render_held_text", counting)
     inline_probe = {**_PROBE, "declarations": {"schema": {"type": "object"}, "check": {"content": "true"}}}
     inline_probe["template_jq"] = {**_PROBE["template_jq"], "count": {"purpose": "input", "jq": {"content": "0"}}}
-    with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
+    with tai42_app.bound(_App(manager)):
         svc = StatesService(store=PostgresStatesStore())
         await svc.put_declaration(_DECL)
         await svc.put_template(StateTemplateDocument.model_validate(inline_probe), replace=False)

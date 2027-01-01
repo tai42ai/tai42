@@ -36,7 +36,7 @@ from tai42_e2e.sse import sse_frames
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stripe_signatures import stripe_signature
 from tai42_e2e.stripe_stub import FakeStripe
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 # Every delivery here is HMAC-signed locally and answered by the in-process FakeStripe stub
 # (session mint, complete_payment, list-cursor introspection), so this is the stripe MOCK leg.

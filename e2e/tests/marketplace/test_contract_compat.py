@@ -28,7 +28,7 @@ from tai42_e2e.fixture_catalog import (
     ZETA_WIDE_CONTRACT_RANGE,
 )
 from tai42_e2e.marketplace import MarketplaceService
-from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex
+from tai42_e2e.pkgsource import FixturePackageIndex
 
 from ._market_support import FIXTURE_INDEX_LEG, resolve_path
 
@@ -41,9 +41,8 @@ pytestmark = [
 ]
 
 
-async def test_resolve_pins_newest_contract_compatible_version(
-    marketplace_service: MarketplaceService, zeta_catalog: tuple[BuiltWheel, BuiltWheel]
-) -> None:
+@pytest.mark.usefixtures("zeta_catalog")
+async def test_resolve_pins_newest_contract_compatible_version(marketplace_service: MarketplaceService) -> None:
     api = marketplace_service.api
 
     # The running core's contract version is compatible only with 0.1.0's wide
@@ -63,9 +62,8 @@ async def test_resolve_pins_newest_contract_compatible_version(
     assert resolved["contract_range"] == ZETA_NARROW_CONTRACT_RANGE
 
 
-async def test_resolve_refuses_when_no_version_is_compatible(
-    marketplace_service: MarketplaceService, zeta_catalog: tuple[BuiltWheel, BuiltWheel]
-) -> None:
+@pytest.mark.usefixtures("zeta_catalog")
+async def test_resolve_refuses_when_no_version_is_compatible(marketplace_service: MarketplaceService) -> None:
     # A contract version beyond every declared range (two majors above the
     # narrow future range): the refusal is a typed 409 (the listing and its
     # versions exist; every declared range refuses this pin) whose message names
@@ -82,10 +80,10 @@ async def test_resolve_refuses_when_no_version_is_compatible(
     assert ZETA_NARROW_CONTRACT_RANGE in message, f"refusal does not name the required range: {message!r}"
 
 
+@pytest.mark.usefixtures("zeta_catalog")
 async def test_seed_rejects_contract_requires_dist_mismatch(
     marketplace_service: MarketplaceService,
     package_index: FixturePackageIndex,
-    zeta_catalog: tuple[BuiltWheel, BuiltWheel],
     tmp_path: Path,
 ) -> None:
     mp = marketplace_service

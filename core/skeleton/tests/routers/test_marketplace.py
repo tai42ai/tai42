@@ -249,7 +249,7 @@ async def test_kinds_proxies_the_vocabulary(monkeypatch: pytest.MonkeyPatch) -> 
 # -- installed ---------------------------------------------------------------
 
 
-def _published(version: str, contract_range: str | None = ">=0.3,<0.4") -> dict[str, Any]:
+def _published(version: object, contract_range: str | None = ">=0.3,<0.4") -> dict[str, Any]:
     return {"version": version, "status": "published", "contract_range": contract_range}
 
 
@@ -414,7 +414,7 @@ async def test_installed_non_string_published_version_is_502(monkeypatch: pytest
     # raise TypeError — NOT InvalidVersion — so the compare would otherwise
     # escape as a raw this-server 500. Garbled upstream data is a 502.
     _use_store(monkeypatch, [_record("tai42/toolbox", "1.0.0")])
-    _use_registry(monkeypatch, _FakeRegistry(versions=[_published(123)]))  # pyright: ignore[reportArgumentType]
+    _use_registry(monkeypatch, _FakeRegistry(versions=[_published(123)]))
     resp = await router.marketplace_installed(_get())
     assert resp.status_code == 502
     assert "error" in response_json(resp)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import textwrap
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -172,21 +173,21 @@ def _packaged_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, package: s
 
 def test_a_kind_s_item_is_the_one_packaged_beside_its_class(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _packaged_plugin(tmp_path, monkeypatch, "neutral_kind_pkg", "packaged")
-    from neutral_kind_pkg.kind import PackagedKind  # type: ignore[import-not-found]
+    packaged_kind = import_module("neutral_kind_pkg.kind").PackagedKind
 
-    item = kind_registry.kind_item(PackagedKind("packaged"))
+    item = kind_registry.kind_item(packaged_kind("packaged"))
     assert (item.name, item.description) == ("packaged", "Runs the packaged engine.")
 
 
 def test_a_kind_its_package_names_no_item_of_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _packaged_plugin(tmp_path, monkeypatch, "neutral_kind_other", "packaged")
-    from neutral_kind_other.kind import PackagedKind  # type: ignore[import-not-found]
+    packaged_kind = import_module("neutral_kind_other.kind").PackagedKind
 
     with pytest.raises(
         ValueError,
         match=r"^agent kind stray: the plugin packaged as neutral_kind_other provides no agent-kind item stray$",
     ):
-        kind_registry.kind_item(PackagedKind("stray"))
+        kind_registry.kind_item(packaged_kind("stray"))
 
 
 async def test_the_listing_reports_each_kind_s_declaration() -> None:
@@ -208,9 +209,9 @@ async def test_the_listing_reports_each_kind_s_declaration() -> None:
 
 def test_the_facet_registers_a_kind_with_its_packaged_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _packaged_plugin(tmp_path, monkeypatch, "neutral_kind_facet", "packaged")
-    from neutral_kind_facet.kind import PackagedKind  # type: ignore[import-not-found]
+    packaged_kind = import_module("neutral_kind_facet.kind").PackagedKind
 
-    kind = PackagedKind("packaged")
+    kind = packaged_kind("packaged")
     instance.app.agent_kinds.register(kind)
     assert instance.app.agent_kinds.get("packaged") is kind
     assert instance.app.agent_kinds.get("absent") is None

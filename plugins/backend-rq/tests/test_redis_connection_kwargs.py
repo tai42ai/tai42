@@ -8,18 +8,18 @@ URL, the connection cap, the socket timeouts and the kit's connection retry, rea
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Iterator
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleRecord
 from tai42_kit.backend import CallbackSchema
 from tai42_kit.clients.impl.redis import RedisClient, SyncRedisClient
+from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_rq import inspection, schedule_store, task_door, tasks
-from tai42_backend_rq.settings import rq_client_kwargs, rq_settings
+from tai42_backend_rq.settings import rq_client_kwargs
 
 from .conftest import SCHEDULE_OWNERSHIP
 
@@ -46,18 +46,16 @@ def _rq_connection_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("RQ_REDIS_MAX_CONNECTIONS", "9")
     monkeypatch.setenv("RQ_SOCKET_TIMEOUT", "3")
     monkeypatch.setenv("RQ_RETRY_ATTEMPTS", "2")
-    rq_settings.cache_clear()
+    reset_all_settings()
     yield
-    rq_settings.cache_clear()
+    reset_all_settings()
 
 
 def _recording_lease(seen: list[tuple[Any, dict[str, Any]]]) -> Callable[..., Any]:
-    @asynccontextmanager
-    async def _lease(client_cls: Any, settings: Any = None, **kwargs: Any) -> AsyncIterator[Any]:
+    def _lease(client_cls: Any, settings: Any = None, **kwargs: Any) -> NoReturn:
         assert settings is None
         seen.append((client_cls, kwargs))
         raise _LeasedError
-        yield  # pragma: no cover - the lease stops before it yields
 
     return _lease
 

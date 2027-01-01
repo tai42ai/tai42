@@ -9,16 +9,14 @@ installation's with that rule's. Importing this module also arms the backup sect
 
 from __future__ import annotations
 
+from importlib import import_module
+
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import tai42_app
 from tai42_kit.doors import register_door
 from tai42_kit.interactions import media_ingest_own_checked
 
-# Arms the backup sections' on_startup hook. Homed in a manifest-loaded routes module the
-# host imports only post-bind, never in the package ``__init__``: a pre-bind package import must
-# never touch the bound handle.
-from tai42_channel_web import backup as _backup  # noqa: F401
 from tai42_channel_web.routes.dtos import SettingsClearedResponse
 from tai42_channel_web.routes.plugin_door import PLUGIN_DOOR
 from tai42_channel_web.routes.record_doors import clear_record, read_record, replace_record
@@ -29,6 +27,10 @@ from tai42_channel_web.store.chat_settings import (
     set_chat_settings,
     settings_payload,
 )
+
+# Loaded for its effect alone: it arms the backup sections' startup hook. It touches the bound handle,
+# so it is loaded by a routes module, which the host imports only once bound, never by the package.
+import_module("tai42_channel_web.backup")
 
 register_door(PLUGIN_DOOR)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 
 pytestmark = pytest.mark.needs("no-stack")
 

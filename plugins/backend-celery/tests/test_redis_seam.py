@@ -26,6 +26,7 @@ from tai42_kit.clients.impl.redis_connections import (
     _SyncConnectionRetry,
     kit_sync_connection_class,
 )
+from tai42_kit.settings import reset_all_settings
 
 import tai42_backend_celery.core.app as app_module
 from tai42_backend_celery.core.redis_seam import (
@@ -36,7 +37,6 @@ from tai42_backend_celery.core.redis_seam import (
     UnsupportedRedisUrlError,
     _polled_connection_class,
 )
-from tai42_backend_celery.core.settings import celery_settings
 
 _AMQP = "amqp://localhost:5672//"
 
@@ -47,15 +47,15 @@ def isolated_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     for key in list(os.environ):
         if key.startswith(("CELERY_", "TAI_DEFAULT_")) or key in {"RETRY_ATTEMPTS", "SOCKET_TIMEOUT"}:
             monkeypatch.delenv(key, raising=False)
-    celery_settings.cache_clear()
+    reset_all_settings()
     yield
-    celery_settings.cache_clear()
+    reset_all_settings()
 
 
 def _app(monkeypatch: pytest.MonkeyPatch, **env: str) -> Any:
     for key, value in env.items():
         monkeypatch.setenv(key, value)
-    celery_settings.cache_clear()
+    reset_all_settings()
     return app_module.create_celery_app()
 
 

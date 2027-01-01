@@ -37,7 +37,7 @@ def main() -> None:
     def _attributed(self: RouteRegistry, **fields: Any) -> None:
         rows.append(
             {
-                "module": _registering_router(sys._getframe(1)),  # pyright: ignore[reportPrivateUsage]
+                "module": _registering_router(sys._getframe(1)),
                 "door": fields["door"],
                 "authed": fields["authed"],
                 "methods": sorted(method.upper() for method in fields["methods"]),
@@ -46,7 +46,7 @@ def main() -> None:
         )
         record(self, **fields)
 
-    RouteRegistry.record = _attributed  # type: ignore[method-assign]
+    RouteRegistry.record = _attributed
     load_all_routes()
     json.dump({"routes": rows, "doors": [door.model_dump(mode="json") for door in declared_doors()]}, sys.stdout)
 

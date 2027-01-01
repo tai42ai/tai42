@@ -144,7 +144,7 @@ def test_get_percent_encodes_the_sid_path_segment(
         captured["url"] = url
         return 200, {}, '{"sid": "PN1"}'
 
-    monkeypatch.setattr(twilio_client, "_http_request", fake_request)
+    monkeypatch.setattr(twilio_client, "request_once", fake_request)
     asyncio.run(get_incoming_phone_number(call_connection(), "PN1/../AC?x=1"))
     assert captured["method"] == "GET"
     assert captured["url"] == (

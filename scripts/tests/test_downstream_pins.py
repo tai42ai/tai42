@@ -20,8 +20,8 @@ RUNNING_REPO = "acme-org/hub"  # GITHUB_REPOSITORY of the repo the check runs in
 OWNER = "acme-org"
 
 
-def _http_error(url: str, code: int, reason: str) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError(url, code, reason, hdrs=Message(), fp=None)
+def _http_error(path: str, code: int, reason: str) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(path, code, reason, hdrs=Message(), fp=None)
 
 
 def _manifest(spec: str) -> str:
@@ -41,7 +41,7 @@ class FakeGitHub:
         list_error_repos: Set[str] = frozenset(),
         fail_close_numbers: Set[int] = frozenset(),
     ) -> None:
-        # manifests: url -> file text (str), raw bytes, or an exception instance to raise;
+        # manifests: path -> file text (str), raw bytes, or an exception instance to raise;
         # issue_pages: repo -> [page1_issues, page2_issues, ...];
         # list_error_repos: repos whose open-issues listing GET raises;
         # fail_close_numbers: issue numbers whose closing comment POST raises.
@@ -54,29 +54,29 @@ class FakeGitHub:
         self.calls: list[tuple[str, str, dict | None]] = []
         self._next_number = 1000
 
-    def request(self, method: str, url: str, token: str, accept: str, data: dict | None = None):
-        self.calls.append((method, url, data))
-        if "/contents/" in url:
-            value = self.manifests[url]
+    def request(self, method: str, path: str, token: str, accept: str, data: dict | None = None):
+        self.calls.append((method, path, data))
+        if "/contents/" in path:
+            value = self.manifests[path]
             if isinstance(value, BaseException):
                 raise value
             return value if isinstance(value, bytes) else value.encode("utf-8")
-        parsed = urlparse(url)
+        parsed = urlparse(path)
         parts = parsed.path.strip("/").split("/")  # repos / owner / repo / issues [/ number [/ comments]]
         repo = parts[2]
         if method == "GET":
             if repo in self.list_error_repos:
-                raise _http_error(url, 403, "Forbidden")
+                raise _http_error(path, 403, "Forbidden")
             page = int(parse_qs(parsed.query)["page"][0])
             pages = self.issue_pages.get(repo, [[]])
             return pages[page - 1] if page - 1 < len(pages) else []
         if repo in self.write_error_repos:
-            raise _http_error(url, 410, "Issues are disabled")
+            raise _http_error(path, 410, "Issues are disabled")
         if method == "POST" and data and data.get("title") in self.fail_write_titles:
-            raise _http_error(url, 422, "Validation failed")
+            raise _http_error(path, 422, "Validation failed")
         if len(parts) == 6 and parts[5] == "comments":
             if int(parts[4]) in self.fail_close_numbers:
-                raise _http_error(url, 403, "Forbidden")
+                raise _http_error(path, 403, "Forbidden")
             return {"id": 1}
         if method == "POST":
             self._next_number += 1
@@ -84,36 +84,36 @@ class FakeGitHub:
         return {}  # PATCH
 
     def writes(self, method: str) -> list[tuple[str, dict]]:
-        """(URL, body) of every ``method`` call; a write without a body fails the test."""
+        """(path, body) of every ``method`` call; a write without a body fails the test."""
         out: list[tuple[str, dict]] = []
-        for m, url, data in self.calls:
+        for m, path, data in self.calls:
             if m == method:
-                assert data is not None, f"{method} {url} carried no body"
-                out.append((url, data))
+                assert data is not None, f"{method} {path} carried no body"
+                out.append((path, data))
         return out
 
     def fetches(self) -> list[str]:
-        return [url for m, url, _ in self.calls if "/contents/" in url]
+        return [path for m, path, _ in self.calls if "/contents/" in path]
 
     def comments(self) -> list[tuple[str, str]]:
-        """(issue URL, comment body) for every closing comment posted."""
+        """(issue path, comment body) for every closing comment posted."""
         return [
-            (url.removesuffix("/comments"), data["body"])
-            for url, data in self.writes("POST")
-            if url.endswith("/comments")
+            (path.removesuffix("/comments"), data["body"])
+            for path, data in self.writes("POST")
+            if path.endswith("/comments")
         ]
 
     def closes(self) -> list[str]:
-        """The issue URL of every PATCH that closed an issue as completed."""
-        return [url for url, data in self.writes("PATCH") if data == {"state": "closed", "state_reason": "completed"}]
+        """The issue path of every PATCH that closed an issue as completed."""
+        return [path for path, data in self.writes("PATCH") if data == {"state": "closed", "state_reason": "completed"}]
 
 
-def _contents_url(repo: str, path: str) -> str:
-    return f"{dp.API}/repos/{OWNER}/{repo}/contents/{path}"
+def _contents_path(repo: str, path: str) -> str:
+    return f"/repos/{OWNER}/{repo}/contents/{path}"
 
 
-def _issues_url(repo: str, number: int | None = None) -> str:
-    base = f"{dp.API}/repos/{OWNER}/{repo}/issues"
+def _issues_path(repo: str, number: int | None = None) -> str:
+    base = f"/repos/{OWNER}/{repo}/issues"
     return base if number is None else f"{base}/{number}"
 
 
@@ -227,13 +227,13 @@ def test_unsafe_manifest_path_is_config_error(monkeypatch: pytest.MonkeyPatch, b
 def test_manifest_path_is_url_quoted_per_segment(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, str] = {}
 
-    def fake_request(method, url, token, accept, data=None):
-        seen["url"] = url
+    def fake_request(method, path, token, accept, data=None):
+        seen["path"] = path
         return b"[project]\n"
 
     monkeypatch.setattr(dp, "_request", fake_request)
     dp.fetch_manifest("acme-org", "acme-app", "plugins/a b/pyproject.toml", "t0ken")
-    assert seen["url"] == f"{dp.API}/repos/acme-org/acme-app/contents/plugins/a%20b/pyproject.toml"
+    assert seen["path"] == "/repos/acme-org/acme-app/contents/plugins/a%20b/pyproject.toml"
 
 
 # --- grouping ---------------------------------------------------------------
@@ -242,8 +242,8 @@ def test_manifest_path_is_url_quoted_per_segment(monkeypatch: pytest.MonkeyPatch
 def test_rows_grouped_per_downstream_repo(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeGitHub(
         {
-            _contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2"),
-            _contents_url("alpha", "plugins/alpha/pyproject.toml"): _manifest(">=1.0,<2"),
+            _contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("alpha", "plugins/alpha/pyproject.toml"): _manifest(">=1.0,<2"),
         }
     )
     monkeypatch.setattr(dp, "_request", fake.request)
@@ -264,7 +264,7 @@ def test_rows_grouped_per_downstream_repo(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_admitting_pin_yields_no_violation(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = FakeGitHub({_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5")})
+    fake = FakeGitHub({_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5")})
     monkeypatch.setattr(dp, "_request", fake.request)
     violations, failures = dp.find_violations(
         OWNER, {"tai42-contract": "2.0.0"}, "t0ken", {"acme-app": ["pyproject.toml"]}
@@ -277,7 +277,7 @@ def test_row_without_a_matched_line_has_no_none_suffix(monkeypatch: pytest.Monke
     # ``<`` is ``<`` after TOML decoding, so the parsed requirement string never
     # appears literally in any source line and ``line_of`` returns None.
     text = '[project]\nname = "acme-app"\ndependencies = [\n  "tai42-contract>=1.5,\\u003c2",\n]\n'
-    fake = FakeGitHub({_contents_url("acme-app", "pyproject.toml"): text})
+    fake = FakeGitHub({_contents_path("acme-app", "pyproject.toml"): text})
     monkeypatch.setattr(dp, "_request", fake.request)
     violations, failures = dp.find_violations(
         OWNER, {"tai42-contract": "2.0.0"}, "t0ken", {"acme-app": ["pyproject.toml"]}
@@ -296,10 +296,10 @@ def test_http_read_failure_recorded_and_other_repos_still_audited(
 ) -> None:
     fake = FakeGitHub(
         {
-            _contents_url("acme-app", "pyproject.toml"): _http_error(
-                _contents_url("acme-app", "pyproject.toml"), 404, "Not Found"
+            _contents_path("acme-app", "pyproject.toml"): _http_error(
+                _contents_path("acme-app", "pyproject.toml"), 404, "Not Found"
             ),
-            _contents_url("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
         }
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"], "beta": ["pyproject.toml"]})
@@ -308,7 +308,7 @@ def test_http_read_failure_recorded_and_other_repos_still_audited(
     assert "::error::" in out
     assert "acme-app/pyproject.toml" in out
     # The healthy repo was still audited AND its violation still reported.
-    assert any(url == f"{dp.API}/repos/{OWNER}/beta/issues" for url, _ in fake.writes("POST"))
+    assert any(path == f"/repos/{OWNER}/beta/issues" for path, _ in fake.writes("POST"))
 
 
 @pytest.mark.parametrize(
@@ -320,7 +320,7 @@ def test_http_read_failure_recorded_and_other_repos_still_audited(
     ],
 )
 def test_manifest_read_or_parse_failure_recorded(monkeypatch: pytest.MonkeyPatch, value) -> None:
-    fake = FakeGitHub({_contents_url("acme-app", "pyproject.toml"): value})
+    fake = FakeGitHub({_contents_path("acme-app", "pyproject.toml"): value})
     monkeypatch.setattr(dp, "_request", fake.request)
     violations, failures = dp.find_violations(
         OWNER, {"tai42-contract": "2.0.0"}, "t0ken", {"acme-app": ["pyproject.toml"]}
@@ -336,7 +336,7 @@ def test_unparsable_requirement_recorded_and_sweep_continues(
         '[project]\nname = "acme-app"\n'
         'dependencies = [\n  "=== not a requirement ===",\n  "tai42-contract>=1.5,<2",\n]\n'
     )
-    fake = FakeGitHub({_contents_url("acme-app", "pyproject.toml"): text})
+    fake = FakeGitHub({_contents_path("acme-app", "pyproject.toml"): text})
     monkeypatch.setattr(dp, "_request", fake.request)
     violations, failures = dp.find_violations(
         OWNER, {"tai42-contract": "2.0.0"}, "t0ken", {"acme-app": ["pyproject.toml"]}
@@ -355,8 +355,8 @@ def test_read_failure_exits_nonzero_but_reports_found_violations(
 ) -> None:
     fake = FakeGitHub(
         {
-            _contents_url("acme-app", "pyproject.toml"): urllib.error.URLError("timed out"),
-            _contents_url("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("acme-app", "pyproject.toml"): urllib.error.URLError("timed out"),
+            _contents_path("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
         }
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"], "beta": ["pyproject.toml"]})
@@ -370,20 +370,20 @@ def test_read_failure_exits_nonzero_but_reports_found_violations(
 
 
 def test_issue_posted_to_owning_repo_never_the_running_repo(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = FakeGitHub({_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")})
+    fake = FakeGitHub({_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")})
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     assert rc == 0
     posts = fake.writes("POST")
     assert len(posts) == 1
-    url, data = posts[0]
-    assert url == f"{dp.API}/repos/{OWNER}/acme-app/issues"
+    path, data = posts[0]
+    assert path == f"/repos/{OWNER}/acme-app/issues"
     assert data["title"] == "downstream pin excludes tai42-contract 2.0.0"
     # Nothing is written to (or read from the issues of) the repo the check runs in.
-    assert all(f"/repos/{RUNNING_REPO}/issues" not in url for _, url, _ in fake.calls)
+    assert all(f"/repos/{RUNNING_REPO}/issues" not in path for _, path, _ in fake.calls)
 
 
 def test_body_carries_rows_and_widen_and_close(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = FakeGitHub({_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")})
+    fake = FakeGitHub({_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")})
     _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     body = fake.writes("POST")[0][1]["body"]
     assert "- `pyproject.toml`:4 — requires `<2,>=1.5`" in body
@@ -395,7 +395,7 @@ def test_body_carries_rows_and_widen_and_close(monkeypatch: pytest.MonkeyPatch) 
 def test_existing_open_issue_is_patched_not_duplicated(monkeypatch: pytest.MonkeyPatch) -> None:
     title = "downstream pin excludes tai42-contract 2.0.0"
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
         issue_pages={"acme-app": [[{"title": title, "number": 7}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
@@ -403,29 +403,29 @@ def test_existing_open_issue_is_patched_not_duplicated(monkeypatch: pytest.Monke
     assert fake.writes("POST") == []
     patches = fake.writes("PATCH")
     assert len(patches) == 1
-    assert patches[0][0] == f"{dp.API}/repos/{OWNER}/acme-app/issues/7"
+    assert patches[0][0] == f"/repos/{OWNER}/acme-app/issues/7"
 
 
 def test_same_title_on_two_repos_yields_two_independent_upserts(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeGitHub(
         {
-            _contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2"),
-            _contents_url("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
         }
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"], "beta": ["pyproject.toml"]})
     assert rc == 0
-    post_urls = sorted(url for url, _ in fake.writes("POST"))
-    assert post_urls == [
-        f"{dp.API}/repos/{OWNER}/acme-app/issues",
-        f"{dp.API}/repos/{OWNER}/beta/issues",
+    post_paths = sorted(path for path, _ in fake.writes("POST"))
+    assert post_paths == [
+        f"/repos/{OWNER}/acme-app/issues",
+        f"/repos/{OWNER}/beta/issues",
     ]
 
 
 def test_pull_requests_in_issue_listing_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
     title = "downstream pin excludes tai42-contract 2.0.0"
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
         # A PR carrying the exact title must NOT be treated as the existing issue.
         issue_pages={"acme-app": [[{"title": title, "number": 3, "pull_request": {"url": "..."}}]]},
     )
@@ -443,7 +443,7 @@ def test_open_issue_listing_paginates(monkeypatch: pytest.MonkeyPatch) -> None:
     found = dp.list_open_issues(OWNER, "acme-app", "t0ken")
     assert len(found) == 101
     assert found["downstream pin excludes tai42-contract 2.0.0"] == 500
-    requested_pages = [parse_qs(urlparse(url).query)["page"][0] for _, url, _ in fake.calls]
+    requested_pages = [parse_qs(urlparse(path).query)["page"][0] for _, path, _ in fake.calls]
     assert requested_pages == ["1", "2"]  # stops once a short page returns
 
 
@@ -454,13 +454,13 @@ def test_dry_run_writes_nothing(monkeypatch: pytest.MonkeyPatch, capsys: pytest.
     monkeypatch.setattr(dp, "DRY_RUN", True)
     stale = "downstream pin excludes tai42-kit 1.0.0"
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
         issue_pages={"acme-app": [[{"title": stale, "number": 12}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     assert rc == 0
     # The listing (a GET) runs so the dry run can show what it would close; nothing is written.
-    assert [method for method, url, _ in fake.calls if "/issues" in url] == ["GET"]
+    assert [method for method, path, _ in fake.calls if "/issues" in path] == ["GET"]
     assert fake.writes("POST") == []
     assert fake.writes("PATCH") == []
     out = capsys.readouterr().out
@@ -479,8 +479,8 @@ def test_write_error_exits_nonzero_naming_the_repo(
 ) -> None:
     fake = FakeGitHub(
         {
-            _contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2"),
-            _contents_url("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
         },
         write_error_repos={"beta"},
     )
@@ -491,7 +491,7 @@ def test_write_error_exits_nonzero_naming_the_repo(
     assert "downstream-pin sweep failed for" in err
     assert "beta" in err
     # The healthy repo was still reported despite beta's failure.
-    assert any(url == f"{dp.API}/repos/{OWNER}/acme-app/issues" for url, _ in fake.writes("POST"))
+    assert any(path == f"/repos/{OWNER}/acme-app/issues" for path, _ in fake.writes("POST"))
 
 
 def test_second_title_still_attempted_after_first_title_write_fails(
@@ -502,7 +502,7 @@ def test_second_title_still_attempted_after_first_title_write_fails(
     monkeypatch.setattr(dp, "resolve_targets", lambda: {"tai42-contract": "2.0.0", "tai42-kit": "3.0.0"})
     manifest = '[project]\nname = "acme-app"\ndependencies = [\n  "tai42-contract>=1.5,<2",\n  "tai42-kit>=2,<3",\n]\n'
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): manifest},
+        {_contents_path("acme-app", "pyproject.toml"): manifest},
         fail_write_titles={"downstream pin excludes tai42-contract 2.0.0"},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
@@ -593,7 +593,7 @@ def test_failure_summary_dedupes_repeated_manifest(
         '[project]\nname = "acme-app"\n'
         'dependencies = [\n  "=== bad one ===",\n  "=== bad two ===",\n  "tai42-contract>=9,<10",\n]\n'
     )
-    fake = FakeGitHub({_contents_url("acme-app", "pyproject.toml"): text})
+    fake = FakeGitHub({_contents_path("acme-app", "pyproject.toml"): text})
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     out = capsys.readouterr().out
     assert rc == 1
@@ -609,8 +609,8 @@ def test_listing_failure_for_one_repo_skips_it_but_reports_others(
 ) -> None:
     fake = FakeGitHub(
         {
-            _contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2"),
-            _contents_url("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
         },
         list_error_repos={"acme-app"},
     )
@@ -620,9 +620,9 @@ def test_listing_failure_for_one_repo_skips_it_but_reports_others(
     assert "failed to list open issues on acme-app" in out
     assert "list acme-app" in out  # de-duplicated summary entry
     # acme-app's titles were skipped: nothing written to its issues endpoint.
-    assert all(url != f"{dp.API}/repos/{OWNER}/acme-app/issues" for url, _ in fake.writes("POST"))
+    assert all(path != f"/repos/{OWNER}/acme-app/issues" for path, _ in fake.writes("POST"))
     # The healthy repo was still reported.
-    assert any(url == f"{dp.API}/repos/{OWNER}/beta/issues" for url, _ in fake.writes("POST"))
+    assert any(path == f"/repos/{OWNER}/beta/issues" for path, _ in fake.writes("POST"))
 
 
 def test_release_fired_but_no_manifests_configured_exits_one(
@@ -780,7 +780,7 @@ def test_push_ref_disagreeing_with_tree_fails_before_any_call(
     monkeypatch: pytest.MonkeyPatch, ref: str, named: list[str]
 ) -> None:
     monkeypatch.setenv("GITHUB_REF_NAME", ref)
-    fake = FakeGitHub({_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")})
+    fake = FakeGitHub({_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")})
     with pytest.raises(SystemExit) as exc:
         _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     message = str(exc.value)
@@ -796,7 +796,7 @@ def test_push_tag_matching_tree_resolves_every_core_member() -> None:
 def test_push_run_audits_every_core_member(monkeypatch: pytest.MonkeyPatch) -> None:
     # The pushed tag is contract's; a stale kit pin is still found and reported.
     manifest = '[project]\nname = "acme-app"\ndependencies = [\n  "tai42-contract>=2",\n  "tai42-kit>=2,<3",\n]\n'
-    fake = FakeGitHub({_contents_url("acme-app", "pyproject.toml"): manifest})
+    fake = FakeGitHub({_contents_path("acme-app", "pyproject.toml"): manifest})
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     assert rc == 0
     assert [data["title"] for _, data in fake.writes("POST")] == ["downstream pin excludes tai42-kit 3.0.0"]
@@ -810,7 +810,7 @@ def test_stale_issue_is_commented_then_closed_as_completed(
 ) -> None:
     stale = "downstream pin excludes tai42-contract 1.9.0"
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5")},
         issue_pages={"acme-app": [[{"title": stale, "number": 21}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
@@ -818,15 +818,15 @@ def test_stale_issue_is_commented_then_closed_as_completed(
     assert rc == 0
     assert fake.comments() == [
         (
-            _issues_url("acme-app", 21),
+            _issues_path("acme-app", 21),
             f"Closed by the downstream-pin check in `{RUNNING_REPO}`: the current tai42-contract release "
             "is 2.0.0 and this repository's pins admit it.",
         )
     ]
-    assert fake.closes() == [_issues_url("acme-app", 21)]
+    assert fake.closes() == [_issues_path("acme-app", 21)]
     # The comment says why before the issue closes.
-    writes = [(method, url) for method, url, _ in fake.calls if method != "GET"]
-    assert writes == [("POST", f"{_issues_url('acme-app', 21)}/comments"), ("PATCH", _issues_url("acme-app", 21))]
+    writes = [(method, path) for method, path, _ in fake.calls if method != "GET"]
+    assert writes == [("POST", f"{_issues_path('acme-app', 21)}/comments"), ("PATCH", _issues_path("acme-app", 21))]
     assert f"closed acme-app#21: {stale}" in out
     assert "closed 1 stale tracking issue(s)." in out
 
@@ -835,38 +835,38 @@ def test_superseded_issue_comment_names_the_live_issue(monkeypatch: pytest.Monke
     live = "downstream pin excludes tai42-contract 2.0.0"
     stale = "downstream pin excludes tai42-contract 1.0.0"
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
         issue_pages={"acme-app": [[{"title": live, "number": 7}, {"title": stale, "number": 5}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     assert rc == 0
     assert fake.comments() == [
         (
-            _issues_url("acme-app", 5),
+            _issues_path("acme-app", 5),
             f"Closed by the downstream-pin check in `{RUNNING_REPO}`: the current tai42-contract release "
             "is 2.0.0; its stale pin is tracked by #7.",
         )
     ]
-    assert fake.closes() == [_issues_url("acme-app", 5)]
+    assert fake.closes() == [_issues_path("acme-app", 5)]
 
 
 def test_superseded_issue_comment_names_the_issue_opened_this_run(monkeypatch: pytest.MonkeyPatch) -> None:
     stale = "downstream pin excludes tai42-contract 1.0.0"
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
         issue_pages={"acme-app": [[{"title": stale, "number": 5}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     assert rc == 0
-    assert [url for url, _ in fake.writes("POST") if url == _issues_url("acme-app")] == [_issues_url("acme-app")]
-    [(url, comment)] = fake.comments()
-    assert url == _issues_url("acme-app", 5)
+    assert [path for path, _ in fake.writes("POST") if path == _issues_path("acme-app")] == [_issues_path("acme-app")]
+    [(path, comment)] = fake.comments()
+    assert path == _issues_path("acme-app", 5)
     assert comment.endswith("its stale pin is tracked by #1001.")
 
 
 def test_issues_outside_the_tracking_pattern_are_never_touched(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5")},
         issue_pages={
             "acme-app": [
                 [
@@ -890,7 +890,7 @@ def test_repo_with_read_failure_keeps_its_stale_issues_open(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): urllib.error.URLError("timed out")},
+        {_contents_path("acme-app", "pyproject.toml"): urllib.error.URLError("timed out")},
         issue_pages={"acme-app": [[{"title": "downstream pin excludes tai42-contract 1.0.0", "number": 5}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
@@ -904,16 +904,16 @@ def test_repo_with_read_failure_keeps_its_stale_issues_open(
 def test_repo_without_violation_is_still_reconciled(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeGitHub(
         {
-            _contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5"),
-            _contents_url("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
+            _contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5"),
+            _contents_path("beta", "pyproject.toml"): _manifest(">=1.5,<2"),
         },
         issue_pages={"acme-app": [[{"title": "downstream pin excludes tai42-kit 2.0.0", "number": 9}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"], "beta": ["pyproject.toml"]})
     assert rc == 0
-    listed = {urlparse(url).path for method, url, _ in fake.calls if method == "GET" and "/issues" in url}
+    listed = {urlparse(path).path for method, path, _ in fake.calls if method == "GET" and "/issues" in path}
     assert listed == {f"/repos/{OWNER}/acme-app/issues", f"/repos/{OWNER}/beta/issues"}
-    assert fake.closes() == [_issues_url("acme-app", 9)]
+    assert fake.closes() == [_issues_path("acme-app", 9)]
 
 
 def test_dry_run_superseded_comment_names_the_issue_it_would_open(
@@ -921,7 +921,7 @@ def test_dry_run_superseded_comment_names_the_issue_it_would_open(
 ) -> None:
     monkeypatch.setattr(dp, "DRY_RUN", True)
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
         issue_pages={"acme-app": [[{"title": "downstream pin excludes tai42-contract 1.0.0", "number": 5}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
@@ -941,7 +941,7 @@ def test_failed_close_is_recorded_and_next_issue_still_attempted(
     first = "downstream pin excludes tai42-contract 1.0.0"
     second = "downstream pin excludes tai42-kit 1.0.0"
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5")},
         issue_pages={"acme-app": [[{"title": first, "number": 5}, {"title": second, "number": 6}]]},
         fail_close_numbers={5},
     )
@@ -951,7 +951,7 @@ def test_failed_close_is_recorded_and_next_issue_still_attempted(
     assert f"::error::failed to close #5 `{first}` on acme-app" in out
     summary = next(line for line in out.splitlines() if "downstream-pin sweep failed for" in line)
     assert f"close acme-app: {first}" in summary
-    assert fake.closes() == [_issues_url("acme-app", 6)]  # #5 never closed, #6 still attempted
+    assert fake.closes() == [_issues_path("acme-app", 6)]  # #5 never closed, #6 still attempted
 
 
 def test_stale_issue_stays_open_when_its_live_issue_cannot_be_written(
@@ -959,7 +959,7 @@ def test_stale_issue_stays_open_when_its_live_issue_cannot_be_written(
 ) -> None:
     live = "downstream pin excludes tai42-contract 2.0.0"
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<2")},
         issue_pages={"acme-app": [[{"title": "downstream pin excludes tai42-contract 1.0.0", "number": 5}]]},
         fail_write_titles={live},
     )
@@ -979,7 +979,7 @@ def test_older_tree_leaves_a_newer_issue_open(
 ) -> None:
     newer = "downstream pin excludes tai42-contract 3.0.0"
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5,<3")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5,<3")},
         issue_pages={"acme-app": [[{"title": newer, "number": 30}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
@@ -993,13 +993,13 @@ def test_older_tree_leaves_a_newer_issue_open(
 @pytest.mark.parametrize("version", ["1.9.0", "2.0.0"])  # below and equal to the tree's 2.0.0
 def test_issue_at_or_below_the_tree_version_is_closed(monkeypatch: pytest.MonkeyPatch, version: str) -> None:
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5")},
         issue_pages={"acme-app": [[{"title": f"downstream pin excludes tai42-contract {version}", "number": 21}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     assert rc == 0
-    assert [url for url, _ in fake.comments()] == [_issues_url("acme-app", 21)]
-    assert fake.closes() == [_issues_url("acme-app", 21)]
+    assert [path for path, _ in fake.comments()] == [_issues_path("acme-app", 21)]
+    assert fake.closes() == [_issues_path("acme-app", 21)]
 
 
 @pytest.mark.parametrize(
@@ -1019,17 +1019,17 @@ def test_issue_version_is_compared_numerically(
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     monkeypatch.delenv("GITHUB_REF_NAME", raising=False)
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5")},
         issue_pages={"acme-app": [[{"title": f"downstream pin excludes tai42-contract {issue_version}", "number": 8}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})
     assert rc == 0
-    assert fake.closes() == ([_issues_url("acme-app", 8)] if closed else [])
+    assert fake.closes() == ([_issues_path("acme-app", 8)] if closed else [])
 
 
 def test_tracking_title_with_invalid_version_is_never_touched(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeGitHub(
-        {_contents_url("acme-app", "pyproject.toml"): _manifest(">=1.5")},
+        {_contents_path("acme-app", "pyproject.toml"): _manifest(">=1.5")},
         issue_pages={"acme-app": [[{"title": "downstream pin excludes tai42-contract latest", "number": 4}]]},
     )
     rc = _run_main(monkeypatch, fake, {"acme-app": ["pyproject.toml"]})

@@ -8,7 +8,7 @@ property delegates to the right target with the right arguments.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock, sentinel
 
 import pytest
 from pydantic import BaseModel, ValidationError
@@ -170,8 +170,8 @@ async def test_tools_facet_async_forwarding():
 def test_webhook_verifiers_facet_forwarding():
     app = _app()
     f = WebhookVerifiersFacet(app)
-    assert f.register("n", "verifier") is app._webhook_verifier_registry.register.return_value  # pyright: ignore[reportArgumentType]
-    app._webhook_verifier_registry.register.assert_called_once_with("n", "verifier")
+    assert f.register("n", sentinel.verifier) is app._webhook_verifier_registry.register.return_value
+    app._webhook_verifier_registry.register.assert_called_once_with("n", sentinel.verifier)
     assert f.get("n") is app._webhook_verifier_registry.get.return_value
     app._webhook_verifier_registry.get.assert_called_once_with("n")
 
@@ -255,8 +255,8 @@ def test_presets_facet_input_schema_and_tier_forwarding():
     app = _app()
     _settling_every_name_on_itself(app)
     f = PresetsFacet(app)
-    f.register_input_schema_support("base", "support")  # pyright: ignore[reportArgumentType]
-    app._input_schema_support_registry.register.assert_called_once_with("base", "support")
+    f.register_input_schema_support("base", sentinel.support)
+    app._input_schema_support_registry.register.assert_called_once_with("base", sentinel.support)
     assert f.input_schema_support("base") is app._input_schema_support_registry.get.return_value
     app._input_schema_support_registry.get.assert_called_once_with("base")
     f.register_registration_tier("base", "fenced")
@@ -482,12 +482,12 @@ def test_the_connectors_facet_registers_a_connector_and_its_plugins_steps(monkey
     monkeypatch.setattr(connection_steps, "register_connection_steps", register_steps)
     monkeypatch.setattr(connect_ask_steps, "register_connect_ask_step", register_ask_step)
     f = ConnectorsFacet()
-    f.register_connector("entry")  # pyright: ignore[reportArgumentType]
-    register_connector.assert_called_once_with("entry")
-    f.register_connection_steps("acme", "steps")  # pyright: ignore[reportArgumentType]
-    register_steps.assert_called_once_with("acme", "steps")
-    f.register_connect_ask_step("step")  # pyright: ignore[reportArgumentType]
-    register_ask_step.assert_called_once_with("step")
+    f.register_connector(sentinel.entry)
+    register_connector.assert_called_once_with(sentinel.entry)
+    f.register_connection_steps("acme", sentinel.steps)
+    register_steps.assert_called_once_with("acme", sentinel.steps)
+    f.register_connect_ask_step(sentinel.step)
+    register_ask_step.assert_called_once_with(sentinel.step)
 
 
 def test_the_connectors_facet_reads_the_one_token_store(monkeypatch):
@@ -551,8 +551,8 @@ def test_sandboxes_facet_forwarding():
     app._sandbox_holder.sandbox = "the-sandbox"
     app._sandbox_holder.require.return_value = "required-sandbox"
     f = SandboxesFacet(app)
-    assert f.register_sandbox("cls") is app._sandbox_holder.register_sandbox.return_value  # pyright: ignore[reportArgumentType]
-    app._sandbox_holder.register_sandbox.assert_called_once_with("cls")
+    assert f.register_sandbox(sentinel.sandbox_class) is app._sandbox_holder.register_sandbox.return_value
+    app._sandbox_holder.register_sandbox.assert_called_once_with(sentinel.sandbox_class)
     assert f.sandbox == "the-sandbox"
     assert f.require_sandbox() == "required-sandbox"
 
@@ -846,28 +846,28 @@ async def test_states_facet_forwarding():
     f = StatesFacet(app)
 
     assert await f.list_declarations() == "declarations_in_reach-result"
-    assert await f.read("s", "subj") == "read-result"  # type: ignore[arg-type]
-    svc.read.assert_awaited_once_with("s", "subj", principal=None)
-    assert await f.apply("s", "subj", [], op_id="o", origin="orig") == "apply-result"  # type: ignore[arg-type]
-    svc.apply.assert_awaited_once_with("s", "subj", [], op_id="o", origin="orig")
-    assert await f.attach("s", "m", "body") == "attach-result"  # type: ignore[arg-type]
-    svc.attach.assert_awaited_once_with("s", "m", "body", origin=None)
+    assert await f.read("s", sentinel.subject) == "read-result"
+    svc.read.assert_awaited_once_with("s", sentinel.subject, principal=None)
+    assert await f.apply("s", sentinel.subject, [], op_id="o", origin=sentinel.origin) == "apply-result"
+    svc.apply.assert_awaited_once_with("s", sentinel.subject, [], op_id="o", origin=sentinel.origin)
+    assert await f.attach("s", "m", sentinel.body) == "attach-result"
+    svc.attach.assert_awaited_once_with("s", "m", sentinel.body, origin=None)
 
     assert (
         await f.update_attachment_declarations("s", "m", {"n": 1}, options={"x": 2})
         == "update_attachment_declarations-result"
-    )  # type: ignore[arg-type]
+    )
     svc.update_attachment_declarations.assert_awaited_once_with("s", "m", {"n": 1}, options={"x": 2})
 
     # the register/context seams are sync forwards
-    f.register_attach_validator("v")  # type: ignore[arg-type]
-    svc.register_attach_validator.assert_called_once_with("v")
-    f.register_attach_reconciler("r")  # type: ignore[arg-type]
-    svc.register_attach_reconciler.assert_called_once_with("r")
-    f.register_consumer_lister("consumer", "lister")  # type: ignore[arg-type]
-    svc.register_consumer_lister.assert_called_once_with("consumer", "lister")
-    f.register_template_seed("doc")  # type: ignore[arg-type]
-    svc.register_template_seed.assert_called_once_with("doc")
+    f.register_attach_validator(sentinel.validator)
+    svc.register_attach_validator.assert_called_once_with(sentinel.validator)
+    f.register_attach_reconciler(sentinel.reconciler)
+    svc.register_attach_reconciler.assert_called_once_with(sentinel.reconciler)
+    f.register_consumer_lister("consumer", sentinel.lister)
+    svc.register_consumer_lister.assert_called_once_with("consumer", sentinel.lister)
+    f.register_template_seed(sentinel.document)
+    svc.register_template_seed.assert_called_once_with(sentinel.document)
     svc.context.return_value = "ctx"
     assert f.context() == "ctx"
 

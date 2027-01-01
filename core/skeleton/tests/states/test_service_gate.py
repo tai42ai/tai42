@@ -36,12 +36,12 @@ from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.states_gate import set_states_service_gate
-from .fake_service_store import _STATE, FakeStatesStore, _subject, serve_only_the_known_person
+from .fake_service_store import _STATE, FakeStatesStore, _subject, fake_store_of, serve_only_the_known_person
 
 
 async def test_gate_refuses_501_when_unbound(monkeypatch: pytest.MonkeyPatch) -> None:
     set_states_service_gate(monkeypatch, configured=False)
-    unbound_svc = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+    unbound_svc = StatesService(store=FakeStatesStore())
     with pytest.raises(StatesNotConfiguredError):
         await unbound_svc.list_declarations()
     with pytest.raises(StatesNotConfiguredError):
@@ -54,7 +54,7 @@ async def test_declaration_lifecycle(unbound_svc: StatesService) -> None:
     assert got is not None
     assert got.subject_kinds == ["thread"]
     # additive re-declare with records present is allowed
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1}
     wider = StateDeclaration(
         name="alerts",
@@ -86,7 +86,7 @@ async def test_put_declaration_refuses_a_client_supplied_effective_schema(unboun
 
 async def test_narrowing_redeclare_refused_with_records(unbound_svc: StatesService) -> None:
     await unbound_svc.put_declaration(_STATE)
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1}
     narrower = StateDeclaration(
         name="alerts",
@@ -104,7 +104,7 @@ def _with_properties(properties: dict[str, Any], **root: Any) -> StateDeclaratio
 
 async def test_a_compatible_redeclare_is_accepted_with_records(unbound_svc: StatesService) -> None:
     await unbound_svc.put_declaration(_with_properties({"level": {"enum": ["low", "high"], "description": "how loud"}}))
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"level": "low"}
     wider = {"level": {"enum": ["low", "mid", "high"], "description": "how urgent"}, "note": {"type": "string"}}
     await unbound_svc.put_declaration(_with_properties(wider, title="Alerts"))
@@ -115,7 +115,7 @@ async def test_a_compatible_redeclare_is_accepted_with_records(unbound_svc: Stat
 
 async def test_a_narrowing_redeclare_names_every_place_it_narrows(unbound_svc: StatesService) -> None:
     await unbound_svc.put_declaration(_with_properties({"n": {"type": "integer"}, "level": {"enum": ["low", "high"]}}))
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"level": "high"}
     with pytest.raises(SchemaNarrowsError) as refused:
         await unbound_svc.put_declaration(_with_properties({"level": {"enum": ["high"]}}))
@@ -128,7 +128,7 @@ async def test_a_narrowing_redeclare_names_every_place_it_narrows(unbound_svc: S
 async def test_a_compatible_schema_a_stored_record_does_not_fit_is_refused(unbound_svc: StatesService) -> None:
     # The old schema left ``m`` open, so a record may already hold any value there.
     await unbound_svc.put_declaration(_STATE)
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": 1, "m": "text"}
     store.records[("alerts", "agent", "a", "thread", "t2")] = {"n": 1, "m": 5}
     added = _with_properties({"n": {"type": "integer"}, "m": {"type": "string"}})
@@ -141,7 +141,7 @@ async def test_a_compatible_schema_a_stored_record_does_not_fit_is_refused(unbou
 
 async def test_a_redeclare_that_leaves_the_schema_alone_reads_no_record(unbound_svc: StatesService) -> None:
     await unbound_svc.put_declaration(_STATE)
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     store.records[("alerts", "agent", "a", "thread", "t1")] = {"n": "not an integer"}
     await unbound_svc.put_declaration(_STATE.model_copy(update={"retention_days": 7}))
     assert store.declarations["alerts"]["retention_days"] == 7
@@ -155,7 +155,7 @@ async def test_kind_removal_refused_with_records(unbound_svc: StatesService) -> 
         default_subject_kind="thread",
     )
     await unbound_svc.put_declaration(two_kinds)
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     store.records[("alerts", "agent", "a", "person", "p1")] = {"n": 1}
     with pytest.raises(DeclarationInUseError):
         await unbound_svc.put_declaration(_STATE)  # drops the 'person' kind still holding a record
@@ -192,7 +192,7 @@ async def test_attach_validator_runs_before_write(svc: StatesService) -> None:
         }
     )
     await svc.put_template(template_doc, replace=False)
-    store: FakeStatesStore = svc._store  # type: ignore[assignment]
+    store = fake_store_of(svc)
 
     async def refusing(state, path, doc, declarations, effective) -> None:
         raise TemplateValidationError("consumer says no")
@@ -248,10 +248,10 @@ async def test_attach_and_detach_recompose_effective(svc: StatesService) -> None
     )
     await svc.put_template(template_doc, replace=False)
     await svc.attach("alerts", "tpl", AttachBody(path=["sub"]))
-    eff = await svc.effective_schema_for("alerts")
+    eff = (await svc.served_declaration("alerts"))["effective_schema"]
     assert "sub" in eff["properties"]
     await svc.detach("alerts", "tpl")
-    eff2 = await svc.effective_schema_for("alerts")
+    eff2 = (await svc.served_declaration("alerts"))["effective_schema"]
     assert "sub" not in eff2["properties"]
 
 
@@ -299,7 +299,7 @@ async def test_validate_subject_person_store_is_lazy_and_single(
     lookups = 0
     backend_present = False
     manager = RedisConversationsManager(ConversationsSettings())
-    manager.persons = _PersonStore()  # type: ignore[assignment]  # the accessor serves the double
+    monkeypatch.setitem(vars(manager), "persons", _PersonStore())
 
     def _get_manager() -> RedisConversationsManager:
         nonlocal lookups
@@ -402,7 +402,7 @@ async def test_write_provenance_completed_per_door(
     exp_turn: str | None,
     exp_inbound: str | None,
 ) -> None:
-    store: FakeStatesStore = unbound_svc._store  # type: ignore[assignment]
+    store = fake_store_of(unbound_svc)
     await _attach_traced(unbound_svc, store)
     ops = [{"op": "set", "path": ["a", "obj"], "value": {"k": 1}}]
     with state_context(ctx):
@@ -435,4 +435,4 @@ def test_consumer_supplied_door_refused_at_model() -> None:
     # ``door``/``actor``/``turn_id`` are absent from WriteOrigin (extra='forbid'), so a
     # consumer cannot forge them — the model itself refuses.
     with pytest.raises(ValidationError):
-        WriteOrigin(consumer="x", door="api:tools")  # type: ignore[call-arg]
+        WriteOrigin.model_validate({"consumer": "x", "door": "api:tools"})

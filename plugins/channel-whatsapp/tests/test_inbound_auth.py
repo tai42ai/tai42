@@ -7,8 +7,6 @@ import json
 
 import pytest
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
-
 from .conftest import (
     FakeHttpx,
     FakeRedis,

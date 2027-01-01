@@ -74,7 +74,7 @@ jobs:
       # is built, so their images are empty and they do not start.
       redis:
         image: ${{ vars.TAI_E2E_TARGET == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
-        ports: ["6379:6379"]
+        ports: ['6379:6379']
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
@@ -84,7 +84,7 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: postgres
-        ports: ["5432:5432"]
+        ports: ['5432:5432']
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
@@ -92,7 +92,7 @@ jobs:
       TAI_E2E_REDIS_URL: redis://localhost:6379
       TAI_E2E_PG_HOST: localhost
       TAI_E2E_PG_PASSWORD: postgres
-      TAI_E2E_KEEP_STACKS: "1"
+      TAI_E2E_KEEP_STACKS: '1'
       # The e2e target: a running stack to drive instead of building one — an origin
       # or the name of a file in e2e/targets, from the repository variable. TAI_E2E_KEY is its login key.
       TAI_E2E_TARGET: ${{ vars.TAI_E2E_TARGET }}
@@ -109,7 +109,7 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         if: env.TAI_E2E_TARGET == ''
         with:
-          version: "0.11.26"
+          version: '0.11.26'
           enable-cache: true
       - run: uv python install 3.13
         if: env.TAI_E2E_TARGET == ''

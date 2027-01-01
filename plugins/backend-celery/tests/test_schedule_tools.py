@@ -18,8 +18,8 @@ import tai42_backend_celery.core.schedule_store as schedule_store
 from tai42_backend_celery.core.settings import celery_settings
 from tai42_backend_celery.core.tasks import tool_execution
 
-from ._beat_clock import HOURLY, SCHEDULE_OWNERSHIP, record
-from .conftest import SCHEDULE_OWNERSHIP_JSON, SCHEDULE_OWNERSHIP_ROW, FakeRedis
+from ._beat_clock import HOURLY, SCHEDULE_OWNERSHIP, SCHEDULE_OWNERSHIP_JSON, SCHEDULE_OWNERSHIP_ROW, record
+from .conftest import FakeRedis
 
 
 @pytest.fixture
@@ -470,7 +470,8 @@ def platform_write() -> Iterator[None]:
         yield
 
 
-async def test_import_then_export_round_trips_interval_and_crontab(fake_redis, tools, platform_write):
+@pytest.mark.usefixtures("platform_write")
+async def test_import_then_export_round_trips_interval_and_crontab(fake_redis, tools):
     """Interval + crontab records survive an import/export cycle through ``ScheduleRecord``:
     the tool (stored under the backend's own non-default key), kwargs, cadence, and paused
     all come back unchanged."""
@@ -491,7 +492,8 @@ async def test_import_then_export_round_trips_interval_and_crontab(fake_redis, t
     assert by_name["weekday-report"] == _CRONTAB_RECORD
 
 
-async def test_import_overwrite_replaces_existing(fake_redis, tools, platform_write):
+@pytest.mark.usefixtures("platform_write")
+async def test_import_overwrite_replaces_existing(fake_redis, tools):
     """Under ``overwrite`` a re-import of the same name replaces it, counted 'updated'."""
     first = await tools.backend_import_schedules([_INTERVAL_RECORD])
     assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": _EMPTY_ERRORS}
@@ -505,7 +507,8 @@ async def test_import_overwrite_replaces_existing(fake_redis, tools, platform_wr
     assert exported[0]["cadence"]["every"] == 99.0  # the replacement applied
 
 
-async def test_import_skip_leaves_existing_untouched(fake_redis, tools, platform_write):
+@pytest.mark.usefixtures("platform_write")
+async def test_import_skip_leaves_existing_untouched(fake_redis, tools):
     """Under ``skip`` (the default the host forwards) an existing name is left in
     place — not re-applied — and its index listed in ``skipped_existing``."""
     first = await tools.backend_import_schedules([_INTERVAL_RECORD], "skip")
@@ -520,7 +523,8 @@ async def test_import_skip_leaves_existing_untouched(fake_redis, tools, platform
     assert exported[0]["cadence"]["every"] == 30.0  # the original is untouched
 
 
-async def test_import_an_old_format_record_is_a_per_row_error(fake_redis, tools, platform_write):
+@pytest.mark.usefixtures("platform_write")
+async def test_import_an_old_format_record_is_a_per_row_error(fake_redis, tools):
     """A row in the old ``schedule``/no-``tool`` shape fails ``ScheduleRecord`` and lands in
     'errors' loudly; valid siblings still import."""
     old = {
@@ -539,7 +543,8 @@ async def test_import_an_old_format_record_is_a_per_row_error(fake_redis, tools,
     assert "redbeat:broken" not in fake_redis.hashes
 
 
-async def test_import_a_non_positive_interval_is_a_per_row_error(fake_redis, tools, platform_write):
+@pytest.mark.usefixtures("platform_write")
+async def test_import_a_non_positive_interval_is_a_per_row_error(fake_redis, tools):
     broken = dict(_INTERVAL_RECORD, name="bad-interval", cadence={"kind": "interval", "every": -5})
     result = await tools.backend_import_schedules([_INTERVAL_RECORD, broken])
     assert result["created"] == 1
@@ -549,7 +554,8 @@ async def test_import_a_non_positive_interval_is_a_per_row_error(fake_redis, too
     assert "redbeat:bad-interval" not in fake_redis.hashes
 
 
-async def test_import_refuses_a_crontab_matching_no_time_before_anything_is_written(fake_redis, tools, platform_write):
+@pytest.mark.usefixtures("platform_write")
+async def test_import_refuses_a_crontab_matching_no_time_before_anything_is_written(fake_redis, tools):
     never = dict(_CRONTAB_RECORD, name="never", cadence={"kind": "crontab", "expression": "0 0 31 2 *"})
     result = await tools.backend_import_schedules([never])
     assert result["created"] == 0
@@ -559,9 +565,8 @@ async def test_import_refuses_a_crontab_matching_no_time_before_anything_is_writ
     assert "redbeat:never" not in fake_redis.hashes
 
 
-async def test_import_refuses_a_name_of_redbeat_s_own_keys_before_anything_is_written(
-    fake_redis, tools, platform_write
-):
+@pytest.mark.usefixtures("platform_write")
+async def test_import_refuses_a_name_of_redbeat_s_own_keys_before_anything_is_written(fake_redis, tools):
     result = await tools.backend_import_schedules([dict(_INTERVAL_RECORD, name=":lock"), _INTERVAL_RECORD])
     assert result["created"] == 1
     (error,) = result["errors"]
@@ -573,7 +578,8 @@ async def test_import_refuses_a_name_of_redbeat_s_own_keys_before_anything_is_wr
     assert set(fake_redis.hashes) == {"redbeat:nightly-sync"}
 
 
-async def test_import_keeps_a_relative_interval(fake_redis, tools, platform_write):
+@pytest.mark.usefixtures("platform_write")
+async def test_import_keeps_a_relative_interval(fake_redis, tools):
     relative = dict(_INTERVAL_RECORD, cadence={"kind": "interval", "every": 30.0, "relative": True})
     result = await tools.backend_import_schedules([relative])
     assert result["errors"] == []

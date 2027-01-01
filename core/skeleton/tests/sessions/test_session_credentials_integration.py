@@ -149,7 +149,7 @@ async def test_a_turn_taken_over_keeps_the_connections_its_row_was_opened_with(
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
     await world.until_event(session_id, "turn.ended")
     row = await turn_row(session_id, 1)

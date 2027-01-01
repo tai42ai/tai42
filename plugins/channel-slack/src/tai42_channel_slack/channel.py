@@ -44,7 +44,7 @@ from tai42_contract.channels import (
     MessageReaction,
     SendOutcome,
 )
-from tai42_contract.interactions import CALLBACK_LINK_FORMATS
+from tai42_contract.interactions import CALLBACK_LINK_FORMATS, reaction_triggers
 from tai42_kit.settings import NotConfiguredError, require
 
 from tai42_channel_slack.blocks import (
@@ -236,23 +236,6 @@ def _form_pages_list(delivery: ChannelDelivery) -> list[dict[str, Any]] | None:
     return pages
 
 
-def _form_reactions_dict(delivery: ChannelDelivery) -> dict[str, Any] | None:
-    """The form's reaction triggers as plain JSON, or ``None`` when the form does not react.
-
-    A reactions block with no trigger (no field change, page advance, or submit) is a static
-    form, so it yields ``None`` — the modal carries no reactive controls.
-    """
-    reactions = delivery.reactions
-    if reactions is None or not reactions.has_trigger():
-        return None
-    return {
-        "field_changed": list(reactions.field_changed),
-        "page_advanced": list(reactions.page_advanced),
-        "submitted": reactions.submitted,
-        "choices": list(reactions.choices),
-    }
-
-
 def _form_question(delivery: ChannelDelivery, schema: dict[str, Any]) -> QuestionRecord:
     """The record of the form as asked, before its message is posted."""
     return QuestionRecord(
@@ -260,7 +243,7 @@ def _form_question(delivery: ChannelDelivery, schema: dict[str, Any]) -> Questio
         question=delivery.question,
         schema=schema,
         pages=_form_pages_list(delivery),
-        reactions=_form_reactions_dict(delivery),
+        reactions=reaction_triggers(delivery.reactions),
         wording=delivery.wording.model_dump(mode="json", exclude_none=True) if delivery.wording is not None else None,
         values=dict(delivery.data.values) if delivery.data is not None else {},
         options=_form_options_dict(delivery),
@@ -359,7 +342,12 @@ class SlackChannel:
     # The connector whose connections are the accounts this channel sends as.
     connector_id: ClassVar[str] = CONNECTOR_ID
 
-    def validate_form_schema(self, schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
+    def validate_form_schema(
+        self,
+        schema: dict[str, Any],
+        question: str,
+        option_fields: Collection[str],  # noqa: ARG002 - the contract's parameter; the caps hold whichever fields get options
+    ) -> None:
         """Enforce this channel's ask-time-knowable Block Kit caps at ask-time, before any state is written.
 
         Covers the supported property subset, the label cap, the static-select option-count and
@@ -369,7 +357,7 @@ class SlackChannel:
         definition, its delivery-time ``FormSchemaError`` becoming the ask-time ``ValueError``.
         """
         try:
-            validate_form_schema(schema, question, option_fields)
+            validate_form_schema(schema, question)
         except FormSchemaError as exc:
             raise ValueError(str(exc)) from exc
 

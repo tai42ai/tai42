@@ -132,7 +132,7 @@ async def test_a_resume_builds_the_loop_of_the_paused_call_with_the_stored_promp
         },
     )
     assert isinstance(paused, SuspendedInteraction)
-    tai42_app.storage.resource_manager = resource_manager_holding({})  # type: ignore[misc]
+    monkeypatch.setattr(tai42_app.storage, "resource_manager", resource_manager_holding({}))
     rig.script(answer("blue it is"))
 
     assert await resume_model_call("q1", "blue") == "blue it is"

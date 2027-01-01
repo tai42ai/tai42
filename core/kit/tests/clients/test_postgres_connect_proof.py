@@ -21,7 +21,7 @@ from pydantic import SecretStr
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 
-from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
+from ..loopback import closed_loopback_port
 
 
 @contextlib.contextmanager
@@ -56,7 +56,7 @@ class _CountingPostgresClient(PostgresClient):
 
     creates = 0
 
-    async def _create(self, **kwargs):  # type: ignore[no-untyped-def]
+    async def _create(self, **kwargs):
         type(self).creates += 1
         return await super()._create(**kwargs)
 

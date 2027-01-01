@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Literal, override
 
+from tai42_contract.app.facets import AppOwnership
 from tai42_contract.ownership import (
     OwnedKind,
     OwnedKindRegistration,
@@ -19,7 +20,7 @@ from tai42_contract.ownership import (
 __all__ = ["AccessOffOwnership"]
 
 
-class AccessOffOwnership:
+class AccessOffOwnership(AppOwnership):
     """The ``ownership`` facet as access control off has it: the one principal owns every record.
 
     A use of a disabled record is refused; every kind registered is recorded in ``registered`` and
@@ -52,11 +53,13 @@ class AccessOffOwnership:
         """Every record is in reach."""
         return list(keyed)
 
+    @override
     @asynccontextmanager
     async def record_held(self, kind: OwnedKind, name: str) -> AsyncIterator[None]:
         """Run the body; nothing is locked."""
         yield
 
+    @override
     @asynccontextmanager
     async def owners_write[R: OwnedRecord](
         self, kind: OwnedKind, name: str, act: OwnershipAct, *, read: Callable[[], Awaitable[R]]
@@ -66,6 +69,7 @@ class AccessOffOwnership:
         await self.check(record, act, name=name)
         yield record
 
+    @override
     @asynccontextmanager
     async def owners_upsert[R: OwnedRecord](
         self, kind: OwnedKind, name: str, *, read: Callable[[], Awaitable[R | None]]
@@ -76,6 +80,7 @@ class AccessOffOwnership:
             await self.check(record, OwnershipAct.EDIT, name=name)
         yield UpsertDecision(owner=self.acting if record is None else record.owner, record=record)
 
+    @override
     @asynccontextmanager
     async def owned_create(self, kind: OwnedKind) -> AsyncIterator[str]:
         """Yield the acting principal, the created record's owner."""

@@ -5,15 +5,17 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Literal
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import caller_questions as caller_questions_module
 
-facet = InteractionsFacet(SimpleNamespace())  # type: ignore[arg-type]
+facet = InteractionsFacet(Mock(spec=TaiMCP))
 
 
 @pytest.fixture

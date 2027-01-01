@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, LiteralString
 
 import mcp.types
 import pytest
@@ -31,7 +31,7 @@ from ._records import custom_record
 
 ISSUER = "https://id.acme.test"
 
-_COUNTS = {
+_COUNTS: dict[str, LiteralString] = {
     "record": "SELECT count(*) FROM custom_connectors WHERE connector_id = %s",
     "clients": "SELECT count(*) FROM connector_oauth_clients WHERE connector_id = %s",
     "listings": "SELECT count(*) FROM managed_entry_listings WHERE connector_id = %s",
@@ -107,7 +107,7 @@ class ConnectorRun:
     async def standing(self, record: CustomConnectorRecord) -> dict[str, object]:
         """How many rows of each table stand for ``record``'s connector."""
         return {
-            what: await fetch_store_value(sql, (record.name if what == "overlay" else record.connector_id,))  # pyright: ignore[reportArgumentType]
+            what: await fetch_store_value(sql, (record.name if what == "overlay" else record.connector_id,))
             for what, sql in _COUNTS.items()
         }
 
@@ -131,7 +131,7 @@ class ConnectorRun:
                 "mounted_server_settings",
                 "connector_connections",
             ):
-                await execute_store_sql(f"DELETE FROM {table} WHERE connector_id = %s", (record.connector_id,))  # noqa: S608 constant tables  # pyright: ignore[reportArgumentType]
+                await execute_store_sql(f"DELETE FROM {table} WHERE connector_id = %s", (record.connector_id,))
             await execute_store_sql("DELETE FROM tool_meta WHERE tool_name LIKE %s || '\\_\\_%%'", (record.name,))
 
 

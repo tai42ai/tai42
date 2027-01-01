@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 from tai42_contract.conversations import ApiConversationRoute
@@ -48,7 +49,7 @@ def _refs(sites: list[str]) -> list[TemplateRef]:
     return [TemplateRef(id=f"jq/{site}", site=site) for site in sites]
 
 
-def _hook(subject_key: TemplatedText, **fields: TemplatedText) -> HookParams:
+def _hook(subject_key: TemplatedText, **fields: Any) -> HookParams:
     return HookParams(
         owner="k-fire",
         name="h",
@@ -58,11 +59,11 @@ def _hook(subject_key: TemplatedText, **fields: TemplatedText) -> HookParams:
         runs_as="k-fire",
         runs_as_fingerprint="fp-fire",
         subject=HookSubject(target_kind="tool", target_name="forward", kind="person", key_expr=subject_key),
-        **fields,  # type: ignore[arg-type]
+        **fields,
     )
 
 
-def _route(**fields: TemplatedText) -> ApiConversationRoute:
+def _route(**fields: Any) -> ApiConversationRoute:
     return ApiConversationRoute(
         owner="k-fire",
         route_name="r",
@@ -72,7 +73,7 @@ def _route(**fields: TemplatedText) -> ApiConversationRoute:
         runs_as="k-fire",
         callback_url="https://example.com/cb",
         runs_as_fingerprint="fp-fire",
-        **fields,  # type: ignore[arg-type]
+        **fields,
     )
 
 

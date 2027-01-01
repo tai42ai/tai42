@@ -22,12 +22,8 @@ from tai42_contract.doors import DoorDeclaration
 from tai42_kit.accounts.sessions import is_session_token, session_token_hash
 from tai42_kit.doors import register_door
 
-# Arms the accounts backup-section on_startup hook. Homed HERE (a manifest-loaded
-# router module the host imports only post-bind) and NOT in the package __init__ —
-# a pre-bind package import must never touch the bound handle. Idempotent: both
-# router modules arm it; the hook's registry guard makes the second a no-op.
-from tai42_accounts_postgres import backup as _backup  # noqa: F401
 from tai42_accounts_postgres import service
+from tai42_accounts_postgres.backup import register_accounts_backup_section
 from tai42_accounts_postgres.hashing import HashCapacityError, hash_password_async, verify_password
 from tai42_accounts_postgres.route_wire import error_response, parse_body
 
@@ -41,6 +37,11 @@ PLUGIN_DOOR = DoorDeclaration(
     owner="tai42/accounts-postgres",
 )
 register_door(PLUGIN_DOOR)
+
+# Armed here (a manifest-loaded router module the host imports only post-bind) and NOT in
+# the package __init__ — a pre-bind package import must never touch the bound handle.
+# Idempotent: both router modules arm it; the hook's registry guard makes the second a no-op.
+tai42_app.lifecycle.on_startup(register_accounts_backup_section)
 
 
 class PasswordChangedResponse(BaseModel):

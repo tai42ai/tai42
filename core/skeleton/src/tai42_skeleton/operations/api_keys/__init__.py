@@ -32,12 +32,13 @@ history written by the door — so enforcement is current the instant the author
 changes even if the audit write then fails.
 """
 
-from . import (  # noqa: F401 -- the access-control operations register at import
-    capabilities,
-    conditions,
-    keys,
-    me,
-    policy_history,
-    routes,
-    scopes,
-)
+from importlib import import_module
+
+# The access-control operations register at import.
+import_module("tai42_skeleton.operations.api_keys.capabilities")
+import_module("tai42_skeleton.operations.api_keys.conditions")
+import_module("tai42_skeleton.operations.api_keys.keys")
+import_module("tai42_skeleton.operations.api_keys.me")
+import_module("tai42_skeleton.operations.api_keys.policy_history")
+import_module("tai42_skeleton.operations.api_keys.routes")
+import_module("tai42_skeleton.operations.api_keys.scopes")

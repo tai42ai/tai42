@@ -9,8 +9,6 @@ from pydantic import ValidationError
 from tai42_contract.channels import MessageReactionIn
 from tai42_contract.conversations import ReactionRateLimitedError, ThreadQueueOverflowError
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
-
 from .conftest import (
     _CONTACT_KEY,
     _SEEN_KEY,

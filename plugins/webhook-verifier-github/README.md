@@ -64,7 +64,7 @@ binding the `github` verifier on the app handle.
   // `lifecycle_modules` are imported WITHOUT going through the extension
   // registry's validation — only `extensions_modules` run that. So this entry
   // is a plain registration, not an extension.
-  "lifecycle_modules": ["tai42_webhook_verifier_github"]
+  "lifecycle_modules": ["tai42_webhook_verifier_github"],
 }
 ```
 
@@ -101,9 +101,9 @@ fails **CLOSED**.
 
 ## End-to-end
 
-1. **Create the GitHub webhook.** In your repo → *Settings* → *Webhooks* → *Add
-   webhook*, set the *Payload URL* to your platform's public webhook route, e.g.
-   `https://<your-host>/universal_webhook/github-events`, *Content type*
+1. **Create the GitHub webhook.** In your repo → _Settings_ → _Webhooks_ → _Add
+   webhook_, set the _Payload URL_ to your platform's public webhook route, e.g.
+   `https://<your-host>/universal_webhook/github-events`, _Content type_
    `application/json`, and a **Secret**. Store that same secret in the
    environment as `GITHUB_WEBHOOK_SECRET` on the platform.
 

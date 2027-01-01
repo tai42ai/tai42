@@ -60,11 +60,11 @@ def _validate_webhooks_envelope(payload: dict[str, Any]) -> tuple[list, dict, li
         if key not in payload:
             raise ValueError(f"webhooks envelope is missing the required {key!r} key")
         if not isinstance(payload[key], list):
-            raise ValueError(f"webhooks envelope {key!r} must be a list")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+            raise ValueError(f"webhooks envelope {key!r} must be a list")  # noqa: TRY004 - the value is a backup document's, refused as its missing key is
     if "topic_verifiers" not in payload:
         raise ValueError("webhooks envelope is missing the required 'topic_verifiers' key")
     if not isinstance(payload["topic_verifiers"], dict):
-        raise ValueError("webhooks envelope 'topic_verifiers' must be a mapping of topic to binding")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError("webhooks envelope 'topic_verifiers' must be a mapping of topic to binding")  # noqa: TRY004 - a backup document's value, whose absence is the same ValueError
     return payload["hooks"], payload["topic_verifiers"], payload["trigger_links"], payload["tombstones"]
 
 
@@ -216,6 +216,31 @@ async def _restore_tombstones(report: BackupSectionReport, tombstones: list[Any]
 _NOT_RESTORED_REASONS = {"skipped_expired": "expired", "skipped_tombstoned": "revoked"}
 
 
+async def _restore_link_entry(
+    item: Any, mode: str, live_link_names: dict[str, str], unlocked_topics: set[str], scan: RunsAsScan
+) -> str:
+    """Restore the one trigger link of ``item`` and answer the outcome, ``skipped_existing`` for a name left standing.
+
+    Raises :class:`TriggerLinkError`, or ``KeyError`` for a missing field, where the entry is refused.
+    """
+    if not isinstance(item, dict):
+        raise TriggerLinkError(400, "trigger link entry must be a JSON object")
+    if item["name"] in live_link_names and mode == "skip":
+        # Existing trigger link (keyed by name) left untouched — its live record
+        # and token hash stand, so a re-import does not re-key it.
+        return "skipped_existing"
+    record = item["record"]
+    topic = record.get("topic") if isinstance(record, dict) else None
+    if topic in unlocked_topics:
+        # Lock absent: restoring the link would put it back into service on an unverified public route.
+        raise TriggerLinkError(
+            400,
+            f"topic {topic!r} is not restored — its verifier binding failed, which would take this "
+            "link back into service on an unverified public route",
+        )
+    return await restore_trigger_link(name=item["name"], token_hash=item["token_hash"], record=record, scan=scan)
+
+
 async def _restore_trigger_links(
     report: BackupSectionReport,
     mode: str,
@@ -233,31 +258,15 @@ async def _restore_trigger_links(
     for item in trigger_links:
         name = item.get("name") if isinstance(item, dict) else None
         try:
-            if not isinstance(item, dict):
-                raise TriggerLinkError(400, "trigger link entry must be a JSON object")  # noqa: TRY301 raised to the shared per-item handler below that records it as a per-link error and continues
-            if item["name"] in live_link_names and mode == "skip":
-                # Existing trigger link (keyed by name) left untouched — its live record
-                # and token hash stand, so a re-import does not re-key it.
-                report.details["skipped_existing"] += 1
-                continue
-            record = item["record"]
-            topic = record.get("topic") if isinstance(record, dict) else None
-            if topic in unlocked_topics:
-                # Lock absent: restoring the link would put it back into service on an unverified public route.
-                raise TriggerLinkError(  # noqa: TRY301 raised to the shared per-item handler below that records it as a per-link error and continues
-                    400,
-                    f"topic {topic!r} is not restored — its verifier binding failed, which would take this "
-                    "link back into service on an unverified public route",
-                )
-            outcome = await restore_trigger_link(
-                name=item["name"], token_hash=item["token_hash"], record=record, scan=scan
-            )
+            outcome = await _restore_link_entry(item, mode, live_link_names, unlocked_topics, scan)
         except (TriggerLinkError, KeyError) as exc:
             message = exc.message if isinstance(exc, TriggerLinkError) else f"missing key {exc}"
             report.errors.append(f"trigger link {name!r}: {message}")
             report.skipped += 1
             continue
-        if outcome in _NOT_RESTORED_REASONS:
+        if outcome == "skipped_existing":
+            report.details["skipped_existing"] += 1
+        elif outcome in _NOT_RESTORED_REASONS:
             report.details.setdefault("not_restored_links", []).append(
                 {"name": item["name"], "reason": _NOT_RESTORED_REASONS[outcome]}
             )
@@ -274,7 +283,7 @@ async def _import_webhooks(payload: dict[str, Any]) -> BackupSectionReport:
     tombstones, and trigger links.
     """
     if not isinstance(payload, dict):
-        raise ValueError(  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(  # noqa: TRY004 - the document's fault, which the import reports in the section's errors
             f"webhooks section payload must be an envelope dict, got {type(payload).__name__}"
         )
     manager = hooks_cache.get_hooks_manager()

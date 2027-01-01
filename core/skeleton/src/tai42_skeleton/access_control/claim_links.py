@@ -63,7 +63,7 @@ _OWNERSHIP_MESSAGE = "may only create claim links for keys you own or your own k
 # The single, deliberately-indistinguishable exchange miss: used / unknown / expired all
 # answer this so the public surface leaks no oracle distinguishing "never existed" from
 # "already claimed" (the server-side log DOES distinguish what it can, by hash prefix).
-_UNKNOWN_TOKEN_MESSAGE = "unknown or already used claim token"  # noqa: S105 constant identifier, not a secret value
+_UNKNOWN_TOKEN_MESSAGE = "unknown or already used claim token"  # noqa: S105 - the refusal a caller reads
 
 # The number of hex chars of ``sha256(token)`` a log line names — enough to correlate a
 # creation with its exchange in the log stream, far too few to be the credential.

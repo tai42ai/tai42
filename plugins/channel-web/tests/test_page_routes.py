@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 from starlette.responses import FileResponse
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.page import PAGE_CSP
 from tai42_channel_web.session import session_cookie_name
 from tai42_channel_web.store.entry_gate import mint_entry_code, revoke_entry_code, set_gate

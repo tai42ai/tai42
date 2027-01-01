@@ -80,7 +80,9 @@ async def test_an_installed_file_whose_record_the_home_refuses_leaves_nothing_th
 ) -> None:
     spec = skill_spec()
     files = [("SKILL.md", b"# Notes")]
-    monkeypatch.setattr(skill_files, "_installed_item_files", lambda _spec, items: [(item, files) for item in items])
+    monkeypatch.setattr(
+        skill_files, "_installed_item_files", lambda _package, items: [(item, files) for item, _skill in items]
+    )
     with skill_world(monkeypatch) as world:
         world.hold(monkeypatch, f"{version_folder(spec.version)}/SKILL.md")
         install_stored_file_ownership(monkeypatch, HomeRefusedClaimLandings())

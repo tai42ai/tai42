@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast, override
 
 from tai42_kit.clients.settings import PostgresConnectionSettings
 from tai42_kit.llm.checkpoint import postgres_store
-from tai42_kit.llm.checkpoint.ledger import as_utc
+from tai42_kit.llm.checkpoint.ledger import FinishedThreadLedger, as_utc
 from tai42_kit.llm.checkpoint.providers import CheckpointProvider, CheckpointProviderFacts, register_checkpoint_provider
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
 from tai42_kit.llm.checkpoint.write import CheckpointWrite
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from tai42_kit.llm.checkpoint.value_store import CheckpointValueStore
 
 
-class PostgresFinishedThreadLedger:
+class PostgresFinishedThreadLedger(FinishedThreadLedger):
     """The ledger of a Postgres checkpoint store, two tables beside the saver's tables."""
 
     def __init__(self, pool: AsyncConnectionPool) -> None:
@@ -68,6 +68,7 @@ class PostgresFinishedThreadLedger:
         """The recorded declared waiting of those of ``thread_ids`` that have one."""
         return await postgres_store.declared_waiting(self._pool, thread_ids)
 
+    @override
     async def stale_threads(self, saver: BaseCheckpointSaver, *, now: datetime, default_minutes: int) -> list[str]:
         """The threads past their waiting horizon, from one query over the store's own tables; ``saver`` is unused."""
         return await postgres_store.stale_threads(self._pool, now=as_utc(now), default_minutes=default_minutes)
@@ -139,7 +140,7 @@ class PostgresCheckpointProvider(CheckpointProvider):
         when its identity is unset. A set conn string is the whole identity, with the first-connection
         retry of ``LLM_PROVIDER_CHECKPOINT_PG_RETRY_ATTEMPTS``.
         """
-        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver  # pyright: ignore[reportMissingImports]
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
         from tai42_kit.clients.impl.postgres import open_dedicated_pool
         from tai42_kit.llm._langgraph_postgres import LANGGRAPH_CONNECTION_KWARGS, serialised_setup
@@ -179,7 +180,7 @@ class PostgresCheckpointProvider(CheckpointProvider):
 
     def saver(self, resource: CheckpointResource) -> BaseCheckpointSaver:
         """An ``AsyncPostgresSaver`` on the pool."""
-        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver  # pyright: ignore[reportMissingImports]
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
         return AsyncPostgresSaver(resource.handle)
 
@@ -208,8 +209,6 @@ class PostgresCheckpointProvider(CheckpointProvider):
         every checkpoint, with its current version: the saver writes that version's blob when it lacks
         one and keeps the string out of the row. Other primitives stay inline.
         """
-        from langgraph.checkpoint.serde.types import _DeltaSnapshot
-
         from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedValue
 
         values = checkpoint["channel_values"]
@@ -228,12 +227,7 @@ class PostgresCheckpointProvider(CheckpointProvider):
                     continue
                 if name not in new_versions or value is None or isinstance(value, (str, int, float, bool)):
                     continue
-                if isinstance(value, _DeltaSnapshot):
-                    # The saver marks a snapshot by its type: it stays one, its payload chunked in place.
-                    channels[name], _encoded = chunker.chunk(value)
-                    continue
-                rewritten, encoded = chunker.chunk(value)
-                channels[name] = PreEncodedValue(write.inline_form(encoded), references=rewritten is not value)
+                channels[name] = write.channel_form(value, chunker)
             return channels, versions, chunker.blobs
 
         channels, versions, blobs = await asyncio.to_thread(encode)
@@ -247,6 +241,7 @@ class PostgresCheckpointProvider(CheckpointProvider):
             await write.put_missing(PostgresCheckpointValueStore(act))
             return await land(_in_act(write.saver, act))
 
+    @override
     async def delete_thread(self, saver: BaseCheckpointSaver, values: CheckpointValueStore, thread_id: str) -> None:
         """The thread's rows of the saver's tables and of the value table, in one transaction."""
         async with postgres_store.thread_act(_pool(saver), thread_id, delete=True) as act:

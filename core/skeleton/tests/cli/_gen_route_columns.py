@@ -31,6 +31,9 @@ from __future__ import annotations
 
 import types
 import typing
+from collections.abc import Iterable
+from difflib import SequenceMatcher
+from itertools import combinations
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -197,17 +200,66 @@ class RouteShape(NamedTuple):
     columns: tuple[str, ...]
 
 
-ROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {
 '''
+
+# The fewest columns two rows name alike, one after another, that are written once for both.
+_SHARED_RUN = 16
+
+
+def _longest_shared_run(rows: Iterable[tuple[str, ...]]) -> tuple[str, ...]:
+    """The longest run of columns two of ``rows`` hold, the first in sort order of several; empty for none."""
+    shared: set[tuple[str, ...]] = set()
+    for one, other in combinations(rows, 2):
+        match = SequenceMatcher(a=one, b=other, autojunk=False).find_longest_match()
+        shared.add(one[match.a : match.a + match.size])
+    return min(shared, key=lambda run: (-len(run), run), default=())
+
+
+def _shared_runs(rows: Iterable[tuple[str, ...]]) -> dict[tuple[str, ...], str]:
+    """The name of each run of at least :data:`_SHARED_RUN` columns that two of ``rows`` hold, the longest first."""
+    left = list(rows)
+    named: dict[tuple[str, ...], str] = {}
+    while len(run := _longest_shared_run(left)) >= _SHARED_RUN:
+        named[run] = f"_SHARED_COLUMNS_{len(named) + 1}"
+        left = [part for row in left for part in _around(row, run)]
+    return named
+
+
+def _around(row: tuple[str, ...], run: tuple[str, ...]) -> list[tuple[str, ...]]:
+    """What ``row`` holds before and after ``run``, or ``row`` itself where it does not hold it."""
+    at = _place_of(run, row)
+    return [row] if at is None else [row[:at], row[at + len(run) :]]
+
+
+def _place_of(run: tuple[str, ...], row: tuple[str, ...]) -> int | None:
+    return next((at for at in range(len(row) - len(run) + 1) if row[at : at + len(run)] == run), None)
+
+
+def _column_items(row: tuple[str, ...], named: dict[tuple[str, ...], str]) -> list[str]:
+    """The source of each item of ``row``: a column's name, or a spread of a shared run."""
+    for run, name in named.items():
+        if (at := _place_of(run, row)) is not None:
+            return [*_column_items(row[:at], named), f"*{name}", *_column_items(row[at + len(run) :], named)]
+    return [f'"{column}"' for column in row]
+
+
+def _columns_source(row: tuple[str, ...], named: dict[tuple[str, ...], str]) -> str:
+    """The tuple ``row`` as source; a row that is a shared run is its name."""
+    if row in named:
+        return named[row]
+    items = _column_items(row, named)
+    return f"({items[0]},)" if len(items) == 1 else f"({', '.join(items)})"
 
 
 def render_module_source(shapes: dict[tuple[str, str], RouteShape]) -> str:
     """The full source text of the committed ``_route_columns.py`` module."""
+    named = _shared_runs(shape.columns for shape in shapes.values())
     lines = [_MODULE_HEADER]
+    lines.extend(f"{name} = {_columns_source(run, {})}\n" for run, name in named.items())
+    lines.append("\nROUTE_TABLE_SHAPES: dict[tuple[str, str], RouteShape] = {\n")
     for method, path in sorted(shapes):
         shape = shapes[(method, path)]
-        inner = ", ".join(f'"{column}"' for column in shape.columns)
-        columns = f"({inner},)" if len(shape.columns) == 1 else f"({inner})"
+        columns = _columns_source(shape.columns, named)
         items = "None" if shape.items_key is None else f'"{shape.items_key}"'
         lines.append(f'    ("{method}", "{path}"): RouteShape(items_key={items}, columns={columns}),\n')
     lines.append("}\n")

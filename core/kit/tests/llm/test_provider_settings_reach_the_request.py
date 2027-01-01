@@ -8,6 +8,7 @@ setting the provider can carry neither way is refused at build.
 
 import time
 from collections.abc import Callable, Mapping
+from types import ModuleType
 from typing import Any, ClassVar
 
 import pytest
@@ -316,7 +317,7 @@ _FAILURE_SENT_AGAIN: dict[str, Any] = {"openai": 503, "xai": 503, "mistral": "dr
 
 def _requests_of_a_failed_call(stub: ProviderStub, failure: Any, call: Callable[[], object]) -> int:
     stub.failure = failure
-    with pytest.raises(Exception):  # noqa: B017, PT011 - each library raises its own error
+    with pytest.raises(Exception):  # noqa: B017, PT011 - each provider's client gives up with its own error; the requests are what is counted
         call()
     return len(stub.requests)
 
@@ -570,12 +571,14 @@ class _RecordingSentenceTransformer:
         type(self).loads.append(load | {key: value for key, value in loaded.items() if value is not None})
 
 
+class _SentenceTransformersModule(ModuleType):
+    SentenceTransformer = _RecordingSentenceTransformer
+
+
 def _install_sentence_transformers(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     import sys
-    import types
 
-    module = types.ModuleType("sentence_transformers")
-    module.SentenceTransformer = _RecordingSentenceTransformer  # type: ignore[attr-defined]
+    module = _SentenceTransformersModule("sentence_transformers")
     monkeypatch.setitem(sys.modules, "sentence_transformers", module)
     monkeypatch.setattr(_RecordingSentenceTransformer, "loads", [])
     return _RecordingSentenceTransformer.loads

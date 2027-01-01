@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import datetime
 
 from pydantic import JsonValue
@@ -53,7 +54,7 @@ def test_trace_preview_bounds_structurally():
     # consumed, never a full copy of the whole sequence. A list whose __iter__
     # raises proves the slice happens on the sequence, not on a full copy of it.
     class _NoFullCopy(list[int]):
-        def __iter__(self) -> object:  # type: ignore[override]
+        def __iter__(self) -> Iterator[int]:
             raise AssertionError("preview must slice before copying the whole sequence")
 
     bounded = preview(_NoFullCopy(range(25)))

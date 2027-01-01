@@ -66,6 +66,7 @@ from tai42_contract.conversations import (
 from tai42_contract.errors import UnavailableError
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.conversations.person_scripts import (
     _DETACH_LUA,
@@ -141,14 +142,9 @@ def _required_kind(door: ConversationDoor) -> ConversationDoorKind:
     return kind
 
 
-def _as_str(value: Any) -> str:
-    """Normalize Redis's ``bytes``-or-``str`` return to ``str`` (the row JSON is utf-8)."""
-    return value.decode() if isinstance(value, bytes) else value
-
-
 def _standing_person(result: Any, *, include_erasing: bool = False) -> Person | None:
     """The person of a ``{row, erase mark}`` answer; ``None`` with no row, or with a mark unless ``include_erasing``."""
-    raw = _as_str(result[0])
+    raw = redis_text(result[0])
     if not raw or (int(result[1]) == 1 and not include_erasing):
         return None
     return Person.model_validate_json(raw)
@@ -224,12 +220,12 @@ class ConversationPersonStore:
                 self.settings.keyspace.person_key_prefix,
                 self.settings.keyspace.person_erasing_key_prefix,
             )
-        status = _as_str(result[0])
+        status = redis_text(result[0])
         if status in ("miss", "erasing"):
             return None
         if status == "hit":
-            return Person.model_validate_json(_as_str(result[1]))
-        raise RuntimeError(f"conversations: person index names a missing row: {_as_str(result[1])!r}")
+            return Person.model_validate_json(redis_text(result[1]))
+        raise RuntimeError(f"conversations: person index names a missing row: {redis_text(result[1])!r}")
 
     async def get_by_id(self, person_id: str, *, include_erasing: bool = False) -> Person | None:
         """The person row named by ``person_id``, or ``None`` when no such row exists.
@@ -300,7 +296,7 @@ class ConversationPersonStore:
         """The route names ``person_id``'s aggregated thread is indexed under, as its writes recorded them."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
             members = await awaited(r.smembers(self.settings.keyspace.person_thread_routes_key(person_id)))
-        return {_as_str(member) for member in members}
+        return {redis_text(member) for member in members}
 
     async def read_for_erase(self, person_id: str) -> PersonEraseRead:
         """Read ``person_id``'s row, absorbed ids, recorded routes, pointer and writer threads in one step.
@@ -324,8 +320,8 @@ class ConversationPersonStore:
                 person_id,
             )
         raw_row, pointer, survivor_stands, recorded, absorbed_rows, route_threads = result
-        row = _as_str(raw_row)
-        survivor = _as_str(pointer) or None
+        row = redis_text(raw_row)
+        survivor = redis_text(pointer) or None
         if survivor is not None and int(survivor_stands) != 1:
             raise RuntimeError(
                 f"conversations: person {person_id!r} points at an absorbing person with no row: {survivor!r}"
@@ -335,16 +331,16 @@ class ConversationPersonStore:
         thread_routes: dict[str, list[str]] = {person_id: []}
         if person is not None:
             address_routes = {route for address in person.addresses for route in address.routes}
-            thread_routes[person_id] = sorted(address_routes | {_as_str(route) for route in recorded})
+            thread_routes[person_id] = sorted(address_routes | {redis_text(route) for route in recorded})
         for absorbed_id_raw, absorbed_routes in absorbed_rows:
-            absorbed_id = _as_str(absorbed_id_raw)
-            thread_routes[absorbed_id] = sorted(address_routes | {_as_str(route) for route in absorbed_routes})
+            absorbed_id = redis_text(absorbed_id_raw)
+            thread_routes[absorbed_id] = sorted(address_routes | {redis_text(route) for route in absorbed_routes})
         return PersonEraseRead(
             person=person,
-            absorbed_ids=sorted(_as_str(row_id) for row_id, _ in absorbed_rows),
+            absorbed_ids=sorted(redis_text(row_id) for row_id, _ in absorbed_rows),
             absorbed_into=survivor,
             thread_routes=thread_routes,
-            route_threads=sorted(_as_str(thread) for thread in route_threads),
+            route_threads=sorted(redis_text(thread) for thread in route_threads),
         )
 
     async def outside_writer(self, thread_id: str, erased: set[str]) -> str | None:
@@ -374,7 +370,7 @@ class ConversationPersonStore:
                 settings.keyspace.person_absorbed_into_key_prefix,
                 *sorted(erased),
             )
-        return _as_str(outside) or None
+        return redis_text(outside) or None
 
     async def ensure_provisional(
         self, target: PairingTarget, address_row: PersonAddress, *, locale: str | None = None
@@ -422,14 +418,14 @@ class ConversationPersonStore:
                 json.dumps([target.target_kind, target.target_name, dak], separators=(",", ":")),
                 self.settings.keyspace.writer_prefixes(),
             )
-        status = _as_str(result[0])
+        status = redis_text(result[0])
         if status == "created":
-            return Person.model_validate_json(_as_str(result[1])), True
+            return Person.model_validate_json(redis_text(result[1])), True
         if status == "existing":
-            return Person.model_validate_json(_as_str(result[1])), False
+            return Person.model_validate_json(redis_text(result[1])), False
         if status == "erasing":
-            raise PersonErasingError(_as_str(result[1]), f"a new message from {address_row.address!r}")
-        raise RuntimeError(f"conversations: person index names a missing row: {_as_str(result[1])!r}")
+            raise PersonErasingError(redis_text(result[1]), f"a new message from {address_row.address!r}")
+        raise RuntimeError(f"conversations: person index names a missing row: {redis_text(result[1])!r}")
 
     async def erase(self, person: Person, absorbed_ids: list[str], visited: list[str]) -> tuple[bool, int]:
         """Erase ``person`` from the registry ENTIRELY.
@@ -470,11 +466,11 @@ class ConversationPersonStore:
                 settings.keyspace.person_erasing_key_prefix,
                 *absorbed_ids,
             )
-        status = _as_str(result[0])
+        status = redis_text(result[0])
         if status == "unvisited":
             raise ConflictError(
-                f"a write by {_as_str(result[2])!r} in the thread {_as_str(result[1])!r} landed while the erase of "
-                f"{person.person_id!r} ran; retry the erase, which clears that thread too"
+                f"a write by {redis_text(result[2])!r} in the thread {redis_text(result[1])!r} landed while the erase "
+                f"of {person.person_id!r} ran; retry the erase, which clears that thread too"
             )
         if status != "ok":
             raise RuntimeError(f"conversations: erase returned an unexpected status {status!r}")
@@ -495,13 +491,13 @@ class ConversationPersonStore:
             result = await eval_script(
                 r, _SET_LOCALE_LUA, 2, row_key, self.settings.keyspace.person_erasing_key(person_id), mode, locale or ""
             )
-        status = _as_str(result[0])
+        status = redis_text(result[0])
         if status == "missing":
             return None
         if status == "erasing":
             raise PersonErasingError(person_id, "the locale change")
         if status == "ok":
-            return Person.model_validate_json(_as_str(result[1]))
+            return Person.model_validate_json(redis_text(result[1]))
         raise RuntimeError(f"conversations: set_locale returned an unexpected status {status!r}")
 
     async def merge(self, person_id_a: str, person_id_b: str) -> Person:
@@ -531,19 +527,19 @@ class ConversationPersonStore:
                 settings.keyspace.person_index_key_prefix,
                 settings.keyspace.person_absorbed_into_key_prefix,
             )
-        status = _as_str(result[0])
+        status = redis_text(result[0])
         if status == "ok":
-            return Person.model_validate_json(_as_str(result[1]))
+            return Person.model_validate_json(redis_text(result[1]))
         if status == "erasing":
-            raise PersonErasingError(_as_str(result[1]), "the merge")
+            raise PersonErasingError(redis_text(result[1]), "the merge")
         if status == "cross_target":
             raise CrossTargetMergeError(f"cannot merge persons across targets ({person_id_a!r}, {person_id_b!r})")
         if status == "duplicate_address":
             raise RuntimeError(
                 "conversations: merge found an address owned by both persons — the per-target "
-                f"index's single-ownership is corrupt: {_as_str(result[1])!r}"
+                f"index's single-ownership is corrupt: {redis_text(result[1])!r}"
             )
-        raise RuntimeError(f"conversations: merge names a missing person row: {_as_str(result[1])!r}")
+        raise RuntimeError(f"conversations: merge names a missing person row: {redis_text(result[1])!r}")
 
     async def detach(
         self,
@@ -580,13 +576,13 @@ class ConversationPersonStore:
                 our_identity or "",
                 address,
             )
-        status = _as_str(result[0])
+        status = redis_text(result[0])
         if status == "ok":
-            return Person.model_validate_json(_as_str(result[1]))
+            return Person.model_validate_json(redis_text(result[1]))
         if status == "erasing":
             raise PersonErasingError(person_id, "the detach")
         if status == "not_linked":
             raise NotLinkedError(f"address is not part of a multi-address person: {person_id!r}")
         if status == "not_member":
             raise RuntimeError(f"conversations: detach asked to unlink an address not owned by person {person_id!r}")
-        raise RuntimeError(f"conversations: detach names a missing person row: {_as_str(result[1])!r}")
+        raise RuntimeError(f"conversations: detach names a missing person row: {redis_text(result[1])!r}")

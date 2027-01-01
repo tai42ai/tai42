@@ -11,7 +11,7 @@
  * round-trip of a reacting form) live in `useReactingForm`; this module is the
  * presentation: the per-field controls and the step surface they render on.
  */
-import type { HoldFormReady, JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
+import type { JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
 import {
   Badge,
   Button,
@@ -22,14 +22,14 @@ import {
   schemaWithRangeFloors,
   schemaWithSendOptions,
 } from '@tai42/studio-sdk';
-import type { ReactElement, ReactNode, RefObject } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
 import { DisplayBlockView, ReviewReadback } from '@/form-display';
 import { formErrorWords } from '@/form-error-words';
 import { isRecord } from '@/guards';
 import { singleFieldSchema, toSdkFieldWording } from '@/schema-form-helpers';
-import type { DisplayText, FieldWording, FormOptionData, FormPage } from '@/transcript-model';
-import type { ReactingFormInput } from '@/use-reacting-form';
+import type { FieldWording, FormOptionData } from '@/transcript-model';
+import type { ReactingForm, ReactingFormInput } from '@/use-reacting-form';
 import { useReactingForm } from '@/use-reacting-form';
 import { fillToken, replyText } from '@/words';
 
@@ -159,8 +159,23 @@ function FormNav({
  * else the widget's own, in a `bdi`: `dir="auto"` passes over one, so the card's direction is
  * taken from the caller's words. */
 function stepProgress(line: string | null, step: number, steps: number): ReactNode {
-  if (line === null) return <bdi>{`Step ${step} of ${steps}`}</bdi>;
+  if (line === null) return <bdi>{`Step ${String(step)} of ${String(steps)}`}</bdi>;
   return fillToken(fillToken(line, 'step', String(step)), 'steps', String(steps));
+}
+
+/** What a form is drawn with beside its fields: the prefix of its ids and its buttons' words. */
+interface FormFrame {
+  readonly idPrefix: string;
+  /** The terminal button on a single-page form. */
+  readonly submitLabel: string;
+  /** The terminal button on the last step of a paged form. */
+  readonly steppedSubmitLabel: string;
+  /** The terminal button's label while a submission is in flight. */
+  readonly sendingLabel: string;
+  /** The button that returns to the previous step of a stepped form. */
+  readonly backLabel: string;
+  /** The caller's step-progress line (`{step}`, `{steps}`), or `null` for the widget's own. */
+  readonly stepProgressLine: string | null;
 }
 
 /** The rendered form surface for the current step: the step marker, a loud reaction-error
@@ -197,37 +212,7 @@ function FormSurface({
   onBack,
   onNext,
   onSubmit,
-}: {
-  readonly schema: JsonSchema;
-  readonly page: FormPage;
-  readonly pageIndex: number;
-  readonly pageCount: number;
-  readonly stepped: boolean;
-  readonly isLast: boolean;
-  readonly options: Readonly<Record<string, readonly FormOptionData[]>>;
-  readonly value: unknown;
-  readonly errors: SchemaFormErrors;
-  readonly slots: Readonly<Record<string, DisplayText>>;
-  readonly imageSources: ReadonlyMap<string, string | null>;
-  readonly idPrefix: string;
-  readonly reactionError: string | null;
-  readonly busy: boolean;
-  readonly submitting: boolean;
-  readonly fieldsHeld: boolean;
-  readonly hold: HoldFormReady;
-  readonly submitLabel: string;
-  readonly steppedSubmitLabel: string;
-  readonly sendingLabel: string;
-  readonly backLabel: string;
-  readonly fieldWording: Readonly<Record<string, FieldWording>>;
-  readonly stepProgressLine: string | null;
-  readonly pageRef: RefObject<HTMLFieldSetElement | null>;
-  readonly headingRef: RefObject<HTMLParagraphElement | null>;
-  readonly onChange: (next: unknown, names: readonly string[]) => void;
-  readonly onBack: () => void;
-  readonly onNext: () => void;
-  readonly onSubmit: () => void;
-}): ReactElement {
+}: ReactingForm & FormFrame & Pick<ReactingFormInput, 'schema' | 'fieldWording'>): ReactElement {
   const objectValue = isRecord(value) ? value : {};
   const properties = isRecord(schema.properties) ? schema.properties : {};
   return (
@@ -256,12 +241,14 @@ function FormSurface({
                     errors={errors}
                     idPrefix={idPrefix}
                     fieldWording={fieldWording}
-                    onChange={(next) => onChange(next, [field])}
+                    onChange={(next) => {
+                      onChange(next, [field]);
+                    }}
                   />
                 ))
               : [
                   <DisplayBlockView
-                    key={`element-${index}`}
+                    key={`element-${String(index)}`}
                     block={run.element}
                     slots={slots}
                     imageSources={imageSources}
@@ -296,21 +283,7 @@ function FormSurface({
   );
 }
 
-export function SchemaFormAnswer(
-  props: ReactingFormInput & {
-    readonly idPrefix: string;
-    /** The terminal button on a single-page form. */
-    readonly submitLabel: string;
-    /** The terminal button on the last step of a paged form. */
-    readonly steppedSubmitLabel: string;
-    /** The terminal button's label while a submission is in flight. */
-    readonly sendingLabel: string;
-    /** The button that returns to the previous step of a stepped form. */
-    readonly backLabel: string;
-    /** The caller's step-progress line (`{step}`, `{steps}`), or `null` for the widget's own. */
-    readonly stepProgressLine: string | null;
-  },
-): ReactElement {
+export function SchemaFormAnswer(props: ReactingFormInput & FormFrame): ReactElement {
   const {
     schema,
     idPrefix,

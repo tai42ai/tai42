@@ -97,7 +97,7 @@ def test_a_non_positive_value_is_refused(field, value):
 def test_a_retention_value_is_immutable():
     retention = ThreadRetention(10, 5)
     with pytest.raises(AttributeError):
-        retention.waiting_minutes = 20  # type: ignore[misc]
+        retention.waiting_minutes = 20  # pyright: ignore[reportAttributeAccessIssue] - the change of a built retention is what raises
 
 
 # --------------------------------------------------------------------------- #

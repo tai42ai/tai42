@@ -45,6 +45,7 @@ from tai42_skeleton.authz.execution_identity import (
     reset_execution_identity,
     set_execution_identity,
 )
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions import continuation_frame, giveup_delivery, waiter_doors
@@ -57,6 +58,7 @@ from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 from .._fakes.hooks_manager import RecordingHooksManager
+from .._fakes.refused_entry import RefusedEntry
 from .._fakes.settled_attaches import settled
 from .._interactions_store import configure_interactions_store
 from ..states.conftest import FakeStatesPg
@@ -137,7 +139,7 @@ def binds(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
                 yield
             return
         calls.append((identity, bound_fingerprint or ""))
-        token = set_execution_identity(SimpleNamespace(user_id=identity))  # type: ignore[arg-type]
+        token = set_execution_identity(CallerIdentity(user_id=identity))
         try:
             yield
         finally:
@@ -681,15 +683,21 @@ async def test_a_live_drive_moves_the_resume_deadline_and_the_give_up_at_the_bou
     assert len(events.events) == 1
 
 
+def _refuse_the_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Have every bind of a delivery's identity refused on entry."""
+    monkeypatch.setattr(
+        continuation_frame,
+        "bind_execution_identity",
+        lambda *_args, **_kwargs: RefusedEntry(
+            lambda: IdentityBindError(door="continuation", cause="the key is disabled")
+        ),
+    )
+
+
 async def test_the_identity_refusal_at_the_give_up_clears_the_record_and_the_member(wired, monkeypatch) -> None:
     tools = _wire_tools(monkeypatch, {})
 
-    @asynccontextmanager
-    async def _refuse(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
-        raise IdentityBindError(door="continuation", cause="the key is disabled")
-        yield
-
-    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _refuse)
+    _refuse_the_identity(monkeypatch)
     due = await owe_continuation(wired, _request())
 
     await giveup_delivery.deliver_park_giveup(wired.store, due, at_bound=False)
@@ -704,12 +712,7 @@ async def test_the_identity_refusal_at_the_give_ups_bound_is_cleared_by_the_clos
 ) -> None:
     tools = _wire_tools(monkeypatch, {})
 
-    @asynccontextmanager
-    async def _refuse(identity: str, *, bound_fingerprint: str = "", door: str, owner: str | None):
-        raise IdentityBindError(door="continuation", cause="the key is disabled")
-        yield
-
-    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _refuse)
+    _refuse_the_identity(monkeypatch)
     _serve_reaper(monkeypatch, wired)
     await owe_continuation(wired, _request(), deadline_ms=_past_the_bound(wired))
     clears: list[str] = []

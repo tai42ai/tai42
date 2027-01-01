@@ -10,17 +10,19 @@ from __future__ import annotations
 import threading
 import traceback
 from concurrent.futures import CancelledError
-from typing import Any
+from typing import Any, override
 
 from pebble import ProcessPool
 from pebble.common.types import Result, ResultStatus
 from pebble.pool.base_pool import Task
+from pebble.pool.channel import WorkerChannel
 from pebble.pool.process import PoolManager, WorkerManager
 
 
 class _CutOffSendWorkerManager(WorkerManager):
     """The library's worker manager; the error of a send a closed pipe cuts off holds no view of the job's bytes."""
 
+    @override
     def dispatch(self, task: Task) -> None:
         """Send ``task`` to the workers."""
         try:
@@ -46,6 +48,7 @@ class _JobEndingPoolManager(PoolManager):
         # Held from a report's read until it is booked, so whoever holds it finds no report in between.
         self._reports = threading.Lock()
 
+    @override
     def process_next_message(self, timeout: float) -> None:
         """Book the workers' next report, waiting for one up to ``timeout``."""
         try:
@@ -57,6 +60,7 @@ class _JobEndingPoolManager(PoolManager):
             with self._reports:
                 super().process_next_message(0)
 
+    @override
     def update_tasks(self) -> None:
         """End each job that ran out of time or was cancelled, with the worker running it."""
         for task in self.task_manager.timeout_tasks():
@@ -67,7 +71,7 @@ class _JobEndingPoolManager(PoolManager):
     def _end(self, task: Task, error: BaseException) -> None:
         """End ``task`` with ``error``, unless its worker finished it; one mid-transfer is left for the next sweep."""
         # A worker takes a job, and reports it taken, under this lock.
-        with self.worker_manager.workers_channel.lock(block=False) as locked:  # type: ignore[union-attr]
+        with self._workers_channel.lock(block=False) as locked:
             if not locked:
                 return
             with self._reports:
@@ -79,6 +83,13 @@ class _JobEndingPoolManager(PoolManager):
     @property
     def _pool_channel(self) -> Any:
         return self.worker_manager.pool_channel
+
+    @property
+    def _workers_channel(self) -> WorkerChannel:
+        channel = self.worker_manager.workers_channel
+        if channel is None:
+            raise RuntimeError("the pool's workers are not started")
+        return channel
 
 
 class JobEndingProcessPool(ProcessPool):

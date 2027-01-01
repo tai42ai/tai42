@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import pytest
 from tai42_contract.interactions import (
     ParkedEntry,
@@ -43,8 +45,8 @@ def test_nothing_ran_is_none():
 
 
 @pytest.mark.parametrize("kind", ["asks", "parked"])
-def test_a_park_outcome_without_its_sentinel_is_a_defect(kind: str):
-    outcome = VisitOutcome(action="started", kind=kind)  # type: ignore[arg-type]
+def test_a_park_outcome_without_its_sentinel_is_a_defect(kind: Literal["asks", "parked"]):
+    outcome = VisitOutcome(action="started", kind=kind)
 
     with pytest.raises(RuntimeError, match=f"visit outcome of kind '{kind}' carries no suspended sentinel"):
         run_answer(outcome)

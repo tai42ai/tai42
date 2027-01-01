@@ -30,6 +30,7 @@ from tai42_skeleton.tools.builtin import states as builtin_states
 
 from ..._fakes.states_gate import set_states_service_gate
 from ...states.conftest import FakeStatesPg
+from ...states.fake_service_store import states_facet_over
 
 pytestmark = pytest.mark.usefixtures("acting_deployment", "ownership_gate_off", "empty_jq_library")
 
@@ -82,7 +83,7 @@ class _InlineManager:
 @pytest.fixture
 async def states(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch, bind_app: Any) -> StatesFacet:
     set_states_service_gate(monkeypatch, configured=True)
-    facet = StatesFacet(SimpleNamespace(_states_service=StatesService(store=PostgresStatesStore())))  # type: ignore[arg-type]
+    facet = states_facet_over(StatesService(store=PostgresStatesStore()))
     bind_app(SimpleNamespace(states=facet, storage=SimpleNamespace(resource_manager=_InlineManager())))
     svc = facet._app._states_service
     await svc.put_declaration(

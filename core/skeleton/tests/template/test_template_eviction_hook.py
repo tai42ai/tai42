@@ -106,7 +106,7 @@ async def test_the_bus_apply_fires_one_eviction(manager, evictions, op, expected
 
 
 async def test_a_handler_sees_the_dropped_cache(manager, evictions):
-    assert await manager.render_by_id("a.j2", {"x": 1}) == "A 1"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 1})) == "A 1"
     sizes: list[int] = []
 
     @app.storage.on_template_evicted
@@ -142,7 +142,7 @@ def test_a_coroutine_handler_is_refused_at_registration():
 
 async def test_a_by_id_render_records_its_whole_locale_chain(manager):
     with app.storage.template_reads() as reads:
-        assert await manager.render_by_id("greet", locales=("he-IL", "he")) == "shalom"
+        assert await manager.render_templated_text(TemplatedText(id="greet"), ("he-IL", "he")) == "shalom"
     assert reads == {"greet@he-IL", "greet@he", "greet"}
 
 
@@ -164,7 +164,7 @@ async def test_a_by_id_render_without_a_locale_records_its_id(manager):
 )
 async def test_a_render_records_every_template_it_resolves(manager, template_id, expected):
     with app.storage.template_reads() as reads:
-        await manager.render_by_id(template_id)
+        await manager.render_templated_text(TemplatedText(id=template_id))
     assert reads == expected
 
 
@@ -176,15 +176,15 @@ async def test_an_inline_render_records_its_includes(manager):
 
 async def test_nested_blocks_both_record(manager):
     with app.storage.template_reads() as outer:
-        await manager.render_by_id("a.j2", {"x": 1})
+        await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 1}))
         with app.storage.template_reads() as inner:
-            await manager.render_by_id("outer.j2")
+            await manager.render_templated_text(TemplatedText(id="outer.j2"))
     assert inner == {"outer.j2", "inner.j2", "leaf.j2"}
     assert outer == {"a.j2", "outer.j2", "inner.j2", "leaf.j2"}
 
 
 async def test_a_render_outside_a_block_records_nothing(manager):
-    await manager.render_by_id("outer.j2")
+    await manager.render_templated_text(TemplatedText(id="outer.j2"))
     with app.storage.template_reads() as reads:
         pass
     assert reads == set()

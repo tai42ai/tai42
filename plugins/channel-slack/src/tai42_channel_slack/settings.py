@@ -12,13 +12,12 @@ use, naming the missing env var.
 
 from __future__ import annotations
 
-import json
 from typing import Annotated
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import NoDecode, SettingsConfigDict
 from tai42_kit.clients import RedisConnectionSettings
-from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.settings import TaiBaseSettings, read_string_list, settings_cache
 
 
 class SlackSettings(TaiBaseSettings):
@@ -63,25 +62,8 @@ class SlackSettings(TaiBaseSettings):
 
     @field_validator("allowed_recipients", mode="before")
     @classmethod
-    def _parse_allowed_recipients(cls, value: object) -> object:
-        """Parse the allowlist from a JSON list (bracketed string), a comma-separated string, or a list.
-
-        String items are stripped and empties dropped; a non-string item passes through so item validation
-        raises.
-        """
-        if isinstance(value, str):
-            stripped = value.strip()
-            value = json.loads(stripped) if stripped.startswith("[") else stripped.split(",")
-        if isinstance(value, list):
-            normalized: list[object] = []
-            for item in value:
-                if isinstance(item, str):
-                    item = item.strip()
-                    if not item:
-                        continue
-                normalized.append(item)
-            return normalized
-        raise ValueError("allowed_recipients must be a comma-separated string or a list")
+    def _parse_allowed_recipients(cls, value: object) -> list[str]:
+        return read_string_list(value)
 
 
 class SlackRedisSettings(RedisConnectionSettings):

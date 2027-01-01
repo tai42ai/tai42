@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, override
 
-from tai42_kit.llm.checkpoint.ledger import as_utc, stale_threads_by_walk
+from tai42_kit.llm.checkpoint.ledger import WalkedThreadLedger, as_utc
 from tai42_kit.llm.checkpoint.providers import (
     CheckpointProvider,
     CheckpointProviderFacts,
@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from tai42_kit.llm.checkpoint.value_store import CheckpointValueStore, StoredBlob
 
 
-class MemoryFinishedThreadLedger:
+class MemoryFinishedThreadLedger(WalkedThreadLedger):
     """The ledger of an in-process checkpoint store."""
 
     def __init__(self) -> None:
@@ -62,10 +62,6 @@ class MemoryFinishedThreadLedger:
     async def declared_waiting(self, thread_ids: Sequence[str]) -> dict[str, int]:
         """The recorded declared waiting of those of ``thread_ids`` that have one."""
         return {thread_id: self._waiting[thread_id] for thread_id in thread_ids if thread_id in self._waiting}
-
-    async def stale_threads(self, saver: BaseCheckpointSaver, *, now: datetime, default_minutes: int) -> list[str]:
-        """The threads past their waiting horizon, walked through ``saver``."""
-        return await stale_threads_by_walk(saver, self.declared_waiting, now=now, default_minutes=default_minutes)
 
 
 class MemoryCheckpointValueStore:
@@ -113,6 +109,7 @@ class MemoryCheckpointProvider(CheckpointProvider):
         """The process's one store is made at its first :meth:`open`."""
         self._store: CheckpointResource | None = None
 
+    @override
     async def open(self, conn_string: str | None) -> tuple[CheckpointResource, Callable[[], Awaitable[None]]]:
         """The process's one in-memory store, the same at every call; ``conn_string`` is not used."""
         from langgraph.checkpoint.memory import InMemorySaver
@@ -132,6 +129,7 @@ class MemoryCheckpointProvider(CheckpointProvider):
         """The resource's own saver: the store is the saver."""
         return resource.handle
 
+    @override
     def value_encoding(self, saver: BaseCheckpointSaver, compress_threshold: int | None) -> MsgpackValueEncoding:
         """The saver's msgpack, never compressed."""
         from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
@@ -143,13 +141,16 @@ class MemoryCheckpointProvider(CheckpointProvider):
         await saver.adelete_thread(thread_id)
         await values.delete_thread(thread_id)
 
+    @override
     async def recorded_generation(self, resource: CheckpointResource) -> int | None:
         """The current generation: a store that starts empty with its process holds nothing older."""
         return CHECKPOINT_STORE_FORMAT_GENERATION
 
+    @override
     async def record_generation(self, resource: CheckpointResource, generation: int) -> None:
         """Nothing to record."""
 
+    @override
     async def holds_checkpoints(self, resource: CheckpointResource) -> bool:
         """``False``: the store holds nothing an earlier process wrote."""
         return False

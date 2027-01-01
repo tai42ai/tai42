@@ -43,8 +43,11 @@ _FIXED_ENVIRONMENT = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _session(claude_deployment: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+pytestmark = pytest.mark.usefixtures("claude_deployment", "_session")
+
+
+@pytest.fixture
+def _session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     enter_session_home(tmp_path, monkeypatch)
     monkeypatch.setenv(WORKSPACE_VARIABLE, str(tmp_path))
     monkeypatch.setenv("TAI_AGENTS_CLAUDE_MODEL", "a-model")

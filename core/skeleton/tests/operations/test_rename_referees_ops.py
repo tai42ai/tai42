@@ -290,7 +290,7 @@ def test_a_referee_answering_anything_but_holders_fails_the_rename_naming_it(ver
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app._rename_referee_registry.reset()
-            instance.app.tools.register_rename_referee(_strings)  # type: ignore[arg-type]
+            instance.app.tools.register_rename_referee(_strings)  # pyright: ignore[reportArgumentType] - a referee answering no holders is what the rename refuses
             await _create("alerts")
 
             with pytest.raises(TypeError, match=r"_strings answered \{'alerts': \['a plain line'\]\}"):

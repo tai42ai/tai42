@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from psycopg import sql
 from tai42_contract.states.errors import DeclarationInUseError
 from tai42_contract.states.pending import HeldPendingSave
 
@@ -38,7 +39,9 @@ async def held_under_lock(cur: Any, name: str, held_saves: Sequence[HeldPendingS
     ``held_saves`` are those the caller's drain counted.
     """
     await cur.execute(
-        f"SELECT id, subjects FROM state_outbox WHERE states @> ARRAY[%s]::text[] AND {UNAPPLIED} ORDER BY id",  # noqa: S608 constant status predicates, no input
+        sql.SQL(
+            "SELECT id, subjects FROM state_outbox WHERE states @> ARRAY[%s]::text[] AND {unapplied} ORDER BY id"
+        ).format(unapplied=UNAPPLIED),
         (name,),
     )
     known = {int(h.save_id): h for h in held_saves}

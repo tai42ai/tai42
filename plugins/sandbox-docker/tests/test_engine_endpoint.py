@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import cast
 
-import aiohttp  # pyright: ignore[reportMissingImports]
+import aiohttp
 import pytest
 import trustme
 from aiohttp import web

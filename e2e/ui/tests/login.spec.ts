@@ -20,7 +20,7 @@
  * Every string and role/label matches the login page as built: the setup copy lives in the
  * page's `SETUP_COPY`, the sign-in form is the accounts provider's `Sign in` method.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
 import { SETUP_TOKEN, SETUP_URL } from './helpers';
@@ -41,7 +41,8 @@ test.describe('', { tag: needs('second-stack') }, () => {
   function countSetupPosts(page: Page): () => number {
     let count = 0;
     page.on('request', (request) => {
-      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/setup') count += 1;
+      if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/setup')
+        count += 1;
     });
     return () => count;
   }
@@ -56,13 +57,17 @@ test.describe('', { tag: needs('second-stack') }, () => {
   /** The revealed owner form, scoped by its own submit button so the token step's controls and
    * the key-paste fallback never match. */
   function ownerForm(page: Page) {
-    return page.locator('form').filter({ has: page.getByRole('button', { name: 'Create owner and key' }) });
+    return page
+      .locator('form')
+      .filter({ has: page.getByRole('button', { name: 'Create owner and key' }) });
   }
 
   /** The accounts provider's password sign-in form (state B), scoped by its `Sign in` heading
    * so the page's `Sign in to the Studio` title and the key-paste form never match. */
   function signInForm(page: Page) {
-    return page.locator('form').filter({ has: page.getByRole('heading', { name: 'Sign in', exact: true }) });
+    return page
+      .locator('form')
+      .filter({ has: page.getByRole('heading', { name: 'Sign in', exact: true }) });
   }
 
   test('needs_setup: the setup entry shows first, with no sign-in form and the key-paste fallback behind its toggle', async ({
@@ -141,7 +146,9 @@ test.describe('', { tag: needs('second-stack') }, () => {
     const keyValue = page.getByTestId('setup-api-key').locator('code');
     await expect(keyValue).toBeVisible();
     expect(await keyValue.innerText()).toMatch(/^sk-/);
-    await expect(page.getByText('Shown once — store it now. It cannot be retrieved again.')).toBeVisible();
+    await expect(
+      page.getByText('Shown once — store it now. It cannot be retrieved again.'),
+    ).toBeVisible();
     await expect(page.getByText(`Password set for ${OWNER_EMAIL}.`)).toBeVisible();
     // Exactly one setup door hit initialized the deployment.
     expect(setupPosts()).toBe(1);
@@ -153,12 +160,16 @@ test.describe('', { tag: needs('second-stack') }, () => {
     await expect(page.getByRole('heading', { name: 'Deployment set up' })).toHaveCount(0);
   });
 
-  test('after setup the screen is the plain sign-in form, with no setup entry', async ({ page }) => {
+  test('after setup the screen is the plain sign-in form, with no setup entry', async ({
+    page,
+  }) => {
     await page.goto('/login');
     await expect(page.getByRole('heading', { name: 'Sign in to the Studio' })).toBeVisible();
     // The owner now exists, so needs_setup is false: no setup entry.
     await expect(page.getByRole('heading', { name: 'Set up this deployment' })).toHaveCount(0);
-    await expect(signInForm(page).getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+    await expect(
+      signInForm(page).getByRole('heading', { name: 'Sign in', exact: true }),
+    ).toBeVisible();
   });
 
   test('password login lands on the requested returnTo', async ({ page }) => {

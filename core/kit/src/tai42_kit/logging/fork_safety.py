@@ -251,7 +251,7 @@ from tai42_kit.logging.stream_layers import (
     raw_beneath,
 )
 
-_handler_refs: list[weakref.ReferenceType[logging.Handler]] = logging._handlerList  # pyright: ignore[reportAttributeAccessIssue]
+_handler_refs: list[weakref.ReferenceType[logging.Handler]] = logging._handlerList  # pyright: ignore[reportAttributeAccessIssue] - the one registry of every live handler; the public reads leave out an unnamed handler on no logger
 
 _installed = False
 _install_lock = threading.Lock()

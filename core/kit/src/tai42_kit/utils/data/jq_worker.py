@@ -4,7 +4,7 @@ Both sides of the seam use the program shape: the evaluation input every compile
 (:func:`envelope`) and the source a program is built from (:class:`JqSource`). The rest runs inside
 a worker process of
 :func:`tai42_kit.compute.compute_pool`: a :class:`JqProgram` is composed with the jq library into a
-:class:`JqSource`, compiled with the process environment sealed out (:func:`compile_jq`), and cached in
+:class:`JqSource`, compiled with the process environment sealed out, and cached in
 the worker under the digest the caller computed from the program and the library; the caller sends the
 digest with every evaluation and the program only when the worker reports a miss, so a warm evaluation
 ships the digest and the input text alone.
@@ -302,7 +302,7 @@ def _author_message(text: str, prelude_lines: int, source: JqSource) -> str:
 
 
 def is_empty_expression(expression: str) -> bool:
-    """Whether ``expression`` is the empty jq program, which :func:`compile_jq` refuses: blank text only."""
+    """Whether ``expression`` is the empty jq program, which the compile refuses: blank text only."""
     return not expression.strip()
 
 
@@ -325,7 +325,7 @@ def _refuse_variable_names(source: JqSource) -> None:
 def _author_text(source: JqSource) -> tuple[str, int]:
     """The author's text of ``source`` (prelude, then expression on its own line) and the prelude's line count.
 
-    Raises :class:`JqCompileError` for every refusal :func:`compile_jq` makes before jq sees the text.
+    Raises :class:`JqCompileError` for every refusal made before jq sees the text.
     """
     expression, prelude = source.expression, source.prelude
     if "$ENV" in expression or "$ENV" in prelude:
@@ -355,38 +355,12 @@ def _author_text(source: JqSource) -> tuple[str, int]:
     return author_text, prelude.count("\n")
 
 
-def compile_jq(source: JqSource):
-    """Compile ``source`` over the envelope with the process environment sealed out.
-
-    Raises :class:`JqCompileError` on a syntax error (a ``module``, ``include`` or ``import``
-    directive among them), a reference to an undeclared ``$name``, a reserved variable name, a
-    variable name that is not a jq identifier or is that of a value of ``source.values``, a
-    reference to ``$ENV`` / ``$__in``, a NUL character, text that is not valid Unicode, or an
-    empty expression; jq's message names the author's own line and column, ``at <prelude>`` for an
-    error inside the caller's prelude (with the def, and counted from it, where ``source.own``
-    names it) and the source and def, counted from the def, for an error inside a library def of
-    ``source.library``. Inside the program ``$__loc__`` reports the compiled text's line: one
-    generated line, then the prelude (its library defs first), then the expression, so an author's
-    line reports itself plus one plus ``source.library_lines``.
-
-    The program returned wraps the author's text in the bound (``limit`` over the envelope's ``n``),
-    which emits the text's first ``n`` values over the same ``.``, each as JSON text. That wrapped text
-    is compiled first; only where jq refuses it is the author's text compiled bare, whose refusal is the
-    one raised. Wrapping cannot change what compiles, so a wrapped text refused whose bare text compiles
-    raises ``RuntimeError``.
-
-    The compiled program implements ``halt`` as the end of its stream and ``halt_error`` as a
-    runtime error carrying its input, so a halt is never read as an empty result.
-    """
-    return _compile_bounded(source, _bounded_text(source))
-
-
 # The generated line every compiled text opens with, in front of the envelope's preamble. It holds no newline.
 _GENERATED: Final = _HALT_PREAMBLE + _GUARD_PREAMBLE
 
 
 def _bounded_text(source: JqSource) -> str:
-    """The text :func:`compile_jq` runs for ``source``, with every refusal it makes before jq sees a text."""
+    """The text compiled and run for ``source``, with every refusal made before jq sees a text."""
     author_text, _prelude_lines = _author_text(source)
     return f"{_GENERATED}{_BOUND_OPEN}{_binding_preamble(source.variables)}\n{author_text}{_BOUND_CLOSE}"
 
@@ -401,10 +375,26 @@ def _compile_text(text: str, values: Mapping[str, Any]):
 
 
 def _compile_bounded(source: JqSource, bounded: str):
-    """Compile ``bounded``, the text :func:`_bounded_text` gives for ``source``.
+    """Compile ``source`` over the envelope with the process environment sealed out, ``bounded`` its bounded text.
 
-    Raises what :func:`_compile_bare` raises for a ``source`` jq refuses, and ``RuntimeError`` with jq's error where
-    the bounded text alone is refused.
+    Raises :class:`JqCompileError` on a syntax error (a ``module``, ``include`` or ``import``
+    directive among them), a reference to an undeclared ``$name``, a reserved variable name, a
+    variable name that is not a jq identifier or is that of a value of ``source.values``, a
+    reference to ``$ENV`` / ``$__in``, a NUL character, text that is not valid Unicode, or an
+    empty expression; jq's message names the author's own line and column, ``at <prelude>`` for an
+    error inside the caller's prelude (with the def, and counted from it, where ``source.own``
+    names it) and the source and def, counted from the def, for an error inside a library def of
+    ``source.library``. Inside the program ``$__loc__`` reports the compiled text's line: one
+    generated line, then the prelude (its library defs first), then the expression, so an author's
+    line reports itself plus one plus ``source.library_lines``.
+
+    ``bounded`` (:func:`_bounded_text`) wraps the author's text in the bound (``limit`` over the envelope's ``n``),
+    which emits the text's first ``n`` values over the same ``.``, each as JSON text. It is compiled first; only
+    where jq refuses it is the author's text compiled bare, whose refusal is the one raised. Wrapping
+    cannot change what compiles, so a wrapped text refused whose bare text compiles raises ``RuntimeError``.
+
+    The compiled program implements ``halt`` as the end of its stream and ``halt_error`` as a
+    runtime error carrying its input, so a halt is never read as an empty result.
     """
     try:
         return _compile_text(bounded, source.values)
@@ -418,9 +408,9 @@ def _compile_bounded(source: JqSource, bounded: str):
 def _compile_bare(source: JqSource) -> None:
     """Compile the author's text of ``source`` bare, which tells why and where jq refuses it.
 
-    Raises the :class:`JqCompileError` :func:`compile_jq` documents, or ``RuntimeError`` where jq's error is not of the
-    layout the kit reads. Neither holds jq's own error, as ``__cause__`` or as ``__context__``, nor the line of the
-    program it quotes.
+    Raises the :class:`JqCompileError` :func:`_compile_bounded` documents, or ``RuntimeError`` where jq's error is not
+    of the layout the kit reads. Neither holds jq's own error, as ``__cause__`` or as ``__context__``, nor the line of
+    the program it quotes.
     """
     author_text, prelude_lines = _author_text(source)
     error_text: str | None = None

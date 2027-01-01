@@ -16,11 +16,13 @@ through the real linked libjq under a full and a reduced claim set.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from unittest import mock
 
 import pytest
-from tai42_kit.utils.data.jq_worker import JqSource, compile_jq, envelope
+from tai42_kit.utils.data.jq_library import NO_LIBRARY
+from tai42_kit.utils.data.jq_worker import JqProgram, compile_and_evaluate_job, envelope
 
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ
 from tai42_skeleton.authz.token_free import (
@@ -515,10 +517,14 @@ _EVERY_VALUE = 1_000_000
 def _jq_outcome(condition: str, context: dict[str, Any]) -> object:
     """What real libjq does with ``condition`` over ``context``: the whole output stream, or
     the error. Errors count — a jq error message quotes the values that produced it."""
+    program = JqProgram(condition, "", ())
     try:
-        return ("values", compile_jq(JqSource(condition, "", ())).input(envelope(context, None, _EVERY_VALUE)).all())
+        values, _files = compile_and_evaluate_job(
+            NO_LIBRARY, condition, program, json.dumps(envelope(context, None, _EVERY_VALUE))
+        )
     except Exception as exc:
         return ("error", f"{type(exc).__name__}: {exc}")
+    return ("values", values)
 
 
 @pytest.mark.parametrize("condition", _ACCEPTED_CORPUS)

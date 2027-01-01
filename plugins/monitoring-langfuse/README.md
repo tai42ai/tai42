@@ -73,13 +73,13 @@ use) does not register anything.
 The reader's settings are the `LANGFUSE_` environment group (see
 `LangfuseSettings`):
 
-| Env var | Default | Purpose |
-| --- | --- | --- |
-| `LANGFUSE_PUBLIC_KEY` | — | Langfuse project public key (required) |
-| `LANGFUSE_SECRET_KEY` | — | Langfuse project secret key (required) |
-| `LANGFUSE_HOST` | — | Langfuse server URL (required) |
-| `LANGFUSE_TIMEOUT_SECONDS` | `30` | Read request timeout |
-| `LANGFUSE_TRACING_ENVIRONMENT` | `tai` | The `source` marker: stamps every record (`deployment.environment.name`, Langfuse's environment) and scopes every read to it. 1 to 40 characters of `a-z`, `0-9`, `-` and `_`, not beginning with `langfuse`; any other name is refused at startup. |
+| Env var                        | Default | Purpose                                                                                                                                                                                                                                             |
+| ------------------------------ | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LANGFUSE_PUBLIC_KEY`          | —       | Langfuse project public key (required)                                                                                                                                                                                                              |
+| `LANGFUSE_SECRET_KEY`          | —       | Langfuse project secret key (required)                                                                                                                                                                                                              |
+| `LANGFUSE_HOST`                | —       | Langfuse server URL (required)                                                                                                                                                                                                                      |
+| `LANGFUSE_TIMEOUT_SECONDS`     | `30`    | Read request timeout                                                                                                                                                                                                                                |
+| `LANGFUSE_TRACING_ENVIRONMENT` | `tai`   | The `source` marker: stamps every record (`deployment.environment.name`, Langfuse's environment) and scopes every read to it. 1 to 40 characters of `a-z`, `0-9`, `-` and `_`, not beginning with `langfuse`; any other name is refused at startup. |
 
 These five are the only `LANGFUSE_*` names the backend reads, and the `LANGFUSE_`
 prefix is owned: any other `LANGFUSE_*` name (the Langfuse SDK's own
@@ -156,16 +156,16 @@ govern. Two operator responsibilities:
   - a value goes through Langfuse's JSON-first parse, so a numeric-looking string
     reads back as a number and a nested object as dotted keys;
   - a value over 200 characters is cut by Langfuse.
-  `get_observation` reads one
-  observation (`TraceNotFoundError` when the trace is absent,
-  `ObservationNotFoundError` when the trace holds no such observation); an
-  observation's `metadata` is the producer metadata the writer recorded (the
-  decoded `tai42.metadata` attribute plus the promoted `tai42.step_role` /
-  `tai42.timing`), read whole however long. Each observation's `kind` maps the
-  Langfuse type: `GENERATION` / `EMBEDDING` → `LLM`, `TOOL` / `RETRIEVER` →
-  `TOOL`, `EVENT` → `EVENT`, every other type → `CHAIN`; its token counts come
-  from the usage keys `input` / `output` / `total`. `list_spans_in_window` items
-  carry the producer metadata the same way observations do.
+    `get_observation` reads one
+    observation (`TraceNotFoundError` when the trace is absent,
+    `ObservationNotFoundError` when the trace holds no such observation); an
+    observation's `metadata` is the producer metadata the writer recorded (the
+    decoded `tai42.metadata` attribute plus the promoted `tai42.step_role` /
+    `tai42.timing`), read whole however long. Each observation's `kind` maps the
+    Langfuse type: `GENERATION` / `EMBEDDING` → `LLM`, `TOOL` / `RETRIEVER` →
+    `TOOL`, `EVENT` → `EVENT`, every other type → `CHAIN`; its token counts come
+    from the usage keys `input` / `output` / `total`. `list_spans_in_window` items
+    carry the producer metadata the same way observations do.
 - **Step window**: `list_spans_in_window` selects one item per step by the
   producers' `tai42.step_role` marker (a `grouping`, `sub_step` or `internal`
   record is never an item) and by type (generations, embeddings and events never are).

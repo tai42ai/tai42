@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 from starlette.responses import StreamingResponse
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web import stream as stream_module
 from tai42_channel_web.settings import web_settings
 

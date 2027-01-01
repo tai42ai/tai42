@@ -59,6 +59,7 @@ def _serve_route(
     monkeypatch: pytest.MonkeyPatch, platform: AskingPlatform, target_name: str, **programs: str
 ) -> FakeChannel:
     """Serve one channel route over ``target_name`` carrying ``programs``; the channel it answers on."""
+    rendered: dict[str, Any] = {name: TemplatedText(content=program) for name, program in programs.items()}
     route = ChannelConversationRoute(
         owner="alice",
         route_name="line",
@@ -68,7 +69,7 @@ def _serve_route(
         runs_as="alice",
         our_identity=_OUR,
         runs_as_fingerprint="fp-1",
-        **{name: TemplatedText(content=program) for name, program in programs.items()},  # type: ignore[arg-type]
+        **rendered,
     )
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(route), channel)

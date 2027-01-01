@@ -9,15 +9,15 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_kit.utils.client_address import XFF_HEADER, client_bucket
 
 from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.routes.dtos import IdentityBody
-from tai42_channel_web.routes.envelope import _body_refusal, _error
+from tai42_channel_web.routes.envelope import _as_model, _error
 from tai42_channel_web.session import (
+    is_cross_origin,
     mint_session_token,
     mint_visitor_id,
     session_token,
@@ -65,6 +65,13 @@ def _store_off() -> JSONResponse | None:
     return _error(_STORE_OFF, 501, _STORE_OFF_CODE)
 
 
+def _visitor_refusal(request: Request) -> JSONResponse | None:
+    """The refusal a visitor's POST meets ahead of its own reads: a foreign origin, then an unconfigured store."""
+    if is_cross_origin(request):
+        return _error(_CROSS_ORIGIN, 403, _CROSS_ORIGIN_CODE)
+    return _store_off()
+
+
 def _session_missing() -> JSONResponse:
     """The API doors' one refusal of a caller with no session on the chat they name."""
     return _error(_SESSION_MISSING, 401, _SESSION_MISSING_CODE)
@@ -101,10 +108,8 @@ async def _token_session(token: str, settings: WebSettings, identity: str) -> Se
 
 def _named_identity(raw: Any) -> str | JSONResponse:
     """The chat a parsed body names, or the 422 refusing a body that names none."""
-    try:
-        return IdentityBody.model_validate(raw).identity
-    except ValidationError as exc:
-        return _error(_body_refusal(IdentityBody, exc), 422)
+    body = _as_model(raw, IdentityBody)
+    return body if isinstance(body, JSONResponse) else body.identity
 
 
 async def _named_session(request: Request, settings: WebSettings, raw: Any) -> SessionRegistration | JSONResponse:

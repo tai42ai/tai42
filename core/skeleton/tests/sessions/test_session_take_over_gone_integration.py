@@ -49,7 +49,7 @@ def _attach_answering(world: SessionWorld, answer: EngineState, *reports: str) -
             await rt.engine_gone(message)
         return answer
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
 
 
 async def _work_left_open(world: SessionWorld, **body: object) -> str:
@@ -178,7 +178,7 @@ def _attach_reporting_after_it_returns(world: SessionWorld, answer: EngineState)
         world.kind.listeners.append(asyncio.create_task(rt.engine_gone(GONE)))
         return answer
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
 
 
 def _the_end_write(events: list[LoggedEvent], turn: int) -> list[LoggedEvent]:
@@ -251,7 +251,7 @@ async def test_a_report_after_attach_answers_idle_over_an_engine_turn_is_written
         world.kind.calls.append("attach")
         return "idle"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     finish = opening._finish_open_turn
     reported: list[bool] = []
 
@@ -290,7 +290,7 @@ async def test_a_report_after_attach_answers_mid_turn_over_an_engine_turn_is_wri
         world.kind.listeners.append(asyncio.create_task(rt.engine_gone(GONE)))
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
     turn = await taken_up
     await _reports_settled(world)

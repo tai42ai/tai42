@@ -25,7 +25,7 @@ vi.mock('@/api', async (importOriginal) => ({
   ...api,
 }));
 
-const stream = vi.hoisted(() => ({ state: null as unknown }));
+const stream = vi.hoisted((): { state: unknown } => ({ state: null }));
 
 vi.mock('@/use-chat-stream', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/use-chat-stream')>()),
@@ -161,9 +161,9 @@ describe('form cards', () => {
     await user.type(screen.getByRole('textbox', { name: /note/i }), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send' }));
 
-    await waitFor(() =>
-      expect(api.submitForm).toHaveBeenCalledWith('site-alpha', 'tok-1', { note: 'ship it' }),
-    );
+    await waitFor(() => {
+      expect(api.submitForm).toHaveBeenCalledWith('site-alpha', 'tok-1', { note: 'ship it' });
+    });
     expect(await screen.findByText('Sent')).toBeInTheDocument();
   });
 

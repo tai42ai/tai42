@@ -16,7 +16,7 @@ from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.manifests import FIXTURE_VENDOR_CLIENT_ID, FIXTURE_VENDOR_CLIENT_SECRET, channel_account_fields
 from tai42_e2e.notifications_feed import noted
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 #: The credential of a custom connector whose server asks for none.
 NO_CREDENTIAL = {"kind": "none"}
@@ -185,8 +185,8 @@ async def assert_connect_fails(
 ) -> None:
     """Assert a connect whose step raises is answered as the server's own error, the raise's text ``logged`` in the
     server's log, and that neither tells a value of ``fields``."""
-    serve_log = stack.process("serve-a").log_path
-    before = serve_log.stat().st_size
+    serve = stack.process("serve-a")
+    before = serve.log_size()
 
     answer = await stack.api(port=stack.port_a).request_raw(
         "POST", "/api/connections/start", json=_start_body(connector_id, way, fields)
@@ -195,7 +195,7 @@ async def assert_connect_fails(
     assert (answer.status_code, answer.json()["error"]) == (500, "Internal Server Error"), answer.text
 
     async def told() -> str | None:
-        log = serve_log.read_bytes()[before:].decode("utf-8", errors="replace")
+        log = serve.log_since(before)
         return log if logged in log else None
 
     log = await wait_for_async(told, deadline=10.0, message=f"no {logged!r} in the serve log")

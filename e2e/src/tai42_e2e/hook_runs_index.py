@@ -6,7 +6,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_e2e.httpapi import ApiClient
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 
 async def listed(api: ApiClient, topic: str, *, status: str | None = None) -> list[dict[str, Any]]:

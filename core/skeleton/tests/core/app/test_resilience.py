@@ -9,24 +9,19 @@ the suite instead of silently leaking.
 """
 
 import asyncio
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from tai42_contract.manifest import TaiMCPConfig
 
 from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
+from tai42_skeleton.app.server import ServingCore
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.registry import ToolRegistry
 
-
-class _NoManifestConfig:
-    """Embedded/test runtime with no external manifest file: ``read_manifest``
-    raises ``FileNotFoundError`` so ``_refresh_manifest_mcp`` keeps its in-memory
-    rows."""
-
-    def read_manifest(self):
-        raise FileNotFoundError("no external manifest")
+from ...app._config_managers import EmptyStoreConfig
 
 
 class _Mixin(TaiMCPLifecycleMixin):
@@ -37,10 +32,8 @@ class _Mixin(TaiMCPLifecycleMixin):
         super().__init__(*args, **kwargs)
         # With no epoch installed the forwarding properties resolve ``_scaffold_core`` — install a
         # stub core so the failed-MCP maps are read/written here without a real epoch.
-        from types import SimpleNamespace
-        from unittest.mock import MagicMock
-
-        self._scaffold_core = SimpleNamespace(  # pyright: ignore[reportAttributeAccessIssue]
+        self._scaffold_core = MagicMock(
+            spec=ServingCore,
             _manifest=None,
             _tool_registry=MagicMock(),
             _extension_registry=MagicMock(),
@@ -51,7 +44,7 @@ class _Mixin(TaiMCPLifecycleMixin):
             _resource_manager_cache=None,
             _fast_mcp=SimpleNamespace(local_provider=SimpleNamespace(remove_tool=lambda name: None)),
         )
-        self._config_manager = _NoManifestConfig()  # pyright: ignore[reportAttributeAccessIssue]
+        self._config_manager = EmptyStoreConfig()
 
     def _mcp_tools(self, config, tools):  # abstract in the mixin
         self._mcp_bound_tools[config.title] = {f"{config.title}__t"}

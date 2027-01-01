@@ -17,13 +17,14 @@ tag keeps each spec's environment its own. Any other image orders nothing.
 
 from __future__ import annotations
 
-import asyncio
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from tai42_contract.sandbox import SandboxError, SandboxRefusedError
+
+from tai42_e2e_waiting import wait_for_file
 
 #: An act a switch ends.
 SwitchAct = Literal["prepare", "create", "sleep"]
@@ -173,8 +174,7 @@ async def hold_until_released(root: str, tag: str) -> None:
         _held_mark(root, tag).write_text("held", encoding="utf-8")
     except OSError as exc:
         raise SandboxError(f"the fake provider could not mark the act of {tag} held: {exc}") from exc
-    while not release.is_file():
-        await asyncio.sleep(RELEASE_POLL_SECONDS)  # noqa: TID251 — the act held under test waits on the test
+    await wait_for_file(release, interval=RELEASE_POLL_SECONDS)
 
 
 def act_held(root: str, tag: str) -> bool:

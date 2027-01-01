@@ -24,7 +24,7 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from tai42_kit.clients.impl import redis as redis_mod
 from tai42_kit.clients.impl import redis_connections as connections_mod
 
-from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
+from ..loopback import closed_loopback_port
 from ._redis_kit_connections import async_kit_connection, kit_options, sync_kit_connection
 from ._redis_log import LOGGER, kit_warnings
 from ._redis_socket_opens import ConnectCounter, count_async_connects, count_sync_connects

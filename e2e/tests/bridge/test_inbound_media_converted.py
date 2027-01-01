@@ -38,13 +38,13 @@ from tai42_e2e.timing import timed
 from tai42_e2e.tool_calls import wait_served
 from tai42_e2e_fixtures.media_results import PNG_BYTES
 
-from ..agent_templates._conversions_support import (  # noqa: TID252 the same conversions
+from ..agent_templates._conversions_support import (
     PDF_TO_TEXT,
     READER,
     ended_conversions,
     listed_conversions,
 )
-from ..media_formats._media_formats_support import (  # noqa: TID252 the media formats' own names
+from ..media_formats._media_formats_support import (
     OWN,
     PDF,
     PNG,

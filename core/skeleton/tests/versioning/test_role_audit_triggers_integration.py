@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
+from importlib import import_module
 
 import psycopg
 import pytest
@@ -36,7 +37,6 @@ from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-import tai42_skeleton.access_control.role_audit  # noqa: F401 (registers its kind on import)
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
@@ -44,6 +44,8 @@ from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains
+
+import_module("tai42_skeleton.access_control.role_audit")  # registers the role audit's kind
 
 pytestmark = pytest.mark.integration
 

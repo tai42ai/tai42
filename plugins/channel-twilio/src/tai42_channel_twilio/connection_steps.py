@@ -20,7 +20,7 @@ _TYPED_SEPARATORS = str.maketrans("", "", " -.()")
 _TWILIO_ADDRESS = re.compile(r"(whatsapp:)?\+[1-9][0-9]{6,14}|[0-9]{3,6}")
 
 
-async def _verify(way: str, fields: Mapping[str, SecretStr]) -> Account:
+async def _verify(_way: str, fields: Mapping[str, SecretStr]) -> Account:
     """The number as Twilio writes it in a message's ``To``, a ``whatsapp:`` prefix kept, and its account.
 
     Any other form is refused: the door would look the number up by an address Twilio never sends.
@@ -37,7 +37,7 @@ async def _verify(way: str, fields: Mapping[str, SecretStr]) -> Account:
     )
 
 
-async def _revoke(connection: ConnectionRecord) -> Literal["skipped"]:
+async def _revoke(_connection: ConnectionRecord) -> Literal["skipped"]:
     """Revoke nothing: the auth token is the whole Twilio account's, so it stays its holder's to rotate."""
     return "skipped"
 

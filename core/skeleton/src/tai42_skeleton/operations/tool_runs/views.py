@@ -13,14 +13,7 @@ def _run_view(run_id: str, record: dict[str, str]) -> dict[str, Any]:
     driver's outcome, whole. ``resumed_interactions`` is the parked interaction ids the run resumed or took while it
     executed (written on every terminal record; ``[]`` when it resumed nothing).
     """
-    view: dict[str, Any] = {
-        "run_id": run_id,
-        "tool_name": record["tool_name"],
-        "status": record["status"],
-        "started_at": record["started_at"],
-    }
-    if "finished_at" in record:
-        view["finished_at"] = record["finished_at"]
+    view = _list_view(run_id, record)
     if "result" in record:
         view["result"] = json.loads(record["result"])
     if "resumed_interactions" in record:

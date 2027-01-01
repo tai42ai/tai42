@@ -160,7 +160,7 @@ async def kill_on_failure(
     kill: Callable[[], Awaitable[KillResult]],
     exec_id: str,
     *,
-    exec_started: Callable[[BaseException], bool] = lambda exc: True,
+    exec_started: Callable[[BaseException], bool] = lambda exc: True,  # noqa: ARG005 - a predicate is asked about the error; the default answers alike for every one
 ) -> AsyncIterator[None]:
     """Kill exec ``exec_id`` when the call in the block ends with an error, then raise that error.
 

@@ -1,6 +1,6 @@
 ---
-title: "GitHub webhook verifier"
-description: "Bind the github webhook verifier to a hook topic and name the environment variable that holds the signing secret."
+title: 'GitHub webhook verifier'
+description: 'Bind the github webhook verifier to a hook topic and name the environment variable that holds the signing secret.'
 ---
 
 Registers the `github` webhook verifier. It authenticates an inbound delivery's
@@ -36,7 +36,10 @@ GitHub sends no signed timestamp, so replay is defended by remembering each deli
 (a positive int, default `86400` — one day) setting how long an id is remembered:
 
 ```json
-{"verifier": "github", "config": {"secret_env": "GITHUB_WEBHOOK_SECRET", "replay_window_seconds": 86400}}
+{
+  "verifier": "github",
+  "config": { "secret_env": "GITHUB_WEBHOOK_SECRET", "replay_window_seconds": 86400 }
+}
 ```
 
 A delivery whose id was already seen within that window is refused as a replay. A manual

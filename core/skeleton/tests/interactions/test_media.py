@@ -69,11 +69,11 @@ def image_allowlist(monkeypatch: pytest.MonkeyPatch):
 
     def _set(raw: str) -> None:
         monkeypatch.setenv("MEDIA_INGEST_IMAGE_MIME_ALLOWLIST", raw)
-        media_ingest_settings.cache_clear()  # type: ignore[attr-defined]
+        media_ingest_settings.cache_clear()
 
     yield _set
     monkeypatch.delenv("MEDIA_INGEST_IMAGE_MIME_ALLOWLIST", raising=False)
-    media_ingest_settings.cache_clear()  # type: ignore[attr-defined]
+    media_ingest_settings.cache_clear()
 
 
 async def test_the_configured_image_allowlist_bounds_a_data_image(fake_redis, image_allowlist):

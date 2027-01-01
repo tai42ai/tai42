@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.states import SettledUpdate, StateInjection, StateUpdate
 from tai42_contract.template import TemplatedText
 
@@ -37,10 +38,10 @@ from ...conversations.session_route_wiring import (
     bound_input,
     client_message,
     delivered_message,
+    serve_session_route,
     session_route,
     state_binding,
     turn_opening,
-    wire_session_route,
 )
 from ...conversations.thread_records import ADDRESS, seed
 from ...tools._fake_states_facet import fake_app
@@ -79,9 +80,9 @@ class _Line:
 
 
 @pytest.fixture(params=["agent", "session"])
-def target_kind(request: pytest.FixtureRequest) -> str:
+def target_kind(request: pytest.FixtureRequest) -> ConversationTargetKind:
     """The route's target kind: every case holds on an agent- and on a session-targeted route."""
-    return str(request.param)
+    return request.param
 
 
 @pytest.fixture
@@ -89,7 +90,7 @@ async def line(
     conversations_env: Any,
     marks: OutboxBed,
     monkeypatch: pytest.MonkeyPatch,
-    target_kind: str,
+    target_kind: ConversationTargetKind,
 ) -> _Line:
     """The ``line`` route to ``target_kind``'s target, its binding marking the reply's outcome on the bed's state.
 
@@ -104,7 +105,7 @@ async def line(
         updates=[StateUpdate(template_jq="mark", adapter=TemplatedText(content='{label: "answered"}'), on="outcome")],
     )
     channel = _Channel()
-    wire_session_route(monkeypatch, session_route(target_kind), binding=binding, states=marks.svc, channel=channel)  # type: ignore[arg-type]
+    serve_session_route(monkeypatch, session_route(target_kind), binding=binding, states=marks.svc, channel=channel)
     return _Line(bed=marks, channel=channel, redis=conversations_env, input_id=f"in-{uuid.uuid4().hex}")
 
 
@@ -127,7 +128,7 @@ async def _ended(line: _Line, opened: OpenedRouteTurn, value: str, reply_ids: li
     settled."""
     bound = bound_input(opened)
     try:
-        await bound.apply_updates(fake_app(line.bed.svc), value, input_id=line.input_id, answers_reply=True)  # type: ignore[arg-type]
+        await bound.apply_updates(fake_app(line.bed.svc), value, input_id=line.input_id, answers_reply=True)
     finally:
         await RouteTurns().settle("m1", reply_ids)
 
@@ -193,7 +194,8 @@ async def test_an_update_held_on_outcome_applies_once_with_the_first_status_wher
 
     await _ended(line, opened, "text r2", replies)
 
-    assert [(await _store().get_record(reply_id)).delivery_status for reply_id in replies] == [  # type: ignore[union-attr]
+    records = [await _store().get_record(reply_id) for reply_id in replies]
+    assert [None if record is None else record.delivery_status for record in records] == [
         DeliveryStatus.PROVISIONAL,
         DeliveryStatus.FAILED,
     ]
@@ -318,8 +320,8 @@ async def test_an_update_with_no_op_id_applied_again_changes_nothing(line: _Line
     )
     bound = BoundInput(binding, opened.input)
 
-    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id, answers_reply=True)  # type: ignore[arg-type]
-    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id, answers_reply=True)  # type: ignore[arg-type]
+    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id, answers_reply=True)
+    await bound.apply_updates(fake_app(line.bed.svc), "text r1", input_id=line.input_id, answers_reply=True)
 
     assert await _next_turn_reads() == "answered:now|next"
     assert await _marked(line.bed) == [("answered:now", 1)]

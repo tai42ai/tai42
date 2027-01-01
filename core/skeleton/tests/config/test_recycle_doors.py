@@ -12,12 +12,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from importlib import import_module
 from typing import Any
 
 import pytest
 
-# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
-import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
@@ -27,6 +26,9 @@ from tai42_skeleton.operations._broadcast import SELF_DEFERRED, apply_response, 
 from .._fakes.bus import FakeBus
 from .._worker_bus import enable_bus
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
+
+# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
+import_module("tai42_skeleton.app.bus_settings")
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")

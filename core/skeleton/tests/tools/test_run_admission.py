@@ -234,7 +234,7 @@ def test_a_registration_declaring_another_run_kind_is_refused():
         async with app.app_context(_manifest("tests.app._fixtures.run_kind_refused_tools")):
             pass
 
-    with pytest.raises(Exception) as caught:  # noqa: PT011 - the boot wraps the registration's refusal
+    with pytest.raises(Exception) as caught:  # noqa: PT011 - the boot wraps the refusal, which the chain below is searched for
         asyncio.run(boot())
     chain: BaseException | None = caught.value
     while chain is not None and not isinstance(chain, UndeclarableRunKindError):

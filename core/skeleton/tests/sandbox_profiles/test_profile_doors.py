@@ -14,6 +14,7 @@ from tai42_contract.sandbox_profiles import SandboxProfile
 
 from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.app.server import TaiMCP
+from tai42_skeleton.db import owned_rows
 from tai42_skeleton.operations import sandbox_profiles as operations
 from tai42_skeleton.ownership import check
 from tai42_skeleton.routers import sandbox_profiles as router
@@ -207,7 +208,7 @@ async def test_a_key_does_not_share_with_everyone(stored: dict[str, SandboxProfi
 
 
 async def test_with_no_database_the_list_is_empty_and_a_share_answers_501(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(store, "component_store_configured", lambda _component: False)
+    monkeypatch.setattr(owned_rows, "component_store_configured", lambda _component: False)
     monkeypatch.setattr(operations, "list_profiles", store.list_profiles)
     monkeypatch.setattr(ownership, "read_profile", store.read_profile)
     with bound_caller_identity("alice"):

@@ -64,7 +64,7 @@ def _to_langchain_messages(
         # generic chat model, so it raises rather than being dropped.
         content = item.content
         if not isinstance(content, TextContent):
-            raise ValueError(  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+            raise ValueError(  # noqa: TRY004 - the message is well typed; its content is a value this fallback cannot forward
                 f"sampling fallback supports text content only; got {type(content).__name__} "
                 "in a SamplingMessage — the platform LLM fallback cannot forward it."
             )

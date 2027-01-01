@@ -9,6 +9,7 @@ import operator
 import os
 import signal
 import time
+from collections.abc import Callable
 
 import pytest
 
@@ -27,12 +28,12 @@ def _raise() -> object:
     raise ValueError("body failed")
 
 
-def _forked(body: object) -> tuple[int, int]:
+def _forked(body: Callable[[], object]) -> tuple[int, int]:
     read_fd, write_fd = os.pipe()
     pid = os.fork()
     if pid == 0:  # pragma: no cover - runs in the child
         os.close(read_fd)
-        os._exit(report_to(write_fd, body))  # type: ignore[arg-type]
+        os._exit(report_to(write_fd, body))
     os.close(write_fd)
     return pid, read_fd
 

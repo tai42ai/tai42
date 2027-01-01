@@ -54,8 +54,18 @@ class LabelledEntries(ConnectionEntries, frozen=True):
         return self
 
 
+NO_EVENTS: tuple[KindEvent, ...] = ()
+
 #: What a neutral kind's engine can do unless a test names otherwise: read images.
 NEUTRAL_CAPABILITIES = KindCapabilities(images=True)
+
+
+async def kind_events(*, then: BaseException | None = None) -> AsyncIterator[KindEvent]:
+    """A turn that writes no event and ends, or raises ``then`` where one is given."""
+    for event in NO_EVENTS:
+        yield event
+    if then is not None:
+        raise then
 
 
 class NeutralKind:
@@ -101,9 +111,8 @@ class NeutralKind:
     async def attach(self, rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "gone"
 
-    async def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
-        return
-        yield
+    def turn(self, rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
+        return kind_events()
 
     async def answer(self, rt: SessionRuntime, ask_id: str, outcome: AskOutcome) -> None:
         return None

@@ -108,13 +108,14 @@ async def test_a_turn_after_a_take_over_reads_the_pinned_version(
     sessions_takeover_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = person(sessions_takeover_stack, uniq)
-    agent = await template(api, uniq, kind_settings=REPORTING)
+    # The engine stays up between turns, so the session is held when its worker is lost.
+    agent = await template(api, uniq, keep_running=True, kind_settings=REPORTING)
     session_id = await opened(api, agent)
     assert await input_reply(api, session_id, "which", deadline=TAKE_OVER_DEADLINE) == "1: Answer in one line."
     await api.post(
         f"/api/agents/{agent}/versions",
         json={"kind": "e2e-fake-kind", "instructions": "v2", "kind_settings": REPORTING},
     )
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
     assert await input_reply(api, session_id, "which", deadline=TAKE_OVER_DEADLINE) == "1: Answer in one line."
     await close(api, session_id)

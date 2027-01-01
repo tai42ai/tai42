@@ -1,12 +1,10 @@
 """Middleware that keeps only the newest prompt-caching breakpoint at the model call."""
 
-from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, override
 
-from langchain.agents.middleware import AgentMiddleware
-from langchain.agents.middleware.types import ModelCallResult, ModelRequest, ModelResponse
 from langchain_core.messages import AnyMessage
 
+from tai42_kit.llm.middleware.outgoing_messages import OutgoingMessagesMiddleware
 from tai42_kit.llm.models import CACHE_MARK_KEYS
 
 
@@ -59,7 +57,7 @@ def roll_cache_marks(messages: list[AnyMessage]) -> list[AnyMessage] | None:
     return rolled if changed else None
 
 
-class RollingCacheMarkMiddleware(AgentMiddleware):
+class RollingCacheMarkMiddleware(OutgoingMessagesMiddleware):
     """Keep only the newest prompt-caching breakpoint at the model call.
 
     Per-turn marking on a checkpointed thread persists a marked block into history on
@@ -76,24 +74,7 @@ class RollingCacheMarkMiddleware(AgentMiddleware):
     one message carries a mark.
     """
 
-    def wrap_model_call(
-        self,
-        request: ModelRequest[Any],
-        handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
-    ) -> ModelCallResult[Any]:
-        """Roll the cache marks on ``request.messages`` before the synchronous model call."""
-        rolled = roll_cache_marks(request.messages)
-        if rolled is not None:
-            request = request.override(messages=rolled)
-        return handler(request)
-
-    async def awrap_model_call(
-        self,
-        request: ModelRequest[Any],
-        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
-    ) -> ModelCallResult[Any]:
-        """Roll the cache marks on ``request.messages`` before the async model call."""
-        rolled = roll_cache_marks(request.messages)
-        if rolled is not None:
-            request = request.override(messages=rolled)
-        return await handler(request)
+    @override
+    def outgoing(self, messages: list[AnyMessage]) -> list[AnyMessage] | None:
+        """The messages with the newest cache mark alone, or ``None`` where at most one message carries a mark."""
+        return roll_cache_marks(messages)

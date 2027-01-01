@@ -20,6 +20,7 @@ from tai42_contract.sandbox import (
     SandboxNetwork,
     SandboxRefusedError,
     SandboxResourceReading,
+    SandboxStreamChunk,
     SandboxStreamExit,
 )
 from tai42_kit.process_testing import process_has_ended
@@ -564,7 +565,12 @@ async def test_a_dead_compute_the_listing_cannot_remove_is_listed_with_the_failu
     row = session_row("ws-2")
     dead = await create_compute(sandbox, row)
     runtime = await sandbox._session(dead, row)
-    handle = await runtime._exec_start(["sleep", "60"], cwd=runtime.workspace_path, timeout_seconds=60)
+    handle = await runtime._exec_start(
+        ["sh", "-c", "echo entered; exec sleep 60"], cwd=runtime.workspace_path, timeout_seconds=60
+    )
+    output = handle.output
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        assert await anext(output) == SandboxStreamChunk(stream="stdout", data=b"entered\n")
     pid = dead["holder_pid"]
     assert isinstance(pid, int)
     os.kill(pid, 9)
@@ -581,7 +587,7 @@ async def test_a_dead_compute_the_listing_cannot_remove_is_listed_with_the_failu
     assert failures["ws"] is None
     assert str(failures["ws-2"]) == f"the compute directory {compute_directory_of(dead)} cannot be removed: busy"
     async with asyncio.timeout(WAIT_TIMEOUT_S):
-        assert [item async for item in handle.output] == [SandboxStreamExit(exit_code=-signal.SIGKILL)]
+        assert [item async for item in output] == [SandboxStreamExit(exit_code=-signal.SIGKILL)]
     assert [obj.provider_ref for obj in await sandbox._list_objects() if isinstance(obj, ListedCompute)] == [kept]
     assert _computes_left(local_root) == [compute_directory_of(kept).name]
     await sandbox._destroy_compute(kept)

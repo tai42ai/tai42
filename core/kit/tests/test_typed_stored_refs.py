@@ -203,11 +203,11 @@ class _JsonAny(BaseModel):
         (frozenset, "f[]", _UNREADABLE, _UNTYPED),
         (Mapping, "f.*", _UNREADABLE, _UNTYPED),
         (Sequence, "f[]", _UNREADABLE, _UNTYPED),
-        (typing.Dict, "f.*", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
-        (typing.List, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
-        (typing.Set, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
-        (typing.FrozenSet, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
-        (typing.Tuple, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 the bare typing alias is the input read
+        (typing.Dict, "f.*", _UNREADABLE, _UNTYPED),  # noqa: UP006 - the bare mapping alias is the input read
+        (typing.List, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 - the bare list alias is the input read
+        (typing.Set, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 - the bare set alias is the input read
+        (typing.FrozenSet, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 - the bare frozen set alias is the input read
+        (typing.Tuple, "f[]", _UNREADABLE, _UNTYPED),  # noqa: UP006 - the bare tuple alias is the input read
         (_Open, "f", _UNREADABLE, _OPEN_MODEL),
         (_DataclassHolder, "f", _NOT_READ, _UNREAD_KIND),
         (_PydanticDataclassHolder, "f", _NOT_READ, _UNREAD_KIND),

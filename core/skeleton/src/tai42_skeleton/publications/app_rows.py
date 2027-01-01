@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal, LiteralString
 
+from psycopg import sql
 from psycopg.errors import ForeignKeyViolation
 from tai42_contract.errors import UnavailableError
 from tai42_contract.ownership import RecordOutOfReachError
@@ -75,20 +76,22 @@ class LaneHoldLostError(UnavailableError):
 
 
 # A hold stands until it is older than the start timeout.
-_HELD: Final = "coalesce(publication_apps.starting_since >= now() - make_interval(secs => %s), FALSE)"
+_HELD: Final = sql.SQL("coalesce(publication_apps.starting_since >= now() - make_interval(secs => %s), FALSE)")
 
 # In the order of the fields of :class:`AppRow`.
-_COLUMNS: Final = (
-    f"session, held_version, held_profile, {_HELD} AS starting, started_at, start_outcome, start_error, start_output"
+_COLUMNS: Final = sql.SQL(
+    "session, held_version, held_profile, {held} AS starting, started_at, start_outcome, start_error, start_output"
+).format(held=_HELD)
+
+_SELECT_ROW: Final = sql.SQL("SELECT {columns} FROM publication_apps WHERE document_id = %s AND lane = %s").format(
+    columns=_COLUMNS
 )
 
-_SELECT_ROW: Final = f"SELECT {_COLUMNS} FROM publication_apps WHERE document_id = %s AND lane = %s"  # noqa: S608 constant column list, not user input
-
-_TAKE_HOLD: Final = (
-    "INSERT INTO publication_apps (document_id, lane, starting_since) VALUES (%s, %s, now()) "  # noqa: S608 constant condition, not user input
-    f"ON CONFLICT (document_id, lane) DO UPDATE SET starting_since = now() WHERE NOT {_HELD} "
+_TAKE_HOLD: Final = sql.SQL(
+    "INSERT INTO publication_apps (document_id, lane, starting_since) VALUES (%s, %s, now()) "
+    "ON CONFLICT (document_id, lane) DO UPDATE SET starting_since = now() WHERE NOT {held} "
     "RETURNING starting_since"
-)
+).format(held=_HELD)
 
 
 def _pool() -> AbstractAsyncContextManager[Any]:
@@ -156,8 +159,10 @@ class LaneHold:
     async def _write(self, assignments: LiteralString, *values: object) -> None:
         async with self._writing, write_cursor(None, _pool) as cur:
             await cur.execute(
-                f"UPDATE publication_apps SET {assignments} "  # noqa: S608 constant assignments, not user input
-                "WHERE document_id = %s AND lane = %s AND starting_since = %s RETURNING starting_since",
+                sql.SQL(
+                    "UPDATE publication_apps SET {assignments} "
+                    "WHERE document_id = %s AND lane = %s AND starting_since = %s RETURNING starting_since"
+                ).format(assignments=sql.SQL(assignments)),
                 (*values, self._document_id, self._lane, self._since),
             )
             row = await cur.fetchone()

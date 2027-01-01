@@ -69,7 +69,7 @@ the `stripe` verifier on the app handle.
   // `webhook_verifier_modules` is the webhook-verifier kind's own manifest
   // field: the host imports each listed module purely for its registration
   // side effect, binding the named verifier on the app handle.
-  "webhook_verifier_modules": ["tai42_webhook_verifier_stripe"]
+  "webhook_verifier_modules": ["tai42_webhook_verifier_stripe"],
 }
 ```
 
@@ -91,7 +91,10 @@ secret — never the secret itself — plus an optional replay tolerance:
 `300` — Stripe's documented replay window):
 
 ```json
-{ "verifier": "stripe", "config": { "secret_env": "STRIPE_WEBHOOK_SECRET", "tolerance_seconds": 300 } }
+{
+  "verifier": "stripe",
+  "config": { "secret_env": "STRIPE_WEBHOOK_SECRET", "tolerance_seconds": 300 }
+}
 ```
 
 At verify time the secret is read from `os.environ[config["secret_env"]]`. A
@@ -108,7 +111,7 @@ becomes a silently-unauthenticated one.
 ## End-to-end
 
 1. **Create the Stripe webhook endpoint.** In the Stripe Dashboard →
-   *Developers* → *Webhooks* → *Add endpoint*, set the endpoint URL to your
+   _Developers_ → _Webhooks_ → _Add endpoint_, set the endpoint URL to your
    platform's public webhook route, e.g.
    `https://<your-host>/universal_webhook/stripe-events`, and select the events
    to send. Stripe shows the endpoint's **Signing secret** (`whsec_…`) once —

@@ -29,7 +29,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_e2e.manifests.bridge import WORKING_SIGNAL_CAPPED_MAX_SECONDS, WORKING_SIGNAL_STUB_EXPIRY_SECONDS
 from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:identity",

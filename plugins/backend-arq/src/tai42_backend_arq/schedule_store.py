@@ -25,6 +25,7 @@ from tai42_contract.backend import (
     StoredSchedule,
 )
 from tai42_kit.backend import error_written_since_read, fired_kwargs, read_stored_ownership, rekeyed_kwargs
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_backend_arq import pool
 from tai42_backend_arq.jobs import assert_queued
@@ -41,7 +42,7 @@ from tai42_backend_arq.settings import arq_settings, stored_json
 
 def _decode_optional(value: bytes | None) -> str | None:
     """Decode an optional schedule-hash field, ``None`` when the field is absent."""
-    return value.decode() if value else None
+    return redis_text(value) if value else None
 
 
 #: The hash field holding the words of the schedule's failed fire, or of its removed target.
@@ -217,10 +218,9 @@ class ArqScheduleStore:
     async def set_fire_outcome(
         self, name: str, outcome: ScheduleRowError | None, *, read: ScheduleRowError | None
     ) -> bool:
-        """Write ``outcome`` to the hash's ``fire_error`` unless an error was written there since ``read``.
+        """Decide and write the hash's ``fire_error`` under the schedule's lock.
 
-        The field is read and written under the schedule's lock. It alone decides: the watchdog's failure
-        beside it is not what this write replaces, and stays.
+        The watchdog's failure beside it is not what this write replaces, and stays.
         """
         key = arq_settings().arq_schedule_key(name)
         async with pool.arq_connection() as arq_redis, schedule_lock(arq_redis, name):
@@ -273,7 +273,8 @@ class ArqScheduleStore:
                 mapping_updates["cron_or_interval"] = str(cron_or_interval)
                 if next_run_at_ts is None:
                     _, next_run_at_ts = next_run_after(cron_or_interval, now)
-            assert next_run_at_ts is not None  # noqa: S101 the contract gives at least one change
+            if next_run_at_ts is None:
+                raise ValueError(f"the change of schedule {name!r} gives neither a cadence nor a next run")
             next_job = await safe_schedule_transition(
                 arq_redis,
                 name,

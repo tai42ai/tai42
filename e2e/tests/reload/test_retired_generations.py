@@ -39,7 +39,7 @@ from tai42_e2e.manifests import build_auth_stack
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import StackConfig, StackResources
 from tai42_e2e.variants import Variants
-from tai42_e2e.waiting import WaitTimeoutError
+from tai42_e2e_waiting import WaitTimeoutError
 
 pytestmark = pytest.mark.needs(
     "kind:identity",

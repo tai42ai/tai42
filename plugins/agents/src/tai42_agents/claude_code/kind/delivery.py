@@ -561,7 +561,8 @@ class Delivery:
         if self._watching is not None:
             self._watching.cancel()
             self._watching = None
-        assert self._ended is not None  # noqa: S101 - set at the open this end follows
+        if self._ended is None:
+            raise RuntimeError("an end follows no open of the delivery")
         self._ended.set_result((cause, reported))
         for reply in self._waiting.values():
             if not reply.done():
@@ -641,7 +642,8 @@ class Delivery:
 
     async def _act(self, frame: UpFrame) -> None:
         engine = self._engine
-        assert engine is not None  # noqa: S101 - set at the hello this frame follows
+        if engine is None:
+            raise RuntimeError("a frame of the engine follows no hello")
         if isinstance(frame, EventFrame | TurnDoneFrame | FailFrame):
             if frame.seq > engine.acted_through:
                 if isinstance(frame, FailFrame):

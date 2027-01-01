@@ -25,6 +25,14 @@ from tai42_skeleton.operations.errors import operator_message
 
 logger = logging.getLogger(__name__)
 
+# The attribute of a handled exception that carries the id its masked reply was sent under.
+_HANDLED_ERROR_ID = "error_id"
+
+
+def handled_error_id(exc: Exception) -> str | None:
+    """The id :func:`internal_error_handler` answered ``exc`` under, or ``None`` when it did not answer it."""
+    return getattr(exc, _HANDLED_ERROR_ID, None)
+
 
 async def internal_error_handler(request: Request, exc: Exception) -> Response:
     """Uniform 500 for an unexpected application exception on any adapter route.
@@ -55,11 +63,11 @@ def _masked_error_body(request: Request, exc: Exception) -> dict[str, Any]:
     # ``__dict__`` cannot accept the stamp; the id already rides the response body
     # and the log line, so a failed stamp must never break this last-resort handler.
     with contextlib.suppress(AttributeError):
-        exc.error_id = error_id  # pyright: ignore[reportAttributeAccessIssue]
+        setattr(exc, _HANDLED_ERROR_ID, error_id)
     return {"error": "Internal Server Error", "error_id": error_id}
 
 
-async def not_found_handler(request: Request, exc: Exception) -> Response:
+async def not_found_handler(request: Request, exc: Exception) -> Response:  # noqa: ARG001 - the server hands every error handler the request and the error
     """Render the router's native 404 as the shared JSON error envelope on any adapter route.
 
     Registered for status ``404`` only, so a known route addressed with the wrong method keeps
@@ -70,7 +78,7 @@ async def not_found_handler(request: Request, exc: Exception) -> Response:
     return JSONResponse({"error": "not found"}, status_code=404)
 
 
-async def core_plugin_boot_error_handler(request: Request, exc: Exception) -> Response:
+async def core_plugin_boot_error_handler(request: Request, exc: Exception) -> Response:  # noqa: ARG001 - the server hands every error handler the request beside the error
     """Surface a manifest plugin that could not load during a live rebuild, verbatim.
 
     A reload door drives an epoch rebuild; a manifest-declared module that is incompatible
@@ -85,7 +93,7 @@ async def core_plugin_boot_error_handler(request: Request, exc: Exception) -> Re
     return JSONResponse({"error": operator_message(exc)}, status_code=500)
 
 
-async def schema_gate_error_handler(request: Request, exc: Exception) -> Response:
+async def schema_gate_error_handler(request: Request, exc: Exception) -> Response:  # noqa: ARG001 - the server hands every error handler the request beside the error
     """Surface a rebuild refused by the schema gate, verbatim.
 
     A reload door drives an epoch rebuild; the schema gate refuses THAT rebuild before any
@@ -152,7 +160,7 @@ async def fleet_broadcast_error_handler(request: Request, exc: Exception) -> Res
     return JSONResponse(body, status_code=500)
 
 
-async def server_reloading_handler(request: Request, exc: Exception) -> Response:
+async def server_reloading_handler(request: Request, exc: Exception) -> Response:  # noqa: ARG001 - the server hands every error handler the request and the error
     """The reload gate's retriable 503 for work refused while a config reload holds the gate."""
     return reload_gate.reject_response()
 

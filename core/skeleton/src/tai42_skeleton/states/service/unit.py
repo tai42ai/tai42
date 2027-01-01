@@ -53,6 +53,7 @@ from tai42_kit.states.record_validation import validate_document
 from tai42_kit.utils.data import current_user
 from tai42_kit.utils.error_text import named_error_text
 
+from tai42_skeleton.states.outbox import enqueue
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key
@@ -435,16 +436,13 @@ class _StateUnit:
         ``set_key`` names the whole as one write set: recorded with it, and where it is recorded already nothing is
         written and every staged write answers unapplied.
         """
-        # The outbox imports the unit's staging shapes; the unit reaches it at commit.
-        from tai42_skeleton.states.outbox.enqueue import dispatch_pending_save, insert_pending_save
-
         async with self._staging:
             self._ensure_open()
             items, subjects, calls, provisional = self.pending_save()
             held = self._outcome.sets
             outcome_writes = self._outcome.write_count()
             outcome_calls = self._outcome.call_count()
-            inserted = await insert_pending_save(
+            inserted = await enqueue.insert_pending_save(
                 self._service,
                 items,
                 subjects,
@@ -463,7 +461,7 @@ class _StateUnit:
         row_id = inserted.row_id
         if row_id is None:
             return UnitCommitResult(results=provisional, outcome_writes=outcome_writes, outcome_calls=outcome_calls)
-        await dispatch_pending_save(self._service, row_id, has_records=bool(items), has_calls=bool(calls))
+        await enqueue.dispatch_pending_save(self._service, row_id, has_records=bool(items), has_calls=bool(calls))
         return UnitCommitResult(
             results=provisional,
             outbox_id=str(row_id),
@@ -480,16 +478,13 @@ class _StateUnit:
         fails, a cancelled one included, may have landed, so it is never tried again: the unit ends
         with it, and every later act on the unit raises :class:`StateUnitSaveFailedError` from its error.
         """
-        # The outbox imports the unit's staging shapes; the unit reaches it at a save.
-        from tai42_skeleton.states.outbox.enqueue import dispatch_pending_save, insert_staged_save
-
         async with self._staging:
             self._ensure_no_failed_save()
             if self._closed or not self._staged:
                 return UnitCommitResult()
             items, subjects, _calls, provisional = self.pending_save()
             try:
-                saved = await insert_staged_save(self._service, items, subjects)
+                saved = await enqueue.insert_staged_save(self._service, items, subjects)
             except BaseException as exc:
                 self._save_failure = exc
                 self._closed = True
@@ -497,7 +492,7 @@ class _StateUnit:
                 raise
             self._saved_subject_keys |= saved.subject_keys
             self._clear_staging()
-        await dispatch_pending_save(self._service, saved.row_id, has_records=True, has_calls=False)
+        await enqueue.dispatch_pending_save(self._service, saved.row_id, has_records=True, has_calls=False)
         return UnitCommitResult(results=provisional, outbox_id=str(saved.row_id))
 
     async def discard(self) -> None:

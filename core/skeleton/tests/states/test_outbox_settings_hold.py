@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from tai42_skeleton.states.outbox import apply as apply_mod
+from tai42_skeleton.states.store import PostgresStatesStore
 
 from .._fakes.configuration_race import Pause
 from .._settings_hold import held_while_parked
@@ -43,10 +44,10 @@ async def test_run_calls_suspended_in_its_deferred_call_holds_no_retired_setting
         await gate()
 
     monkeypatch.setattr(apply_mod, "_run_under_claim", _call_running)
-    service = SimpleNamespace(_store=_Store())
+    service: Any = SimpleNamespace(_store=_Store())
 
     held = await held_while_parked(
-        lambda: apply_mod.run_calls(service, 1),  # type: ignore[arg-type]
+        lambda: apply_mod.run_calls(service, 1),
         gate,
         caplog,
         held_types=(".StatesSettings",),
@@ -62,14 +63,14 @@ async def test_a_failure_record_suspended_on_the_store_holds_no_retired_settings
 ) -> None:
     recorded: list[dict[str, Any]] = []
 
-    class _Store:
-        async def outbox_record_failure(self, row_id: int, **kwargs: Any) -> tuple[str, int, float]:
+    class _Store(PostgresStatesStore):
+        async def outbox_record_failure(self, row_id: int, **kwargs: Any) -> tuple[Any, int, float]:
             recorded.append(kwargs)
             await gate()
             return ("pending", 1, 1.0)
 
     def door() -> Coroutine[Any, Any, Any]:
-        return apply_mod._attempt_failed(_Store(), 1, "records", RuntimeError("boom"), claim=None)  # type: ignore[arg-type]
+        return apply_mod._attempt_failed(_Store(), 1, "records", RuntimeError("boom"), claim=None)
 
     held = await held_while_parked(door, gate, caplog, held_types=(".StatesSettings",))
 

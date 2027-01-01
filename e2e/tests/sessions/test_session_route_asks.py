@@ -289,7 +289,7 @@ async def test_a_route_delivered_turn_s_ask_is_answered_by_the_route_s_key_and_b
             reply = json.loads((await turn_reply(owner, session_id, count=number)).removeprefix("echo: "))
             assert (reply["outcome"], reply["answer"]["answer"]) == ("answered", text)
         assert answered_by[0] != answered_by[1]
-        await close(owner, session_id)
+        await close(owner, await route_opened_session(owner, route))
 
 
 _REFUSED = "answer does not match schema: "

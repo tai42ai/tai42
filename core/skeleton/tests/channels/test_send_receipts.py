@@ -87,7 +87,7 @@ async def test_index_read_error_resolves_to_a_benign_miss(
     async def _boom(key: str) -> str | None:
         raise ConnectionError("interactions redis down")
 
-    kv.get = _boom  # type: ignore[method-assign]
+    kv.get = _boom
 
     with caplog.at_level("WARNING"):
         hit = await send_receipts.record_send_receipt("whatsapp", "wamid-x", DeliveryReceipt.DELIVERED)

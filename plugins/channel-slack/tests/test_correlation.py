@@ -97,11 +97,8 @@ def _view(view_id: str = "V1", interaction_id: str = "int-9", **changes: Any) ->
 # -- the thread store as the contract port ---------------------------
 
 
-async def test_thread_set_get_round_trip(fake_redis):
-    stored = await slack_thread_correlation_store.set_correlation(
-        "11.22", _corr(interaction_id="int-9"), ttl_seconds=60
-    )
-    assert stored is True
+async def test_thread_reserve_get_round_trip(fake_redis):
+    await slack_thread_correlation_store.reserve("11.22", _corr(interaction_id="int-9"))
     got = await slack_thread_correlation_store.get_correlation("11.22")
     assert got is not None
     assert got.callback_url == _CALLBACK
@@ -119,7 +116,7 @@ async def test_thread_round_trip_carries_on_mismatch(fake_redis):
         ttl_deadline=_deadline(),
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
     )
-    await slack_thread_correlation_store.set_correlation("11.22", entry, ttl_seconds=60)
+    await slack_thread_correlation_store.reserve("11.22", entry)
 
     got = await slack_thread_correlation_store.get_correlation("11.22")
     assert got is not None
@@ -127,7 +124,7 @@ async def test_thread_round_trip_carries_on_mismatch(fake_redis):
 
 
 async def test_thread_round_trip_defaults_the_policy_when_unset(fake_redis):
-    await slack_thread_correlation_store.set_correlation("11.22", _corr(), ttl_seconds=60)
+    await slack_thread_correlation_store.reserve("11.22", _corr())
     got = await slack_thread_correlation_store.get_correlation("11.22")
     assert got is not None
     assert got.on_mismatch is AnswerMismatchPolicy.RETRY
@@ -137,26 +134,17 @@ async def test_thread_get_unknown_returns_none(fake_redis):
     assert await slack_thread_correlation_store.get_correlation("99.99") is None
 
 
-async def test_thread_set_is_nx(fake_redis):
-    first = await slack_thread_correlation_store.set_correlation("11.22", _corr(interaction_id="a"), ttl_seconds=60)
-    assert first is True
-    second = await slack_thread_correlation_store.set_correlation("11.22", _corr(interaction_id="b"), ttl_seconds=60)
-    assert second is False
+async def test_a_held_thread_is_not_reserved_again(fake_redis):
+    await slack_thread_correlation_store.reserve("11.22", _corr(interaction_id="a"))
+    with pytest.raises(PendingReplyExistsError, match="already pending"):
+        await slack_thread_correlation_store.reserve("11.22", _corr(interaction_id="b"))
     held = await slack_thread_correlation_store.get_correlation("11.22")
     assert held is not None
     assert held.interaction_id == "a"
 
 
-@pytest.mark.parametrize("store", [slack_thread_correlation_store, slack_form_correlation_store])
-@pytest.mark.parametrize("ttl", [0, -5])
-async def test_port_non_positive_ttl_raises(fake_redis, store, ttl: int):
-    with pytest.raises(ValueError, match="TTL must be positive"):
-        await store.set_correlation("11.22", _corr(), ttl_seconds=ttl)
-    assert fake_redis.store == {}
-
-
 async def test_thread_release_is_idempotent(fake_redis):
-    await slack_thread_correlation_store.set_correlation("11.22", _corr(), ttl_seconds=60)
+    await slack_thread_correlation_store.reserve("11.22", _corr())
     await slack_thread_correlation_store.release_correlation("11.22")
     assert await slack_thread_correlation_store.get_correlation("11.22") is None
     await slack_thread_correlation_store.release_correlation("11.22")  # no-op, never an error
@@ -420,7 +408,7 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
     monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
     for call in (
-        slack_thread_correlation_store.set_correlation("11.22", _corr(), ttl_seconds=60),
+        slack_thread_correlation_store.reserve("11.22", _corr()),
         slack_thread_correlation_store.get_correlation("11.22"),
         slack_thread_correlation_store.release_correlation("11.22"),
         slack_form_correlation_store.get_correlation("int-9"),

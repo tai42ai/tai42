@@ -8,7 +8,6 @@ idempotency key, so retrying an ambiguous failure risks texting the human twice.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Sequence
 
@@ -16,6 +15,7 @@ import httpx
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.net import error_fields_text
 
 from tai42_channel_twilio.connection import TwilioAccount
 from tai42_channel_twilio.settings import twilio_settings
@@ -112,28 +112,11 @@ _ERROR_FIELDS = ("code", "message", "status", "more_info")
 
 
 def _error_detail(response: httpx.Response) -> str:
-    """Twilio's full documented error object from the parsed body, else raw text.
-
-    Each present field renders as a ``name=<render>`` token in Twilio's fixed order
-    — ``repr(value)`` for a scalar, compact sorted JSON for a list/dict — joined by
-    one space; the whole is bounded to 500 chars so an HTML error page cannot flood
-    the exception. A non-JSON body, or a body that is not a dict, falls back to the
-    raw response text (also bounded).
-    """
+    """Twilio's documented error fields, or the raw text, cut to 500 characters, of a body that is no JSON object."""
     try:
         payload = response.json()
     except ValueError:
         return response.text[:500]
     if not isinstance(payload, dict):
         return response.text[:500]
-    tokens: list[str] = []
-    for name in _ERROR_FIELDS:
-        if name not in payload:
-            continue
-        value = payload[name]
-        if isinstance(value, (list, dict)):
-            render = json.dumps(value, sort_keys=True, separators=(",", ":"))
-        else:
-            render = repr(value)
-        tokens.append(f"{name}={render}")
-    return " ".join(tokens)[:500]
+    return error_fields_text(payload, _ERROR_FIELDS)

@@ -38,8 +38,8 @@ from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.session_rows import opened_by
 from tai42_e2e.session_setup import template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
+from tai42_e2e_waiting import wait_for_async
 
 # A status counts by its message id: the address names the number whose account signs it.
 TWILIO_STATUS_PATH = twilio_status_path(BRIDGE_TWILIO_FROM)
@@ -242,10 +242,6 @@ class BridgeHarness:
         """The sessions ``route_name`` opened, as the seeded root's list reads them: a key the root mints is its."""
         rows = (await self.api().get("/api/sessions"))["items"]
         return [row for row in rows if opened_by(row, "route", route_name)]
-
-    async def set_key_scopes(self, user_id: str, scopes: list[str]) -> None:
-        """Rewrite a key's scopes in place (the de-scope arm of the auto-revocation leg)."""
-        await self.api().put(f"/api/auth/api-keys/{user_id}", json={"scopes": scopes})
 
     async def delete_key(self, user_id: str) -> None:
         await self.api().delete(f"/api/auth/api-keys/{user_id}")

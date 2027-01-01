@@ -247,9 +247,9 @@ async def test_upload_resource_rejects_non_string_content(install) -> None:
     from tai42_skeleton.operations import BadRequestError
 
     with pytest.raises(BadRequestError, match="'content_text' must be a string"):
-        await upload_resource("a", content_text=123)  # type: ignore[arg-type]
+        await upload_resource("a", content_text=123)  # pyright: ignore[reportArgumentType] - the number a body can hold is what the upload refuses as a text
     with pytest.raises(BadRequestError, match="'content_base64' must be a base64 string"):
-        await upload_resource("a", content_base64=123)  # type: ignore[arg-type]
+        await upload_resource("a", content_base64=123)  # pyright: ignore[reportArgumentType] - the number a body can hold is what the upload refuses as base64
 
 
 async def test_delete_resource_of_no_stored_file_is_out_of_reach(install) -> None:

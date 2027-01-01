@@ -14,7 +14,7 @@ from tai42_e2e.seeding import SeededKey
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.timing import timed
 from tai42_e2e.tool_calls import BIND_DEADLINE, wait_served
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._command_support import api_of, command_body, make_connector
 

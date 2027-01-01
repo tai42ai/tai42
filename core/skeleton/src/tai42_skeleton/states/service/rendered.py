@@ -45,7 +45,7 @@ def rendered_digest(served: RenderedStateTemplate) -> str:
 
 @dataclass(frozen=True, slots=True)
 class RenderedEntry:
-    """One template rendered: every program body, the declarations check, the input order and sibling prelude.
+    """One template rendered: every program body, the input order and sibling prelude.
 
     ``served`` is the facet's :class:`~tai42_contract.states.models.RenderedStateTemplate`, built once
     and shared by every caller as a read-only value.
@@ -54,7 +54,6 @@ class RenderedEntry:
     template: StateTemplate
     fragment: dict[str, Any]
     bodies: dict[str, str]
-    declarations_check: str | None
     input_order: tuple[str, ...]
     sibling_prelude: str
     served: RenderedStateTemplate

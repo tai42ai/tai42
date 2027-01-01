@@ -16,24 +16,24 @@ import subprocess
 import sys
 import threading
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Self
 
 import pytest
 import redis
 from kombu import pools
+from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_celery.core import liveness_step
-from tai42_backend_celery.core.settings import celery_settings
 from tai42_backend_celery.core.tasks import AsyncTask
 
 _BROKER_ENV = "TAI_TEST_CELERY_BROKER"
 _RELAY_PROGRAM = Path(__file__).with_name("_tcp_relay.py")
 
 
-@pytest.fixture
-def live_broker() -> str:
+def live_broker_url() -> str:
     """The live Redis broker URL ``TAI_TEST_CELERY_BROKER`` names, pinged; fails the calling test, naming the
     variable, when it is unset."""
     url = os.environ.get(_BROKER_ENV, "")
@@ -132,7 +132,7 @@ def _app_on(monkeypatch: pytest.MonkeyPatch, url: str, *, result_retry_attempts:
     monkeypatch.setenv("CELERY_RESULT_BACKEND_RETRY_ATTEMPTS", str(result_retry_attempts))
     for key in ("CELERY_BROKER_READ_URL", "CELERY_BROKER_WRITE_URL"):
         monkeypatch.delenv(key, raising=False)
-    celery_settings.cache_clear()
+    reset_all_settings()
     # kombu keeps its connection and producer pools process-wide, keyed by broker; an
     # earlier app on the same broker would hand this app connections built with its settings.
     pools.reset()
@@ -151,9 +151,9 @@ def _app_on(monkeypatch: pytest.MonkeyPatch, url: str, *, result_retry_attempts:
     return app
 
 
-@pytest.fixture
-def run_worker() -> Iterator[Any]:
-    """Start a worker for an app in a background thread, solo unless the options say otherwise; stopped at teardown.
+@contextmanager
+def worker_threads() -> Iterator[Callable[..., Any]]:
+    """Start a worker for an app in a background thread, solo unless the options say otherwise; stopped at the end.
 
     The thread runs the worker's hub as the fork gate's engine loop, as the worker runtime runs it.
     """
@@ -212,7 +212,7 @@ def run_worker() -> Iterator[Any]:
         # Hosting a worker in-process arms Celery's "never call get() in a task"
         # guard process-wide; disarm it so later tests can collect results.
         _state._set_task_join_will_block(False)
-        celery_settings.cache_clear()
+        reset_all_settings()
 
 
 def _result(app: Any, timeout: float) -> int:

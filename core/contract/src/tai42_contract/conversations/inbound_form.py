@@ -26,7 +26,7 @@ def _check_object_shape_and_depth(value: object, what: str) -> None:
     # nesting stays within ``INBOUND_FORM_MAX_DEPTH`` container levels — checked ITERATIVELY, so an
     # arbitrarily deep (or self-referential) payload is a clean refusal, never a ``RecursionError``.
     if not isinstance(value, dict):
-        raise ValueError(f"{what} must be a JSON object")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"{what} must be a JSON object")  # noqa: TRY004 - the documented ValueError of the submission check, which the form validators wrap
     stack: list[tuple[object, int]] = [(value, 1)]
     while stack:
         node, depth = stack.pop()
@@ -36,7 +36,7 @@ def _check_object_shape_and_depth(value: object, what: str) -> None:
             children = cast("Mapping[object, object]", node)
             for key in children:
                 if not isinstance(key, str):
-                    raise ValueError(f"{what} object keys must be strings")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+                    raise ValueError(f"{what} object keys must be strings")  # noqa: TRY004 - a key at any depth of the submission is refused by the same documented ValueError as its value
             stack.extend((child, depth + 1) for child in children.values())
         elif isinstance(node, (list, tuple)):
             stack.extend((child, depth + 1) for child in cast("Sequence[object]", node))

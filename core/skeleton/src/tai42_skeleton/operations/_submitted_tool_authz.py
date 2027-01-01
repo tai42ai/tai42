@@ -24,7 +24,7 @@ async def authorize_submitted_tool(tool_name: str, arguments: dict[str, Any]) ->
 
     The request caller's decision (:func:`authorize_caller_tool_call`) over the live tool surface.
     Raises ``PermissionDeniedError`` (403) on a deny and the retriable
-    ``OperationSurfaceUnsettledError`` (503) mid-rebuild.
+    ``OperationSurfaceUnsettledError`` (503) while the operation surface is empty.
     """
     app = cast("TaiMCP", tai42_app)
     await authorize_caller_tool_call(tool_name, arguments, tools=app.tools, preset_manager=app.preset_manager)

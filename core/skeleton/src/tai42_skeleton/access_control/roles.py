@@ -52,11 +52,13 @@ class StoredRole(RoleDefinition):
     (:func:`~tai42_skeleton.access_control.role_surface.served_grants`).
     """
 
-    grants: dict[str, Literal["none", "read", "write"]] | None
+    grants: dict[str, Literal["none", "read", "write"]] | None  # pyright: ignore[reportIncompatibleVariableOverride] - a stored role may hold no map
 
     @field_validator("grants")
     @classmethod
-    def _check_grants(cls, value: dict[str, str] | None) -> dict[str, str] | None:
+    def _check_grants(  # pyright: ignore[reportIncompatibleMethodOverride] - checks the wider field above
+        cls, value: dict[str, str] | None
+    ) -> dict[str, str] | None:
         return None if value is None else super()._check_grants(value)
 
 

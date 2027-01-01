@@ -15,15 +15,18 @@ import threading
 import time
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from types import SimpleNamespace
+from typing import override
 
 import pytest
 from tai42_kit.time_testing import park_until_blocking
 
 from tai42_e2e.rabbitx import RabbitAdmin, broker_user
+from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.topology import InfraUnavailableError
 from tai42_e2e.variants.backends import CeleryVariant
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
+
+from ._unbooted_stack import unserved_infra
 
 pytestmark = pytest.mark.needs("no-stack")
 
@@ -62,7 +65,8 @@ class _ManagementStub:
                 self.end_headers()
                 self.wfile.write(b"{}")
 
-            def log_message(self, *args: object) -> None:
+            @override
+            def log_message(self, format: str, *args: object) -> None:
                 return None
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -94,13 +98,13 @@ def stub() -> Iterator[_ManagementStub]:
 
 def test_a_leased_vhost_is_granted_to_the_user_the_amqp_url_connects_as(stub: _ManagementStub) -> None:
     port = stub.url.rsplit(":", 1)[-1]
-    settings = SimpleNamespace(
+    settings = HarnessSettings(
         rabbitmq_url="amqp://app:pw@127.0.0.1:5672",
         rabbitmq_management_url=f"http://harness:secret@127.0.0.1:{port}",
         boot_timeout=5.0,
     )
 
-    lease = CeleryVariant().allocate_broker(SimpleNamespace(settings=settings), "grant")  # type: ignore[arg-type]
+    lease = CeleryVariant().allocate_broker(unserved_infra(settings), "grant")
 
     assert stub.puts == ["/api/vhosts/tai42_e2e_grant", "/api/permissions/tai42_e2e_grant/app"]
     assert lease is not None
@@ -153,7 +157,8 @@ class _RefusingHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def log_message(self, *args: object) -> None:
+    @override
+    def log_message(self, format: str, *args: object) -> None:
         return None
 
 
@@ -162,11 +167,11 @@ def test_a_broker_that_refuses_the_harness_user_names_the_user_and_both_fixes() 
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        settings = SimpleNamespace(
+        settings = HarnessSettings(
             rabbitmq_management_url=f"http://tai42:tai42@127.0.0.1:{server.server_address[1]}", boot_timeout=5.0
         )
         with pytest.raises(InfraUnavailableError) as raised:
-            CeleryVariant().infra_check(settings)  # type: ignore[arg-type]
+            CeleryVariant().infra_check(settings)
         message = str(raised.value)
         assert "refused the harness user 'tai42'" in message
         assert "set them to the user and password of deploy/rabbitmq/rabbitmq.conf" in message

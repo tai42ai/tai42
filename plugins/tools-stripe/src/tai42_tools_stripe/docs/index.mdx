@@ -1,6 +1,6 @@
 ---
-title: "Stripe payment tools"
-description: "The eight Stripe checkout, reconciliation and webhook-endpoint tools, the Stripe connection they act as, and their settings."
+title: 'Stripe payment tools'
+description: 'The eight Stripe checkout, reconciliation and webhook-endpoint tools, the Stripe connection they act as, and their settings.'
 ---
 
 Eight tools: four that take a payment through Stripe Checkout and reconcile the result
@@ -28,11 +28,11 @@ connection](/studio/screens#sharing-a-connection)); no command does that.
 
 ## Configuration
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `STRIPE_API_BASE` | `https://api.stripe.com` | Stripe API origin. |
-| `STRIPE_REQUEST_TIMEOUT_SECONDS` | `20` | Per-request HTTP timeout in seconds. |
-| `STRIPE_RECONCILE_ANSWER_INTERVAL_SECONDS` | `1.2` | Serial pacing between answers in a reconciliation run, so a batch does not burst the callback door. |
+| Variable                                   | Default                  | Effect                                                                                              |
+| ------------------------------------------ | ------------------------ | --------------------------------------------------------------------------------------------------- |
+| `STRIPE_API_BASE`                          | `https://api.stripe.com` | Stripe API origin.                                                                                  |
+| `STRIPE_REQUEST_TIMEOUT_SECONDS`           | `20`                     | Per-request HTTP timeout in seconds.                                                                |
+| `STRIPE_RECONCILE_ANSWER_INTERVAL_SECONDS` | `1.2`                    | Serial pacing between answers in a reconciliation run, so a batch does not burst the callback door. |
 
 Two further values are read under their unprefixed platform names, shared with the
 rest of the deployment: `TAI_BRIDGE_CALLBACK_SECRET` (signs the answer the tools post

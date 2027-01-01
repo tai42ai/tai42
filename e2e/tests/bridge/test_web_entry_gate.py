@@ -30,8 +30,8 @@ import redis as redis_lib
 
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient, get_chat_page, session_cookie_name
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, create_web_tool_route
 

@@ -9,14 +9,10 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import Any, Final
 
-from psycopg.rows import dict_row
 from pydantic import Field
 from tai42_contract.states.ownership import JqLibraryFileOwnership
-from tai42_kit.clients.impl.postgres import read_connection
-from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, require_owned_rows
+from tai42_skeleton.db.owned_rows import owned_rows_pool, ownership_column, read_owned_rows, require_owned_rows
 
 _STORE: Final = "jq library file store"
 
@@ -34,11 +30,8 @@ def _file(row: Mapping[str, Any]) -> JqLibraryFile:
 
 async def list_library_files() -> list[JqLibraryFile]:
     """Every uploaded file, in key order; a deployment with no skeleton database holds none."""
-    if not component_store_configured(SKELETON_COMPONENT):
-        return []
-    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute("SELECT key, ownership, source FROM jq_library_files ORDER BY key")
-        return [_file(row) for row in await cur.fetchall()]
+    rows = await read_owned_rows(_STORE, "SELECT key, ownership, source FROM jq_library_files ORDER BY key")
+    return [_file(row) for row in rows]
 
 
 def require_library_store() -> None:

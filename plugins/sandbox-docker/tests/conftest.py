@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib
 import json
 import posixpath
 import tarfile
@@ -24,7 +25,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 import fakeredis
 import pytest
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
+from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxStreamChunk
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.sandbox import put_reach_in_force
@@ -34,6 +36,9 @@ from tai42_kit.sandbox.network import ReachPolicy
 
 if TYPE_CHECKING:
     from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
+    from tai42_sandbox_docker.provider import DockerSandbox
+    from tai42_sandbox_docker.sessions import DockerSandboxSession
+    from tai42_sandbox_docker.settings import DockerSandboxSettings
 
 # -- The ledger's in-process Redis ---------------------------------------------
 
@@ -78,17 +83,11 @@ class StubApp:
         self.sandboxes = StubSandboxes()
 
 
-from tai42_contract.app import tai42_app  # noqa: E402
-
 _stub_app = StubApp()
 tai42_app.bind(_stub_app)
 
 # Imported AFTER the bind so the import-time registration lands in the stub.
-import tai42_sandbox_docker  # noqa: E402,F401
-from tai42_sandbox_docker.engine_connection import EngineConnection  # noqa: E402
-from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402
-from tai42_sandbox_docker.sessions import DockerSandboxSession  # noqa: E402
-from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
+importlib.import_module("tai42_sandbox_docker")
 
 
 @pytest.fixture
@@ -847,15 +846,15 @@ class FakeHelperContainer:
 
 
 class FakeEventContent:
-    """The body of the engine's event stream: it ends when the engine does."""
+    """The body of the engine's event stream: it holds no event, and ends when the engine does."""
 
     def __init__(self) -> None:
         self.ended = asyncio.Event()
 
     async def iter_any(self) -> AsyncIterator[bytes]:
         await self.ended.wait()
-        return
-        yield
+        for event in tuple[bytes]():
+            yield event
 
 
 class FakeEventResponse:
@@ -902,8 +901,9 @@ class _Containers:
         self._docker.store_containers.append(container)
         return container
 
-    # ``all`` mirrors the docker-py containers.list(all, filters) signature this fake stands in for.
-    async def list(self, *, all: Any = None, filters: Any = None) -> list[FakeContainer]:  # noqa: A002
+    # Called with what the engine client's own ``list`` takes: ``all`` and ``filters``.
+    async def list(self, **asked: Any) -> list[FakeContainer]:
+        filters = asked.get("filters")
         wanted = json.loads(filters)["label"] if filters else []
 
         def carries(container: FakeContainer) -> bool:
@@ -1006,7 +1006,7 @@ class _Images:
             if selected(name, image)
         ]
 
-    async def delete(self, name: str, *, force: bool = False, noprune: bool = False) -> list[dict[str, Any]]:
+    async def delete(self, name: str, *, force: bool = False) -> list[dict[str, Any]]:
         assert not force
         if self._docker.store_images.pop(name, None) is None:
             raise _not_found("image", name)
@@ -1253,6 +1253,8 @@ def fake_docker() -> FakeDocker:
 
 def docker_settings(**fields: Any) -> DockerSandboxSettings:
     """The provider's settings for an engine at ``tcp://engine:2376``, ``fields`` set over them."""
+    from tai42_sandbox_docker.settings import DockerSandboxSettings  # imported after the stub app binds
+
     settings: dict[str, Any] = {"host": "tcp://engine:2376", "netfilter_image": NETFILTER_IMAGE}
     settings.update(fields)
     return DockerSandboxSettings(**settings)
@@ -1260,12 +1262,16 @@ def docker_settings(**fields: Any) -> DockerSandboxSettings:
 
 def engine_error(exc: DockerError) -> SandboxError:
     """``exc`` typed as the engine connection of every session types it."""
+    from tai42_sandbox_docker.engine_connection import EngineConnection  # imported after the stub app binds
+
     return EngineConnection(docker_settings).engine_error(exc)
 
 
 def docker_sandbox(fake_docker: FakeDocker, **settings_fields: Any) -> DockerSandbox:
     """The provider on ``fake_docker`` under :func:`docker_settings` of ``settings_fields``, its permissive policy
     bound."""
+    from tai42_sandbox_docker.provider import DockerSandbox  # imported after the stub app binds
+
     return with_permissive_policy(
         DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings(**settings_fields))
     )
@@ -1292,6 +1298,9 @@ def container_session(
 ) -> DockerSandboxSession:
     """A session on ``container`` with no engine behind it, its execs attached by ``attach``, the container's own
     where none is given."""
+    from tai42_sandbox_docker.provider import DockerSandbox
+    from tai42_sandbox_docker.sessions import DockerSandboxSession  # imported after the stub app binds
+
     sandbox = DockerSandbox(
         docker=object(), attach=container.attach_exec if attach is None else attach, settings=docker_settings()
     )

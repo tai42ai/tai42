@@ -20,7 +20,7 @@ from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_reach import CALLER, bound_caller
 from .._fakes.live_principals import every_owner_live
 from .._fakes.owned_records import FixtureRecord, registered_records
-from .fake_service_store import _STATE
+from .fake_service_store import _STATE, fake_store_of
 
 _OWN = FixtureRecord(owner=CALLER)
 _OTHERS = FixtureRecord(owner="someone-else")
@@ -53,7 +53,7 @@ async def _bound_state(monkeypatch: pytest.MonkeyPatch, svc: StatesService, rows
 
     monkeypatch.setattr(states_ops, "states_facet", lambda: svc)
     await svc.put_declaration(_STATE)
-    svc._store.own_state("alerts", StateOwnership(owner=CALLER))  # type: ignore[attr-defined]
+    fake_store_of(svc).own_state("alerts", StateOwnership(owner=CALLER))
     svc.register_consumer_lister("fixture", lister)
 
 

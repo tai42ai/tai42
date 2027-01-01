@@ -58,7 +58,7 @@ async def test_the_start_line_of_a_tool_job_hides_its_arguments_and_the_tool_rec
     stub_app: StubApp, queue: ArqRedis, bind_pool: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
     bind_pool(queue)
-    stub_app.tools.reply.return_value = "saved"
+    stub_app.tool_reply.return_value = "saved"
     async_task: Any = next(
         extension
         for extension in stub_app.extensions.registered["async_task"]
@@ -74,7 +74,7 @@ async def test_the_start_line_of_a_tool_job_hides_its_arguments_and_the_tool_rec
         f"← {job_id}:tool_execution ● 'saved'",
     ]
     assert _VALUE not in caplog.text
-    stub_app.tools.reply.assert_awaited_once_with("replace_variable", {"name": "KEY", "value": _VALUE})
+    stub_app.tool_reply.assert_awaited_once_with("replace_variable", {"name": "KEY", "value": _VALUE})
 
 
 @pytest.mark.parametrize("value", [_VALUE, f"{_VALUE}) try=7", _VALUE * 20], ids=["short", "tail in it", "cut by arq"])

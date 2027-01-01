@@ -67,7 +67,7 @@ class _NeverReachesSession(FakeSandboxSession):
             raise SandboxExecTimeoutError(timeout_seconds=timeout_seconds, stdout_len=0, stderr_len=0)
         return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
-    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float | None) -> FakeExecHandle:
         if _is_judged_exec(argv):
             return self.handle_cls(argv, timeout_seconds=timeout_seconds)
         return super()._interactive(argv, timeout_seconds=timeout_seconds)

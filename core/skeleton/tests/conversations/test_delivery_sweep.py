@@ -201,7 +201,7 @@ async def test_the_periodic_loop_runs_every_recovery_pass(monkeypatch):
 
     class _Routes(FakeManager):
         async def list_routes(self):
-            return {"alpha": object()}, 0
+            return {"alpha": _channel_route("alpha")}, 0
 
     monkeypatch.setattr(delivery_module, "sweep_stalled_deliveries", _broken_delivery_pass)
     monkeypatch.setattr(delivery_sweep_module, "redrive_accepted", _intake_pass)
@@ -234,7 +234,7 @@ async def test_the_prune_pass_is_handed_every_live_route_and_the_last_cursor(mon
 
     class _Routes(FakeManager):
         async def list_routes(self):
-            return {"alpha": object(), "beta": object()}, 0
+            return {name: _channel_route(name) for name in ("alpha", "beta")}, 0
 
     serve_delivery_manager(monkeypatch, _Routes)
     monkeypatch.setattr(records_module.ConversationRecordStore, "prune_expired_terminal_indexes", _prune_pass)
@@ -327,7 +327,7 @@ def _count_row_reads(delivery_redis: FakeRecordRedis) -> list[str]:
         reads.append(key.rsplit(":", 1)[-1])
         return await real(key)
 
-    delivery_redis.hgetall = hgetall  # type: ignore[method-assign]
+    delivery_redis.hgetall = hgetall
     return reads
 
 

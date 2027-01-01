@@ -6,6 +6,8 @@ its own registration for the side-effect; re-importing this leaf alone leaves th
 sibling cached, so a reload must pop the sibling extra to re-fire it too.
 """
 
+import importlib
+
 from _regprobe import register_route
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -22,4 +24,4 @@ async def status(request: Request) -> Response:
 
 register_route("/status", "GET", OWNER, status)
 
-import dual_route_plugin.inbound  # noqa: E402, F401  (route registration side-effect)
+importlib.import_module("dual_route_plugin.inbound")

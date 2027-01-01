@@ -201,15 +201,15 @@ async def test_a_model_run_in_a_node_of_a_declared_graph_is_recorded_as_sent(
     builder = StateGraph(_Asked)
     builder.add_node("ask", node)
     builder.add_edge(START, "ask")
-    config = bind_run_trace(None, _CONTEXT, chain_payloads="producer")
     run_id = uuid4()
+    config: Any = {**bind_run_trace(None, _CONTEXT, chain_payloads="producer"), "run_id": run_id}
 
     def build(value: Any) -> Any:
         built.append(value)
         return "the root's own"
 
     with declared_chain_payload(run_id, build):
-        await builder.compile().ainvoke({"text": "go"}, {**config, "run_id": run_id})  # pyright: ignore[reportArgumentType]
+        await builder.compile().ainvoke({"text": "go"}, config)
 
     records = finished_observations(writer, exporter)
     [request] = [r for r in records if r.kind is SpanKind.LLM]

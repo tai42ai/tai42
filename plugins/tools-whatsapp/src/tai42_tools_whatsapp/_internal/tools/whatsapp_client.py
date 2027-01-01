@@ -14,14 +14,13 @@ raised text. Any caller value placed into a URL path or query is percent-encoded
 from __future__ import annotations
 
 import json
-from typing import Any, cast
+from typing import Any
 from urllib.parse import quote
 
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
-from tai42_contract.app import tai42_app
 from tai42_contract.connectors import ResolvedConnection
-from tai42_kit.clients.impl.curl import CurlClient
+from tai42_kit.clients import request_once
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 # Hard page ceiling on the template-list cursor follow: Graph pages with a ``paging.next`` URL, and
@@ -61,37 +60,34 @@ def _account_url(connection: ResolvedConnection, edge: str) -> str:
     return f"{whatsapp_settings().api_base_url}/{quote(connection.details['waba_id'], safe='')}/{edge}"
 
 
-async def _http_request(
+def _templates_url(connection: ResolvedConnection) -> str:
+    return _account_url(connection, "message_templates")
+
+
+async def _graph_json(
+    connection: ResolvedConnection,
     method: str,
     url: str,
     *,
-    headers: dict[str, str],
-    data: str | None = None,
+    act: str,
+    body: dict[str, Any] | None = None,
     params: dict[str, str] | None = None,
-) -> tuple[int, dict[str, str], str]:
-    """Issue one request through a fresh curl session and return ``(status, headers, body text)``.
+) -> dict[str, Any]:
+    """The JSON Graph answers one request with under ``connection``'s token; ``body`` is sent as JSON.
 
-    Headers are lowercased. Redirects are OFF: every Graph call carries
-    ``Authorization: Bearer <token>`` and libcurl replays custom headers across a
-    redirect hop — a 302 off Graph would hand that header to another host.
+    A non-2xx raises loudly naming ``act``, with Graph's status and body; no header content is ever echoed.
     """
-    session_ctx = tai42_app.clients.client_ctx(CurlClient, session_params={}, fresh=True)
-    async with session_ctx as session:
-        resp = await session.request(
-            url=url,
-            method=cast("Any", method),
-            headers=headers,
-            data=data,
-            params=params,
-            timeout=whatsapp_settings().http_timeout_seconds,
-            allow_redirects=False,
-        )
-        resp_headers = {key.lower(): value for key, value in resp.headers.items() if value is not None}
-        return resp.status_code, resp_headers, resp.text
-
-
-def _templates_url(connection: ResolvedConnection) -> str:
-    return _account_url(connection, "message_templates")
+    headers = _auth_headers(connection)
+    data: str | None = None
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+        data = json.dumps(body)
+    status, _resp_headers, text = await request_once(
+        method, url, headers=headers, data=data, params=params, timeout=whatsapp_settings().http_timeout_seconds
+    )
+    if not 200 <= status < 300:
+        raise ValueError(f"WhatsApp {act} failed: HTTP {status} {text}")
+    return json.loads(text)
 
 
 async def register_template(
@@ -102,12 +98,8 @@ async def register_template(
     ``components`` is the Graph-shaped component list passed through unchanged. A non-2xx raises
     loudly with Graph's status and body; no request-header content is echoed into the raised text.
     """
-    body = json.dumps({"name": name, "language": language, "category": category, "components": components})
-    headers = {**_auth_headers(connection), "Content-Type": "application/json"}
-    status, _resp_headers, text = await _http_request("POST", _templates_url(connection), headers=headers, data=body)
-    if not 200 <= status < 300:
-        raise ValueError(f"WhatsApp template register failed: HTTP {status} {text}")
-    return json.loads(text)
+    body = {"name": name, "language": language, "category": category, "components": components}
+    return await _graph_json(connection, "POST", _templates_url(connection), act="template register", body=body)
 
 
 async def list_templates(connection: ResolvedConnection) -> list[dict[str, Any]]:
@@ -118,16 +110,12 @@ async def list_templates(connection: ResolvedConnection) -> list[dict[str, Any]]
     forever. A non-2xx on any page raises loudly with Graph's status and body.
     """
     url: str | None = _templates_url(connection)
-    headers = _auth_headers(connection)
     templates: list[dict[str, Any]] = []
     pages = 0
     while url is not None:
         if pages >= _LIST_PAGE_CEILING:
             raise ValueError(f"WhatsApp message template list exceeded its {_LIST_PAGE_CEILING}-page ceiling")
-        status, _resp_headers, text = await _http_request("GET", url, headers=headers)
-        if not 200 <= status < 300:
-            raise ValueError(f"WhatsApp template list failed: HTTP {status} {text}")
-        payload = json.loads(text)
+        payload = await _graph_json(connection, "GET", url, act="template list")
         pages += 1
         templates.extend(payload.get("data") or [])
         url = (payload.get("paging") or {}).get("next")
@@ -141,12 +129,9 @@ async def delete_template(connection: ResolvedConnection, name: str) -> dict[str
     percent-encodes it and it cannot inject further query parameters. A non-2xx raises loudly with
     Graph's status and body.
     """
-    status, _resp_headers, text = await _http_request(
-        "DELETE", _templates_url(connection), headers=_auth_headers(connection), params={"name": name}
+    return await _graph_json(
+        connection, "DELETE", _templates_url(connection), act="template delete", params={"name": name}
     )
-    if not 200 <= status < 300:
-        raise ValueError(f"WhatsApp template delete failed: HTTP {status} {text}")
-    return json.loads(text)
 
 
 async def subscribe_app(
@@ -162,12 +147,7 @@ async def subscribe_app(
     if (callback_uri is None) != (verify_token is None):
         raise ValueError("callback_uri and verify_token must be given together or both omitted")
     url = _account_url(connection, "subscribed_apps")
-    headers = _auth_headers(connection)
-    data: str | None = None
+    body: dict[str, Any] | None = None
     if callback_uri is not None and verify_token is not None:
-        headers = {**headers, "Content-Type": "application/json"}
-        data = json.dumps({"override_callback_uri": callback_uri, "verify_token": verify_token})
-    status, _resp_headers, text = await _http_request("POST", url, headers=headers, data=data)
-    if not 200 <= status < 300:
-        raise ValueError(f"WhatsApp app subscribe failed: HTTP {status} {text}")
-    return json.loads(text)
+        body = {"override_callback_uri": callback_uri, "verify_token": verify_token}
+    return await _graph_json(connection, "POST", url, act="app subscribe", body=body)

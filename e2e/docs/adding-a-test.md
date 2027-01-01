@@ -20,8 +20,8 @@ count is the speed budget. The profiles:
 - `replicas_stack` — REPLICAS + backend + metrics, auth off. Deterministic A/B
   addressing for every cross-worker and Redis-contention test. Loads the github
   webhook verifier.
-- `auth_stack` — REPLICAS with access control ON (the SELECTED identity provider
-  + PG policy store) and a seeded bootstrap key.
+- `auth_stack` — REPLICAS with access control ON (the SELECTED identity provider +
+  PG policy store) and a seeded bootstrap key.
 - `schedule_stack` — REPLICAS + backend + the backend's scheduler process, with the
   `schedule_task` probe branch. The scheduling spec's home, held apart from the
   reload-heavy `replicas` profile (see `build_schedule_stack` for why).

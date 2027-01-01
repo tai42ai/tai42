@@ -39,7 +39,6 @@ from tai42_kit.states.templates import (
     StateTemplate,
     compose_effective_schema,
     effective_parameters,
-    regime_for,
     validate_attach_path,
     validate_attach_values,
 )
@@ -487,14 +486,6 @@ class _AttachmentMixin(_StatesServiceBase):
         )
         return StateDetached(version=saved.version, migrated=saved.migrated)
 
-    async def effective_schema_for(self, state: str) -> dict[str, Any]:
-        """The stored effective schema (base + every attachment's fragment) for a declared state.
-
-        The schema every document validation reads.
-        """
-        self._ensure_available()
-        return copy.deepcopy((await self._require_declaration(state)).effective_schema)
-
     async def served_declaration(self, name: str) -> dict[str, Any]:
         """The full served declaration read.
 
@@ -534,10 +525,6 @@ class _AttachmentMixin(_StatesServiceBase):
             "updated_at": updated_at,
             **shown_ownership(entry.ownership),
         }
-
-    def regime_for_path(self, template: StateTemplate, relative_path: list[Any]) -> str:
-        """The regime governing ``relative_path`` in ``template`` — for a consumer's bind-time single-writer check."""
-        return regime_for(template, relative_path)
 
     async def _require_declaration(self, state: str) -> StateEntry:
         """The declaration's entry from the catalog snapshot; loud when undeclared."""

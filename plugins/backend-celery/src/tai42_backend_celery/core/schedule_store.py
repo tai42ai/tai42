@@ -44,6 +44,7 @@ from tai42_contract.backend import (
 )
 from tai42_kit.backend import error_written_since_read, fired_kwargs, read_stored_ownership, rekeyed_kwargs
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.entry_firing import (
@@ -71,17 +72,12 @@ def _redbeat_redis() -> AbstractAsyncContextManager[Any]:
     """The pooled async Redis client for the RedBeat store, typed ``Any``.
 
     It connects with the full ``CELERY_REDBEAT_*`` connection settings, read as bytes
-    (:func:`_text` decodes). redis-py annotates each command as a sync/async union that
+    (:func:`redis_text` decodes). redis-py annotates each command as a sync/async union that
     cannot be awaited as-is.
     """
     return tai42_app.clients.client_ctx(
         RedisClient, **{**celery_settings().redbeat.client_kwargs(), "decode_responses": False}
     )
-
-
-def _text(value: Any) -> Any:
-    """Decode Redis bytes to text (the pooled client may return either)."""
-    return value.decode() if isinstance(value, bytes | bytearray) else value
 
 
 def _read_fire_error(stored: bytes | str | None) -> ScheduleRowError | None:
@@ -113,7 +109,7 @@ async def _read_entry(
         if score is None:
             return None
         raise KeyError(f"schedule zset lists {key!r} but hash {key!r} has no 'definition'")
-    parsed = json.loads(_text(definition))
+    parsed = json.loads(redis_text(definition))
     if static or parsed["task"] != TOOL_EXECUTION_TASK:
         return None
     return (
@@ -241,7 +237,7 @@ class CeleryScheduleStore:
         """Every schedule's entry, paused or not: each is a member of the schedule zset."""
         settings = celery_settings()
         async with _redbeat_redis() as r:
-            keys = [_text(member) for member in await r.zrange(settings.redbeat_schedule_key, 0, -1)]
+            keys = [redis_text(member) for member in await r.zrange(settings.redbeat_schedule_key, 0, -1)]
             stored: list[StoredSchedule] = []
             for key in keys:
                 entry = await _read_entry(r, settings, key)
@@ -274,7 +270,8 @@ class CeleryScheduleStore:
             if not definition:
                 return False
             pipe.multi()
-            await edit(pipe, _text(definition), _text(meta), _text(fire_error))
+            stored_error = None if fire_error is None else redis_text(fire_error)
+            await edit(pipe, redis_text(definition), redis_text(meta), stored_error)
             return True
 
         async with _redbeat_redis() as r:
@@ -323,7 +320,7 @@ class CeleryScheduleStore:
     async def set_fire_outcome(
         self, name: str, outcome: ScheduleRowError | None, *, read: ScheduleRowError | None
     ) -> bool:
-        """Write ``outcome`` to the entry hash's ``fire_error`` unless an error was written there since ``read``."""
+        """Decide and write the entry hash's ``fire_error`` in the one transaction that reads it."""
         key = celery_settings().redbeat_task_key(name)
 
         async def edit(pipe: Any, _definition: str, _meta: str, fire_error: str | None) -> None:
@@ -339,7 +336,7 @@ class CeleryScheduleStore:
             definition = await r.hget(key, "definition")
         if not definition:
             return False
-        parsed = json.loads(_text(definition))
+        parsed = json.loads(redis_text(definition))
         kwargs = parsed["kwargs"]
         await asyncio.to_thread(_sent_job, parsed["args"], kwargs, await shown_arguments(kwargs))
         return True
@@ -366,9 +363,10 @@ class CeleryScheduleStore:
                 definition["schedule"] = to_redbeat(cadence)
             if next_run_at_ts is not None:
                 meta, score = {**meta, "next_run_at": float(next_run_at_ts)}, math.floor(next_run_at_ts)
-            else:
-                assert cadence is not None  # noqa: S101 the contract gives at least one change
+            elif cadence is not None:
                 meta, score = cadence_from_now(celery_app, to_celery_schedule(cadence), meta)
+            else:
+                raise ValueError(f"the change of schedule {name!r} gives neither a cadence nor a next run")
             pipe.hset(key, "definition", json.dumps(definition))
             queue_run_state(pipe, settings.redbeat_schedule_key, key, meta, score)
 

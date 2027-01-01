@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Literal, cast, overload
 
 from tai42_contract.interactions import InteractionRequest, InteractionResponse, InteractionState
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.utils.finite_json import readable_model_json
 
@@ -19,9 +20,7 @@ def as_str(value: None) -> None: ...
 def as_str(value: str | bytes | bytearray) -> str: ...
 def as_str(value: str | bytes | bytearray | None) -> str | None:
     """Normalize a redis value to ``str`` whether the client decodes or not."""
-    if value is None:
-        return None
-    return value.decode() if isinstance(value, (bytes, bytearray)) else value
+    return None if value is None else redis_text(value)
 
 
 def request_json(request: InteractionRequest) -> str:

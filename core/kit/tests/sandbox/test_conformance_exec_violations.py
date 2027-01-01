@@ -164,7 +164,7 @@ async def test_a_kill_that_keeps_the_output_received_before_it_passes(monkeypatc
 
 
 class _HeldStartFailsSession(FakeSandboxSession):
-    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float | None) -> FakeExecHandle:
         # The held exec never starts, so it writes no pidfile for the stop to read.
         if tuple(argv) == conformance_exec._BEFORE_KILL_HELD_ARGV:
             raise SandboxError("sandbox exec start failed: the runtime refused the exec")

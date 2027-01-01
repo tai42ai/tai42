@@ -97,7 +97,9 @@ function TextAnswer({ question, draft, onDraft, sending, onSubmit }: ControlsPro
     >
       <TextInput
         value={draft}
-        onChange={(event) => onDraft(event.target.value)}
+        onChange={(event) => {
+          onDraft(event.target.value);
+        }}
         aria-label={question.question}
         placeholder={answer?.replyHint ?? REPLY_PLACEHOLDER}
         readOnly={sending}
@@ -125,7 +127,9 @@ function ConfirmAnswer({ question, sending, onSubmit }: ControlsProps): ReactEle
           type="button"
           variant="primary"
           aria-disabled={sending}
-          onClick={() => onSubmit(true)}
+          onClick={() => {
+            onSubmit(true);
+          }}
         >
           {answer?.confirm ?? CONFIRM_LABEL}
         </Button>
@@ -133,7 +137,9 @@ function ConfirmAnswer({ question, sending, onSubmit }: ControlsProps): ReactEle
           type="button"
           variant="secondary"
           aria-disabled={sending}
-          onClick={() => onSubmit(false)}
+          onClick={() => {
+            onSubmit(false);
+          }}
         >
           {answer?.decline ?? DECLINE_LABEL}
         </Button>
@@ -163,7 +169,9 @@ function SelectAnswer({
             type="button"
             variant="secondary"
             aria-disabled={sending}
-            onClick={() => onSubmit(option)}
+            onClick={() => {
+              onSubmit(option);
+            }}
           >
             {option}
           </Button>

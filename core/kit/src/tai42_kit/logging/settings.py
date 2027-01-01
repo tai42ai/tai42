@@ -30,14 +30,6 @@ class LoggingSettings(TaiBaseSettings):
             raise ValueError(f"Invalid log level: {v}. Must be one of {list(mapping)}")
         return upper_v
 
-    def _level_num(self) -> int:
-        return logging.getLevelNamesMapping()[self.log_level.upper()]
-
-    def is_enabled_for(self, level_name: str) -> bool:
-        """Whether the configured level would emit a record logged at ``level_name``."""
-        mapping = logging.getLevelNamesMapping()
-        return mapping[self.log_level.upper()] <= mapping[level_name.upper()]
-
 
 @settings_cache
 def logging_settings() -> LoggingSettings:

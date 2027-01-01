@@ -14,6 +14,7 @@ from functools import partial
 from typing import Any, Literal
 
 import pytest
+from pydantic import JsonValue
 from tai42_contract.channels import ReplyOption
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, PARK_COMPLETION_SUCCEEDED
 from tai42_contract.template import TemplatedText
@@ -82,7 +83,7 @@ async def line(conversations_env: Any, monkeypatch: pytest.MonkeyPatch, fake_cli
         yield _Line(channel, uploads)
 
 
-def _parts(*parts: dict[str, Any]) -> list[dict[str, Any]]:
+def _parts(*parts: dict[str, Any]) -> list[JsonValue]:
     return [{"message": "here it is", **part} for part in parts]
 
 
@@ -95,14 +96,14 @@ def _form(named: str) -> dict[str, Any]:
     return {"schema": FORM_SCHEMA, "pages": [page.model_dump(mode="json") for page in pages]}
 
 
-async def _turn_answer(monkeypatch: pytest.MonkeyPatch, answer: list[dict[str, Any]]) -> str:
+async def _turn_answer(monkeypatch: pytest.MonkeyPatch, answer: list[JsonValue]) -> str:
     _wire_tool(monkeypatch, lambda _kwargs: answer)
     return await intake_module.accept(
         "twilio", _IDENTITY, _ADDRESS, _ADDRESS, "hi", "P1", medium_message_id=None, reply_to_medium_message_id=None
     )
 
 
-async def _late_completion(monkeypatch: pytest.MonkeyPatch, answer: list[dict[str, Any]]) -> str:
+async def _late_completion(monkeypatch: pytest.MonkeyPatch, answer: list[JsonValue]) -> str:
     with executing_as(caller_identity("svc-key", owner=_RAN_AS)), delivery_fire("c-1"):
         await completion_delivery_module.deliver_tool_completion(
             f"bridge:tool-line:{_ADDRESS}",
@@ -119,7 +120,7 @@ async def _late_completion(monkeypatch: pytest.MonkeyPatch, answer: list[dict[st
 
 async def _session_reply(
     monkeypatch: pytest.MonkeyPatch,
-    answer: list[dict[str, Any]],
+    answer: list[JsonValue],
     *,
     inbound_kind: Literal["message", "event"] = "message",
     engine_originated: bool = False,
@@ -132,14 +133,14 @@ async def _session_reply(
             text="here it is",
             inbound_kind=inbound_kind,
             session_id="s1",
-            structured=answer,  # type: ignore[arg-type]
+            structured=answer,
             engine_originated=engine_originated,
         )
     )
     return "session-s1-7"
 
 
-type _Answering = Callable[[pytest.MonkeyPatch, list[dict[str, Any]]], Awaitable[str]]
+type _Answering = Callable[[pytest.MonkeyPatch, list[JsonValue]], Awaitable[str]]
 
 _DOORS = pytest.mark.parametrize(
     "answering",
@@ -152,7 +153,7 @@ _DOORS = pytest.mark.parametrize(
 
 
 async def _written(
-    answering: _Answering, monkeypatch: pytest.MonkeyPatch, answer: list[dict[str, Any]]
+    answering: _Answering, monkeypatch: pytest.MonkeyPatch, answer: list[JsonValue]
 ) -> ConversationRecord:
     message_id = await answering(monkeypatch, answer)
     await _settle()

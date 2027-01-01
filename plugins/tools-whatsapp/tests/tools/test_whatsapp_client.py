@@ -1,6 +1,6 @@
 """Tests for the Graph client's settings, and for the connection every tool's call acts as.
 
-The ``_http_request`` curl seam itself is exercised end-to-end by the per-tool tests, which drive it
+The curl request itself is exercised end-to-end by the per-tool tests, which drive it
 against a loopback stub under the ``curl_app`` fixture."""
 
 from __future__ import annotations

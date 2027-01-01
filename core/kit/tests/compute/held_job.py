@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
-from ..fifo_release import hold_the_reader  # noqa: TID252 shared across the suite's packages
+from ..fifo_release import hold_the_reader
 
 
 @contextlib.asynccontextmanager

@@ -48,7 +48,7 @@ def service(
 ) -> Iterator[StatesService]:
     set_states_service_gate(monkeypatch, configured=True)
     with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=store)  # type: ignore[arg-type]
+        yield StatesService(store=store)
 
 
 def _decl(name: str) -> StateDeclaration:
@@ -419,8 +419,8 @@ async def test_a_refusal_for_held_saves_names_only_the_saves_the_schema_refuses(
     decide = change_decision(change, saves, migrating=False, creates=False, check=None)
 
     async def no_records() -> AsyncIterator[dict[str, Any]]:
-        return
-        yield
+        for record in list[dict[str, Any]]():
+            yield record
 
     with pytest.raises(DeclarationInUseError) as refused:
         await decide(

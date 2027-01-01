@@ -17,7 +17,7 @@ from typing import Final
 
 from tai42_contract.app import tai42_app
 from tai42_contract.ownership import EVERYONE
-from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec
+from tai42_contract.plugins import PluginItem, PluginSpec, SkillBlock
 from tai42_contract.storage import directory_prefix
 
 from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
@@ -58,7 +58,7 @@ def installed_skill_version_folder(item: str, version: str) -> str:
 
 def skill_names(spec: PluginSpec) -> list[str]:
     """The names of ``spec``'s ``skill`` items, in the spec's order."""
-    return [item.name for item in _skill_items(spec)]
+    return [item.name for item, _skill in _skill_items(spec)]
 
 
 def require_skill_store(spec: PluginSpec) -> None:
@@ -81,9 +81,10 @@ async def write_skill_folders(spec: PluginSpec, written: WrittenSkillFolders) ->
     part way leaves ``written`` naming what it created.
     """
     items = _skill_items(spec)
-    if not items:
+    # A spec with a skill item names its package.
+    if not items or spec.package is None:
         return
-    to_write = _installed_item_files(spec, items)
+    to_write = _installed_item_files(spec.package, items)
     for item, files in to_write:
         folder = installed_skill_version_folder(item.name, spec.version)
         if not await _stored_files_under(folder):
@@ -108,12 +109,13 @@ async def remove_created_folders(written: WrittenSkillFolders) -> None:
     await _delete_folders(written.created)
 
 
-def _skill_items(spec: PluginSpec) -> list[PluginItem]:
-    return [item for item in spec.provides if item.kind is PluginItemKind.SKILL]
+def _skill_items(spec: PluginSpec) -> list[tuple[PluginItem, SkillBlock]]:
+    """``spec``'s ``skill`` items, each with the block that kind alone carries."""
+    return [(item, item.skill) for item in spec.provides if item.skill is not None]
 
 
 def _installed_item_files(
-    spec: PluginSpec, items: list[PluginItem]
+    package: str, items: list[tuple[PluginItem, SkillBlock]]
 ) -> list[tuple[PluginItem, list[tuple[str, bytes]]]]:
     """Each of ``items`` with its files' paths under its folder and their bytes, read off the installed distribution.
 
@@ -121,13 +123,11 @@ def _installed_item_files(
     import package holding the packaged spec (:func:`installed_plugin`, whose refusals propagate). An
     item with no file there raises :class:`SkillPathEmptyError`.
     """
-    assert spec.package is not None  # noqa: S101 a spec with a skill item names its package
-    plugin = installed_plugin(spec.package)
+    plugin = installed_plugin(package)
     top_level = plugin.root.name
     found: list[tuple[PluginItem, list[tuple[str, bytes]]]] = []
-    for item in items:
-        assert item.skill is not None  # noqa: S101 a skill item carries its block
-        folder = (top_level, *item.skill.path.split("/"))
+    for item, skill in items:
+        folder = (top_level, *skill.path.split("/"))
         files = [
             ("/".join(row.parts[len(folder) :]), Path(str(plugin.read.dist.locate_file(row))).read_bytes())
             for row in plugin.read.recorded
@@ -137,7 +137,7 @@ def _installed_item_files(
         ]
         if not files:
             raise SkillPathEmptyError(
-                f"plugin item {item.name}: skill path {item.skill.path} holds no file in the installed package"
+                f"plugin item {item.name}: skill path {skill.path} holds no file in the installed package"
             )
         found.append((item, files))
     return found

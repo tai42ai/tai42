@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import mimetypes
-from typing import Final
+from typing import Final, override
 
 from tai42_contract.app import tai42_app
 from tai42_contract.storage import ObjectStat, Storage, StoredObject
@@ -85,6 +85,7 @@ class LocalStorage(Storage):
         content_type, _ = mimetypes.guess_type(path)
         return StoredObject(data=data, content_type=content_type)
 
+    @override
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
         """Write ``data`` as the binary object at ``path`` (``content_type`` is accepted but not stored)."""
         # Local filesystem stores no MIME metadata; content_type is accepted for

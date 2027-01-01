@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import asynccontextmanager
-from typing import Any, Final, LiteralString
+from typing import Any, Final
 from uuid import uuid4
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Json, Jsonb
 from tai42_contract.states.ownership import StateTemplateOwnership
@@ -19,9 +19,7 @@ from tai42_contract.states.ownership import StateTemplateOwnership
 from .base import _StoreBase
 from .configuration_write import library_changed
 
-_TEMPLATE_COLUMNS: Final[LiteralString] = (
-    "name, id, body, programs, jq_source, ownership, shipped_hash, updated_at, version"
-)
+_TEMPLATE_COLUMNS: Final = sql.SQL("name, id, body, programs, jq_source, ownership, shipped_hash, updated_at, version")
 
 
 def _template(row: dict[str, Any]) -> dict[str, Any]:
@@ -35,7 +33,7 @@ class _TemplateStore(_StoreBase):
     async def get_template(self, name: str) -> dict[str, Any] | None:
         async with self._read_cursor(None) as cur:
             await cur.execute(
-                f"SELECT {_TEMPLATE_COLUMNS} FROM state_templates WHERE name = %s",  # noqa: S608 constant column list, no input
+                sql.SQL("SELECT {columns} FROM state_templates WHERE name = %s").format(columns=_TEMPLATE_COLUMNS),
                 (name,),
             )
             row = await cur.fetchone()
@@ -43,7 +41,9 @@ class _TemplateStore(_StoreBase):
 
     async def list_templates(self) -> list[dict[str, Any]]:
         async with self._read_cursor(None) as cur:
-            await cur.execute(f"SELECT {_TEMPLATE_COLUMNS} FROM state_templates ORDER BY name")  # noqa: S608 constant column list, no input
+            await cur.execute(
+                sql.SQL("SELECT {columns} FROM state_templates ORDER BY name").format(columns=_TEMPLATE_COLUMNS)
+            )
             return [_template(row) for row in await cur.fetchall()]
 
     async def list_template_ownership(self) -> list[tuple[str, StateTemplateOwnership]]:

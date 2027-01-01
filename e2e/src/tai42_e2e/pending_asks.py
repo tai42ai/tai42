@@ -17,7 +17,7 @@ from tai42_e2e.asks import ask_over
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 _PENDING_PAGE = "/api/interactions?page_size=200"
 

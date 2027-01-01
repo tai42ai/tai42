@@ -21,12 +21,12 @@ from tai42_skeleton.connectors.settings import ConnectorEngineConfig
 from tai42_e2e.connections import connection_view, connections_of, connector_directory, reconnect, start_connect
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import PAIR_CONNECTOR
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.tai_cli import cli_declined, cli_json, cli_refusal, cli_text, run_tai, table_fields, table_rows
 from tai42_e2e.team_things import out_of_reach
-from tai42_e2e.waiting import wait_for_async
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
+from tai42_e2e_waiting import wait_for_async
 
 from ._custom_support import KEY_FIELD, KEY_WAY, HeaderMcpServer, administrator
 

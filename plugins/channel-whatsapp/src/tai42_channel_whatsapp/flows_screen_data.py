@@ -19,6 +19,7 @@ from tai42_kit.interactions import field_names_of
 
 from tai42_channel_whatsapp.flows_choices import is_choice_field
 from tai42_channel_whatsapp.flows_components import (
+    CarriedField,
     choice_list_decl,
     compared_value_decl,
     field_data_decls,
@@ -148,16 +149,7 @@ def screen_data_model(
     rendered = list(spec.properties) if index == 0 else [*this_fields, *later_fields]
     for name in rendered:
         if name not in merged_ends:
-            data_model.update(
-                field_data_decls(
-                    name,
-                    spec.properties[name],
-                    spec.option_fields,
-                    spec.names,
-                    _range_end(name, spec),
-                    floored=name in spec.floor_ends,
-                )
-            )
+            data_model.update(field_data_decls(_carried_field(name, spec)))
         if name in spec.err_fields and name not in merged_ends:
             data_model[f"{spec.names[name]}__err"] = _range_error_decl() if name in merged_starts else _error_decl()
     compared = compared_values((name for name in rendered if name not in merged_ends), spec.properties, spec.names)
@@ -208,10 +200,16 @@ def _earlier_field_decls(
     return decls
 
 
-def _range_end(name: str, spec: RenderSpec) -> dict[str, Any] | None:
-    # The END's definition when ``name`` is a merged range START, else ``None``.
+def _carried_field(name: str, spec: RenderSpec) -> CarriedField:
     end = next((end for end, start in spec.range_merges.items() if start == name), None)
-    return spec.properties[end] if end is not None else None
+    return CarriedField(
+        name=name,
+        component=spec.names[name],
+        prop=spec.properties[name],
+        option_fields=spec.option_fields,
+        range_end=spec.properties[end] if end is not None else None,
+        floored=name in spec.floor_ends,
+    )
 
 
 def _every_screen_decls(spec: RenderSpec) -> dict[str, Any]:
@@ -273,16 +271,7 @@ def later_carriers(later_fields: list[str], later_pages: list[dict[str, Any]], s
     forward: dict[str, str] = {}
     for name in later_fields:
         if name not in merged_ends:
-            forward.update(
-                forward_field_data(
-                    name,
-                    spec.properties[name],
-                    spec.option_fields,
-                    spec.names,
-                    _range_end(name, spec),
-                    floored=name in spec.floor_ends,
-                )
-            )
+            forward.update(forward_field_data(_carried_field(name, spec)))
         if name in spec.err_fields and name not in merged_ends:
             forward[f"{spec.names[name]}__err"] = f"${{data.{spec.names[name]}__err}}"
     compared = compared_values((name for name in later_fields if name not in merged_ends), spec.properties, spec.names)

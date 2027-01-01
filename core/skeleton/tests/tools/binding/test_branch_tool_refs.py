@@ -15,11 +15,16 @@ def _factory(func: Any, name: str, description: str) -> Any:
     return func
 
 
-def _reserving(func: Any, name: str, description: str) -> Any:
-    return func
+class _Reserving:
+    """A factory that keeps the parameter ``after`` for itself."""
+
+    reserved_params = frozenset({"after"})
+
+    def __call__(self, func: Any, name: str, description: str) -> Any:
+        return func
 
 
-_reserving.reserved_params = frozenset({"after"})  # type: ignore[attr-defined]
+_reserving = _Reserving()
 
 
 def _values(kwargs: dict[str, Any]) -> list[ComposedToolRef]:

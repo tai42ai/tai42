@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import copy
+from importlib import import_module
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-import tai42_skeleton.interactions.settings  # noqa: F401  — registers the group that owns INTERACTIONS_
 from tai42_skeleton.app.bus import OpOutcome
 from tai42_skeleton.app.discarded_build import mark_discarded_build
 from tai42_skeleton.config.errors import UnstartableConfigError
@@ -26,6 +26,8 @@ from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_applied_
 from .._worker_bus import enable_bus
 from ..config.fake_pipeline import FakeConfigStore, FakeReloadAdmin, RecordingBus, _service
 from ._specs import make_spec
+
+import_module("tai42_skeleton.interactions.settings")  # registers the group that owns INTERACTIONS_
 
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
 

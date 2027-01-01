@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-import pytest
+import importlib
 
-# Importing the tool modules runs their registration through the null app bound in
-# conftest, which records the declared tags.
-from tai42_tools_twilio.tools import (  # noqa: F401
-    get_twilio_number_webhook,
-    list_twilio_numbers,
-    set_twilio_number_webhook,
-)
+import pytest
 
 _TWILIO_TOOLS = [
     "get_twilio_number_webhook",
     "list_twilio_numbers",
     "set_twilio_number_webhook",
 ]
+
+# Importing the tool modules runs their registration through the null app bound in conftest, which
+# records the declared tags.
+for _name in _TWILIO_TOOLS:
+    importlib.import_module(f"tai42_tools_twilio.tools.{_name}")
 
 
 @pytest.mark.parametrize("name", _TWILIO_TOOLS)

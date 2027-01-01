@@ -80,7 +80,22 @@ class ProfileWriteResult(BaseModel):
     version: int
 
 
-class FleetReloadResponse(FleetResult):
+class FleetRollReply(BaseModel):
+    """What a mutation's reply says of the fleet recycle roll it ran, or handed to another worker."""
+
+    recycle: RecycleRoll | None = None
+    awaiting_respawn: list[AwaitingWorker] = Field(default_factory=list[AwaitingWorker])
+    roll_deferred: bool = Field(
+        default=False,
+        description="``true`` when the roll was handed to another worker, which carries it out after the reply: "
+        "``recycle`` is ``null`` and ``awaiting_respawn`` empty.",
+    )
+    roll_deferred_to: str | None = Field(
+        default=None, description="The worker the roll was handed to, ``null`` when it was handed to none."
+    )
+
+
+class FleetReloadResponse(FleetRollReply, FleetResult):
     """A fleet soft restart's per-worker reload report, the recycle roll it ran, and its verdict.
 
     An applied worker's ``payload`` is ``{status: "ok", env_keys, awaiting_respawn}``; a worker
@@ -97,16 +112,8 @@ class FleetReloadResponse(FleetResult):
     ``recycle`` is ``null`` when the roll had no worker to visit: every addressed worker confirmed
     no recycle-class key, or the only ones naming one were refused at their epoch build.
     ``awaiting_respawn`` the workers still awaiting a respawn after the roll (name + keys), those
-    left running after a refused epoch build among them. ``roll_deferred`` is ``true`` when the roll
-    was handed to the worker ``roll_deferred_to`` names, which carries it out after the reply
-    (``recycle`` is ``null`` and ``awaiting_respawn`` empty); ``roll_deferred_to`` is ``null``
-    otherwise.
+    left running after a refused epoch build among them.
     """
-
-    recycle: RecycleRoll | None = None
-    awaiting_respawn: list[AwaitingWorker] = Field(default_factory=list[AwaitingWorker])
-    roll_deferred: bool = False
-    roll_deferred_to: str | None = None
 
 
 class OkResult(BaseModel):

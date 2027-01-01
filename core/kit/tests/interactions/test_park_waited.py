@@ -69,10 +69,6 @@ async def test_a_pointer_lives_as_long_as_its_steps_barrier(
     await one.park("s", ["q"], waiter=two.waiter(K1))
     pointer, barrier = await lives()
     assert abs(pointer - barrier) <= 1
-    await one.index.extend_step("s", "s", 9000)
-    pointer, barrier = await lives()
-    assert abs(pointer - barrier) <= 1
-    assert barrier > 8000
     await one.index.extend_horizon("q", _LATER)
     pointer, barrier = await lives()
     assert abs(pointer - barrier) <= 1

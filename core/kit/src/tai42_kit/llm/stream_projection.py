@@ -69,7 +69,9 @@ def _node_writes(chunk: Any) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
     ``ValueError``.
     """
     if not isinstance(chunk, dict):
-        raise ValueError(f"an updates stream item is not a node->write mapping: {chunk!r}")  # noqa: TRY004 a malformed stream is a value error
+        raise ValueError(  # noqa: TRY004 - the callers' one error for an item of another shape than the stream's
+            f"an updates stream item is not a node->write mapping: {chunk!r}"
+        )
     writes: list[tuple[str, dict[str, Any]]] = []
     for node, write in chunk.items():
         if node == _INTERRUPT_KEY:
@@ -78,7 +80,9 @@ def _node_writes(chunk: Any) -> tuple[list[tuple[str, dict[str, Any]]], bool]:
             if one is None:
                 continue
             if not isinstance(one, dict):
-                raise ValueError(f"the updates stream write of node {node!r} is not a mapping: {one!r}")  # noqa: TRY004 a malformed stream is a value error
+                raise ValueError(  # noqa: TRY004 - a write of another shape is the stream's fault, as its item's is
+                    f"the updates stream write of node {node!r} is not a mapping: {one!r}"
+                )
             writes.append((node, one))
     return writes, _INTERRUPT_KEY in chunk
 

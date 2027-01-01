@@ -26,7 +26,7 @@ from tai42_skeleton.versioning.store import PostgresVersionedStore
 from ..._env_gated_tiers import require_real_pg
 from ..._platform_chains import apply_platform_chains
 from ..._written_order import DOCUMENT, FORM, FORM_FIELDS
-from ...states.owned_rows import STATE_OWNERSHIP
+from ...states.guarded_writes import redeclare
 
 pytestmark = pytest.mark.integration
 
@@ -66,7 +66,7 @@ async def test_a_form_in_a_records_member_draws_as_written(name: str) -> None:
 
     store = PostgresStatesStore()
     subject = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
-    await store.upsert_declaration(name, "", {"type": "object"}, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
+    await redeclare(store, name, {"type": "object"})
     try:
         await store.replace(
             name,

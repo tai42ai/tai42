@@ -21,7 +21,7 @@ from tai42_kit.llm.run_trace import bind_run_trace
 
 
 def _answers(*usages: dict[str, int]) -> GenericFakeChatModel:
-    return GenericFakeChatModel(messages=iter([AIMessage(content="ok", usage_metadata=u) for u in usages]))  # type: ignore[arg-type]
+    return GenericFakeChatModel(messages=iter([AIMessage(content="ok", usage_metadata=u) for u in usages]))
 
 
 def test_a_chat_message_reports_its_usage_metadata() -> None:

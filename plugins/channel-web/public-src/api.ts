@@ -262,7 +262,10 @@ async function failure(response: Response, door: Door): Promise<ChatApiError> {
   const { detail, code, reason } = await readFailure(response);
   // The door's own wording never reaches the transcript, so it is logged here —
   // a refusal stays diagnosable without a raw trace landing in a conversation.
-  console.error(`${door.what} refused: HTTP ${response.status}`, detail ?? '(no error body)');
+  console.error(
+    `${door.what} refused: HTTP ${String(response.status)}`,
+    detail ?? '(no error body)',
+  );
   return new ChatApiError(
     friendlyMessage(response.status, code, reason, door),
     response.status,

@@ -14,8 +14,11 @@
  * sibling that misses the apply window is reported, not raised, so every API-side
  * proof still polls to convergence rather than reading once.
  */
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import assert from 'node:assert/strict';
+
+import { type APIRequestContext, expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { apiHeaders, awaitMutation, MP_URL, mpAdminHeaders, seedCredential, uniq } from './helpers';
 
 const declared = needs(
@@ -91,7 +94,9 @@ test.describe('', { tag: declared }, () => {
   /** Reload the page and return the body of the advisories reply that reload asked for. */
   async function reloadForAdvisories(page: Page): Promise<string> {
     const [reply] = await Promise.all([
-      page.waitForResponse((r) => new URL(r.url()).pathname === '/api/marketplace/advisories', { timeout: 10_000 }),
+      page.waitForResponse((r) => new URL(r.url()).pathname === '/api/marketplace/advisories', {
+        timeout: 10_000,
+      }),
       page.reload(),
     ]);
     expect(reply.ok(), await reply.text()).toBeTruthy();
@@ -103,12 +108,15 @@ test.describe('', { tag: declared }, () => {
    *  awaiting a respawn — the input the result card renders as a clean receipt with no
    *  fleet warning. */
   function expectConvergedReload(reload: ReloadReceipt | null): void {
-    expect(reload).not.toBeNull();
-    const r = reload as ReloadReceipt;
-    expect(r.fanout.mode).toBe('fleet');
-    expect((r.fanout.results ?? []).map((row) => row.outcome)).toEqual(['applied', 'applied', 'applied']);
-    expect(r.recycle).toBeNull();
-    expect(r.awaiting_respawn).toEqual([]);
+    assert(reload, 'the receipt carries its reload');
+    expect(reload.fanout.mode).toBe('fleet');
+    expect((reload.fanout.results ?? []).map((row) => row.outcome)).toEqual([
+      'applied',
+      'applied',
+      'applied',
+    ]);
+    expect(reload.recycle).toBeNull();
+    expect(reload.awaiting_respawn).toEqual([]);
   }
 
   /** The receipt card after a converged fan-out: the receipt line, and no fleet warning
@@ -167,7 +175,11 @@ test.describe('', { tag: declared }, () => {
     await expect(page.getByRole('heading', { name: BETA_REF })).toBeVisible();
     await expect(page.getByText(BETA_TOOL)).toBeVisible();
     await page.getByRole('button', { name: 'Install', exact: true }).click();
-    const installed = await confirmDialog<{ data: { reload: ReloadReceipt } }>(page, 'Install plugin', 'Install');
+    const installed = await confirmDialog<{ data: { reload: ReloadReceipt } }>(
+      page,
+      'Install plugin',
+      'Install',
+    );
     await expect(page.getByText('Installed v0.1.0')).toBeVisible();
     // The receipt's reload is a converged fleet fan-out, and the result card shows it
     // as a clean receipt: no fleet warning next to the install line.
@@ -283,9 +295,13 @@ test.describe('', { tag: declared }, () => {
     }
     await page.reload();
     await expect(
-      page.getByRole('radiogroup', { name: 'Plugins view' }).getByRole('radio', { name: 'List view', exact: true }),
+      page
+        .getByRole('radiogroup', { name: 'Plugins view' })
+        .getByRole('radio', { name: 'List view', exact: true }),
     ).toBeChecked();
-    await expect(page.getByRole('table').getByRole('row').filter({ hasText: BETA_REF })).toHaveCount(1);
+    await expect(
+      page.getByRole('table').getByRole('row').filter({ hasText: BETA_REF }),
+    ).toHaveCount(1);
 
     // Back on the cards, a click anywhere on a card — here its reference line — opens the detail.
     await viewToggle.getByRole('radio', { name: 'Card view', exact: true }).click();

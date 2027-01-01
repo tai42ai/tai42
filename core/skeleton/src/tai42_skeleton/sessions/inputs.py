@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
+from psycopg import sql
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.interactions.media_claims import release_owned_media
@@ -24,16 +25,20 @@ from tai42_skeleton.sessions.writes import SessionWrite
 #: The media claiming record kind an input is.
 INPUT_MEDIA_KIND: Final = "input"
 
-_COLUMNS: Final = "input_id, session_id, received_at, text, attachments, door, key, reply_to, turn, shaped, binding"
+_COLUMNS: Final = sql.SQL(
+    "input_id, session_id, received_at, text, attachments, door, key, reply_to, turn, shaped, binding"
+)
 
 _INSERT_SQL: Final = (
     "INSERT INTO session_inputs (input_id, session_id, text, attachments, door, key, reply_to, shaped, binding) "
     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING received_at"
 )
 
-_GET_SQL: Final = f"SELECT {_COLUMNS} FROM session_inputs WHERE input_id = %s"  # noqa: S608 -- constant fragment
+_GET_SQL: Final = sql.SQL("SELECT {columns} FROM session_inputs WHERE input_id = %s").format(columns=_COLUMNS)
 
-_OF_TURN_SQL: Final = f"SELECT {_COLUMNS} FROM session_inputs WHERE session_id = %s AND turn = %s"  # noqa: S608 -- constant fragment
+_OF_TURN_SQL: Final = sql.SQL("SELECT {columns} FROM session_inputs WHERE session_id = %s AND turn = %s").format(
+    columns=_COLUMNS
+)
 
 _NAMES_MEDIA_SQL: Final = "SELECT 1 FROM session_inputs WHERE input_id = %s AND attachments ? %s"
 

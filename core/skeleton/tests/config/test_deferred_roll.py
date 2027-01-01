@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from importlib import import_module
 from typing import Any
 
 import pytest
 
-import tai42_skeleton.backend.settings  # noqa: F401  — declares BACKEND_MANIFEST_KEY
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.app.writer_exit import WriterExitScope
 from tai42_skeleton.config.service.deferred_roll import DeferredReload, DeferredRolls, deferring_rolls
@@ -15,6 +15,8 @@ from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from .._fakes.bus import FakeBus, _row
 from .._worker_bus import enable_bus
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _orchestrate_spy, _service, discarded_build_failure
+
+import_module("tai42_skeleton.backend.settings")  # declares BACKEND_MANIFEST_KEY
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")

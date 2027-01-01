@@ -83,7 +83,7 @@ def _times(number: int, factor: int) -> dict[str, int]:
 
 
 _tripled = functools.partial(_times, factor=3)
-_tripled.__name__ = "partial_function"  # pyright: ignore[reportAttributeAccessIssue]
+_tripled.__name__ = "partial_function"  # pyright: ignore[reportAttributeAccessIssue] - a partial takes the name it is given, and binds under it
 _tripled.__module__ = __name__
 
 tai42_app.tools.tool(_Doubled())

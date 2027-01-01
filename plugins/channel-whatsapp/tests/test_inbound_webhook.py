@@ -10,8 +10,6 @@ import pytest
 from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
 from tai42_contract.conversations import DeliveryReceipt
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
-
 from .conftest import (
     _SEEN_KEY,
     _WAMID,
@@ -193,7 +191,7 @@ async def test_empty_entry_is_acked(handler, stub_app):
 async def test_non_object_json_payload_is_acked(handler, stub_app):
     # A well-signed body that is valid JSON but not an object (e.g. a bare list)
     # carries no entry/changes to act on — acked, no effect.
-    result = await handler(signed_request([]))  # type: ignore[arg-type]
+    result = await handler(signed_request([]))
 
     assert result.status_code == 200
     assert stub_app.conversations.accept_calls == []

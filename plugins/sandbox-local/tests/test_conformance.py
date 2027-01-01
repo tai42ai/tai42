@@ -110,8 +110,9 @@ def host_command_lines_past_the_output_bound(sandbox: LocalSandbox) -> Iterator[
         yield
 
 
+@pytest.mark.usefixtures("host_command_lines_past_the_output_bound")
 async def test_the_credential_channels_item_reads_the_session_processes_alone(
-    host_command_lines_past_the_output_bound: None, sandbox: LocalSandbox, local_root: Path, stand_in_path: str
+    sandbox: LocalSandbox, local_root: Path, stand_in_path: str
 ) -> None:
     [item] = [item for item in SANDBOX_CONFORMANCE_ITEMS if item.name == "check_credential_channels_are_invisible"]
     assert await item.run(sandbox, _conformance_config(local_root)) is None

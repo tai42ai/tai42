@@ -14,7 +14,7 @@ NETFILTER_IMAGE = "docker:28-dind-rootless@sha256:" + "0" * 64
 def test_env_prefix_and_the_required_names(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SANDBOX_DOCKER_HOST", "tcp://engine:2376")
     monkeypatch.setenv("SANDBOX_DOCKER_NETFILTER_IMAGE", NETFILTER_IMAGE)
-    settings = DockerSandboxSettings()  # pyright: ignore[reportCallIssue]  # the required names from env
+    settings = DockerSandboxSettings.model_validate({})
     assert settings.host == "tcp://engine:2376"
     assert settings.netfilter_image == NETFILTER_IMAGE
 
@@ -26,13 +26,13 @@ def test_a_required_name_has_no_default(monkeypatch: pytest.MonkeyPatch, unset: 
     monkeypatch.delenv(unset)
     field = unset.removeprefix("SANDBOX_DOCKER_").lower()
     with pytest.raises(ValidationError, match=rf"{field}\n  Field required"):
-        DockerSandboxSettings()  # pyright: ignore[reportCallIssue]  # one required name is unset
+        DockerSandboxSettings.model_validate({})
 
 
 def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SANDBOX_DOCKER_HOST", "unix:///var/run/docker.sock")
     monkeypatch.setenv("SANDBOX_DOCKER_NETFILTER_IMAGE", NETFILTER_IMAGE)
-    settings = DockerSandboxSettings()  # pyright: ignore[reportCallIssue]  # the required names from env
+    settings = DockerSandboxSettings.model_validate({})
     assert settings.tls_verify is True
     assert settings.tls_cert_path == "/certs/client/cert.pem"
     assert settings.tls_key_path == "/certs/client/key.pem"

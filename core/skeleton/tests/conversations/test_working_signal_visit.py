@@ -110,7 +110,6 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
             store,
             None,
             [ResumeItem(id="q1", payload="a"), ResumeItem(id="q2", payload="b")],
-            {},
             True,
             {"q1": "a", "q2": "b"},
             None,

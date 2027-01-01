@@ -60,8 +60,7 @@ class ChannelConversationRouteView(ChannelConversationRouteCreate, OwnedRecord):
 
     ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
-    # Narrowing the field is sound: the model is frozen, which the type checker does not read.
-    our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)]  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues]
+    our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)]  # pyright: ignore[reportIncompatibleVariableOverride, reportGeneralTypeIssues] - the contract's frozen model is never written, so the view narrows it
     connection: RouteConnectionView | None = None
 
 
@@ -119,10 +118,10 @@ class ConversationRecordView(ConversationRecord):
     ``ask_reply`` but ``answer`` are present only for the route's owner.
     """
 
-    door: ConversationDoor | None = None
-    attempts: int | None = None
-    ask: AskSendView | None = None
-    ask_reply: AskReplyView | None = None
+    door: ConversationDoor | None = None  # pyright: ignore[reportIncompatibleVariableOverride] - the view is a schema, never written as a record: a reader but the owner has no door
+    attempts: int | None = None  # pyright: ignore[reportIncompatibleVariableOverride] - the view is a schema, never written as a record: a send counts its attempts in ``ask``
+    ask: AskSendView | None = None  # pyright: ignore[reportIncompatibleVariableOverride] - the view is a schema, never written as a record: the ask is served as its own view
+    ask_reply: AskReplyView | None = None  # pyright: ignore[reportIncompatibleVariableOverride] - the view is a schema, never written as a record: the reply is served as its own view
 
 
 class ThreadSummaryRow(BaseModel):

@@ -8,6 +8,7 @@ renders condition/expr via the template impl, is verified at integration).
 """
 
 import re
+from typing import Any
 
 import pytest
 from tai42_contract.hooks import HookParams, HooksManager, HookSubject
@@ -91,7 +92,7 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> InMemoryTextStorage:
 
 def _hook_naming(field: str, text: TemplatedText) -> HookParams:
     if field == "subject.key_expr":
-        extra: dict[str, object] = {
+        extra: dict[str, Any] = {
             "subject": HookSubject(target_kind="tool", target_name="forward", kind="person", key_expr=text)
         }
     else:
@@ -104,7 +105,7 @@ def _hook_naming(field: str, text: TemplatedText) -> HookParams:
         target_name="forward",
         runs_as="k-fire",
         runs_as_fingerprint="fp-fire",
-        **extra,  # type: ignore[arg-type]
+        **extra,
     )
 
 

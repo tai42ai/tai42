@@ -234,7 +234,7 @@ _SCHEMA_INPUT = json_schema_to_pydantic_model(
 _Target = _SCHEMA_INPUT.model_fields["target"].annotation
 
 
-async def schema_tool(target: _Target) -> str:  # type: ignore[valid-type]
+async def schema_tool(target: _Target) -> str:
     """A tool whose parameter is a model built at run time from a JSON schema."""
     return target.label
 

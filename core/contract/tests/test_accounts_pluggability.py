@@ -41,6 +41,8 @@ from tai42_contract.accounts.provider import (
 )
 from tai42_contract.errors import ErrorKind, error_kind
 
+from ._refusals import assert_cannot_be_built
+
 
 class _FakeAccounts(AccountsProvider):
     def __init__(self, settings: object | None = None) -> None:
@@ -83,8 +85,7 @@ class _FakeAccounts(AccountsProvider):
 
 def test_abstract_provider_cannot_instantiate_directly():
     assert AccountsProvider.__abstractmethods__
-    with pytest.raises(TypeError):
-        AccountsProvider()  # pyright: ignore[reportAbstractUsage]
+    assert_cannot_be_built(AccountsProvider)
 
 
 class _MissingLoginMethods(AccountsProvider):
@@ -267,8 +268,7 @@ class _MissingDisplayName(AccountsProvider):
     ],
 )
 def test_subclass_missing_any_abstract_method_cannot_instantiate(cls: type[AccountsProvider]):
-    with pytest.raises(TypeError):
-        cls()  # pyright: ignore[reportAbstractUsage]
+    assert_cannot_be_built(cls)
 
 
 def test_full_subclass_instantiates_and_inherits_concrete_members():
@@ -318,8 +318,7 @@ def test_login_owning_provider_requires_only_has_login():
 
     assert LoginOwningProvider.__abstractmethods__ >= {"has_login"}
     assert "attach_login" not in LoginOwningProvider.__abstractmethods__
-    with pytest.raises(TypeError):
-        _NoHasLogin()  # pyright: ignore[reportAbstractUsage]
+    assert_cannot_be_built(_NoHasLogin)
 
 
 def test_login_owning_provider_answers_whether_it_keeps_a_record():
@@ -368,8 +367,7 @@ def test_attach_login_is_abstract_until_implemented():
             return False
 
     assert "attach_login" in LoginAttachingProvider.__abstractmethods__
-    with pytest.raises(TypeError):
-        _NoAttach()  # pyright: ignore[reportAbstractUsage]
+    assert_cannot_be_built(_NoAttach)
 
 
 def test_has_login_is_abstract_until_implemented():
@@ -378,8 +376,7 @@ def test_has_login_is_abstract_until_implemented():
             return LoginAttachment(attached=True)
 
     assert "has_login" in LoginAttachingProvider.__abstractmethods__
-    with pytest.raises(TypeError):
-        _NoHasLogin()  # pyright: ignore[reportAbstractUsage]
+    assert_cannot_be_built(_NoHasLogin)
 
 
 def test_has_login_answers_whether_the_provider_holds_a_login():
@@ -577,7 +574,7 @@ def test_admin_services_protocol_requires_acting_principal():
 
 def test_admin_services_protocol_requires_refuse_removals():
     class _NoRemovalsJudged(_StandInAdmin):
-        refuse_removals = None  # type: ignore[assignment]
+        refuse_removals = None  # pyright: ignore[reportAssignmentType] - a stand-in short of this one method is what the test needs
 
     assert not isinstance(_NoRemovalsJudged(), AccountsAdminServices)
 
@@ -603,11 +600,7 @@ def test_settings_protocol_is_runtime_checkable():
     # settings, so a stand-in carrying only ``admin`` satisfies the seam.
     assert isinstance(_StandInSettings(), AccountsProviderSettings)
 
-    class _MissingAdmin:
-        def __init__(self) -> None:
-            self.something_else = object()
-
-    assert not isinstance(_MissingAdmin(), AccountsProviderSettings)
+    assert not isinstance(object(), AccountsProviderSettings)
 
 
 # -- member-action error family ------------------------------------------------

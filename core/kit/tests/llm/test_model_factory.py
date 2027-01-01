@@ -12,7 +12,7 @@ import importlib
 import sys
 import types
 import warnings
-from typing import Any, ClassVar
+from typing import Any, ClassVar, override
 
 import pytest
 from langchain_core import decisions
@@ -349,7 +349,7 @@ def _chat_refusal(provider: str, given: dict[str, Any]) -> str:
     deployment = LLMSettings(model="held-model", api_key=SecretStr(_HELD_KEY))
     with pytest.MonkeyPatch.context() as env:
         env.setenv("LLM_PROVIDER_LLM", provider)
-        with pytest.raises(ValueError) as raised:  # noqa: PT011 - each caller asserts the text
+        with pytest.raises(ValueError) as raised:  # noqa: PT011 - the whole text is read below and by each caller
             models.get_llm(provider, **settings_for_call(provider, deployment, given))
     refusal = str(raised.value)
     assert type(raised.value) is ValueError
@@ -722,19 +722,21 @@ def _install_fake_decision_model(monkeypatch, module_name, class_name):
             state["ctor_kwargs"] = kwargs
             self.model = kwargs["model"]
 
-        def invoke(self, payload, config=None, **_):
-            state["request"] = payload
+        @override
+        def invoke(self, input, config=None, **_):
+            state["request"] = input
             return decisions.ClassifierResponse.model_validate(
                 {
                     "model": self.model,
-                    "answers": {name: _fake_answer(q) for name, q in payload["questions"].items()},
+                    "answers": {name: _fake_answer(q) for name, q in input["questions"].items()},
                     "usage": state.get("usage", {"input_tokens": 3, "output_tokens": 5}),
                     "request_id": "req-fake",
                 }
             )
 
-        async def ainvoke(self, payload, config=None, **_):
-            return self.invoke(payload, config)
+        @override
+        async def ainvoke(self, input, config=None, **_):
+            return self.invoke(input, config)
 
     package = module_name.partition(".")[0]
     for name in dict.fromkeys((package, module_name)):

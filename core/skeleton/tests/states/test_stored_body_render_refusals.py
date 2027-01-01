@@ -8,7 +8,6 @@ program and the id (or the inline body), never an unmapped error.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,7 +17,6 @@ from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import AttachBody, WriteOrigin
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations import state_templates as ops
@@ -32,7 +30,7 @@ from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
-from .fake_service_store import _STATE, FakeStatesStore, _subject
+from .fake_service_store import _STATE, FakeStatesStore, _subject, states_facet_over
 
 pytestmark = pytest.mark.usefixtures("door_context")
 
@@ -77,11 +75,11 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch, manager: ResourceManager):
     set_states_service_gate(monkeypatch, configured=True)
-    service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
-    monkeypatch.setattr(ops, "states_facet", lambda: StatesFacet(SimpleNamespace(_states_service=service)))  # type: ignore[arg-type]
+    service = StatesService(store=FakeStatesStore())
+    monkeypatch.setattr(ops, "states_facet", lambda: states_facet_over(service))
     monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
     monkeypatch.setattr(instance.app, "_bus", FakeBus())
-    with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
+    with tai42_app.bound(_App(manager)):
         yield service
 
 

@@ -337,9 +337,6 @@ def test_a_door_whose_extractor_replaces_the_parse_publishes_no_parse_refusal():
 def test_path_params_passed_through():
     reg = OperationRegistry()
 
-    class Empty(BaseModel):
-        pass
-
     @operation(
         summary="Detach",
         tags=["mcp"],

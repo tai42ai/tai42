@@ -40,7 +40,7 @@ import functools
 import inspect
 import os
 from collections.abc import Callable, Collection, Iterator, Mapping
-from typing import Any, cast
+from typing import Any, ClassVar, cast, override
 
 import kombu
 from celery import Celery
@@ -53,6 +53,7 @@ from kombu.connection import ConnectionPool, PooledConnection
 from kombu.transport.redis import Channel as RedisChannel
 from kombu.transport.redis import PrefixedRedisPubSub, PrefixedStrictRedis
 from kombu.transport.redis import Transport as RedisTransport
+from redis import Redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 from tai42_kit.clients.impl.redis import KitSyncRedis, ReentrantPubSub, redis_connection_options
@@ -175,6 +176,7 @@ class KitResultConsumer(ResultConsumer):
         except self._connection_errors:
             self._reconnect()
 
+    @override
     def _reconnect_pubsub(self) -> None:
         """Close the pub/sub in use, build a new one, subscribe every awaited task on it, then catch up.
 
@@ -201,6 +203,7 @@ class KitResultConsumer(ResultConsumer):
             pubsub.close()
             raise
 
+    @override
     def start(self, initial_task_id: str, **kwargs: Any) -> None:
         """Build the pub/sub for ``initial_task_id``, with every task still awaited on it."""
         if self.subscribed_to:
@@ -229,8 +232,9 @@ class KitRedisBackend(RedisBackend):
         """Build the backend from ``args`` / ``kwargs``, with its pools as kit sync pools."""
         super().__init__(*args, connection_pool=KitSyncConnectionPool, **kwargs)
 
-    def _get_client(self) -> Callable[..., _ResultClient]:
-        return functools.partial(_ResultClient, on_pubsub_reconnect=self._on_pubsub_reconnect)
+    @override
+    def _create_client(self, **params: Any) -> _ResultClient:
+        return _ResultClient(connection_pool=self._get_pool(**params), on_pubsub_reconnect=self._on_pubsub_reconnect)
 
     def _on_pubsub_reconnect(self) -> None:
         cast("KitResultConsumer", self.result_consumer).catch_up()
@@ -241,6 +245,7 @@ class KitRedisBackend(RedisBackend):
         )
         return super()._get_pool(**{**params, **options})
 
+    @override
     def ensure(self, fun: Any, args: Any, **policy: Any) -> Any:
         """Run ``fun(*args)`` once.
 
@@ -255,7 +260,7 @@ class KitRedisBackend(RedisBackend):
 class KitLoader(AppLoader):
     """celery's app loader, with :class:`KitRedisBackend` for every ``redis`` / ``rediss`` backend URL."""
 
-    override_backends = {"redis": KIT_REDIS_BACKEND, "rediss": KIT_REDIS_BACKEND}  # noqa: RUF012 - celery's own attribute shape
+    override_backends: ClassVar[dict[str, str]] = {"redis": KIT_REDIS_BACKEND, "rediss": KIT_REDIS_BACKEND}
 
 
 # --- broker --------------------------------------------------------------------
@@ -366,7 +371,8 @@ class KitRedisChannel(RedisChannel):
             params["connection_class"] = _polled_connection_class(params["connection_class"], self)
         return params
 
-    def _get_client(self) -> Callable[..., KitSyncRedis | _PrefixedRedis]:
+    @override
+    def _get_client(self) -> functools.partial[PrefixedStrictRedis] | type[Redis]:
         super()._get_client()  # kombu's redis-py version check
         if self.global_keyprefix:
             return functools.partial(_PrefixedRedis, global_keyprefix=self.global_keyprefix)
@@ -401,7 +407,8 @@ class KitConnection(kombu.Connection):
         """The transport class kombu resolves for this connection, its Redis transport replaced by the kit one."""
         return _kit_transport_cls(super().get_transport_cls())
 
-    def Pool(self, limit: int | None = None, **kwargs: Any) -> KitConnectionPool:  # noqa: N802 - kombu's own method name
+    @override
+    def Pool(self, limit: int | None = None, **kwargs: Any) -> KitConnectionPool:
         """A pool of this connection's broker whose connections are kit connections."""
         return KitConnectionPool(self, limit, **kwargs)
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import http.server
 import os
-from typing import Any
+from typing import Any, override
 
 import httpx
 import pytest
@@ -47,13 +47,15 @@ def test_configured_reply_server_sets_no_cookie_unless_given_one() -> None:
 
 class _GreetingHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # http.server dispatch name
-        body = self.server.greeting.encode()  # type: ignore[attr-defined]
+        server: Any = self.server
+        body = server.greeting.encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, *args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         """Keep the per-request log off the test output."""
 
 

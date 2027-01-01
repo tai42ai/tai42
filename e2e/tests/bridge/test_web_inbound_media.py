@@ -33,7 +33,7 @@ from tai42_kit.conversations.inbound_media import inbound_media_placeholder
 from tai42_e2e.channel_stubs import TINY_PDF, TINY_PNG
 from tai42_e2e.media_references import MEDIA_REFERENCE
 from tai42_e2e.probe_records import wait_decoded_records
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, open_visitor
 

@@ -34,14 +34,12 @@ from tai42_channel_web.routes.dtos import UploadAcceptedResponse, _clean_identit
 from tai42_channel_web.routes.envelope import _error, _ok
 from tai42_channel_web.routes.limits import UPLOAD_RATE_LIMIT_BUDGET, UPLOAD_RATE_LIMIT_FAMILY
 from tai42_channel_web.routes.session_access import (
-    _CROSS_ORIGIN,
-    _CROSS_ORIGIN_CODE,
     _session_missing,
     _store_configured,
-    _store_off,
     _token_session,
+    _visitor_refusal,
 )
-from tai42_channel_web.session import is_cross_origin, session_token
+from tai42_channel_web.session import session_token
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.chat_settings import get_chat_settings
 
@@ -170,11 +168,9 @@ async def web_uploads(request: Request) -> Response:
     ``{media_id, kind, mime, size, filename, url}`` via ``_ok``, and each ingest failure is
     its own loud typed ``{error, code}`` refusal.
     """
-    if is_cross_origin(request):
-        return _error(_CROSS_ORIGIN, 403, _CROSS_ORIGIN_CODE)
-    off = _store_off()
-    if off is not None:
-        return off
+    refusal = _visitor_refusal(request)
+    if refusal is not None:
+        return refusal
     identity = _uploads_chat(request.path_params)
     token = session_token(request, web_settings(), identity)
     if token is None:

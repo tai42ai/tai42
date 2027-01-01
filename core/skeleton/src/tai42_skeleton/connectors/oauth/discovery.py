@@ -83,7 +83,7 @@ class BearerChallenge:
 
 
 # The RFC 9110 ``token`` character class (an HTTP grammar term, not a credential).
-_HTTP_TOKEN_CHARS = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"  # noqa: S105
+_HTTP_TOKEN_CHARS = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"  # noqa: S105 - a grammar term's character class
 _PARAM_RE = re.compile(rf"\s*({_HTTP_TOKEN_CHARS})\s*=\s*")
 _SCHEME_RE = re.compile(rf"\s*({_HTTP_TOKEN_CHARS})(?=\s|,|$)")
 
@@ -410,6 +410,19 @@ async def fetch_resource(mcp_url: str) -> ProtectedResource:
     return await _read_resource(mcp_url, challenge)
 
 
+async def _document_at(url: str, outcomes: list[str]) -> dict[str, Any] | None:
+    """The JSON object ``url`` answers, or ``None`` with what it answered instead added to ``outcomes``."""
+    try:
+        response = await _request("GET", url, headers={"Accept": "application/json"})
+    except GuardedRequestError as exc:
+        outcomes.append(f"{url}: {exc}")
+        return None
+    payload = _json_object(response)
+    if payload is None:
+        outcomes.append(f"{url}: status {response.status}")
+    return payload
+
+
 async def _read_resource(mcp_url: str, challenge: BearerChallenge | None) -> ProtectedResource:
     split = urlsplit(mcp_url)
     origin = f"{split.scheme}://{split.netloc}"
@@ -422,14 +435,8 @@ async def _read_resource(mcp_url: str, challenge: BearerChallenge | None) -> Pro
     outcomes: list[str] = []
     mismatch = False
     for url in candidates:
-        try:
-            response = await _request("GET", url, headers={"Accept": "application/json"})
-        except GuardedRequestError as exc:
-            outcomes.append(f"{url}: {exc}")
-            continue
-        payload = _json_object(response)
+        payload = await _document_at(url, outcomes)
         if payload is None:
-            outcomes.append(f"{url}: status {response.status}")
             continue
         try:
             document = _ProtectedResourceDocument.model_validate(payload)
@@ -496,14 +503,8 @@ def _check_metadata(issuer: str, metadata: _AuthorizationServerMetadata) -> None
 async def _fetch_metadata(issuer: str) -> _AuthorizationServerMetadata:
     outcomes: list[str] = []
     for url in _metadata_candidates(issuer):
-        try:
-            response = await _request("GET", url, headers={"Accept": "application/json"})
-        except GuardedRequestError as exc:
-            outcomes.append(f"{url}: {exc}")
-            continue
-        payload = _json_object(response)
+        payload = await _document_at(url, outcomes)
         if payload is None:
-            outcomes.append(f"{url}: status {response.status}")
             continue
         try:
             metadata = _AuthorizationServerMetadata.model_validate(payload)

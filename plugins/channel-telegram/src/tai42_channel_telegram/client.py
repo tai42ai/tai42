@@ -16,6 +16,7 @@ import httpx
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
 from tai42_kit.clients.impl.http import HttpxClient
+from tai42_kit.net import error_fields_text
 from tai42_kit.net.transient_http import is_transient_status
 
 from tai42_channel_telegram.settings import telegram_settings
@@ -62,25 +63,6 @@ def _json_object(response: httpx.Response) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
-def _error_detail(body: dict[str, Any]) -> str:
-    """The Bot API's documented error object as bounded ``name=<render>`` tokens.
-
-    ``repr(value)`` for a scalar, compact sorted JSON for ``parameters``, which carries
-    ``retry_after`` / ``migrate_to_chat_id``.
-    """
-    tokens: list[str] = []
-    for name in _ERROR_FIELDS:
-        if name not in body:
-            continue
-        value = body[name]
-        if isinstance(value, (list, dict)):
-            render = json.dumps(value, sort_keys=True, separators=(",", ":"))
-        else:
-            render = repr(value)
-        tokens.append(f"{name}={render}")
-    return " ".join(tokens)[:_ERROR_TEXT_MAX_CHARS]
-
-
 def _retry_after(body: dict[str, Any]) -> float | None:
     """The seconds a rate-limited answer asks the caller to wait (``parameters.retry_after``)."""
     parameters = body.get("parameters")
@@ -103,7 +85,7 @@ def _answered(response: httpx.Response, method: str, context: str) -> dict[str, 
         )
     if response.status_code == 200 and body is not None and body.get("ok"):
         return body
-    detail = response.text[:_ERROR_TEXT_MAX_CHARS] if body is None else _error_detail(body)
+    detail = response.text[:_ERROR_TEXT_MAX_CHARS] if body is None else error_fields_text(body, _ERROR_FIELDS)
     message = f"telegram {method} rejected {context}: {detail}"
     if is_transient_status(response.status_code):
         raise ChannelDeliveryError(message, retryable=True, retry_after=_retry_after(body or {}))

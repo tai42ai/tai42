@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
 from tai42_contract.sandbox import ExecResult, SandboxDirEntry, SandboxError, SandboxExecHandle
 from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess, ManagedSandboxSession, run_host_process
@@ -143,6 +143,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         """What is at ``path``, its last component not followed, a link answered with its own target."""
         return stat_host_path(self._host_path(path))
 
+    @override
     async def _put_file(self, path: str, data: bytes, *, existing_directory: str) -> None:
         """Write ``data`` to the regular file at ``path``, its missing directories made."""
         await write_host_file(self._host_path(path), data)
@@ -151,6 +152,7 @@ class LocalSandboxSession(ManagedSandboxSession):
         """Read the regular file at ``path``."""
         return await read_host_file(self._host_path(path))
 
+    @override
     async def _put_directory(self, path: str, tar_stream: bytes, *, existing_directory: str) -> None:
         """Land every member of ``tar_stream`` under the directory ``path`` as it is, ``path`` made where missing."""
         await unpack_into_host_directory(path, tar_stream, root=WORKSPACE_MOUNT, host_path=self._host_path)

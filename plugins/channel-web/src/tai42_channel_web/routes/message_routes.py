@@ -61,6 +61,16 @@ tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 # no response may differ by which, or the refusal becomes a token/ownership oracle.
 _FORM_NOT_FOUND = "form not found (unknown, expired, or already gone)"
 
+# What every door of this module declares: each takes a visitor's body into the conversation.
+_VISITOR_MESSAGE_ROUTE = DeclaredRouteMetadata(
+    reload_gated=False,
+    reads_body=True,
+    error_statuses=(400, 401, 403, 404, 413, 422, 501, 503),
+    success_status=200,
+    rate_limit_family=CHAT_RATE_LIMIT_FAMILY,
+    rate_limit_budget=CHAT_RATE_LIMIT_BUDGET,
+)
+
 
 def _provider_message_id(identity: str, address: str, client_message_id: str | None) -> str:
     """The bridge's dedup id for one message POST.
@@ -256,14 +266,7 @@ async def _bridge_inbound_message(
     summary="Send a web chat message into the visitor's conversation",
     tags=["channels"],
     response_model=MessageAcceptedResponse,
-    declared=DeclaredRouteMetadata(
-        reload_gated=False,
-        reads_body=True,
-        error_statuses=(400, 401, 403, 404, 413, 422, 501, 503),
-        success_status=200,
-        rate_limit_family=CHAT_RATE_LIMIT_FAMILY,
-        rate_limit_budget=CHAT_RATE_LIMIT_BUDGET,
-    ),
+    declared=_VISITOR_MESSAGE_ROUTE,
 )
 async def web_messages(request: Request) -> Response:
     """Bridge one visitor message into their own web conversation.
@@ -326,14 +329,7 @@ async def web_messages(request: Request) -> Response:
     summary="Submit an ask-less web form into the visitor's conversation",
     tags=["channels"],
     response_model=MessageAcceptedResponse,
-    declared=DeclaredRouteMetadata(
-        reload_gated=False,
-        reads_body=True,
-        error_statuses=(400, 401, 403, 404, 413, 422, 501, 503),
-        success_status=200,
-        rate_limit_family=CHAT_RATE_LIMIT_FAMILY,
-        rate_limit_budget=CHAT_RATE_LIMIT_BUDGET,
-    ),
+    declared=_VISITOR_MESSAGE_ROUTE,
 )
 async def web_form_submit(request: Request) -> Response:
     """Bridge one ask-less form submission as a participant message.
@@ -398,14 +394,7 @@ async def web_form_submit(request: Request) -> Response:
     summary="Put the visitor's emoji on a web chat message, or take it off",
     tags=["channels"],
     response_model=MessageReactedResponse,
-    declared=DeclaredRouteMetadata(
-        reload_gated=False,
-        reads_body=True,
-        error_statuses=(400, 401, 403, 404, 413, 422, 501, 503),
-        success_status=200,
-        rate_limit_family=CHAT_RATE_LIMIT_FAMILY,
-        rate_limit_budget=CHAT_RATE_LIMIT_BUDGET,
-    ),
+    declared=_VISITOR_MESSAGE_ROUTE,
 )
 async def web_message_reaction(request: Request) -> Response:
     """Hand one visitor emoji on a message of their own conversation to the platform, and show it on their page.

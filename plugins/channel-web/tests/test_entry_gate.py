@@ -1,4 +1,4 @@
-"""The route entry gate — the explicit flag, hashed multi-use codes (mint/get/list/
+"""The route entry gate — the explicit flag, hashed multi-use codes (mint/list/
 revoke), the glob-escaped SCAN, the per-bucket count of wrong codes, and the admission that reads it."""
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from tai42_channel_web.store.entry_gate import (
     check_entry_code,
     count_wrong_entry,
     entry_attempts_spent,
-    get_entry_code,
     is_gate_enabled,
     list_entry_codes,
     mint_entry_code,
@@ -75,13 +74,11 @@ async def test_check_entry_code_is_liveness_by_hash(fake_redis: FakeRedis):
     assert await check_entry_code(OTHER_IDENTITY, raw_code) is False
 
 
-async def test_get_and_list_expose_metadata_never_the_raw_code(fake_redis: FakeRedis):
+async def test_list_exposes_metadata_never_the_raw_code(fake_redis: FakeRedis):
     raw_code, code_id = await mint_entry_code(IDENTITY, "launch", None)
-    fetched = await get_entry_code(IDENTITY, code_id)
-    assert fetched is not None
-    assert fetched == EntryCode(code_id=code_id, label="launch", created_at=fetched.created_at, expires_at=None)
     listed = await list_entry_codes(IDENTITY)
-    assert [code.code_id for code in listed] == [code_id]
+    (code,) = listed
+    assert code == EntryCode(code_id=code_id, label="launch", created_at=code.created_at, expires_at=None)
     assert raw_code not in json.dumps([code.__dict__ for code in listed])
 
 

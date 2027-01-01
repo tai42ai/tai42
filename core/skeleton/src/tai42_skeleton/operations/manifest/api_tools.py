@@ -62,10 +62,10 @@ async def update_api_tools(
     include_remove = include_remove or []
     exclude_add = exclude_add or []
     exclude_remove = exclude_remove or []
+    if not (include_add or include_remove or exclude_add or exclude_remove):
+        raise BadRequestError("invalid api_tools config: nothing to change")
     with translate_config_invariants(BadRequestError):
         try:
-            if not (include_add or include_remove or exclude_add or exclude_remove):
-                raise ValueError("nothing to change")  # noqa: TRY301 translated to BadRequestError below
 
             def mutator(document: dict[str, Any]) -> None:
                 api_tools = document.get("api_tools")

@@ -8,7 +8,6 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 
 from tai42_kit.llm.checkpoint import SharedValue, keep_checkpoint_thread
@@ -20,23 +19,23 @@ AGED_SECONDS = 50
 #: The first part of every kind of key a thread holds.
 KEY_KINDS = {"checkpoint", "checkpoint_latest", "checkpoint_write", "write_keys_zset", "tai42"}
 
-#: A name and its neighbours, the names an index could take for it; ``%`` stands for the test's own token.
-NAMED_BESIDE = [
-    pytest.param("model-call:p:%a|b", [], id="or"),
-    pytest.param("a%|b%", ["a%", "b%"], id="or-of-two-threads"),
-    pytest.param("|%", [], id="or-first"),
-    pytest.param("bridge:r:p/Doe%, Jane", ["bridge:r:p/Doe%", "Jane%"], id="comma"),
-    pytest.param("日本%,語", [], id="comma-beyond-ascii"),
-    pytest.param("case%", ["Case%"], id="lowercase"),
-    pytest.param("Case%", ["case%"], id="capital"),
-    pytest.param("é%", ["É%"], id="lowercase-beyond-ascii"),
-    pytest.param(" lead%", ["lead%"], id="blank-first"),
-    pytest.param("%trail ", ["%trail"], id="blank-last"),
-    pytest.param("a`%b", [], id="backquote"),
-    pytest.param("a\x01%b", ["a%b"], id="control-character"),
-    pytest.param("a%:b", ["a%"], id="colon"),
-    pytest.param("a%@2cb", ["a%,b"], id="another-names-encoding"),
-]
+#: Each case's name and its neighbours, the names an index could take for it; ``%`` stands for the test's own token.
+NAMED_BESIDE: dict[str, tuple[str, list[str]]] = {
+    "or": ("model-call:p:%a|b", []),
+    "or-of-two-threads": ("a%|b%", ["a%", "b%"]),
+    "or-first": ("|%", []),
+    "comma": ("bridge:r:p/Doe%, Jane", ["bridge:r:p/Doe%", "Jane%"]),
+    "comma-beyond-ascii": ("日本%,語", []),
+    "lowercase": ("case%", ["Case%"]),
+    "capital": ("Case%", ["case%"]),
+    "lowercase-beyond-ascii": ("é%", ["É%"]),
+    "blank-first": (" lead%", ["lead%"]),
+    "blank-last": ("%trail ", ["%trail"]),
+    "backquote": ("a`%b", []),
+    "control-character": ("a\x01%b", ["a%b"]),
+    "colon": ("a%:b", ["a%"]),
+    "another-names-encoding": ("a%@2cb", ["a%,b"]),
+}
 
 
 def named(template: str, token: str) -> str:

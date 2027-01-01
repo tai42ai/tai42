@@ -16,16 +16,14 @@ validate-and-attach live in the skeleton, and the wire shape mirrors the Studio 
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Annotated, Literal
+from collections.abc import Sequence
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, GetPydanticSchema, model_validator
 
 from tai42_contract.ownership.record import PrincipalId
 from tai42_contract.states.models import STATE_NAME_RE, StateSubject
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 # The key under which the platform sets the reply's first announced delivery status on the input of an
 # ``on: "outcome"`` update's program.
@@ -194,7 +192,7 @@ class StateUpdate(BaseModel):
         return self
 
 
-class StateAttach(BaseModel):
+class StateAttach(BaseModel, frozen=True, extra="forbid"):
     """One state attached by a binding.
 
     Carries the ``state`` name, the ``templates`` to attach on it (attach-on-use, idempotent at save),
@@ -205,8 +203,6 @@ class StateAttach(BaseModel):
     over the run input evaluated first — ``false`` skips this state for the run, a non-boolean is a loud
     error, absent engages), and the ordered ``input_injections`` / ``updates``. Frozen.
     """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
 
     state: str
     templates: list[str] = Field(default_factory=list[str])
@@ -240,7 +236,10 @@ class StateAttach(BaseModel):
         ),
     ] = None
     input_injections: list[StateInjection] = Field(default_factory=list[StateInjection])
-    updates: list[StateUpdate] = Field(default_factory=list[StateUpdate])
+    # A read-only sequence to a subclass, which may narrow its items; read and refused as the lists beside it.
+    updates: Annotated[
+        Sequence[StateUpdate], GetPydanticSchema(lambda _source, handler: handler(list[StateUpdate]))
+    ] = Field(default_factory=list[StateUpdate])
 
     @model_validator(mode="after")
     def _check_state_name(self) -> StateAttach:

@@ -308,7 +308,7 @@ class FakeSandboxSession(ManagedSandboxSession):
         if hold is not None:
             await hold_until_released(self._provider.root, hold)
         if holds_read(self._image, path):
-            await asyncio.sleep(HELD_TRANSFER_SECONDS)  # noqa: TID251 — the transfer held open under test
+            await asyncio.sleep(HELD_TRANSFER_SECONDS)  # noqa: TID251 - the transfer a test outlasts the idle limit with
         if (hold is not None or holds_read(self._image, path)) and not os.path.isdir(self.id):
             raise SandboxError(f"the compute {self.id} ended under the transfer of {path!r}")
         return await read_host_file(path)

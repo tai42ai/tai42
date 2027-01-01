@@ -288,7 +288,7 @@ class WhatsAppChannel:
     async def signal_working(
         self,
         *,
-        recipient: str,
+        recipient: str,  # noqa: ARG002 - passed by keyword; the message's id alone names the chat
         sender_identity: str | None = None,
         medium_message_id: str | None = None,
         active: bool = True,

@@ -219,7 +219,7 @@ async def test_a_holder_lost_during_the_conversion_ends_the_tool_and_the_next_ho
     assert waiting.cancelled.is_set()
     assert await world.events_named(session_id, "turn.ended") == []
 
-    world.kind.attach = idle  # type: ignore[method-assign]
+    world.kind.attach = idle
     await taken_by_the_next_holder(session_id)
     (ended,) = await world.until_event(session_id, "turn.ended")
 

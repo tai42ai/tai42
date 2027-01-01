@@ -9,6 +9,8 @@ from pydantic import ValidationError
 
 from tai42_contract.doors import DoorDeclaration, DoorError, DoorIdentity, DoorMayNotStartError, DoorRunKind, DoorThread
 
+from ._refusals import assert_frozen
+
 
 def _declaration(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
@@ -33,8 +35,7 @@ def test_a_declaration_round_trips_and_is_frozen():
     declaration = DoorDeclaration.model_validate(_declaration())
     assert declaration.may_start == ("tool-run",)
     assert declaration.model_dump(mode="json")["may_start"] == ["tool-run"]
-    with pytest.raises(ValidationError):
-        declaration.name = "other"  # type: ignore[misc]
+    assert_frozen(declaration)
 
 
 def test_equality_is_the_fields():

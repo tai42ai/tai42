@@ -8,7 +8,7 @@ import pytest
 from tai42_contract.sandbox import SandboxError, SandboxPathOutsideWorkspaceError, SandboxRefusedError
 
 from tai42_kit.sandbox.path_walk import MAX_SYMBOLIC_LINK_HOPS, WalkedPath, walk_workspace_path
-from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.session import PathEntry, PathEntryKind
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 _ROOT = "/ws"
@@ -216,8 +216,8 @@ async def test_a_link_answered_with_no_target_fails_naming_the_link() -> None:
 
 
 @pytest.mark.parametrize("kind", ["file", "other"])
-async def test_a_component_under_a_non_directory_is_a_dead_end(kind: str) -> None:
-    entries = {"/ws/f": PathEntry(kind, None)}  # type: ignore[arg-type]
+async def test_a_component_under_a_non_directory_is_a_dead_end(kind: PathEntryKind) -> None:
+    entries = {"/ws/f": PathEntry(kind, None)}
     walked, asked = await _walk("f/x/y.txt", entries)
     assert walked == WalkedPath(path="/ws/f/x/y.txt", entry=None, existing_directory=None)
     assert asked == ["/ws/f"]

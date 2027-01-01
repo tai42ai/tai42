@@ -18,7 +18,9 @@ describe('SchemaFormAnswer', () => {
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', { note: 'ship it' });
   });
 
@@ -32,7 +34,9 @@ describe('SchemaFormAnswer', () => {
     expect(screen.getByRole('textbox')).toHaveValue('hello');
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', { note: 'hello' });
   });
 
@@ -64,7 +68,9 @@ describe('SchemaFormAnswer', () => {
     await user.click(screen.getByRole('radio', { name: 'Blue' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', { colour: 'b' });
   });
 
@@ -85,7 +91,9 @@ describe('SchemaFormAnswer', () => {
     await user.click(screen.getByRole('radio', { name: 'Green' }));
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('int-1', { colour: 'g' }));
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { colour: 'g' });
+    });
   });
 
   it("advances a step past a per-send choice that replaces the schema's own enum", async () => {
@@ -124,9 +132,9 @@ describe('SchemaFormAnswer', () => {
     await user.type(await screen.findByRole('textbox', { name: 'Note' }), 'hi');
     await user.click(screen.getByRole('button', { name: 'Submit' }));
 
-    await waitFor(() =>
-      expect(onAnswer).toHaveBeenCalledWith('int-1', { colour: 'g', note: 'hi' }),
-    );
+    await waitFor(() => {
+      expect(onAnswer).toHaveBeenCalledWith('int-1', { colour: 'g', note: 'hi' });
+    });
   });
 
   it("draws a page's display elements in their place among its fields", () => {
@@ -251,7 +259,9 @@ describe('SchemaFormAnswer', () => {
     expect(dateInput).toHaveValue('2024-01-15');
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', { day: '2024-01-15' });
   });
 
@@ -292,12 +302,12 @@ describe('SchemaFormAnswer', () => {
     fireEvent.change(stamp, { target: { value: '2026-07-01T09:30' } });
     await userEvent.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(onAnswer).toHaveBeenCalledWith('int-1', {
         at: '08:15',
         stamp: '2026-07-01T09:30:00+03:00',
-      }),
-    );
+      });
+    });
     vi.unstubAllEnvs();
   });
 
@@ -309,7 +319,10 @@ describe('SchemaFormAnswer', () => {
         colour: { type: 'string', title: 'Colour' },
       },
     };
-    const long = [1, 2, 3, 4, 5, 6].map((n) => ({ value: `v${n}`, label: `Name ${n}` }));
+    const long = [1, 2, 3, 4, 5, 6].map((n) => ({
+      value: `v${String(n)}`,
+      label: `Name ${String(n)}`,
+    }));
     renderCard(
       formQuestion(
         schema,
@@ -327,7 +340,10 @@ describe('SchemaFormAnswer', () => {
       type: 'object',
       properties: { size: { type: 'string', title: 'Size', control: 'radio' } },
     };
-    const long = [1, 2, 3, 4, 5, 6].map((n) => ({ value: `v${n}`, label: `Name ${n}` }));
+    const long = [1, 2, 3, 4, 5, 6].map((n) => ({
+      value: `v${String(n)}`,
+      label: `Name ${String(n)}`,
+    }));
     renderCard(formQuestion(schema, { values: {}, options: { size: long } }, null));
 
     expect(screen.getAllByRole('radio')).toHaveLength(6);
@@ -370,7 +386,9 @@ describe('SchemaFormAnswer', () => {
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Submit' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', { first: 'Ada', second: 'ship it' });
   });
 
@@ -408,7 +426,9 @@ describe('SchemaFormAnswer', () => {
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Send it all' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', { first: 'Ada', second: 'ship it' });
   });
 
@@ -482,11 +502,15 @@ describe('SchemaFormAnswer', () => {
     // Next: focus lands on the second step's control, not on the now-hidden first one.
     await user.click(screen.getByRole('button', { name: 'Next' }));
     const stepTwoInput = screen.getByRole('textbox');
-    await waitFor(() => expect(stepTwoInput).toHaveFocus());
+    await waitFor(() => {
+      expect(stepTwoInput).toHaveFocus();
+    });
 
     // Back: focus lands on the first step's control.
     await user.click(screen.getByRole('button', { name: 'Back' }));
     const stepOneInput = screen.getByRole('textbox');
-    await waitFor(() => expect(stepOneInput).toHaveFocus());
+    await waitFor(() => {
+      expect(stepOneInput).toHaveFocus();
+    });
   });
 });

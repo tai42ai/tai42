@@ -260,7 +260,7 @@ class McpReloadMixin(LifecycleState):
         for name in sorted(old_bound - new_bound):
             self._tool_registry.unregister_tool_base(name)
 
-        await self._reconcile_after_mcp_reload(title, old_bound, new_bound)
+        await self._reconcile_after_mcp_reload(old_bound, new_bound)
 
         self._failed_mcps.pop(title, None)
         result: dict[str, Any] = {
@@ -273,8 +273,8 @@ class McpReloadMixin(LifecycleState):
             result["skipped_tools"] = skipped_rows(skipped)
         return result
 
-    async def _reconcile_after_mcp_reload(self, title: str, old_bound: set[str], new_bound: set[str]) -> None:
-        """Reconcile dependent presets after a targeted MCP reload rebinds ``title``'s tools.
+    async def _reconcile_after_mcp_reload(self, old_bound: set[str], new_bound: set[str]) -> None:
+        """Reconcile dependent presets after a targeted MCP reload rebinds one server's tools.
 
         Runs after the vanished-tool unregistration has settled the base
         registry. A preset over a base this MCP rebound is a ``TransformedTool`` whose closure

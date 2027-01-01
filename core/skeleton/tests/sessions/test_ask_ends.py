@@ -255,7 +255,7 @@ async def test_a_take_over_withdraws_only_the_unheld_asks_nothing_ended_and_no_a
         assert of is write
         return ask_id == "awaited"
 
-    async def reread(conn_write: Any) -> Any:
+    async def reread(_write: Any) -> Any:
         return SimpleNamespace(state="running")
 
     monkeypatch.setattr(ask_ends, "ask_ended", ask_ended)

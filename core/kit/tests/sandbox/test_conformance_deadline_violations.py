@@ -47,12 +47,22 @@ from tai42_kit.time_testing import in_virtual_time, park_until
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeExecHandle, FakeSandbox, FakeSandboxSession
 
 
+async def _timed_out_after(
+    items: Sequence[SandboxStreamChunk], *, stdout_len: int
+) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
+    """Yield ``items``, then raise a deadline timeout that counts ``stdout_len`` bytes of stdout."""
+    for item in items:
+        yield item
+    raise SandboxExecTimeoutError(timeout_seconds=1.0, stdout_len=stdout_len, stderr_len=0)
+
+
 class _KilledTimesOutHandle(FakeExecHandle):
     """Ends a killed exec in its deadline timeout instead of its exit item."""
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
-        yield SandboxStreamChunk(stream="stdout", data=bytes(self._buffer))
-        raise SandboxExecTimeoutError(timeout_seconds=1.0, stdout_len=len(self._buffer), stderr_len=0)
+        received = SandboxStreamChunk(stream="stdout", data=bytes(self._buffer))
+        async for item in _timed_out_after([received], stdout_len=len(self._buffer)):
+            yield item
 
 
 class _KilledTimesOutSession(FakeSandboxSession):
@@ -67,8 +77,8 @@ class _LateReadTimesOutHandle(FakeExecHandle):
     """Times out a read past the deadline though the exec ended within it, its output lost."""
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
-        raise SandboxExecTimeoutError(timeout_seconds=1.0, stdout_len=len(self._buffer), stderr_len=0)
-        yield SandboxStreamExit(exit_code=0)  # pragma: no cover - the raise above always ends the stream
+        async for item in _timed_out_after([], stdout_len=len(self._buffer)):
+            yield item
 
 
 class _LateReadTimesOutSession(FakeSandboxSession):
@@ -231,7 +241,7 @@ class _ReaderBoundGraceSandbox(FakeSandbox):
 class _OutputEndIsExecEndSession(FakeSandboxSession):
     """Never kills an exec at its deadline once its output has closed, as though its command had ended."""
 
-    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float | None) -> FakeExecHandle:
         handle = super()._interactive(argv, timeout_seconds=timeout_seconds)
         if list(argv) == conformance_deadline._output_closing_exec_argv():
             # The exec's deadline timer is the first one it arms.
@@ -247,7 +257,7 @@ class _OutputEndIsExecEndSandbox(FakeSandbox):
 class _NeverStartsSession(FakeSandboxSession):
     """Starts the unread-exec case's exec without the start marker its command leaves."""
 
-    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float | None) -> FakeExecHandle:
         return self.handle_cls(argv, timeout_seconds=timeout_seconds)
 
 

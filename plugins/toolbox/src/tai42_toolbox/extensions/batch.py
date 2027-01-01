@@ -34,11 +34,11 @@ def _composed_tools(extended_tool: str, kwargs: dict[str, Any]) -> list[Composed
     if params is None:
         return []
     if not isinstance(params, list):
-        raise ValueError("params must be a list")  # noqa: TRY004 a blob off the shape is answered by ValueError
-    composed = []
+        raise ValueError("params must be a list")  # noqa: TRY004 - a tool_refs reader refuses a malformed call so
+    composed: list[ComposedToolRef] = []
     for index, item in enumerate(params):
         if not isinstance(item, dict):
-            raise ValueError(f"params[{index}] must be an object")  # noqa: TRY004 a blob off the shape is answered by ValueError
+            raise ValueError(f"params[{index}] must be an object")  # noqa: TRY004 - refused as the list around it is
         composed.append(ComposedToolRef(name=extended_tool, site=f"params[{index}]", tool_kwargs=item))
     return composed
 
@@ -69,7 +69,7 @@ def batch(func, orig_name, orig_desc):
     input_name = f"{snake_to_pascal(orig_name)}Input"
     input_class = create_model(input_name, **input_fields, __config__=config, __module__=func.__module__)
 
-    async def batched(*args: Any, **kwargs: Any):
+    async def batched(*_args: Any, **kwargs: Any):
         params: list[dict[str, Any]] = kwargs["params"]
         connection = await chosen_connection(orig_name, sig.parameters)
         return await execute_batch(

@@ -12,12 +12,18 @@ from __future__ import annotations
 import importlib
 import inspect
 import pkgutil
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import assert_type
 
 import pydantic
 import pytest
 
 import tai42_contract
+from tai42_contract import tai42_app
+from tai42_contract.app import TaiApp
+from tai42_contract.tools import AppTools
+
+from ._refusals import assert_cannot_be_built
 
 
 def _all_contract_models() -> list[type[pydantic.BaseModel]]:
@@ -76,8 +82,7 @@ def test_abc_contracts_are_abstract():
 
     for abc_cls in (Backend, Storage, ConnectorTokenStore):
         assert getattr(abc_cls, "__abstractmethods__", frozenset[str]()), f"{abc_cls.__name__} has no abstract methods"
-        with pytest.raises(TypeError):
-            abc_cls()  # abstract → not instantiable  # pyright: ignore[reportAbstractUsage]
+        assert_cannot_be_built(abc_cls)
 
     # ``launch`` is the Backend contract's one abstract member — the task
     # runtime — pinned by name.
@@ -144,9 +149,9 @@ def test_tai_app_is_the_only_behavioral_member():
     # Purity: every contract member is a pydantic model / Protocol / ABC / enum /
     # plain function-free interface — EXCEPT the whitelisted `tai42_app` handle, which
     # is the sole object carrying forwarding behavior + mutable state.
-    from tai42_contract.app.handle import _TaiAppHandle, tai42_app  # pyright: ignore[reportPrivateUsage]
+    from tai42_contract.app.handle import tai42_app
 
-    assert isinstance(tai42_app, _TaiAppHandle)
+    assert "__getattr__" in vars(type(tai42_app))
     # The handle forwards; it is not a pydantic model / Protocol / ABC.
     assert not isinstance(tai42_app, pydantic.BaseModel)
 
@@ -154,9 +159,9 @@ def test_tai_app_is_the_only_behavioral_member():
 def test_tai_app_raises_before_bind_and_forwards_after():
     # A fresh handle (not the module singleton) raises loudly on any access before
     # bind, then forwards every attribute to the injected impl after bind.
-    from tai42_contract.app.handle import _TaiAppHandle  # pyright: ignore[reportPrivateUsage]
+    from tai42_contract.app.handle import tai42_app as app_handle
 
-    handle = _TaiAppHandle()
+    handle = type(app_handle)()
     # AttributeError (not RuntimeError) so the attribute protocol stays intact:
     # hasattr sees absence instead of crashing, while the message is still loud.
     with pytest.raises(AttributeError, match="accessed before bind"):
@@ -178,13 +183,13 @@ def test_tai_app_raises_before_bind_and_forwards_after():
 
 def test_tai_app_scoped_bind_restores_its_predecessor():
     # ``bound`` restores exactly what it replaced, nesting included.
-    from tai42_contract.app.handle import _TaiAppHandle  # pyright: ignore[reportPrivateUsage]
+    from tai42_contract.app.handle import tai42_app as app_handle
 
     class Impl:
         def __init__(self, tag: str) -> None:
             self.tag = tag
 
-    handle = _TaiAppHandle()
+    handle = type(app_handle)()
     outer = Impl("outer")
     handle.bind(outer)
 
@@ -196,7 +201,7 @@ def test_tai_app_scoped_bind_restores_its_predecessor():
     assert handle.tag == "outer"
 
     # A scope on an unbound handle restores the unbound state, raise or not.
-    fresh = _TaiAppHandle()
+    fresh = type(app_handle)()
 
     def _raise_inside_scope() -> None:
         with fresh.bound(Impl("scoped")):
@@ -254,21 +259,36 @@ def test_taimcpconfig_present_and_no_nexus_brand():
     assert not [n for n in dir(manifest) if "Nexus" in n]
 
 
-# -- Static typing guarantees (checked by pyright, not exercised at runtime) ----
+# -- Static typing guarantees (the types checked by pyright) --------------------
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-    from typing import assert_type
 
-    from tai42_contract import tai42_app
-    from tai42_contract.app import TaiApp
-    from tai42_contract.tools import AppTools
+def _hand_back(target: Callable[[int], str]) -> Callable[[int], str]:
+    return target
 
-    def _typing_probes(app: TaiApp, tools: AppTools, fn: Callable[[int], str]) -> None:  # pyright: ignore[reportUnusedFunction]
+
+class _PassThroughTools:
+    """Tool registration that hands every callable back as it came."""
+
+    def tool(self, func: Callable[[int], str] | None = None, *, force: bool = False) -> object:
+        assert force is (func is None)
+        return _hand_back if func is None else func
+
+    def toolkit(self, target: Callable[[int], str]) -> object:
+        return target
+
+
+class _AppOfTools:
+    tools = _PassThroughTools()
+
+
+@pytest.mark.parametrize("app", [tai42_app])
+@pytest.mark.parametrize("fn", [str])
+def test_the_app_s_tools_keep_their_type_and_the_registered_callable_s(app: TaiApp, fn: Callable[[int], str]):
+    with tai42_app.bound(_AppOfTools()):
         # The exported tai42_app carries the protocol types, not Any.
-        assert_type(tai42_app.tools, AppTools)
-        assert_type(app.tools, AppTools)
+        assert assert_type(tai42_app.tools, AppTools) is _AppOfTools.tools
+        tools = assert_type(app.tools, AppTools)
         # tool/toolkit preserve the decorated callable's type.
-        assert_type(tools.tool(fn), Callable[[int], str])
-        assert_type(tools.tool(force=True)(fn), Callable[[int], str])
-        assert_type(tools.toolkit(fn), Callable[[int], str])
+        assert assert_type(tools.tool(fn), Callable[[int], str]) is fn
+        assert assert_type(tools.tool(force=True)(fn), Callable[[int], str]) is fn
+        assert assert_type(tools.toolkit(fn), Callable[[int], str]) is fn

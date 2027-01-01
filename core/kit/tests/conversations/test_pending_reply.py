@@ -184,10 +184,9 @@ async def test_store_round_trips_the_correlation_under_its_prefix(redis: Any, co
     store = RedisCorrelationStore(prefix, connect)
     entry = _correlation("int-7")
 
-    assert await store.set_correlation("k", entry, ttl_seconds=60) is True
-    assert await store.set_correlation("k", _correlation("int-8"), ttl_seconds=60) is False
+    await store.reserve("k", entry)
     assert await store.get_correlation("k") == entry
-    assert 0 < await redis.ttl(f"{prefix}k") <= 60
+    assert await redis.exists(f"{prefix}k")
 
     await store.release_correlation("k")
     assert await store.get_correlation("k") is None

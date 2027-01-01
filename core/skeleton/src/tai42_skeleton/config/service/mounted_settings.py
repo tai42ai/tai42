@@ -17,6 +17,7 @@ from tai42_skeleton.config.secret_seal import MarkedDocument, seal_resolved_secr
 from tai42_skeleton.config.service.base import _ConfigServiceBase
 from tai42_skeleton.config.service.resolution import _environ
 from tai42_skeleton.config.service.selection_holders import SelectionChange, refuse_unpicks
+from tai42_skeleton.connectors import mounted_servers
 from tai42_skeleton.connectors.providers.registry import get_connector
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings, write_mounted_settings
 from tai42_skeleton.manifest import union_tool_extensions
@@ -47,12 +48,9 @@ class _MountedSettingsMixin(_ConfigServiceBase):
         a dangling ``!ENV`` marker or an extension combo that would not bind (``ValueError``).
         Answers the write exclusion's releases that failed after the persist, ``None`` when every one released.
         """
-        # Imported here: the connectors' modules reach the config service, which imports this module.
-        from tai42_skeleton.connectors.mounted_servers import read_mounted_servers
-
         async with self._write_exclusion() as span:
             env = self.effective_env({}, await self.deployment_ownership("persist_mounted_settings"))
-            server = (await read_mounted_servers(connector_id)).get(title)
+            server = (await mounted_servers.read_mounted_servers(connector_id)).get(title)
             if server is None:
                 raise LookupError(title)
             manifest = self._read_preserved_manifest()

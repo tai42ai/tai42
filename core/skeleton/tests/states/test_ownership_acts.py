@@ -22,7 +22,7 @@ from tai42_skeleton.states.store import PostgresStatesStore
 
 from .._fakes.removed_library_files import RemovedLibraryFiles
 from .conftest import FakeStatesPg
-from .guarded_writes import guarded
+from .guarded_writes import guarded, redeclare
 from .owned_rows import STATE_OWNERSHIP, TEMPLATE_OWNERSHIP
 
 _OPEN = {"type": "object"}
@@ -42,7 +42,7 @@ def removed_files(monkeypatch: pytest.MonkeyPatch) -> RemovedLibraryFiles:
 async def attached(states_pg: FakeStatesPg, store: PostgresStatesStore) -> FakeStatesPg:
     """``user-a``'s states ``alpha``, ``beta`` and ``loose`` and template ``m``, attached on the first two."""
     for name in ("alpha", "beta", "loose"):
-        await store.upsert_declaration(name, "", _OPEN, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
+        await redeclare(store, name, _OPEN)
     await store.upsert_template(
         "m", {"name": "m"}, None, programs={}, jq_source="def f: 1;", ownership=TEMPLATE_OWNERSHIP
     )

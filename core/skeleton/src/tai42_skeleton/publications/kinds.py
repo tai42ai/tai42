@@ -49,19 +49,10 @@ def reset_page_kind_registry() -> None:
     _GENERATION.write_target().clear()
 
 
-def begin_staging() -> None:
-    """Open a fresh staged generation the epoch build registers into."""
-    _GENERATION.begin()
-
-
-def commit_staging() -> None:
-    """Promote the staged generation in one reference assignment; a no-op when none is open."""
-    _GENERATION.commit()
-
-
-def abort_staging() -> None:
-    """Drop the staged generation on a failed build; a no-op when none is open."""
-    _GENERATION.abort()
+#: The staged generation an epoch build registers into: opened, promoted, or dropped on a failed build.
+begin_staging = _GENERATION.begin
+commit_staging = _GENERATION.commit
+abort_staging = _GENERATION.abort
 
 
 __all__ = [

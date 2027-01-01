@@ -1,69 +1,43 @@
-import js from "@eslint/js";
-import jsxA11y from "eslint-plugin-jsx-a11y";
-import reactHooks from "eslint-plugin-react-hooks";
-import simpleImportSort from "eslint-plugin-simple-import-sort";
-import globals from "globals";
-import tseslint from "typescript-eslint";
+import path from 'node:path';
 
-const UNUSED_IGNORE = {
-  args: "all",
-  argsIgnorePattern: "^_",
-  varsIgnorePattern: "^_",
-  caughtErrorsIgnorePattern: "^_",
-};
+import lint, { layers } from '@tai42/lint/eslint';
 
-export default tseslint.config(
-  { ignores: ["dist/**", "node_modules/**", "coverage/**", "scripts/**", "*.config.*"] },
-  {
-    files: ["public-src/**/*.{ts,tsx}", "studio-src/**/*.{ts,tsx}"],
-    extends: [
-      js.configs.recommended,
-      ...tseslint.configs.recommendedTypeChecked,
-      ...tseslint.configs.stylisticTypeChecked,
+const root = path.resolve(import.meta.dirname, '../..');
+
+/** @param {readonly string[]} source */
+const packages = (source) => ({ to: { module: { origin: 'external', source } } });
+
+const testPackages = packages(['vitest', '@testing-library/*']);
+
+export default [
+  ...lint(root),
+  // The bundles that scripts/build-public.mjs and scripts/build-studio.mjs write.
+  { basePath: root, ignores: ['plugins/channel-web/src/tai42_channel_web/{public,studio}'] },
+  // The visitor's page and the Studio panel: two bundles, neither importing the other.
+  ...layers(
+    root,
+    [
+      { type: 'public', pattern: 'plugins/channel-web/public-src', partialMatch: false },
+      { type: 'studio', pattern: 'plugins/channel-web/studio-src', partialMatch: false },
     ],
-    languageOptions: {
-      parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
-      globals: { ...globals.browser },
-    },
-    plugins: { "react-hooks": reactHooks, "jsx-a11y": jsxA11y, "simple-import-sort": simpleImportSort },
-    rules: {
-      "react-hooks/rules-of-hooks": "error",
-      "react-hooks/exhaustive-deps": "warn",
-      ...jsxA11y.flatConfigs.recommended.rules,
-      "simple-import-sort/imports": "error",
-      "simple-import-sort/exports": "error",
-      "@typescript-eslint/no-unused-vars": ["error", UNUSED_IGNORE],
-      complexity: ["error", 15],
-      "max-depth": ["error", 4],
-      "max-lines": ["error", { max: 500, skipBlankLines: true, skipComments: true }],
-      "max-lines-per-function": ["error", { max: 80, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  {
-    files: ["public-src/**/*.tsx", "studio-src/**/*.tsx"],
-    rules: {
-      "max-lines-per-function": ["error", { max: 150, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  {
-    files: [
-      "public-src/**/*.{test,spec}.{ts,tsx}",
-      "studio-src/**/*.{test,spec}.{ts,tsx}",
-      "studio-src/test-utils.tsx",
-      "public-src/**/*.stories.{ts,tsx}",
-      "public-src/test-setup.ts",
+    [],
+    [
+      {
+        from: { element: { type: 'public' } },
+        allow: packages(['react', 'react-dom', '@tai42/studio-sdk']),
+      },
+      {
+        from: { element: { type: 'studio' } },
+        allow: packages(['react', '@tai42/studio-sdk', '@tanstack/react-query', 'zod']),
+      },
+      // What the tests share, in files no test glob names.
+      { from: { file: { path: '**/*.test-support.{ts,tsx}' } }, allow: testPackages },
     ],
-    rules: {
-      complexity: "off",
-      "max-depth": "off",
-      "max-lines": "off",
-      "max-lines-per-function": "off",
-      // Test doubles, jsdom polyfills and testing-library patterns legitimately trip these.
-      "@typescript-eslint/no-empty-function": "off",
-      "@typescript-eslint/require-await": "off",
-      "@typescript-eslint/unbound-method": "off",
-      "@typescript-eslint/no-unnecessary-type-assertion": "off",
-      "@typescript-eslint/non-nullable-type-assertion-style": "off",
-    },
-  },
-);
+    [
+      {
+        from: { element: { type: ['public', 'studio'] } },
+        allow: [testPackages, { to: { module: { origin: 'core' } } }],
+      },
+    ],
+  ),
+];

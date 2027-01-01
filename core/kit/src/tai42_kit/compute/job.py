@@ -71,7 +71,7 @@ def _described(exc: BaseException) -> JobOutcome:
     text = "".join(traceback.format_exception(exc))
     try:
         pickled = pickle.dumps(exc)
-        pickle.loads(pickled)  # noqa: S301 - the bytes were pickled on the line above
+        pickle.loads(pickled)  # noqa: S301 - the job's own exception, pickled on the line above
     except BaseException as rebuild_error:  # whatever the exception's pickling raises, the job's outcome is still built
         rebuild = "".join(traceback.format_exception_only(rebuild_error)).strip()
         return JobOutcome(
@@ -98,8 +98,8 @@ def outcome_value(outcome: JobOutcome, name: str) -> Any:
     be unpickled here raises the unpickling error.
     """
     if outcome.result is not None:
-        return pickle.loads(outcome.result)  # noqa: S301 - pickled by run_job in the pool's own worker
+        return pickle.loads(outcome.result)  # noqa: S301 - the result run_job pickled in the pool's own worker
     cause = WorkerTraceback(outcome.traceback)
     if outcome.exception is not None:
-        raise pickle.loads(outcome.exception) from cause  # noqa: S301 - pickled by run_job in the pool's own worker
+        raise pickle.loads(outcome.exception) from cause  # noqa: S301 - the job's own exception, pickled in the pool's worker
     raise ComputeJobFailedError(f"compute job {name} raised {outcome.failure}") from cause

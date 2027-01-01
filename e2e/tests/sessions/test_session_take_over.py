@@ -20,6 +20,7 @@ from tai42_e2e.holding_worker import (
     TAKE_OVER_DEADLINE,
     holding_process,
     lose_the_holder,
+    port_beside,
     respawn_after_the_engine_ended_it,
 )
 from tai42_e2e.seeding import seed_editor_principal
@@ -40,7 +41,7 @@ async def test_an_idle_engine_is_reattached_and_the_next_input_runs_on_it(
     script = {"engine_event": "started", "attach_state": "idle"}
     session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
     await event(api, session_id, "turn.ended")
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
     assert await input_reply(api, session_id, "after", deadline=TAKE_OVER_DEADLINE) == "echo: after"
     logged = await events(api, session_id)
     assert len(engine_turns(logged)) == 1
@@ -55,7 +56,7 @@ async def test_a_gone_engine_of_a_keep_running_session_is_started_again(
     script = {"engine_event": "started", "attach_state": "gone"}
     session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
     await event(api, session_id, "turn.ended")
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
     await event(api, session_id, "turn.ended", count=2, deadline=TAKE_OVER_DEADLINE)
     assert len(engine_turns(await events(api, session_id))) == 2
     await close(api, session_id)
@@ -69,7 +70,7 @@ async def test_a_turn_the_engine_still_runs_is_taken_up_and_ends_once(
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"})
     await event(api, session_id, "turn.started")
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
     assert await api.post(f"/api/sessions/{session_id}/stop", json={}) == {"turn": 1}
     ended = await event(api, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)
     assert ended["data"]["stopped"] is True
@@ -89,7 +90,7 @@ async def test_a_turn_no_engine_runs_is_ended_as_lost_with_its_worker(
     session_id = await opened(api, await template(api, uniq, kind_settings=script))
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "long"})
     await event(api, session_id, "turn.started")
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
     ended = await event(api, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)
     assert ended["data"] == {"stopped": True, "cause": "worker lost", "duration_ms": 0}
     lost = await event(api, session_id, "error")
@@ -138,8 +139,8 @@ async def test_a_bridge_call_lost_with_its_worker_is_answered_lost_and_recorded_
     await api.post(f"/api/sessions/{session_id}/input", json={"text": "call"})
     call = await event(api, session_id, "bridge.call")
     call_id = call["data"]["call_id"]
-    # The respawned worker finds the compute its lost worker ran asleep: the engine is gone with it.
-    lose_the_holder(sessions_takeover_stack)
+    # The next holder finds the compute the lost worker ran asleep: the engine is gone with it.
+    await lose_the_holder(sessions_takeover_stack, session_id)
     ended = await event(api, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)
     assert ended["data"] == {"stopped": True, "cause": "worker lost", "duration_ms": 0}
     lost = f"call {call_id} was lost with its worker"
@@ -162,14 +163,14 @@ async def test_a_holder_that_lost_its_lease_writes_nothing_when_it_goes_on(
     stack = sessions_takeover_stack
     owner = uniq("session-owner").replace("_", "-")
     key = seed_editor_principal(stack.infra, stack.resources, owner_id=owner, key_id=f"{owner}-key")
-    holding = key.api(stack.base_url(stack.port_a))
-    other = key.api(stack.base_url(stack.port_b))
-    session_id = await opened(holding, await template(holding, uniq, kind_settings={"hold": True}))
+    api = key.api(stack.base_url())
+    session_id = await opened(api, await template(api, uniq, kind_settings={"hold": True}))
     await hold_released(stack, session_id)
-    assert (await holding.post(f"/api/sessions/{session_id}/input", json={"text": "held"}))["turn"] == 1
-    await event(holding, session_id, "turn.started")
+    assert (await api.post(f"/api/sessions/{session_id}/input", json={"text": "held"}))["turn"] == 1
+    await event(api, session_id, "turn.started")
     # The holding replica stalls past its lease; the other replica's walk takes the session over.
-    holder = holding_process(stack)
+    holder = await holding_process(stack, session_id)
+    other = key.api(stack.base_url(port_beside(stack, holder)))
     stack.freeze(holder)
     try:
         ended = await event(other, session_id, "turn.ended", deadline=TAKE_OVER_DEADLINE)

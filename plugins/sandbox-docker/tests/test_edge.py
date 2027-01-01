@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import (
     SandboxError,
     SandboxFileNotFoundError,
@@ -13,7 +13,7 @@ from tai42_contract.sandbox import (
 )
 from tai42_kit.sandbox import MARKER_DURABILITY, MARKER_NETWORK, MARKER_SANDBOX, MARKER_WORKSPACE, ExecDeadline
 from tai42_kit.sandbox.path_walk import walk_workspace_path
-from tai42_kit.sandbox.session import PathEntry
+from tai42_kit.sandbox.session import PathEntry, PathEntryKind
 
 from tai42_sandbox_docker.container_config import workspace_volume_name
 from tai42_sandbox_docker.exec_control import EXEC_WRAPPER
@@ -346,12 +346,14 @@ async def test_stat_failing_with_another_engine_error_raises_the_engine_error() 
         (1 << 19 | 0o644, "other"),  # irregular
     ],
 )
-async def test_stat_reads_the_kind_from_the_go_mode_bits(mode: int, kind: str) -> None:
+async def test_stat_reads_the_kind_from_the_go_mode_bits(
+    mode: int, kind: PathEntryKind, monkeypatch: pytest.MonkeyPatch
+) -> None:
     container = bare_container()
     stat = {"name": "entry", "size": 0, "mode": mode, "mtime": "", "linkTarget": ""}
-    container.archive_response = lambda _path: FakeArchiveResponse(stat, b"")  # type: ignore[method-assign]
+    monkeypatch.setattr(container, "archive_response", lambda _path: FakeArchiveResponse(stat, b""))
     session = container_session(container)
-    assert await session._stat("/workspace/entry") == PathEntry(kind, None)  # type: ignore[arg-type]
+    assert await session._stat("/workspace/entry") == PathEntry(kind, None)
 
 
 # -- a read at the resolved path, as the workspace holds it at read time --------------------------

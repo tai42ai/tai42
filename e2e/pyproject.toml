@@ -127,18 +127,16 @@ tai42-e2e-studio-stack = "tai42_e2e.studio_runner:main"
 tai42-e2e = "tai42_e2e.pytest_plugin"
 
 [dependency-groups]
-# Dev/CI-only, never in the wheel's Requires-Dist: the static gates.
+# Dev/CI-only, never in the wheel's Requires-Dist.
 dev = [
-    "ruff>=0.6",
-    "pyright>=1.1.389",
     # Splits the suite into balanced shards across the CI matrix's shard axis.
     "pytest-split>=0.10",
 ]
 # The docs media-card recapture workflow's capture toolchain, locked so a
 # floating install can never break capture: Playwright (the Python package
 # only — its Chromium binary stays a separate ``playwright install`` step) and
-# trustme for the capture's local self-signed https image server. Synced with
-# ``--group capture`` on top of the scoped e2e venv; never in the wheel.
+# trustme for the capture's local self-signed https image server; never in the
+# wheel.
 capture = ["playwright>=1.40", "trustme>=1.1"]
 
 [tool.setuptools]
@@ -152,6 +150,7 @@ include = ["tai42_e2e*"]
 tai42_e2e = ["py.typed"]
 tai42_e2e_fixtures = ["py.typed"]
 tai42_e2e_kinds = ["py.typed", "tai-plugin.yml"]
+tai42_e2e_waiting = ["py.typed"]
 
 [tool.pytest.ini_options]
 # importlib import mode + package-less test dirs: each test
@@ -184,8 +183,9 @@ markers = [
 ]
 
 [tool.uv]
+# ``capture`` too: the type check reads the capture script, so a plain sync brings what it imports.
+default-groups = ["dev", "capture"]
 cache-keys = [{ file = "pyproject.toml" }]
-default-groups = ["dev"]
 
 # Resolve the tai42-* packages under test from the in-tree workspace members.
 # The published version floors in [project].dependencies are what a wheel would
@@ -219,35 +219,26 @@ tai42-channel-web = { workspace = true }
 tai42-monitoring-langfuse = { workspace = true }
 
 [tool.ruff]
+extend = "../.tai42-lint/ruff.toml"
 src = ["src", "tests"]
-target-version = "py313"
-line-length = 120
 
-[tool.ruff.lint]
-# e2e is test infrastructure, so it is held to the correctness bar (the base
-# families) plus TID and the naming families (N, A). The source size/complexity
-# cap and the beyond-floor quality families are excluded here, as they are from
-# any test tree. TID enforces the one-waiting-primitive rule: the banned-api
-# below makes every ad-hoc sleep a lint error (sanctioned internal sleeps carry
-# an explicit noqa).
-select = ["E", "W", "F", "I", "UP", "B", "C4", "SIM", "PIE", "PT", "RUF", "TID", "N", "A", "S", "TRY", "ERA", "D"]
-# N815: camelCase where a JSON wire shape is mirrored. TRY003: contextual messages
-# are intentional. The whole package is test infrastructure, so the docstring,
-# exception-style, dead-code and security-in-fixtures families (asserts, fake
-# credentials, temp paths, subprocess with fixed argv) that never apply to test
-# code are excluded, exactly as for any test tree.
-ignore = [
-    "N801", "N802", "N806", "N814", "N815", "TRY003", "D", "TRY", "ERA",
-    "S101", "S102", "S104", "S105", "S106", "S107", "S108",
-    "S112", "S113", "S311", "S324", "S506", "S603", "S607", "S608",
+# The package is test infrastructure, no test by its path: it takes the tests' exemptions.
+[tool.ruff.lint.extend-per-file-ignores]
+"src/**" = [
+    "C901", "PLR0912", "PLR0915", "RET", "PERF", "FURB", "T20", "D", "TRY", "ERA", "ARG", "TID252",
+    "S101", "S102", "S104", "S105", "S106", "S107", "S108", "S112", "S113", "S311", "S324", "S603", "S607", "S608",
+    "N801", "N802", "N806", "N814",
 ]
 
+# One waiting primitive: this banned-api makes every ad-hoc sleep a lint error.
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
-"time.sleep".msg = "Blocking sleeps are banned; wait on a condition with tai42_e2e.waiting.wait_for."
-"asyncio.sleep".msg = "Ad-hoc sleeps are banned; wait on a condition with tai42_e2e.waiting.wait_for_async."
+"time.sleep".msg = "Blocking sleeps are banned; wait on a condition with tai42_e2e_waiting.wait_for."
+"asyncio.sleep".msg = "Ad-hoc sleeps are banned; wait on a condition with tai42_e2e_waiting.wait_for_async."
 
 [tool.pyright]
-include = ["src", "tests", "fixtures"]
+extends = "../.tai42-lint/pyrightconfig.json"
+# The channel-web docs capture runs in this environment, with its ``capture`` group.
+include = ["src", "tests", "fixtures", "../plugins/channel-web/scripts"]
 # Import roots: the harness source, and the etalib fixture distribution's source tree,
 # which the eta fixture server imports as the dependency installed beside it at run time,
 # and the directory of the package ``engine`` the harness imports by that name.
@@ -256,6 +247,3 @@ extraPaths = [
     "fixtures/marketplace_plugins/etalib/src",
     "../plugins/agents/src/tai42_agents/claude_code",
 ]
-pythonVersion = "3.13"
-typeCheckingMode = "basic"
-reportMissingImports = "warning"

@@ -103,11 +103,9 @@ Set in the context that runs a rebuild's body once the hold is taken. A rebuild 
 body across threads with ``asyncio`` primitives that carry the caller's context (a
 ``to_thread`` worker, a coroutine marshalled onto a loop with ``run_coroutine_threadsafe``,
 a task created from the body), so the mark follows the body to whichever thread runs it.
-A step the body runs in a context of its own starts from one of two contexts that carry
-this mark: :meth:`ForkGate.rebuild_context` for a step whose work outlives the call that
-starts it (a task that runs on after the rebuild, a deferred tail), which carries this mark
-alone, and :meth:`ForkGate.fresh_context` for a step the caller waits for, which carries
-the job-span mark too.
+A step the body runs in a context of its own, whose work outlives the call that starts it
+(a task that runs on after the rebuild, a deferred tail), starts from
+:meth:`ForkGate.rebuild_context`, which carries this mark alone.
 """
 
 _job_span_mark: contextvars.ContextVar[object | None] = contextvars.ContextVar("fork_gate_job_span", default=None)
@@ -115,8 +113,7 @@ _job_span_mark: contextvars.ContextVar[object | None] = contextvars.ContextVar("
 
 Set in the context a job span's body runs in, so it follows the job wherever ``asyncio``
 carries that context: a sync step handed to a ``to_thread`` worker, a task the job creates,
-an executor run through ``contextvars.copy_context``, a step started from
-:meth:`ForkGate.fresh_context`. A span or a fork entered in a context marked with a span the
+an executor run through ``contextvars.copy_context``. A span or a fork entered in a context marked with a span the
 gate still holds nests in it; while that span is parked (:meth:`ForkGate.parked_span`) it is
 a span of its own.
 """
@@ -129,7 +126,7 @@ class ForkGate:
     loop never takes :meth:`exclusive`. A rebuild never waits on a job span of its own:
     the span open in the context that starts it (a job that drives a rebuild itself) is
     no blocker, its body enters none, and a fork the body makes — on whichever thread runs it, and
-    in any step it runs in a :meth:`fresh_context` — is the rebuild's own fork, which the
+    in any step it runs in a :meth:`rebuild_context` — is the rebuild's own fork, which the
     fork guard lets through without a span and without protection (see
     :meth:`guard_forks`). So the gate needs no lock ordering. Both sides are re-entrant,
     so a nested call passes straight through without self-deadlocking. A job span nests
@@ -225,24 +222,6 @@ class ForkGate:
         self._fork_hooks.forget_forks()
         self._engine_loop.forget()
 
-    def fresh_context(self) -> contextvars.Context:
-        """An empty :class:`contextvars.Context` that still belongs to the rebuild and the job span running here.
-
-        For a step that must not inherit its caller's context and that its caller waits for
-        (a runner on a thread that copies no context, run to its end): run it in this context
-        instead of a bare ``contextvars.Context()``. Every variable reads its default except
-        the fork gate's own two marks: the mark of the rebuild whose body runs in the calling
-        context, so a fork the step makes is still that rebuild's own fork, and the mark of
-        the job span open in the calling context, so a span or a fork the step makes nests in
-        that span (see :meth:`guard_forks`). A mark counts only while its rebuild or span is
-        still open. Called outside both, it is a bare empty context. A context may be entered
-        by one task or thread at a time, so each step takes its own.
-
-        A step whose work outlives the call that starts it takes :meth:`rebuild_context`
-        instead: that work is not the job's.
-        """
-        return self._context_marked_by(_rebuild_hold, _job_span_mark)
-
     def rebuild_context(self) -> contextvars.Context:
         """An empty :class:`contextvars.Context` that still belongs to the rebuild running here, and to no job span.
 
@@ -255,19 +234,11 @@ class ForkGate:
         own, and a wait it parks parks nothing of that job's. Called outside a rebuild's body,
         it is a bare empty context. A context may be entered by one task or thread at a time,
         so each step takes its own.
-
-        A step its caller waits for takes :meth:`fresh_context` instead.
         """
-        return self._context_marked_by(_rebuild_hold)
-
-    @staticmethod
-    def _context_marked_by(*variables: contextvars.ContextVar[object | None]) -> contextvars.Context:
-        """An empty context carrying the calling context's value of each of ``variables`` that is set."""
         context = contextvars.Context()
-        for variable in variables:
-            mark = variable.get()
-            if mark is not None:
-                context.run(variable.set, mark)
+        hold = _rebuild_hold.get()
+        if hold is not None:
+            context.run(_rebuild_hold.set, hold)
         return context
 
     @property

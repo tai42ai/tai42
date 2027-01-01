@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import pytest
 
+from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.supervisor import RespawnSupervisor
 from tai42_e2e.variants import BusWorker
-from tai42_e2e.waiting import WaitTimeoutError
+from tai42_e2e_waiting import WaitTimeoutError
+
+from ._unbooted_stack import UnbootedStack, unbooted_config
 
 pytestmark = pytest.mark.needs("no-stack")
 
@@ -25,13 +27,9 @@ def _worker(name: str, generation: int, *, state: str = "ready", kind: str = "ba
 
 
 def _stack(census: list[BusWorker]) -> TaiStack:
-    """A bare stack whose census returns a fixed list and whose early-exit check
+    """A stack whose census returns a fixed list and whose early-exit check
     is a no-op (no live processes to inspect)."""
-    stack = object.__new__(TaiStack)
-    stack.procs = {}  # type: ignore[attr-defined]
-    stack.supervisor = RespawnSupervisor(stack)
-    stack.census = lambda: census  # type: ignore[method-assign]
-    return stack
+    return UnbootedStack(unbooted_config(), HarnessSettings(), read_census=lambda: census)
 
 
 def test_wait_backend_census_ignores_the_pre_restart_corpse_at_the_old_generation() -> None:

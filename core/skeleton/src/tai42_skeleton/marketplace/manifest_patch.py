@@ -458,7 +458,8 @@ _REMOVE_HANDLERS: dict[str, Callable[[dict[str, Any], str, _FieldTargets], bool]
 }
 
 
-class _Displaced(NamedTuple):
+@dataclass(frozen=True)
+class _Displaced:
     """One list entry a patch took out, with the place it held.
 
     ``index`` is its position before the patch. ``after`` holds the key of the entry

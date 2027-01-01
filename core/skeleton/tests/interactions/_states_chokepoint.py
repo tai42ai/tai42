@@ -46,7 +46,7 @@ async def serve_states_chokepoint(monkeypatch: pytest.MonkeyPatch, pg: FakeState
     set_states_service_gate(monkeypatch, configured=True)
     set_ownership_gate(monkeypatch, enable=False)
     service = StatesService(store=PostgresStatesStore())
-    monkeypatch.setattr(instance.app._serving_core, "_states_service", service)  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
 
     async def _hold(_service: Any, _row_id: int, *, has_records: bool, has_calls: bool) -> None:
         return None

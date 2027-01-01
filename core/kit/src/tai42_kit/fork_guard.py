@@ -24,8 +24,7 @@ started with a ``preexec_fn``, whose child runs Python before it execs). A ``sub
 started without one forks without the hooks and runs no Python before it execs.
 
 A fork made by a rebuild's own body (in the context that body runs in, on whichever thread,
-or in a :meth:`~tai42_kit.fork_gate.ForkGate.fresh_context` or a
-:meth:`~tai42_kit.fork_gate.ForkGate.rebuild_context` taken from it) enters no span: it
+or in a :meth:`~tai42_kit.fork_gate.ForkGate.rebuild_context` taken from it) enters no span: it
 is the rebuild's own fork, not a job racing it, and a span could only wait for the rebuild to
 end. Once that rebuild ends, the same context forks like any other. A step the body runs in a
 bare ``contextvars.Context()``, or on a thread started without its context, carries no mark,

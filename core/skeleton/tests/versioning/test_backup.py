@@ -12,12 +12,11 @@ from __future__ import annotations
 import copy
 import json
 from datetime import datetime, timedelta
+from importlib import import_module
 from typing import Any, Literal
 
 import pytest
 
-import tai42_skeleton.access_control.policy_store
-import tai42_skeleton.access_control.role_audit  # noqa: F401 (with policy_store: each registers its kind on import)
 from tai42_skeleton.backup.registry import BackupRegistry
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
@@ -27,6 +26,9 @@ from ._backup_pg import (
     FakeVersioningBackupPg,
     seed_versioned_documents,
 )
+
+import_module("tai42_skeleton.access_control.policy_store")  # registers the access policies' kind
+import_module("tai42_skeleton.access_control.role_audit")  # registers the role audit's kind
 
 _PRESET_OWNERSHIP = {"owner": "alice", "visibility": "shared", "shared_with": ["bob"], "enabled": False}
 

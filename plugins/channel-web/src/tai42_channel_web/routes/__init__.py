@@ -111,7 +111,7 @@ derives — never on the resettable visitor id.
 
 from __future__ import annotations
 
-from tai42_channel_web.routes import (  # noqa: F401  (route registration side-effects)
+from tai42_channel_web.routes import (
     answer_routes,
     gate_routes,
     message_routes,
@@ -122,3 +122,15 @@ from tai42_channel_web.routes import (  # noqa: F401  (route registration side-e
     stream_routes,
     upload_routes,
 )
+
+__all__ = [
+    "answer_routes",
+    "gate_routes",
+    "message_routes",
+    "page_routes",
+    "reaction_routes",
+    "session_routes",
+    "settings_routes",
+    "stream_routes",
+    "upload_routes",
+]

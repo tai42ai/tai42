@@ -40,7 +40,7 @@ vi.mock('@/api', async (importOriginal) => ({
 // The stream is driven by hand: the page's own behaviour (optimistic sends, the
 // typing bubble, the terminal states) is what these tests are about, and the fold
 // itself is covered against the wire in the frame-reducer tests.
-const stream = vi.hoisted(() => ({ state: null as unknown }));
+const stream = vi.hoisted((): { state: unknown } => ({ state: null }));
 
 vi.mock('@/use-chat-stream', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/use-chat-stream')>()),
@@ -62,7 +62,7 @@ afterEach(() => {
 describe('sending', () => {
   it('shows the message at once, then marks it sent when the door accepts it', async () => {
     const user = userEvent.setup();
-    let accept = (_sent: SentMessage): void => {};
+    let accept = (_sent: SentMessage): void => undefined;
     api.sendMessage.mockReturnValue(
       new Promise<SentMessage>((resolve) => {
         accept = resolve;
@@ -145,15 +145,15 @@ describe('sending', () => {
     const sends = createEvent.keyDown(field, { key: 'Enter' });
     fireEvent(field, sends);
     expect(sends.defaultPrevented).toBe(true);
-    await waitFor(() =>
+    await waitFor(() => {
       expect(api.sendMessage).toHaveBeenCalledWith(
         'site-alpha',
         'にほんご',
         expect.stringMatching(CLIENT_MESSAGE_ID),
         null,
         [],
-      ),
-    );
+      );
+    });
     expect(api.sendMessage).toHaveBeenCalledTimes(1);
   });
 
@@ -177,7 +177,9 @@ describe('sending', () => {
     // With no id to match on, the visitor would otherwise be left reading their own
     // message twice — one of the two wearing a failure — until they pressed a Retry
     // that could only re-send what had already arrived.
-    await waitFor(() => expect(screen.getAllByText('hello')).toHaveLength(1));
+    await waitFor(() => {
+      expect(screen.getAllByText('hello')).toHaveLength(1);
+    });
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
     expect(api.sendMessage).toHaveBeenCalledTimes(1);
@@ -218,13 +220,15 @@ describe('sending', () => {
     stream.state = streamState({ items: [visitorSaid('msg-1', 'hello')] });
     rerender(app());
 
-    await waitFor(() => expect(screen.queryByLabelText('Sent')).not.toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.queryByLabelText('Sent')).not.toBeInTheDocument();
+    });
     expect(screen.getByText('hello')).toBeInTheDocument();
   });
 
   it('retires it just the same when the echo beats the door response', async () => {
     const user = userEvent.setup();
-    let accept = (_sent: SentMessage): void => {};
+    let accept = (_sent: SentMessage): void => undefined;
     api.sendMessage.mockReturnValue(
       new Promise<SentMessage>((resolve) => {
         accept = resolve;
@@ -261,15 +265,15 @@ describe('invite pairing', () => {
     window.history.replaceState({}, '', '/api/channels/web/chat/site-alpha?tai_pair=LINK-ABCD1234');
     render(app());
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(api.sendMessage).toHaveBeenCalledWith(
         'site-alpha',
         'LINK-ABCD1234',
         expect.stringMatching(CLIENT_MESSAGE_ID),
         null,
         [],
-      ),
-    );
+      );
+    });
     expect(api.sendMessage).toHaveBeenCalledTimes(1);
     // The code rode the normal send path, so it shows as the visitor's own first bubble.
     expect(screen.getByText('LINK-ABCD1234')).toBeInTheDocument();
@@ -285,7 +289,9 @@ describe('invite pairing', () => {
     );
     render(app());
 
-    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    });
     const params = new URLSearchParams(window.location.search);
     expect(params.get('tai_pair')).toBeNull();
     expect(params.get('ref')).toBe('email');
@@ -296,7 +302,9 @@ describe('invite pairing', () => {
     window.history.replaceState({}, '', '/api/channels/web/chat/site-alpha?tai_pair=LINK-ABCD1234');
     const { rerender } = render(app());
 
-    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    });
 
     // A stream frame re-renders the page; the code must not be resubmitted.
     stream.state = streamState({ items: [agentSaid('m1', 'hi')] });
@@ -311,7 +319,9 @@ describe('invite pairing', () => {
     // StrictMode mounts, tears the effect down, then remounts and re-runs it — a replay
     // that exposes any mount-time work not guarded against running twice. The pairing
     // ref-guard rides through it: the code is submitted once, not once per mount.
-    await waitFor(() => expect(api.sendMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => {
+      expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    });
     expect(api.sendMessage).toHaveBeenCalledWith(
       'site-alpha',
       'LINK-ABCD1234',
@@ -368,15 +378,15 @@ describe('media cards', () => {
     // beside the still-tappable chip, and the message goes out exactly as a typed
     // one would.
     expect(screen.getAllByText('See all')).toHaveLength(2);
-    await waitFor(() =>
+    await waitFor(() => {
       expect(api.sendMessage).toHaveBeenCalledWith(
         'site-alpha',
         'See all',
         expect.stringMatching(CLIENT_MESSAGE_ID),
         null,
         [],
-      ),
-    );
+      );
+    });
   });
 
   it('threads a tapped reply option authored id to the send door', async () => {
@@ -399,15 +409,15 @@ describe('media cards', () => {
 
     await user.click(screen.getByRole('button', { name: /Item A/ }));
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(api.sendMessage).toHaveBeenCalledWith(
         'site-alpha',
         'Item A',
         expect.stringMatching(CLIENT_MESSAGE_ID),
         'opt-a',
         [],
-      ),
-    );
+      );
+    });
   });
 
   it('sends the chip without disturbing a typed-but-unsent draft', async () => {
@@ -423,15 +433,15 @@ describe('media cards', () => {
 
     // The chip's own text goes out, and the visitor's unsent draft is left in the
     // composer untouched — only the composer's own submission clears it.
-    await waitFor(() =>
+    await waitFor(() => {
       expect(api.sendMessage).toHaveBeenCalledWith(
         'site-alpha',
         'See all',
         expect.stringMatching(CLIENT_MESSAGE_ID),
         null,
         [],
-      ),
-    );
+      );
+    });
     expect(field).toHaveValue('half a thought');
   });
 });

@@ -18,6 +18,7 @@ from typing import Any, cast
 from tai42_contract.sandbox import (
     ExecResult,
     PreparedEnvironmentRef,
+    SandboxDurability,
     SandboxSession,
     SandboxSessionNotFoundError,
 )
@@ -163,7 +164,7 @@ async def check_recovery_leaves_a_live_compute_alone(sandbox: ManagedSandbox, co
     across the recovery completes, the recovery acts on nothing of its key, ``info`` reads ``running`` and a
     second exec succeeds.
     """
-    keys = [("conf-live-e", "ephemeral")]
+    keys: list[tuple[str, SandboxDurability]] = [("conf-live-e", "ephemeral")]
     if config.check_persistent_survives:
         keys.append(("conf-live-p", "persistent"))
     sessions = [

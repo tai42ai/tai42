@@ -81,7 +81,7 @@ from tai42_e2e.fixture_catalog import (
 )
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex, build_fixture_wheel
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 # ---- seeding ------------------------------------------------------------
 

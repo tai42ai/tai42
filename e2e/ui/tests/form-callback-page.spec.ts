@@ -23,18 +23,26 @@
  * What the page does between its replies (a late or failed reaction, a second press, a refusal)
  * is driven against a parked reacting form whose reaction replies the test gives itself.
  */
+import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { expect, test, type APIRequestContext, type APIResponse, type Page } from '@playwright/test';
+import {
+  type APIRequestContext,
+  type APIResponse,
+  expect,
+  type Page,
+  test,
+} from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
-import { apiHeaders, resolveCallbackTicket, resolveWebVisitorId, uniq, webSessionCookie } from './helpers';
+import { apiHeaders, resolveCallbackTicket, resolveWebVisitorId, uniq } from './helpers';
 
 test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:redis') }, () => {
   /** Where the page shots land: `SHOTS_OUT` when set, else a gitignored dir beside the tests. */
-  const SHOTS_OUT = process.env.SHOTS_OUT ?? fileURLToPath(new URL('../docs-shots-output', import.meta.url));
+  const SHOTS_OUT =
+    process.env.SHOTS_OUT ?? fileURLToPath(new URL('../docs-shots-output', import.meta.url));
 
   /** A 1x1 PNG: the bytes the routed remote image answers with. */
   const PNG_1X1 = Buffer.from(
@@ -77,10 +85,7 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
   async function registerWebVisitor(page: Page, prefix: string): Promise<string> {
     const identity = uniq(prefix).replace(/_/g, '-');
     await page.goto(`/api/channels/web/chat/${identity}`);
-    const cookies = await page.context().cookies();
-    const token = cookies.find((c) => c.name === webSessionCookie(identity))?.value;
-    expect(token, 'the chat page minted no web-session cookie').toBeTruthy();
-    const visitorId = await resolveWebVisitorId(token as string);
+    const visitorId = await resolveWebVisitorId(page, identity);
     return `${identity}:${visitorId}`;
   }
 
@@ -122,7 +127,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
           const listRes = await request.get('/api/interactions', { headers: apiHeaders() });
           expect(listRes.status(), await listRes.text()).toBe(200);
           const items = (
-            (await listRes.json()) as { data: { items: { interaction_id: string; question: string }[] } }
+            (await listRes.json()) as {
+              data: { items: { interaction_id: string; question: string }[] };
+            }
           ).data.items;
           interactionId = items.find((item) => item.question === question)?.interaction_id ?? '';
           return interactionId;
@@ -152,7 +159,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     request,
   }) => {
     const notes = uniq('notes');
-    const { ticket, answered } = await openCallbackForm(page, request, 'formpage', { schema: SCHEMA, pages: PAGES });
+    const { ticket, answered } = await openCallbackForm(page, request, 'formpage', {
+      schema: SCHEMA,
+      pages: PAGES,
+    });
 
     await page.route(DISPLAY_IMAGE_URL, (route) =>
       route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 }),
@@ -227,11 +237,17 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       await page.getByRole('button', { name: 'הבא' }).click();
       await readsFromTheRight('[data-field-row="agree"]', '.nav');
       await page.getByLabel('כן').check();
-      await page.locator('body').screenshot({ path: join(SHOTS_OUT, 'callback-page-right-to-left.png') });
+      await page
+        .locator('body')
+        .screenshot({ path: join(SHOTS_OUT, 'callback-page-right-to-left.png') });
       await page.getByRole('button', { name: 'שליחה' }).click();
       expect(await askResult(answered)).toEqual({
         kind: 'result',
-        result: { answer: { at: '2026-07-01T09:30:00+03:00', agree: true }, reply_to: null, params: null },
+        result: {
+          answer: { at: '2026-07-01T09:30:00+03:00', agree: true },
+          reply_to: null,
+          params: null,
+        },
       });
       await expect(page.getByRole('heading', { name: 'תודה' })).toBeVisible();
       await readsFromTheRight('h1', 'body > p');
@@ -242,7 +258,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
   const BETWEEN_SCHEMA = {
     type: 'object',
     required: [] as string[],
-    properties: { first: { type: 'string', title: 'First' }, second: { type: 'string', title: 'Second' } },
+    properties: {
+      first: { type: 'string', title: 'First' },
+      second: { type: 'string', title: 'Second' },
+    },
   };
   const BETWEEN_PAGES = [
     {
@@ -269,7 +288,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     await expect(page.getByText('Between the fields')).toBeVisible();
     const drawn = await page
       .locator('[data-field-row], .display-body')
-      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-field-row') ?? node.textContent));
+      .evaluateAll((nodes) =>
+        nodes.map((node) => node.getAttribute('data-field-row') ?? node.textContent),
+      );
     expect(drawn).toEqual(['first', 'Between the fields', 'second']);
 
     await page.locator('[data-field="first"]').fill('one');
@@ -350,9 +371,12 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       await expect(image).toHaveAttribute('src', SLOT_IMAGE_URL);
       await expect(image).toHaveAttribute('alt', 'Chart');
       await expect
-        .poll(() => image.evaluate((el: HTMLImageElement) => (el.complete ? el.naturalWidth : -1)), {
-          timeout: 10_000,
-        })
+        .poll(
+          () => image.evaluate((el: HTMLImageElement) => (el.complete ? el.naturalWidth : -1)),
+          {
+            timeout: 10_000,
+          },
+        )
         .toBeGreaterThan(0);
       await expect(total).toHaveText('shown');
 
@@ -412,7 +436,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     await page.locator('[data-field="email"]').fill('alice@example.org');
     await page.locator('[data-field="code"]').fill('12a4');
     await submit.click();
-    await expect(row('code').locator('.field-error')).toHaveText('This value is not in the expected form');
+    await expect(row('code').locator('.field-error')).toHaveText(
+      'This value is not in the expected form',
+    );
     await expect(row('email').locator('.field-error')).toHaveCount(0);
     expect(answers).toEqual([]);
 
@@ -429,7 +455,11 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     await submit.click();
     expect(await askResult(answered)).toEqual({
       kind: 'result',
-      result: { answer: { email: 'alice@example.org', code: '1234', even: 4 }, reply_to: null, params: null },
+      result: {
+        answer: { email: 'alice@example.org', code: '1234', even: 4 },
+        reply_to: null,
+        params: null,
+      },
     });
   });
 
@@ -437,7 +467,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
   const REQUIRED_STEP_SCHEMA = {
     type: 'object',
     required: ['label'] as string[],
-    properties: { label: { type: 'string', title: 'Label' }, note: { type: 'string', title: 'Note' } },
+    properties: {
+      label: { type: 'string', title: 'Label' },
+      note: { type: 'string', title: 'Note' },
+    },
   };
   const REQUIRED_STEP_PAGES = [
     { title: 'Label', elements: [{ kind: 'field', name: 'label' }] },
@@ -448,11 +481,18 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test(`the callback form page holds a step on an empty required field ${
       own ? "with the caller's sentence pinned under it" : "with the browser's own check"
     }`, async ({ page, request }) => {
-      const { ticket, answered } = await openCallbackForm(page, request, own ? 'formreqown' : 'formreq', {
-        schema: REQUIRED_STEP_SCHEMA,
-        pages: REQUIRED_STEP_PAGES,
-        ...(own ? { wording: { form: { fields: { label: { required: 'Write a label first' } } } } } : {}),
-      });
+      const { ticket, answered } = await openCallbackForm(
+        page,
+        request,
+        own ? 'formreqown' : 'formreq',
+        {
+          schema: REQUIRED_STEP_SCHEMA,
+          pages: REQUIRED_STEP_PAGES,
+          ...(own
+            ? { wording: { form: { fields: { label: { required: 'Write a label first' } } } } }
+            : {}),
+        },
+      );
       await gotoCallbackPage(page, ticket);
 
       const labelStep = page.locator('section.step[data-page-title="Label"]');
@@ -469,7 +509,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
         // No caller sentence: the browser's own required check holds the step and nothing is pinned.
         await expect(labelError).toHaveCount(0);
         expect(
-          await page.locator('[data-field="label"]').evaluate((el) => (el as HTMLInputElement).validity.valueMissing),
+          await page
+            .locator('[data-field="label"]')
+            .evaluate((el) => (el as HTMLInputElement).validity.valueMissing),
         ).toBe(true);
       }
 
@@ -495,7 +537,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     page,
     request,
   }) => {
-    const { ticket, answered } = await openCallbackForm(page, request, 'formdocs', { schema: EMAIL_SCHEMA });
+    const { ticket, answered } = await openCallbackForm(page, request, 'formdocs', {
+      schema: EMAIL_SCHEMA,
+    });
     await gotoCallbackPage(page, ticket);
 
     // "alice@" has no domain: the page keeps the answer and shows the platform's own sentence
@@ -503,7 +547,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     const form = page.locator('#askform');
     await page.locator('[data-field="email"]').fill('alice@');
     await page.getByRole('button', { name: 'Submit' }).click();
-    await expect(page.locator('[data-field-row="email"] .field-error')).toHaveText('Enter a valid email address');
+    await expect(page.locator('[data-field-row="email"] .field-error')).toHaveText(
+      'Enter a valid email address',
+    );
     mkdirSync(SHOTS_OUT, { recursive: true });
     await form.screenshot({ path: join(SHOTS_OUT, 'form-field-error.png') });
 
@@ -519,7 +565,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
   // Addresses the platform takes and the browser's own email check refuses.
   for (const address of ['josé@example.com', '用户@example.com', 'alice@my_host.example.com']) {
     test(`the callback form page sends the address ${address}`, async ({ page, request }) => {
-      const { ticket, answered } = await openCallbackForm(page, request, 'formaddress', { schema: EMAIL_SCHEMA });
+      const { ticket, answered } = await openCallbackForm(page, request, 'formaddress', {
+        schema: EMAIL_SCHEMA,
+      });
       await gotoCallbackPage(page, ticket);
       await page.locator('[data-field="email"]').fill(address);
       await page.getByRole('button', { name: 'Submit' }).click();
@@ -557,7 +605,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     page,
     request,
   }) => {
-    const { ticket, answered } = await openCallbackForm(page, request, 'formtimed', { schema: TIMED_RANGE_SCHEMA });
+    const { ticket, answered } = await openCallbackForm(page, request, 'formtimed', {
+      schema: TIMED_RANGE_SCHEMA,
+    });
     await gotoCallbackPage(page, ticket);
     const answers = countAnswers(page, ticket);
 
@@ -579,7 +629,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     const submit = page.getByRole('button', { name: 'Submit' });
     await submit.click();
     const rangeRow = page.locator('[data-field-row="start"]');
-    await expect(rangeRow.locator('.field-error')).toHaveText('The end time must be on or after the start time');
+    await expect(rangeRow.locator('.field-error')).toHaveText(
+      'The end time must be on or after the start time',
+    );
     expect(answers).toEqual([]);
     mkdirSync(SHOTS_OUT, { recursive: true });
     await rangeRow.screenshot({ path: join(SHOTS_OUT, 'callback-page-range-times-error.png') });
@@ -633,7 +685,11 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       await submit.click();
       expect(await askResult(answered)).toEqual({
         kind: 'result',
-        result: { answer: { start: '2026-05-03', end: '2026-05-03T00:30:00+03:00' }, reply_to: null, params: null },
+        result: {
+          answer: { start: '2026-05-03', end: '2026-05-03T00:30:00+03:00' },
+          reply_to: null,
+          params: null,
+        },
       });
     });
 
@@ -709,13 +765,21 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     });
   });
 
-  test('the callback form page sends an end whose start was filled and then hidden', async ({ page, request }) => {
+  test('the callback form page sends an end whose start was filled and then hidden', async ({
+    page,
+    request,
+  }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formhiddenstart', {
       schema: {
         type: 'object',
         properties: {
           kind: { type: 'string', enum: ['one', 'two'], title: 'Kind' },
-          start: { type: 'string', format: 'date', title: 'From', visibleWhen: { field: 'kind', equals: 'one' } },
+          start: {
+            type: 'string',
+            format: 'date',
+            title: 'From',
+            visibleWhen: { field: 'kind', equals: 'one' },
+          },
           end: { type: 'string', format: 'date', title: 'To', rangeStart: 'start' },
         },
       },
@@ -734,14 +798,23 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     });
   });
 
-  test('the callback form page bounds the end picker by the shown start date', async ({ page, request }) => {
+  test('the callback form page bounds the end picker by the shown start date', async ({
+    page,
+    request,
+  }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formendbound', {
       schema: {
         type: 'object',
         required: ['start', 'end'] as string[],
         properties: {
           start: { type: 'string', format: 'date', title: 'From' },
-          end: { type: 'string', format: 'date', title: 'To', rangeStart: 'start', minDate: '2026-12-01' },
+          end: {
+            type: 'string',
+            format: 'date',
+            title: 'To',
+            rangeStart: 'start',
+            minDate: '2026-12-01',
+          },
         },
       },
       pages: [
@@ -791,12 +864,20 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
   };
   const choice = (page: Page, name: string, value: string) =>
     page.locator(`input[data-field="${name}"][value="${value}"]`);
-  const fieldError = (page: Page, name: string) => page.locator(`[data-field-row="${name}"] .field-error`);
+  const fieldError = (page: Page, name: string) =>
+    page.locator(`[data-field-row="${name}"] .field-error`);
   const shownStep = (page: Page) => page.locator('section.step:visible h2');
-  const press = (page: Page, name: 'Back' | 'Next' | 'Submit') => page.getByRole('button', { name }).click();
-  const answered200 = (answer: unknown) => ({ kind: 'result', result: { answer, reply_to: null, params: null } });
+  const press = (page: Page, name: 'Back' | 'Next' | 'Submit') =>
+    page.getByRole('button', { name }).click();
+  const answered200 = (answer: unknown) => ({
+    kind: 'result',
+    result: { answer, reply_to: null, params: null },
+  });
 
-  test('the callback form page reviews the labels of the chosen options', async ({ page, request }) => {
+  test('the callback form page reviews the labels of the chosen options', async ({
+    page,
+    request,
+  }) => {
     const sizes = ['s', 'm', 'l', 'xl', 'xxl', 'other'];
     const { ticket, answered } = await openCallbackForm(page, request, 'formlabels', {
       schema: {
@@ -828,12 +909,21 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     await choice(page, 'extras', 'x1').check();
     await choice(page, 'extras', 'x2').check();
     await press(page, 'Next');
-    await expect(page.locator('[data-readback] dd')).toHaveText(['Morning', 'Size m', 'First extra, Second extra']);
+    await expect(page.locator('[data-readback] dd')).toHaveText([
+      'Morning',
+      'Size m',
+      'First extra, Second extra',
+    ]);
     await press(page, 'Submit');
-    expect(await askResult(answered)).toEqual(answered200({ slot: 'slot_1', size: 'm', extras: ['x1', 'x2'] }));
+    expect(await askResult(answered)).toEqual(
+      answered200({ slot: 'slot_1', size: 'm', extras: ['x1', 'x2'] }),
+    );
   });
 
-  test('the callback form page sends a form whose required multiple choice is hidden', async ({ page, request }) => {
+  test('the callback form page sends a form whose required multiple choice is hidden', async ({
+    page,
+    request,
+  }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formhiddengroup', {
       schema: {
         type: 'object',
@@ -854,7 +944,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     expect(await askResult(answered)).toEqual(answered200({ more: 'no' }));
   });
 
-  test('the callback form page takes Enter on an earlier page as Next', async ({ page, request }) => {
+  test('the callback form page takes Enter on an earlier page as Next', async ({
+    page,
+    request,
+  }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formenter', {
       schema: BETWEEN_SCHEMA,
       pages: [fieldsPage('One', 'first'), fieldsPage('Two', 'second')],
@@ -884,14 +977,21 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     await field(page, 'link').fill('www.example.com');
     await field(page, 'contact').fill('alice');
     await press(page, 'Submit');
-    expect(await askResult(answered)).toEqual(answered200({ link: 'www.example.com', contact: 'alice' }));
+    expect(await askResult(answered)).toEqual(
+      answered200({ link: 'www.example.com', contact: 'alice' }),
+    );
   });
 
-  test("the callback form page draws the sender's progress and empty-review lines", async ({ page, request }) => {
+  test("the callback form page draws the sender's progress and empty-review lines", async ({
+    page,
+    request,
+  }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formlines', {
       schema: BETWEEN_SCHEMA,
       pages: [fieldsPage('One', 'first', 'second'), REVIEW_PAGE],
-      wording: { form: { step_progress: 'Part {step} of {steps}', review_empty: 'Nothing filled yet' } },
+      wording: {
+        form: { step_progress: 'Part {step} of {steps}', review_empty: 'Nothing filled yet' },
+      },
     });
     await gotoCallbackPage(page, ticket);
     await expect(page.getByText('Part 1 of 2')).toBeVisible();
@@ -922,7 +1022,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       },
       pages: [fieldsPage('One', 'label'), fieldsPage('Two', 'picks')],
       wording: {
-        form: { fields: { label: { required: 'Write a label' }, picks: { invalid: 'Only one, please' } } },
+        form: {
+          fields: { label: { required: 'Write a label' }, picks: { invalid: 'Only one, please' } },
+        },
       },
     });
     await gotoCallbackPage(page, ticket);
@@ -947,10 +1049,21 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     test(`the callback form page tells the second of two open pages that the question was already answered${
       own ? " in the sender's words" : ''
     }`, async ({ page, request }) => {
-      const { ticket, answered } = await openCallbackForm(page, request, own ? 'formsecondown' : 'formsecond', {
-        schema: SCHEMA,
-        ...(own ? { wording: { answer_page: { done: { heading: 'Closed', text: 'Somebody answered first' } } } } : {}),
-      });
+      const { ticket, answered } = await openCallbackForm(
+        page,
+        request,
+        own ? 'formsecondown' : 'formsecond',
+        {
+          schema: SCHEMA,
+          ...(own
+            ? {
+                wording: {
+                  answer_page: { done: { heading: 'Closed', text: 'Somebody answered first' } },
+                },
+              }
+            : {}),
+        },
+      );
       await gotoCallbackPage(page, ticket);
       const second = await page.context().newPage();
       await gotoCallbackPage(second, ticket);
@@ -960,12 +1073,17 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       await press(second, 'Submit');
       await expect(second.getByRole('heading')).toHaveText(own ? 'Closed' : 'Done');
       await expect(
-        second.getByText(own ? 'Somebody answered first' : 'This interaction has already been answered.'),
+        second.getByText(
+          own ? 'Somebody answered first' : 'This interaction has already been answered.',
+        ),
       ).toBeVisible();
     });
   }
 
-  test('the callback form page shows a field asked for by one multiple-choice answer', async ({ page, request }) => {
+  test('the callback form page shows a field asked for by one multiple-choice answer', async ({
+    page,
+    request,
+  }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formbyvalue', {
       schema: {
         type: 'object',
@@ -984,7 +1102,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     expect(await askResult(answered)).toEqual(answered200({ picks: ['a'], why: 'because' }));
   });
 
-  test('the callback form page hides a chain of dependent fields together', async ({ page, request }) => {
+  test('the callback form page hides a chain of dependent fields together', async ({
+    page,
+    request,
+  }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formchain', {
       schema: {
         type: 'object',
@@ -1057,7 +1178,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
           last: { type: 'string' },
         },
       },
-      pages: [fieldsPage('One', 'mode', 'start', 'end', 'at'), fieldsPage('Two', 'note', 'memo', 'last')],
+      pages: [
+        fieldsPage('One', 'mode', 'start', 'end', 'at'),
+        fieldsPage('Two', 'note', 'memo', 'last'),
+      ],
     });
     await gotoCallbackPage(page, ticket);
     // One control for the pair and its time, so neither field read below has a row of its own.
@@ -1092,7 +1216,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     expect(await reply.text()).toMatch(/"reference":\s*12345678901234567\b/);
   });
 
-  test('the callback form page leaves a pattern the browser misreads to the server', async ({ page, request }) => {
+  test('the callback form page leaves a pattern the browser misreads to the server', async ({
+    page,
+    request,
+  }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formdialect', {
       schema: {
         type: 'object',
@@ -1120,13 +1247,18 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     await field(page, 'day').focus();
     await page.keyboard.type('05');
     await press(page, 'Submit');
-    await expect(fieldError(page, 'day')).toHaveText('Invalid submission, please check your answers.');
+    await expect(fieldError(page, 'day')).toHaveText(
+      'Invalid submission, please check your answers.',
+    );
     await field(page, 'day').fill('2026-05-01');
     await press(page, 'Submit');
     expect(await askResult(answered)).toEqual(answered200({ day: '2026-05-01' }));
   });
 
-  test('the callback form page takes fields named as built-in members', async ({ page, request }) => {
+  test('the callback form page takes fields named as built-in members', async ({
+    page,
+    request,
+  }) => {
     const { ticket, answered } = await openCallbackForm(page, request, 'formnames', {
       schema: {
         type: 'object',
@@ -1143,7 +1275,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     await press(page, 'Next');
     await expect(page.locator('[data-readback] dd')).toHaveText(['a', 'b']);
     await press(page, 'Submit');
-    expect(await askResult(answered)).toEqual(answered200({ constructor: ['a'], getAttribute: 'b' }));
+    expect(await askResult(answered)).toEqual(
+      answered200({ constructor: ['a'], getAttribute: 'b' }),
+    );
   });
 
   // The page's reaction replies are answered by the test itself, so their order and delay are its
@@ -1212,7 +1346,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
     /** Reaction number `n` (from 0), once the page has sent it. */
     async function sent(form: ReactingForm, n: number): Promise<SentReaction> {
       await expect.poll(() => form.reactions.length).toBeGreaterThan(n);
-      return form.reactions[n] as SentReaction;
+      const reaction = form.reactions[n];
+      assert(reaction, `the page sent reaction ${String(n)}`);
+      return reaction;
     }
 
     const TWO_FIELDS = {
@@ -1242,10 +1378,20 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       await expect(page.getByText(SUBMITTED)).toBeVisible();
     });
 
-    test('the callback form page turns one page for a double press of Next', async ({ page, request }) => {
+    test('the callback form page turns one page for a double press of Next', async ({
+      page,
+      request,
+    }) => {
       const form = await openReactingForm(page, request, 'reactdouble', {
-        schema: { type: 'object', properties: { ...TWO_FIELDS.properties, last: { type: 'string' } } },
-        pages: [fieldsPage('One', 'source'), fieldsPage('Two', 'total'), fieldsPage('Three', 'last')],
+        schema: {
+          type: 'object',
+          properties: { ...TWO_FIELDS.properties, last: { type: 'string' } },
+        },
+        pages: [
+          fieldsPage('One', 'source'),
+          fieldsPage('Two', 'total'),
+          fieldsPage('Three', 'last'),
+        ],
         reactions: { page_advanced: ['One'] },
       });
       await page.getByRole('button', { name: 'Next' }).dblclick();
@@ -1254,7 +1400,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       expect(form.reactions).toHaveLength(1);
     });
 
-    test('the callback form page keeps an edit made while a reaction was on its way', async ({ page, request }) => {
+    test('the callback form page keeps an edit made while a reaction was on its way', async ({
+      page,
+      request,
+    }) => {
       const form = await openReactingForm(page, request, 'reactlate', {
         schema: TWO_FIELDS,
         pages: [fieldsPage('One', 'source', 'total'), REVIEW_PAGE],
@@ -1262,7 +1411,9 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       });
       await change(page, 'source', '1');
       await field(page, 'total').fill('mine');
-      await (await sent(form, 0)).update({ values: { total: 'computed' }, errors: { source: 'seen' } });
+      await (
+        await sent(form, 0)
+      ).update({ values: { total: 'computed' }, errors: { source: 'seen' } });
       await expect(fieldError(page, 'source')).toHaveText('seen');
       await expect(field(page, 'total')).toHaveValue('mine');
 
@@ -1317,7 +1468,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       await expect(choice(page, 'slot', 'one')).toHaveCount(0);
     });
 
-    test('the callback form page drops the could-not-update line once an update works', async ({ page, request }) => {
+    test('the callback form page drops the could-not-update line once an update works', async ({
+      page,
+      request,
+    }) => {
       const form = await openReactingForm(page, request, 'reactrecover', {
         schema: TWO_FIELDS,
         pages: [fieldsPage('One', 'source', 'total')],
@@ -1334,21 +1488,31 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       await expect(page.locator('#err')).toHaveText('');
     });
 
-    test('the callback form page draws the choices of a list field that had none', async ({ page, request }) => {
+    test('the callback form page draws the choices of a list field that had none', async ({
+      page,
+      request,
+    }) => {
       const form = await openReactingForm(page, request, 'reactchoices', {
         schema: {
           type: 'object',
           required: ['slots'],
           properties: {
             source: { type: 'string' },
-            slots: { type: 'array', items: { type: 'string' }, title: 'Slots', description: 'Free ones' },
+            slots: {
+              type: 'array',
+              items: { type: 'string' },
+              title: 'Slots',
+              description: 'Free ones',
+            },
           },
         },
         pages: [fieldsPage('One', 'source', 'slots')],
         reactions: { field_changed: ['source'], submitted: true, choices: ['slots'] },
       });
       await change(page, 'source', '1');
-      await (await sent(form, 0)).update({ options: { slots: [{ value: 's9', label: 'Nine' }, { value: 's10' }] } });
+      await (
+        await sent(form, 0)
+      ).update({ options: { slots: [{ value: 's9', label: 'Nine' }, { value: 's10' }] } });
       const group = page.getByRole('group', { name: 'Slots' });
       await expect(group.getByRole('checkbox')).toHaveCount(2);
       await expect(group.getByText('Free ones')).toBeVisible();
@@ -1361,7 +1525,10 @@ test.describe('', { tag: needs('kind:channels:web', 'kind:interactions', 'store:
       expect(form.answers).toEqual([{ source: '1', slots: ['s9'] }]);
     });
 
-    test('the callback form page sends a 17-digit integer as typed in a reaction', async ({ page, request }) => {
+    test('the callback form page sends a 17-digit integer as typed in a reaction', async ({
+      page,
+      request,
+    }) => {
       const form = await openReactingForm(page, request, 'reactdigits', {
         schema: { type: 'object', properties: { reference: { type: 'integer' } } },
         pages: [fieldsPage('One', 'reference')],

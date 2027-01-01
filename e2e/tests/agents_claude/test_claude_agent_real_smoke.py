@@ -37,9 +37,9 @@ from tai42_e2e.session_files import file_put, session_file
 from tai42_e2e.session_log import engine_turns, event, event_names, events, input_reply, input_turn, turn_reply
 from tai42_e2e.session_setup import close, person, person_key, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.sandbox_computes import created_hosts
 from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
+from tai42_e2e_waiting import wait_for_async
 
 from ._claude_home import copied_entries, first_message, kept_entries, ledger
 from ._claude_support import BASH_ALLOWED, claude_session, engine_home, sent_turn, session_home

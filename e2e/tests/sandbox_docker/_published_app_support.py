@@ -30,7 +30,7 @@ from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import Infra, StackConfig, StackResources
 from tai42_e2e.variants import Variants
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._command_support import SHORT_IDLE_SECONDS, engine
 

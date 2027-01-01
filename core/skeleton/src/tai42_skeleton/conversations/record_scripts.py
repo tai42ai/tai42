@@ -62,11 +62,6 @@ def _stamp_thread_activity(score: str, thread: str) -> str:
     return f"redis.call('ZADD', {_ROUTE_THREADS_KEY}, 'GT', {score}, {thread})"
 
 
-def _status_index_key(status: DeliveryStatus) -> str:
-    """The shared layout's slot of the per-status index of ``status``."""
-    return f"KEYS[{2 + _INDEXED_STATUSES.index(status)}]"
-
-
 # The keys outside a record's row that name the record (its message refs, its outbound reverse-index
 # keys, its ask index key and, for a send record, its route's in-flight set) are named on the row's
 # ``owned_keys`` field, a JSON list, by the script that writes each one. Every writer goes through
@@ -364,38 +359,13 @@ redis.call('HSET', KEYS[1], 'data', ARGV[1], 'delivery_status', 'pending_deliver
 return 1
 """
 
-# Move an intake record from ``accepted`` straight to terminal ``silent`` — a tool turn
-# whose reply mapped to nothing, so nothing is ever sent — releasing the intake lease and
-# applying the retention TTL in the SAME step: 1 transitioned, 0 no longer at intake, -1
-# gone. Guarded on the current status, so a finishing turn and a re-drive produce ONE
-# outcome. ARGV = content_json, now, ttl_ms, message_id, index_score, thread_id.
-_COMPLETE_SILENT_LUA = f"""
--- conversations:record:complete_silent
-{_OWNED_LIB}
-{_LANDING_LIB}
-local status = redis.call('HGET', KEYS[1], 'delivery_status')
-if not status then return answer(-1) end
-if status ~= 'accepted' then return answer(0) end
-redis.call('HSET', KEYS[1], 'data', ARGV[1], 'delivery_status', 'silent', 'updated_at', ARGV[2],
-  'intake_claim', '', 'claim', '')
-redis.call('PEXPIRE', KEYS[1], ARGV[3])
-refresh_refs(KEYS[1], ARGV[3])
-{_reindex("ARGV[4]", "ARGV[5]")}
-{_RESTAMP_LIVE_THREAD.format(slot=6)}
-return landed(1)
-"""
 
+def _accepted_to_terminal_lua(marker: str, status: str) -> str:
+    """Lua moving an intake record from ``accepted`` straight to the terminal ``status``, which sends nothing.
 
-def _accepted_to_overlap_terminal_lua(marker: str, status: str) -> str:
-    """Lua moving an intake record from ``accepted`` straight to the terminal overlap ``status``.
-
-    The channel-door outcome for a message merged into a later turn (``merged``) or dropped in
-    favour of one (``superseded``): nothing is ever sent, so it releases the intake lease and
-    applies the retention TTL in the SAME step, the ``complete_silent`` shape. The record's
-    content (already carrying ``successor_id``) rides in ``ARGV[1]``. Guarded on the current
-    status, so an overlap decision and a re-drive produce ONE outcome: 1 transitioned, 0 no
-    longer at intake, -1 gone. ARGV = content_json, now, ttl_ms, message_id, index_score,
-    thread_id.
+    It releases the intake lease and applies the retention TTL in the SAME step. Guarded on the
+    current status, so the turn's outcome and a re-drive produce ONE outcome: 1 transitioned, 0 no
+    longer at intake, -1 gone. ARGV = content_json, now, ttl_ms, message_id, index_score, thread_id.
     """
     return f"""
 -- {marker}
@@ -414,36 +384,51 @@ return landed(1)
 """
 
 
-# Move an intake record from ``accepted`` straight to terminal ``merged`` — a channel-door
-# message whose text was carried into a later turn, so nothing is ever sent. The ``silent``
-# shape, stamping ``successor_id`` (in the content) and the retention TTL.
-_MERGE_RECORD_LUA = _accepted_to_overlap_terminal_lua("conversations:record:merge", "merged")
+# A tool turn whose reply mapped to nothing.
+_COMPLETE_SILENT_LUA = _accepted_to_terminal_lua("conversations:record:complete_silent", "silent")
 
-# Move an intake record from ``accepted`` straight to terminal ``superseded`` — a channel-door
-# message dropped in favour of a later turn, so nothing is ever sent. The ``silent`` shape,
-# stamping ``successor_id`` (in the content) and the retention TTL.
-_SUPERSEDE_RECORD_LUA = _accepted_to_overlap_terminal_lua("conversations:record:supersede", "superseded")
+# A channel-door message whose text was carried into a later turn, named in the content's ``successor_id``.
+_MERGE_RECORD_LUA = _accepted_to_terminal_lua("conversations:record:merge", "merged")
+
+# A channel-door message dropped in favour of a later turn, named in the content's ``successor_id``.
+_SUPERSEDE_RECORD_LUA = _accepted_to_terminal_lua("conversations:record:supersede", "superseded")
+
+
+def _foreign_lease_guard(field: str, now_argv: str, token_argv: str, refusal: str) -> str:
+    """Lua that answers ``refusal`` when a worker other than ``token_argv``'s holds a live lease in ``field``.
+
+    The field holds ``token:expiry``.
+    """
+    return f"""local claim = redis.call('HGET', KEYS[1], '{field}')
+if claim and claim ~= '' then
+  local sep = string.find(claim, ':')
+  if string.sub(claim, 1, sep - 1) ~= {token_argv}
+     and tonumber(string.sub(claim, sep + 1)) > tonumber({now_argv}) then
+    return {refusal}
+  end
+end"""
+
+
+def _take_lease(field: str) -> str:
+    """Lua taking (or refreshing) the lease in ``field`` for the token: 1 held, 0 a DIFFERENT worker's is still live.
+
+    ARGV = now, lease_seconds, token.
+    """
+    return f"""{_foreign_lease_guard(field, "ARGV[1]", "ARGV[3]", "0")}
+redis.call('HSET', KEYS[1], '{field}', ARGV[3] .. ':' .. tostring(tonumber(ARGV[1]) + tonumber(ARGV[2])))
+return 1"""
 
 
 # Take (or refresh) the intake lease under a worker token — the liveness marker a running
 # turn holds: 1 held, 0 a DIFFERENT worker's lease is still live, -1 gone, -2 the record
 # has left intake. Claim value is ``token:expiry``. The holder refreshes; a re-drive may
 # adopt only a LAPSED lease. KEYS[1]=record key; ARGV = now, lease_seconds, token.
-_CLAIM_INTAKE_LUA = """
+_CLAIM_INTAKE_LUA = f"""
 -- conversations:record:intake_claim
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if not status then return -1 end
 if status ~= 'accepted' then return -2 end
-local claim = redis.call('HGET', KEYS[1], 'intake_claim')
-local now = tonumber(ARGV[1])
-if claim and claim ~= '' then
-  local sep = string.find(claim, ':')
-  local ctoken = string.sub(claim, 1, sep - 1)
-  local cexp = tonumber(string.sub(claim, sep + 1))
-  if ctoken ~= ARGV[3] and cexp > now then return 0 end
-end
-redis.call('HSET', KEYS[1], 'intake_claim', ARGV[3] .. ':' .. tostring(now + tonumber(ARGV[2])))
-return 1
+{_take_lease("intake_claim")}
 """
 
 
@@ -486,41 +471,23 @@ return redis.call('HINCRBY', KEYS[1], '{_F_ATTEMPTS}', 1)
 # claimable for a send; a provisional one awaits a receipt, not a re-send. The holder may
 # re-claim to extend; anyone else waits for expiry. Claim value is ``token:expiry``.
 # KEYS[1]=record key; ARGV = now, lease_seconds, token.
-_CLAIM_DELIVERY_LUA = """
+_CLAIM_DELIVERY_LUA = f"""
 -- conversations:record:claim
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if not status then return -1 end
 if status == 'accepted' then return -2 end
 if status ~= 'pending_delivery' then return 0 end
-local claim = redis.call('HGET', KEYS[1], 'claim')
-local now = tonumber(ARGV[1])
-if claim and claim ~= '' then
-  local sep = string.find(claim, ':')
-  local ctoken = string.sub(claim, 1, sep - 1)
-  local cexp = tonumber(string.sub(claim, sep + 1))
-  if ctoken ~= ARGV[3] and cexp > now then return 0 end
-end
-redis.call('HSET', KEYS[1], 'claim', ARGV[3] .. ':' .. tostring(now + tonumber(ARGV[2])))
-return 1
+{_take_lease("claim")}
 """
 
 
-def _foreign_lease_guard(now_argv: str, token_argv: str) -> str:
+def _foreign_delivery_lease_guard(now_argv: str, token_argv: str) -> str:
     """Lua that answers -3 (``_LANDING_LIB``) when a DIFFERENT worker holds a live delivery lease.
 
     The check every delivery-state write takes before it mutates, so a worker whose lease lapsed and
     was taken over cannot overwrite the holder's progress.
     """
-    return f"""
-local claim = redis.call('HGET', KEYS[1], 'claim')
-if claim and claim ~= '' then
-  local sep = string.find(claim, ':')
-  if string.sub(claim, 1, sep - 1) ~= {token_argv}
-     and tonumber(string.sub(claim, sep + 1)) > tonumber({now_argv}) then
-    return answer(-3)
-  end
-end
-"""
+    return _foreign_lease_guard("claim", now_argv, token_argv, "answer(-3)")
 
 
 # Move a record to ``provisional``, recording the parts sent with their ids and the grace deadline
@@ -537,7 +504,7 @@ _PROVISIONAL_LUA = f"""
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if not status then return answer(-1) end
 if status == 'delivered' or status == 'failed' or status == 'shed' then return answer(0) end
-{_foreign_lease_guard("ARGV[4]", "ARGV[5]")}
+{_foreign_delivery_lease_guard("ARGV[4]", "ARGV[5]")}
 local verdict = receipt_verdict(KEYS[1], ARGV[1])
 if verdict then
   redis.call('HSET', KEYS[1], 'delivery_status', verdict, '{_F_SENDS}', ARGV[1],
@@ -570,7 +537,7 @@ local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if not status then return answer(-1) end
 if status == 'failed' or status == 'shed' then return answer(-2) end
 if status == 'delivered' then return answer(0) end
-{_foreign_lease_guard("ARGV[3]", "ARGV[5]")}
+{_foreign_delivery_lease_guard("ARGV[3]", "ARGV[5]")}
 redis.call('HSET', KEYS[1], 'delivery_status', 'delivered', '{_F_SENDS}', ARGV[1],
   'attempts', ARGV[2], 'updated_at', ARGV[3], 'claim', '', 'grace_deadline', '')
 redis.call('PEXPIRE', KEYS[1], ARGV[4])
@@ -595,7 +562,7 @@ local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if not status then return answer(-1) end
 if status == 'delivered' or status == 'shed' or status == 'provisional' then return answer(-2) end
 if status == 'failed' then return answer(0) end
-{_foreign_lease_guard("ARGV[2]", "ARGV[4]")}
+{_foreign_delivery_lease_guard("ARGV[2]", "ARGV[4]")}
 redis.call('HSET', KEYS[1], 'delivery_status', 'failed', 'attempts', ARGV[1], '{_F_SENDS}', ARGV[7],
   'updated_at', ARGV[2], 'claim', '', 'grace_deadline', '')
 redis.call('PEXPIRE', KEYS[1], ARGV[3])
@@ -663,7 +630,7 @@ if redis.call('EXISTS', KEYS[1]) == 0 then return answer(-1) end
 local status = redis.call('HGET', KEYS[1], 'delivery_status')
 if status == 'failed' then return answer(0) end
 if status == 'delivered' or status == 'shed' then return answer(-2) end
-{_foreign_lease_guard("ARGV[1]", "''")}
+{_foreign_delivery_lease_guard("ARGV[1]", "''")}
 redis.call('HSET', KEYS[1], 'delivery_status', 'failed', 'claim', '', 'grace_deadline', '',
   'updated_at', ARGV[1])
 redis.call('PEXPIRE', KEYS[1], ARGV[2])

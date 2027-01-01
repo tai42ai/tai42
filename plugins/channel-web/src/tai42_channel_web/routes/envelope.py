@@ -13,7 +13,7 @@ from tai42_kit.model_refusals import refusals_text
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_channel_web.page import HTML_CONTENT_TYPE, REFUSAL_CSP
-from tai42_channel_web.settings import WebSettings
+from tai42_channel_web.settings import WebSettings, web_settings
 
 logger = logging.getLogger(__name__)
 
@@ -91,3 +91,17 @@ def _invalid_body(reason: str) -> str:
 def _body_refusal(model: type[BaseModel], exc: ValidationError) -> str:
     """Each reason ``model`` refused a body, at its declared field path, never the value sent."""
     return _invalid_body(refusals_text(model, exc))
+
+
+def _as_model[BodyT: BaseModel](raw: Any, model: type[BodyT]) -> BodyT | JSONResponse:
+    """A parsed body as ``model``, or the refusal naming why it is not one."""
+    try:
+        return model.model_validate(raw)
+    except ValidationError as exc:
+        return _error(_body_refusal(model, exc), 422)
+
+
+async def _model_body[BodyT: BaseModel](request: Request, model: type[BodyT]) -> BodyT | JSONResponse:
+    """The request's JSON body as ``model``, or the refusal naming why it is not one."""
+    raw, refusal = await _json_body(request, web_settings())
+    return _as_model(raw, model) if refusal is None else refusal

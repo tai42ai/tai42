@@ -107,10 +107,12 @@ async def test_a_failing_delete_propagates_unchanged() -> None:
 async def test_a_failing_listing_propagates_unchanged() -> None:
     class _FailingList(_RefillingSaver):
         async def alist(self, config: Any, *, limit: int | None = None) -> AsyncIterator[Any]:
-            raise ConnectionError("the listing failed")
-            yield
+            async for held in super().alist(config, limit=limit):
+                if self.deletes:
+                    raise ConnectionError("the listing failed")
+                yield held
 
-    saver = _FailingList(rounds_to_clear=1)
+    saver = _FailingList(rounds_to_clear=2)
     with pytest.raises(ConnectionError, match=r"^the listing failed$"):
         await delete_checkpoint_thread(_saver(saver), "t1", provider="memory")
     assert saver.deletes == ["t1"]
@@ -145,6 +147,8 @@ async def test_the_read_after_a_round_resolves_no_shared_value() -> None:
             return None
 
     class _Listed(_RefillingSaver):
+        serde = JsonPlusSerializer()
+
         async def alist(self, config: Any, **options: Any) -> AsyncIterator[Any]:
             async for _ in super().alist(config, limit=options.get("limit")):
                 record_reference("msgpack")

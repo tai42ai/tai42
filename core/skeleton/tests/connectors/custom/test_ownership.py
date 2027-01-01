@@ -8,6 +8,7 @@ live Postgres and ``CONNECTOR_STORE_REDIS_URL`` at a Redis. Selected without the
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from importlib import import_module
 from typing import Any
 
 import pytest
@@ -15,13 +16,15 @@ from tai42_contract.connectors.types import CUSTOM_CONNECTOR_KIND
 from tai42_contract.ownership import OwnerRewrite, RecordOutOfReachError
 from tai42_kit.clients.background_end import wait_for_background_ends
 
-import tai42_skeleton.connectors.types  # noqa: F401 registers the record's type
 from tai42_skeleton.connectors import fleet
 from tai42_skeleton.connectors.custom import store
 from tai42_skeleton.connectors.custom.ownership import connector_registration
 
 from ._connector_run import NOTHING, WHOLE, ConnectorRun, real_connector_run
 from ._records import AT, custom_record
+
+# Registers the owned record's type.
+import_module("tai42_skeleton.connectors.types")
 
 
 def test_the_kind_goes_with_its_owner_is_shared_at_its_route_and_is_listed_by_its_display_name() -> None:

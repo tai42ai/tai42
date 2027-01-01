@@ -9,7 +9,7 @@ tables beside it.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, LiteralString, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection, Sequence
@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from psycopg import AsyncConnection
+    from psycopg.sql import Composed
     from psycopg_pool import AsyncConnectionPool
 
 FINISHED_TABLE: Final = "tai42_checkpoint_finished"
@@ -63,8 +64,15 @@ async def thread_act(pool: AsyncConnectionPool, thread_id: str, *, delete: bool)
         yield InAct(conn)
 
 
+def _on(table: str, statement: LiteralString) -> Composed:
+    """``statement`` on ``table``: each ``{table}`` in it is the table's quoted name."""
+    from psycopg import sql
+
+    return sql.SQL(statement).format(table=sql.Identifier(table))
+
+
 _STALE_THREADS_SQL: Final = (
-    f"SELECT c.thread_id FROM checkpoints c LEFT JOIN {RETENTION_TABLE} r USING (thread_id) "  # noqa: S608 -- constant table name
+    "SELECT c.thread_id FROM checkpoints c LEFT JOIN {table} r USING (thread_id) "
     "GROUP BY c.thread_id, r.waiting_minutes "
     "HAVING max((c.checkpoint->>'ts')::timestamptz) < "
     "%(now)s - make_interval(mins => COALESCE(r.waiting_minutes, %(default_minutes)s)) "
@@ -78,7 +86,7 @@ async def stale_threads(pool: AsyncConnectionPool, *, now: datetime, default_min
     A thread's waiting retention is the one its owner declared at run start, else ``default_minutes``.
     """
     async with pool.connection() as conn, conn.cursor() as cur:
-        await cur.execute(_STALE_THREADS_SQL, {"now": now, "default_minutes": default_minutes})
+        await cur.execute(_on(RETENTION_TABLE, _STALE_THREADS_SQL), {"now": now, "default_minutes": default_minutes})
         rows = await cur.fetchall()
     return [_first(row) for row in rows]
 
@@ -120,7 +128,7 @@ async def held_values(pool: Connections, thread_id: str, digests: Collection[str
         return set()
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            f"SELECT digest FROM {VALUES_TABLE} WHERE thread_id = %s AND digest = ANY(%s)",  # noqa: S608 -- constant table name
+            _on(VALUES_TABLE, "SELECT digest FROM {table} WHERE thread_id = %s AND digest = ANY(%s)"),
             (thread_id, [bytes.fromhex(digest) for digest in digests]),
         )
         rows = await cur.fetchall()
@@ -134,8 +142,11 @@ async def insert_values(pool: Connections, thread_id: str, rows: Sequence[tuple[
     """
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.executemany(
-            f"INSERT INTO {VALUES_TABLE} (thread_id, digest, type, blob) VALUES (%s, %s, %s, %s) "  # noqa: S608 -- constant table name
-            "ON CONFLICT (thread_id, digest) DO NOTHING",
+            _on(
+                VALUES_TABLE,
+                "INSERT INTO {table} (thread_id, digest, type, blob) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (thread_id, digest) DO NOTHING",
+            ),
             [(thread_id, bytes.fromhex(digest), type_, blob) for digest, type_, blob in sorted(rows)],
         )
 
@@ -146,7 +157,7 @@ async def read_values(pool: Connections, thread_id: str, digests: Collection[str
         return []
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            f"SELECT digest, type, blob FROM {VALUES_TABLE} WHERE thread_id = %s AND digest = ANY(%s)",  # noqa: S608 -- constant table name
+            _on(VALUES_TABLE, "SELECT digest, type, blob FROM {table} WHERE thread_id = %s AND digest = ANY(%s)"),
             (thread_id, [bytes.fromhex(digest) for digest in digests]),
         )
         rows = await cur.fetchall()
@@ -156,7 +167,7 @@ async def read_values(pool: Connections, thread_id: str, digests: Collection[str
 async def thread_values(pool: Connections, thread_id: str) -> set[str]:
     """Every hex digest the value table holds for ``thread_id``."""
     async with pool.connection() as conn, conn.cursor() as cur:
-        await cur.execute(f"SELECT digest FROM {VALUES_TABLE} WHERE thread_id = %s", (thread_id,))  # noqa: S608 -- constant table name
+        await cur.execute(_on(VALUES_TABLE, "SELECT digest FROM {table} WHERE thread_id = %s"), (thread_id,))
         rows = await cur.fetchall()
     return {bytes(_cell(row, 0)).hex() for row in rows}
 
@@ -164,20 +175,23 @@ async def thread_values(pool: Connections, thread_id: str) -> set[str]:
 async def delete_values(pool: Connections, thread_id: str) -> None:
     """Delete every value row of ``thread_id``."""
     async with pool.connection() as conn:
-        await conn.execute(f"DELETE FROM {VALUES_TABLE} WHERE thread_id = %s", (thread_id,))  # noqa: S608 -- constant table name
+        await conn.execute(_on(VALUES_TABLE, "DELETE FROM {table} WHERE thread_id = %s"), (thread_id,))
 
 
 async def start_threads(pool: AsyncConnectionPool, thread_ids: Sequence[str], waiting_minutes: int | None) -> None:
     """Remove the finished marks of ``thread_ids`` and record their declared waiting (``None`` removes it), at once."""
     ids = list(thread_ids)
     async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-        await cur.execute(f"DELETE FROM {FINISHED_TABLE} WHERE thread_id = ANY(%s)", (ids,))  # noqa: S608 -- constant table name
+        await cur.execute(_on(FINISHED_TABLE, "DELETE FROM {table} WHERE thread_id = ANY(%s)"), (ids,))
         if waiting_minutes is None:
-            await cur.execute(f"DELETE FROM {RETENTION_TABLE} WHERE thread_id = ANY(%s)", (ids,))  # noqa: S608 -- constant table name
+            await cur.execute(_on(RETENTION_TABLE, "DELETE FROM {table} WHERE thread_id = ANY(%s)"), (ids,))
         else:
             await cur.executemany(
-                f"INSERT INTO {RETENTION_TABLE} (thread_id, waiting_minutes) VALUES (%s, %s) "  # noqa: S608 -- constant table name
-                "ON CONFLICT (thread_id) DO UPDATE SET waiting_minutes = EXCLUDED.waiting_minutes",
+                _on(
+                    RETENTION_TABLE,
+                    "INSERT INTO {table} (thread_id, waiting_minutes) VALUES (%s, %s) "
+                    "ON CONFLICT (thread_id) DO UPDATE SET waiting_minutes = EXCLUDED.waiting_minutes",
+                ),
                 [(thread_id, waiting_minutes) for thread_id in ids],
             )
 
@@ -186,8 +200,11 @@ async def mark_finished(pool: AsyncConnectionPool, thread_ids: Sequence[str], du
     """Record ``thread_ids`` as finished, due at ``due_at``."""
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.executemany(
-            f"INSERT INTO {FINISHED_TABLE} (thread_id, due_at) VALUES (%s, %s) "  # noqa: S608 -- constant table name
-            "ON CONFLICT (thread_id) DO UPDATE SET due_at = EXCLUDED.due_at",
+            _on(
+                FINISHED_TABLE,
+                "INSERT INTO {table} (thread_id, due_at) VALUES (%s, %s) "
+                "ON CONFLICT (thread_id) DO UPDATE SET due_at = EXCLUDED.due_at",
+            ),
             [(thread_id, due_at) for thread_id in thread_ids],
         )
 
@@ -196,8 +213,7 @@ async def finished_before(pool: AsyncConnectionPool, cutoff: datetime, limit: in
     """Up to ``limit`` thread ids due at or before ``cutoff``, earliest first."""
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            f"SELECT thread_id FROM {FINISHED_TABLE} WHERE due_at <= %s "  # noqa: S608 -- constant table name
-            "ORDER BY due_at, thread_id LIMIT %s",
+            _on(FINISHED_TABLE, "SELECT thread_id FROM {table} WHERE due_at <= %s ORDER BY due_at, thread_id LIMIT %s"),
             (cutoff, limit),
         )
         rows = await cur.fetchall()
@@ -208,15 +224,15 @@ async def forget_threads(pool: AsyncConnectionPool, thread_ids: Sequence[str]) -
     """Remove ``thread_ids`` from the ledger: their finished marks and their declared waiting."""
     ids = list(thread_ids)
     async with pool.connection() as conn, conn.transaction(), conn.cursor() as cur:
-        await cur.execute(f"DELETE FROM {FINISHED_TABLE} WHERE thread_id = ANY(%s)", (ids,))  # noqa: S608 -- constant table name
-        await cur.execute(f"DELETE FROM {RETENTION_TABLE} WHERE thread_id = ANY(%s)", (ids,))  # noqa: S608 -- constant table name
+        await cur.execute(_on(FINISHED_TABLE, "DELETE FROM {table} WHERE thread_id = ANY(%s)"), (ids,))
+        await cur.execute(_on(RETENTION_TABLE, "DELETE FROM {table} WHERE thread_id = ANY(%s)"), (ids,))
 
 
 async def declared_waiting(pool: AsyncConnectionPool, thread_ids: Sequence[str]) -> dict[str, int]:
     """The recorded declared waiting minutes of those of ``thread_ids`` that have one."""
     async with pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(
-            f"SELECT thread_id, waiting_minutes FROM {RETENTION_TABLE} WHERE thread_id = ANY(%s)",  # noqa: S608 -- constant table name
+            _on(RETENTION_TABLE, "SELECT thread_id, waiting_minutes FROM {table} WHERE thread_id = ANY(%s)"),
             (list(thread_ids),),
         )
         rows = await cur.fetchall()
@@ -233,7 +249,7 @@ async def read_format_generation(pool: AsyncConnectionPool) -> int | None:
                 "(id SMALLINT PRIMARY KEY CHECK (id = 1), generation INTEGER NOT NULL)"
             )
         async with conn.cursor() as cur:
-            await cur.execute(f"SELECT generation FROM {FORMAT_TABLE} WHERE id = 1")  # noqa: S608 -- constant table name
+            await cur.execute(_on(FORMAT_TABLE, "SELECT generation FROM {table} WHERE id = 1"))
             row = await cur.fetchone()
     return None if row is None else int(_first(row))
 
@@ -242,19 +258,19 @@ async def write_format_generation(pool: AsyncConnectionPool, generation: int) ->
     """Record ``generation`` unless a generation is already recorded."""
     async with pool.connection() as conn:
         await conn.execute(
-            f"INSERT INTO {FORMAT_TABLE} (id, generation) VALUES (1, %s) ON CONFLICT (id) DO NOTHING",  # noqa: S608 -- constant table name
+            _on(FORMAT_TABLE, "INSERT INTO {table} (id, generation) VALUES (1, %s) ON CONFLICT (id) DO NOTHING"),
             (generation,),
         )
 
 
-def _cell(row: object, index: int) -> Any:
+def _cell(row: dict[str, Any] | tuple[Any, ...], index: int) -> Any:
     if isinstance(row, dict):
         return list(row.values())[index]
-    return row[index]  # type: ignore[index]
+    return row[index]
 
 
-def _first(row: object) -> str:
+def _first(row: dict[str, Any] | tuple[Any, ...]) -> str:
     # The checkpoint pool yields dict rows; a plain connection yields tuples.
     if isinstance(row, dict):
         return next(iter(row.values()))
-    return row[0]  # type: ignore[index]
+    return row[0]

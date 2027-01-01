@@ -9,7 +9,7 @@ from typing import Any
 
 import anyio
 import pytest
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import (
     ExecResult,
     SandboxError,
@@ -91,8 +91,10 @@ async def test_exec_create_error_is_typed() -> None:
         await session._exec(["echo"], cwd=WORKSPACE_PATH, timeout_seconds=5, max_output_bytes=OUTPUT_UNBOUNDED)
 
 
-async def test_a_one_shot_exec_whose_creation_the_engine_never_answers_times_out() -> None:
-    container = _never_answering_an_exec_creation()
+async def test_a_one_shot_exec_whose_creation_the_engine_never_answers_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    container = _never_answering_an_exec_creation(monkeypatch)
     session = container_session(container)
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
@@ -106,8 +108,8 @@ async def test_a_one_shot_exec_whose_creation_the_engine_never_answers_times_out
     assert container.execs == []
 
 
-async def test_an_exec_start_whose_creation_the_engine_never_answers_times_out() -> None:
-    container = _never_answering_an_exec_creation()
+async def test_an_exec_start_whose_creation_the_engine_never_answers_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    container = _never_answering_an_exec_creation(monkeypatch)
     session = container_session(container)
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
@@ -207,7 +209,7 @@ async def test_a_start_with_no_deadline_waits_for_a_slow_engine_and_its_cancella
     assert target.killed is True
 
 
-def _never_answering_an_exec_creation() -> FakeContainer:
+def _never_answering_an_exec_creation(monkeypatch: pytest.MonkeyPatch) -> FakeContainer:
     """A container whose engine takes each request to create an exec and never answers it."""
     container = bare_container()
 
@@ -215,7 +217,7 @@ def _never_answering_an_exec_creation() -> FakeContainer:
         await asyncio.Event().wait()
         raise AssertionError("the engine never answers")
 
-    container.exec = _unanswered  # type: ignore[method-assign]
+    monkeypatch.setattr(container, "exec", _unanswered)
     return container
 
 
@@ -950,7 +952,7 @@ async def test_put_file_creates_parent_dirs_for_nested_path() -> None:
     assert "/workspace/sub/deep" in container.files
 
 
-def _recorded_extracts(container: FakeContainer) -> list[tuple[str, list[str]]]:
+def _recorded_extracts(monkeypatch: pytest.MonkeyPatch, container: FakeContainer) -> list[tuple[str, list[str]]]:
     """Record each extract the provider asks for: its extraction directory and its entries' names."""
     extracts: list[tuple[str, list[str]]] = []
     extract = container.extract
@@ -960,34 +962,40 @@ def _recorded_extracts(container: FakeContainer) -> list[tuple[str, list[str]]]:
             extracts.append((path, tar.getnames()))
         await extract(path, data, as_own_user=as_own_user)
 
-    container.extract = recording  # type: ignore[method-assign]
+    monkeypatch.setattr(container, "extract", recording)
     return extracts
 
 
-async def test_put_file_into_an_existing_directory_extracts_there_with_the_file_alone() -> None:
+async def test_put_file_into_an_existing_directory_extracts_there_with_the_file_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container = bare_container()
     container.files["/workspace/dir"] = None
-    extracts = _recorded_extracts(container)
+    extracts = _recorded_extracts(monkeypatch, container)
     session = container_session(container)
     await session._put_file("/workspace/dir/new.txt", b"new", existing_directory="/workspace/dir")
     assert extracts == [("/workspace/dir", ["new.txt"])]
     assert container.files["/workspace/dir/new.txt"] == b"new"
 
 
-async def test_put_file_under_its_deepest_existing_directory_extracts_there_with_the_missing_ones() -> None:
+async def test_put_file_under_its_deepest_existing_directory_extracts_there_with_the_missing_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container = bare_container()
     container.files["/workspace/dir"] = None
-    extracts = _recorded_extracts(container)
+    extracts = _recorded_extracts(monkeypatch, container)
     session = container_session(container)
     await session._put_file("/workspace/dir/a/b/x", b"x", existing_directory="/workspace/dir")
     assert extracts == [("/workspace/dir", ["a", "a/b", "a/b/x"])]
     assert container.files["/workspace/dir/a/b/x"] == b"x"
 
 
-async def test_put_file_at_the_target_of_a_dangling_link_creates_it_and_keeps_the_link() -> None:
+async def test_put_file_at_the_target_of_a_dangling_link_creates_it_and_keeps_the_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     container = bare_container()
     container.links["/workspace/dang"] = "/workspace/missing"
-    extracts = _recorded_extracts(container)
+    extracts = _recorded_extracts(monkeypatch, container)
     session = container_session(container)
     await session._put_file("/workspace/missing/x", b"x", existing_directory=WORKSPACE_PATH)
     assert extracts == [("/workspace", ["missing", "missing/x"])]
@@ -1694,14 +1702,14 @@ async def test_interactive_stream_surfaces_stderr() -> None:
     assert [(c.stream, c.data) for c in chunks] == [("stderr", b"boom on stderr\n")]
 
 
-async def test_put_file_engine_error_is_typed() -> None:
+async def test_put_file_engine_error_is_typed(monkeypatch: pytest.MonkeyPatch) -> None:
 
     container = bare_container()
 
     async def _boom(path: str, data: bytes, *, as_own_user: bool) -> None:
         raise DockerError(500, "archive rejected")
 
-    container.extract = _boom  # type: ignore[method-assign]
+    monkeypatch.setattr(container, "extract", _boom)
     session = container_session(container)
     with pytest.raises(SandboxError, match="docker engine error"):
         await session._put_file("/workspace/note.txt", b"bytes", existing_directory=WORKSPACE_PATH)

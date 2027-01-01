@@ -190,8 +190,9 @@ def _table_exists(harness: HarnessSettings, dbname: str) -> bool:
         return bool(row and row[0])
 
 
+@pytest.mark.usefixtures("hook_editable_plugin")
 def test_hook_served_editable_plugin_is_named_then_migrated_through_the_manifest(
-    harness_settings: HarnessSettings, scratch_db: str, tmp_path: Path, hook_editable_plugin: Path
+    harness_settings: HarnessSettings, scratch_db: str, tmp_path: Path
 ) -> None:
     config_dir = tmp_path / "config"
     config_dir.mkdir()

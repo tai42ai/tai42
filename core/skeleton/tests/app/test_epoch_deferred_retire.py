@@ -53,7 +53,7 @@ async def test_a_supervised_run_leaving_its_recorded_wait_is_drained_by_the_defe
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     job_done = asyncio.Event()
 
     async def _supervised_run() -> None:
@@ -88,7 +88,7 @@ async def test_a_failing_deferred_tail_is_logged_at_error_with_its_traceback(
     logged at ERROR, naming the task, with the exception's traceback."""
     install_boot("boot-app")
     boot = current_epoch()
-    boot.supervisor = ClosingSupervisor([])  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor([])
     job_done = asyncio.Event()
 
     def _failing_certification(old: Epoch, retired: int) -> None:
@@ -129,7 +129,7 @@ async def test_a_wait_that_ends_during_the_run_drain_leaves_the_retire_to_the_ta
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     job_done = asyncio.Event()
 
     async def _waiting_run() -> None:
@@ -189,7 +189,7 @@ async def test_a_request_that_starts_waiting_during_the_run_drain_leaves_the_ret
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     run_drain_started = asyncio.Event()
     job_done = asyncio.Event()
 
@@ -244,7 +244,7 @@ async def test_a_run_kept_out_of_the_run_drain_while_waiting_is_drained_before_t
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     waiting_run = supervised(lambda: _until_cancelled(log, "waiting run"))
 
     async def _ordinary_run() -> None:
@@ -302,7 +302,7 @@ async def test_a_call_whose_wait_ends_while_a_driver_still_runs_is_answered_befo
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)
     job_done = asyncio.Event()
     driver_done = asyncio.Event()
     reply_written = asyncio.Event()
@@ -350,7 +350,7 @@ async def test_a_run_in_progress_over_a_reload_writes_its_trace_to_the_replaced_
 ) -> None:
     install_boot("boot-app")
     boot = current_epoch()
-    boot.supervisor = ClosingSupervisor([])  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor([])
     released = asyncio.Event()
     started = asyncio.Event()
     shut_down = threading.Event()
@@ -407,7 +407,7 @@ async def test_a_root_of_a_retired_generation_writes_its_whole_trace_to_the_repl
 ) -> None:
     """A turn or a hook run is no work the generation counts, so the retire ends while it goes on."""
     install_boot("boot-app")
-    current_epoch().supervisor = ClosingSupervisor([])  # type: ignore[assignment]
+    current_epoch().supervisor = ClosingSupervisor([])
     released = asyncio.Event()
     started = asyncio.Event()
     shut_down = threading.Event()
@@ -442,12 +442,12 @@ async def test_a_root_of_a_retired_generation_writes_its_whole_trace_to_the_repl
 @pytest.mark.usefixtures("process_app_bound", "monitoring_registry_cleared")
 async def test_a_long_lived_stream_keeps_no_replaced_backend_running() -> None:
     install_boot("boot-app")
-    current_epoch().supervisor = ClosingSupervisor([])  # type: ignore[assignment]
+    current_epoch().supervisor = ClosingSupervisor([])
     closed = asyncio.Event()
     opened = asyncio.Event()
     shut_down = threading.Event()
     backend = NoOpMonitoring()
-    backend.writer.shutdown = shut_down.set  # type: ignore[method-assign]
+    backend.writer.shutdown = shut_down.set
     init_monitoring(backend)
 
     async def _stream() -> None:
@@ -468,7 +468,7 @@ async def test_a_long_lived_stream_keeps_no_replaced_backend_running() -> None:
 @pytest.mark.usefixtures("process_app_bound", "monitoring_registry_cleared")
 async def test_a_replaced_backend_whose_collector_hangs_holds_up_no_reload() -> None:
     install_boot("boot-app")
-    current_epoch().supervisor = ClosingSupervisor([])  # type: ignore[assignment]
+    current_epoch().supervisor = ClosingSupervisor([])
     hanging = threading.Event()
     collector_back = threading.Event()
     backend = NoOpMonitoring()
@@ -482,7 +482,7 @@ async def test_a_replaced_backend_whose_collector_hangs_holds_up_no_reload() -> 
         if shut_down_on[0] is not serving_thread:
             park_until_blocking(collector_back)
 
-    backend.writer.shutdown = _hang  # type: ignore[method-assign]
+    backend.writer.shutdown = _hang
     init_monitoring(backend)
     try:
         async with asyncio.timeout(WAIT_TIMEOUT_S):

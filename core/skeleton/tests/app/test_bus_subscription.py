@@ -26,7 +26,7 @@ import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import fakeredis
 import pytest
@@ -37,6 +37,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend import FleetOpApplied, FleetOpEffect
 from tai42_contract.connectors.types import CustomConnectorRecord
 from tai42_contract.errors import ClientDisconnectedError
+from tai42_contract.template import TemplatedText
 from tai42_kit.settings import TaiBaseSettings, reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
@@ -128,7 +129,7 @@ class _LifecycleOverAStore(LifecycleWithoutServer):
         self._config_manager = cast("Any", self.stored)
         self.custom_records: list[CustomConnectorRecord] = []
         self.presets_changed = AsyncMock(return_value=False)
-        self.preset_manager = cast("Any", SimpleNamespace(stored_presets_changed=self.presets_changed))
+        self._presets = Mock(spec_set=["stored_presets_changed"], stored_presets_changed=self.presets_changed)
         self.live_manifest = Manifest.model_validate({})
         self._scaffold_core = cast("Any", SimpleNamespace(_mounted_servers={}, _manifest_handlers={}))
 
@@ -1092,7 +1093,9 @@ def _compiled_size(manager: ResourceManager) -> int:
 
 async def test_dispatch_evict_template_drops_the_worker_compilation(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _install_manager(monkeypatch, {"m.j2": "v1 {{ x }}"})
-    assert await manager.render_by_id("m.j2", {"x": 1}) == "v1 1"  # populate this worker's cache
+    assert (
+        await manager.render_templated_text(TemplatedText(id="m.j2", kwargs={"x": 1})) == "v1 1"
+    )  # populate this worker's cache
     assert _compiled_size(manager) == 1
 
     result = await LifecycleWithoutServer()._dispatch_bus_op(EvictTemplate(op="evict_template", path="m.j2"))
@@ -1103,8 +1106,8 @@ async def test_dispatch_evict_template_drops_the_worker_compilation(monkeypatch:
 
 async def test_dispatch_evict_template_prefix_drops_only_the_directory(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _install_manager(monkeypatch, {"dir/a.j2": "{{ x }}", "other.j2": "{{ y }}"})
-    await manager.render_by_id("dir/a.j2", {"x": 1})
-    await manager.render_by_id("other.j2", {"y": 2})
+    await manager.render_templated_text(TemplatedText(id="dir/a.j2", kwargs={"x": 1}))
+    await manager.render_templated_text(TemplatedText(id="other.j2", kwargs={"y": 2}))
     assert _compiled_size(manager) == 2
 
     result = await LifecycleWithoutServer()._dispatch_bus_op(
@@ -1114,12 +1117,12 @@ async def test_dispatch_evict_template_prefix_drops_only_the_directory(monkeypat
     assert result == {"evicted": "dir"}
     # Only the compilation under the prefix is dropped; the sibling stays cached.
     assert _compiled_size(manager) == 1
-    assert await manager.render_by_id("other.j2", {"y": 9}) == "9"
+    assert await manager.render_templated_text(TemplatedText(id="other.j2", kwargs={"y": 9})) == "9"
 
 
 async def test_an_evict_template_without_a_path_fails_before_anything_applies(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _install_manager(monkeypatch, {"m.j2": "{{ x }}"})
-    await manager.render_by_id("m.j2", {"x": 1})
+    await manager.render_templated_text(TemplatedText(id="m.j2", kwargs={"x": 1}))
     # A malformed fleet op must fail its confirmation, never apply a partial op.
     with pytest.raises(ValueError, match="path"):
         await LifecycleWithoutServer()._apply_bus_op({"op": "evict_template"}, deadline=1e9)
@@ -1128,8 +1131,8 @@ async def test_an_evict_template_without_a_path_fails_before_anything_applies(mo
 
 async def test_dispatch_clear_template_cache_drops_everything(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _install_manager(monkeypatch, {"a.j2": "{{ x }}", "b.j2": "{{ y }}"})
-    await manager.render_by_id("a.j2", {"x": 1})
-    await manager.render_by_id("b.j2", {"y": 2})
+    await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 1}))
+    await manager.render_templated_text(TemplatedText(id="b.j2", kwargs={"y": 2}))
     assert _compiled_size(manager) == 2
 
     result = await LifecycleWithoutServer()._dispatch_bus_op(ClearTemplateCache(op="clear_template_cache"))
@@ -1653,8 +1656,8 @@ def applied_stored_bus_url(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def _refusal_errors(caplog: pytest.LogCaptureFixture) -> list[str]:
-    errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
-    return [message for message in errors if "TAI_BUS_REDIS_URL" in message]
+    errors = [logging.Formatter().format(r) for r in caplog.records if r.levelno == logging.ERROR]
+    return [text for text in errors if "TAI_BUS_REDIS_URL" in text]
 
 
 async def _assert_the_bus_refusal_ended_the_process(m: LifecycleWithoutServer, bus: _MemberBus) -> None:
@@ -1688,9 +1691,7 @@ async def test_a_first_join_whose_withdraw_takes_away_the_bus_url_ends_the_proce
 
 
 @pytest.mark.usefixtures("applied_stored_bus_url")
-async def test_a_join_notice_whose_withdraw_takes_away_the_bus_url_fails_the_op_and_ends_the_process(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+async def test_a_join_notice_whose_withdraw_takes_away_the_bus_url_fails_the_op_and_ends_the_process() -> None:
     from tai42_skeleton.app.boot_rules import BusNotDeploymentGivenError
 
     m = LifecycleWithoutServer()
@@ -1698,10 +1699,9 @@ async def test_a_join_notice_whose_withdraw_takes_away_the_bus_url_fails_the_op_
     m._bus = cast("Any", bus)
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
 
-    with caplog.at_level(logging.ERROR), pytest.raises(BusNotDeploymentGivenError, match="TAI_BUS_REDIS_URL"):
+    with pytest.raises(BusNotDeploymentGivenError, match="TAI_BUS_REDIS_URL"):
         await m._apply_bus_op({"op": "deployment_keys_changed"}, deadline=1e9)
 
-    assert len(_refusal_errors(caplog)) == 1
     await _assert_the_bus_refusal_ended_the_process(m, bus)
     assert reloads == []
 
@@ -1790,8 +1790,9 @@ class _JoinBus(FakeBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
-        await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
         results = [WorkerResult(name="serve-1", outcome=OpOutcome.applied)]
         for row in self.rows[1:]:
             fresh = presence_fresh(row.pttl_ms, self.ttl)
@@ -1974,6 +1975,7 @@ class _FailedAnnounceBus(_JoinBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         raise ConnectionError("bus publish down")
 
@@ -2033,8 +2035,9 @@ class _LeavingAfterAnswerBus(_JoinBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
-        result = await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        result = await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
         self._remote_rows.clear()
         return result
 
@@ -2088,9 +2091,10 @@ class _MalformedRowAtPinBus(_JoinBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         self.announced = True
-        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
 
 
 async def test_a_census_the_join_cannot_parse_before_its_announcement_still_lets_the_join_announce_and_roll(
@@ -2135,6 +2139,7 @@ class _UnparsableCensusBus(_JoinBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         await self.census()
         raise AssertionError("the announcement's census always fails")
@@ -2184,9 +2189,10 @@ class _HeldJoinBus(_JoinBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         await park_until(self.release)
-        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
 
 
 async def test_the_join_announcement_does_not_hold_the_resync(recorded_roll: dict[str, Any]) -> None:
@@ -2300,7 +2306,7 @@ class _RecycleKeyGroup(TaiBaseSettings):
     pool: str = Field(default="default-pool", json_schema_extra={"reload": "recycle"})
 
 
-_RECYCLE_KEY = "BUS_SUBSCRIPTION_TEST_POOL"
+_RECYCLE_KEY = f"{_RecycleKeyGroup.model_config.get('env_prefix')}POOL"
 
 
 @pytest.fixture

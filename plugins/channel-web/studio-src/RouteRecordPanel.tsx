@@ -157,8 +157,8 @@ function RecordForm<T>({
   const readiness = useFormReadiness();
 
   const save = useMutation({
-    mutationFn: ({ next }: { readonly next: T; readonly sent: Drafts }) =>
-      record.replace(api.request, base, identity, next),
+    mutationFn: (write: { readonly next: T; readonly sent: Drafts }) =>
+      record.replace(api.request, base, identity, write.next),
     onSuccess: (answer, { sent }) => {
       const answered = record.draftsOf(answer);
       queryClient.setQueryData(record.queryKey(identity), answer);

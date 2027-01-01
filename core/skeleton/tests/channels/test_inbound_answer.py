@@ -49,9 +49,6 @@ class FakeStore:
         self._entry = entry
         self.released: list[str] = []
 
-    async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-        return True
-
     async def get_correlation(self, key: str) -> Correlation | None:
         return self._entry
 

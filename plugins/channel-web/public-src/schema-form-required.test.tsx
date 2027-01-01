@@ -1,6 +1,6 @@
 import { cleanup, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 
 import { mountPageRoot } from '@/page-root.test-support';
 import { formQuestion, renderCard } from '@/question-card.test-support';
@@ -65,7 +65,8 @@ describe('a required field left empty', () => {
     await user.click(screen.getByRole('button', { name: 'Add item' }));
     await user.click(screen.getByRole('button', { name: 'Add item' }));
     const [, second] = screen.getAllByRole('textbox').slice(-2);
-    await user.type(second as HTMLElement, 'x');
+    assert.exists(second);
+    await user.type(second, 'x');
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
     expect(onAnswer).toHaveBeenCalledExactlyOnceWith('int-1', { lines: ['', 'x'] });

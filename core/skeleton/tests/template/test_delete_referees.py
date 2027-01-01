@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.tools import ReferenceHolder
+from tai42_contract.tools import ReferenceHolder, TemplateDeleteReferee
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES
@@ -95,10 +95,10 @@ def test_each_epoch_holds_the_platform_referees_once_and_drops_a_plugins() -> No
 
     async def run() -> None:
         async with instance.app.app_context(manifest):
-            assert instance.app._template_delete_referee_registry._referees == list(PLATFORM_TEMPLATE_DELETE_REFEREES)
+            assert instance.app._template_delete_referee_registry.all() == list(PLATFORM_TEMPLATE_DELETE_REFEREES)
             instance.app.storage.register_template_delete_referee(_first)
             await reload_with(instance.app, manifest)
-            assert instance.app._template_delete_referee_registry._referees == list(PLATFORM_TEMPLATE_DELETE_REFEREES)
+            assert instance.app._template_delete_referee_registry.all() == list(PLATFORM_TEMPLATE_DELETE_REFEREES)
 
     asyncio.run(run())
 
@@ -127,9 +127,9 @@ async def test_the_gather_merges_every_referees_holdings_by_id_in_registration_o
 
 @pytest.mark.parametrize("referee", [_not_a_dict, _an_empty_id, _a_non_string_id, _not_holders])
 async def test_a_referee_answering_another_shape_raises_a_type_error_naming_it(
-    registry: TemplateDeleteRefereeRegistry, referee: object
+    registry: TemplateDeleteRefereeRegistry, referee: TemplateDeleteReferee
 ) -> None:
-    registry.register(referee)  # type: ignore[arg-type]
-    name = referee.__qualname__  # type: ignore[attr-defined]
+    registry.register(referee)
+    name = referee.__qualname__
     with pytest.raises(TypeError, match=rf"referee .*{name} answered .*a referee answers a dict of held ids"):
         await registry.held_templates()

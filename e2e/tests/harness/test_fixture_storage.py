@@ -9,6 +9,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -152,11 +153,10 @@ async def test_an_upload_whose_partial_file_cannot_be_removed_raises_its_removal
     def _replace_fails(_src: object, _dst: object) -> None:
         raise OSError("the rename failed")
 
-    def _unlink_fails(self: Path, missing_ok: bool = False) -> None:
-        raise PermissionError("the partial file is held")
-
     monkeypatch.setattr(fixture_module.os, "replace", _replace_fails)
-    monkeypatch.setattr(fixture_module.Path, "unlink", _unlink_fails)
+    monkeypatch.setattr(
+        fixture_module.Path, "unlink", mock.Mock(side_effect=PermissionError("the partial file is held"))
+    )
     with pytest.raises(PermissionError, match="the partial file is held") as caught:
         await fixture_storage.upload_bytes("a.bin", b"new")
 

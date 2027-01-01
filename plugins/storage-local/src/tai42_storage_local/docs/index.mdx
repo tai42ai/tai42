@@ -1,6 +1,6 @@
 ---
-title: "Local filesystem storage"
-description: "Configure the local-disk storage provider, its root directory, and the escape guard."
+title: 'Local filesystem storage'
+description: 'Configure the local-disk storage provider, its root directory, and the escape guard.'
 ---
 
 Names one directory on the server's own disk as the active storage provider. Every
@@ -15,10 +15,10 @@ storage_module: tai42_storage_local
 
 ## Configuration
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `STORAGE_LOCAL_ROOT_PATH` | required | The base directory every stored path resolves under; every call that reaches the store refuses until it is set. A relative path resolves against the process working directory. The whole tree under it must be one filesystem, with no folder in it a separate mount: an upload is renamed into place. |
-| `STORAGE_LOCAL_CREATE_DIRS` | `true` | Make missing parent directories on write and remove the ones a delete empties. Off, the store makes and removes no directory a key needs: the operator makes every such directory; the store's own directory of partial uploads stays its own. |
+| Variable                    | Default  | Effect                                                                                                                                                                                                                                                                                                  |
+| --------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_LOCAL_ROOT_PATH`   | required | The base directory every stored path resolves under; every call that reaches the store refuses until it is set. A relative path resolves against the process working directory. The whole tree under it must be one filesystem, with no folder in it a separate mount: an upload is renamed into place. |
+| `STORAGE_LOCAL_CREATE_DIRS` | `true`   | Make missing parent directories on write and remove the ones a delete empties. Off, the store makes and removes no directory a key needs: the operator makes every such directory; the store's own directory of partial uploads stays its own.                                                          |
 
 The root has no default: until `STORAGE_LOCAL_ROOT_PATH` is set, every call that reaches the store,
 `list` included, raises `NotConfiguredError` naming the setting, and the server's kinds summary reports `storage`
@@ -30,8 +30,8 @@ The root has no default: until `STORAGE_LOCAL_ROOT_PATH` is set, every call that
 Content types are inferred from the path suffix, because a filesystem records none.
 
 <Warning>
-Local storage is per-process state on one machine's disk. A multi-replica fleet
-gives each replica its own copy — use S3 or GitHub instead.
+  Local storage is per-process state on one machine's disk. A multi-replica fleet gives each replica
+  its own copy — use S3 or GitHub instead.
 </Warning>
 
 ## See also

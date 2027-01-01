@@ -7,9 +7,8 @@ claim's entries are still open, and nothing more.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from tai42_contract.interactions import (
@@ -35,6 +34,7 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 
 from .._fakes.mcp_surface import clean_server
+from .._fakes.refused_entry import RefusedEntry
 from .._interactions_store import configure_interactions_store
 from ._continuation_support import bind_no_identity, resume_tool_app, visit_candidates, visit_state_context
 
@@ -93,12 +93,14 @@ async def _seed(store: InteractionStore, fake_redis, iid: str, **kwargs: Any) ->
     await store.add(fake_redis, _park(store, iid, **kwargs), idle_ttl=86400, to="caller")
 
 
-async def _seed_outcome(store: InteractionStore, fake_redis, cid: str, status: str = "finished") -> None:
+async def _seed_outcome(
+    store: InteractionStore, fake_redis, cid: str, status: Literal["finished", "failed"] = "finished"
+) -> None:
     await store.add_outcome(
         fake_redis,
         completion_id=cid,
         interaction_id=cid,
-        status=status,  # type: ignore[arg-type]
+        status=status,
         result={"error": "upstream refused"} if status == "failed" else {"v": 1},
         candidates=visit_candidates(),
         retention_ttl=3600,
@@ -238,12 +240,11 @@ async def test_a_pre_check_refusal_hears_nothing(kwargs, error, store, fake_redi
 async def test_a_raising_run_entry_drain_hears_nothing(store, fake_redis, log, monkeypatch) -> None:
     await _seed(store, fake_redis, "i1")
 
-    @asynccontextmanager
-    async def _held():
-        raise TimeoutError("the subject's pending saves did not finish")
-        yield
-
-    monkeypatch.setattr(visit_module, "run_entry_drain", _held)
+    monkeypatch.setattr(
+        visit_module,
+        "run_entry_drain",
+        lambda *_args, **_kwargs: RefusedEntry(lambda: TimeoutError("the subject's pending saves did not finish")),
+    )
     with state_context(visit_state_context()), pytest.raises(TimeoutError):
         await visit_module.visit(
             target_name="t", cancel=["i1"], resume=[], start=_started, extras={}, on_act=log.on_act

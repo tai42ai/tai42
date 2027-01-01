@@ -91,7 +91,7 @@ def _value_text(key: object, value: object) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if not isinstance(value, (str, int, float, date)):
-        raise ValueError(f"value for key {key!r} must be a text, a number, a boolean or a date")  # noqa: TRY004 raised type is intentional: pydantic turns a ValueError alone into a refusal
+        raise ValueError(f"value for key {key!r} must be a text, a number, a boolean or a date")  # noqa: TRY004 - `_header_value` catches this ValueError to hide the header's value
     return value if isinstance(value, str) else str(value)
 
 
@@ -104,7 +104,7 @@ def _header_value(name: object, value: object) -> str:
 
 def _refuse_header(value: object) -> object:
     if isinstance(value, _RefusedHeader):
-        raise ValueError(value.reason)  # noqa: TRY004 raised type is intentional: the value is at fault, not its type
+        raise ValueError(value.reason)  # noqa: TRY004 - the stand-in carries why the header was refused; raised inside a BeforeValidator
     return value
 
 
@@ -157,7 +157,7 @@ class MCPConfig(BaseModel):
         if value is None:
             return {}
         if not isinstance(value, dict):
-            raise ValueError(f"Expected a dictionary, got {type(value).__name__}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+            raise ValueError(f"Expected a dictionary, got {type(value).__name__}")  # noqa: TRY004 - a before-hook: it runs ahead of the check of the declared dict, and a TypeError would escape pydantic
 
         # Keys pass through as-is; pydantic validates them against the field's
         # dict[str, str] annotation after this hook.
@@ -254,7 +254,7 @@ def normalize_extension_element(member: object) -> ExtensionElement:
             raise ValueError("an extension element must have a non-empty string 'name'")
         config = entry.get("config")
         if not isinstance(config, dict):
-            raise ValueError(f"extension element {name!r} must carry a 'config' mapping")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+            raise ValueError(f"extension element {name!r} must carry a 'config' mapping")  # noqa: TRY004 - the documented ValueError of a malformed element, which the combo's normalizer catches
         extra = set(entry) - {"name", "config"}
         if extra:
             raise ValueError(f"extension element {name!r} has unexpected keys: {sorted(extra)!r}")
@@ -272,7 +272,7 @@ def normalize_extension_combo(combo: object) -> list[ExtensionElement]:
     :func:`normalize_extension_element`'s own.
     """
     if not isinstance(combo, list):
-        raise ValueError(_EXTENSION_COMBO_SHAPE)  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(_EXTENSION_COMBO_SHAPE)  # noqa: TRY004 - the documented ValueError of a malformed combo, which the command line catches
     if not combo:
         raise ValueError("an extension combo must not be empty; a combo names at least one extension")
     return [normalize_extension_element(element) for element in cast("list[object]", combo)]
@@ -327,13 +327,13 @@ class ExtensionsConfigMixin(BaseModel):
         if value is None:
             return {}
         if not isinstance(value, dict):
-            raise ValueError(f"extensions must be a mapping, got {type(value).__name__}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+            raise ValueError(f"extensions must be a mapping, got {type(value).__name__}")  # noqa: TRY004 - a before-hook that also wraps flat lists, so it meets the raw value first; pydantic wraps a ValueError alone
 
         items = cast("dict[str, object]", value)
         result: dict[str, list[list[ExtensionElement]]] = {}
         for key, combos in items.items():
             if not isinstance(combos, list):
-                raise ValueError(f"extensions[{key!r}] must be a list of names or a list of combos")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+                raise ValueError(f"extensions[{key!r}] must be a list of names or a list of combos")  # noqa: TRY004 - the refusal names the entry's key, which pydantic reports from a ValueError alone
             if not combos:
                 raise ValueError(f"extensions[{key!r}] must not be empty; omit the key instead of attaching nothing")
 

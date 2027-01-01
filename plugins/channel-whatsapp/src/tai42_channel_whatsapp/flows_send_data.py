@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tai42_contract.channels import ChannelInputError
-from tai42_contract.interactions.models import missing_choice_list
+from tai42_contract.interactions.models import is_iso_date, missing_choice_list
 from tai42_kit.interactions import field_choices
 
 from tai42_channel_whatsapp.flows_choices import (
@@ -37,7 +37,6 @@ from tai42_channel_whatsapp.flows_dates import (
     is_date_field,
     merged_range_bound_values,
     reads_bound_carriers,
-    valid_iso_date,
 )
 from tai42_channel_whatsapp.flows_endpoint import (
     error_carriers,
@@ -221,7 +220,7 @@ def field_init_value(name: str, prop: dict[str, Any], values: dict[str, Any]) ->
     prop_type = prop.get("type") if isinstance(prop, dict) else None
     raw = values.get(name)
     if raw is not None:
-        if is_date_field(prop) and not (isinstance(raw, str) and valid_iso_date(raw)):
+        if is_date_field(prop) and not is_iso_date(raw):
             raise ChannelInputError(
                 f"form property {name!r}: a date field prefill must be a 'YYYY-MM-DD' string "
                 f"(the shape Meta's date picker sets and returns), got {raw!r}"
@@ -246,7 +245,7 @@ def range_init_value(start: str, end: str, values: dict[str, Any]) -> dict[str, 
         raw = values.get(name)
         if raw is None:
             return ""
-        if not (isinstance(raw, str) and valid_iso_date(raw)):
+        if not is_iso_date(raw):
             raise ChannelInputError(
                 f"form property {name!r}: a date field prefill must be a 'YYYY-MM-DD' string "
                 f"(the shape Meta's date picker sets and returns), got {raw!r}"

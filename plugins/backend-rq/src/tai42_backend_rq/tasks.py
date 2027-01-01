@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from tai42_backend_rq.job_loop import LoopJob
 
 
-def tool_execution(*args: Any, **kwargs: Any) -> Coroutine[Any, Any, Any]:
+def tool_execution(*args: Any, **kwargs: Any) -> Coroutine[Any, Any, Any]:  # noqa: ARG001 - rq calls a job with its args; a tool takes names only
     """The run of one app tool inside a worker job, as the coroutine rq's job runs.
 
     The target tool name arrives under the ``tool_name_arg`` kwarg (its absence raises). The job's

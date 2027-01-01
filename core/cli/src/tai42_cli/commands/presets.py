@@ -5,7 +5,7 @@ Thin wrappers over the ``/api/presets*`` routes.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Annotated, Any, Literal
 
 import typer
@@ -119,6 +119,17 @@ class _BodyFieldOptions:
         }
 
 
+@dataclass(frozen=True)
+class _ClearOptions:
+    """Whether each body field's ``--clear-*`` option was given."""
+
+    output_schema: bool
+    input_schema: bool
+    state_binding: bool
+    input_map: bool
+    output_map: bool
+
+
 def _map_arg(inline: str | None, file: str | None, template: str | None, *, option: str) -> str | dict[str, Any] | None:
     """A map's program: its text (inline or a file) as a string, or its template as an object."""
     if sum(value is not None for value in (inline, file, template)) > 1:
@@ -158,12 +169,40 @@ def _body_fields(options: _BodyFieldOptions, *, kwargs_file: str | None) -> dict
     return {field: value for field, value in values.items() if value is not None}
 
 
-def _cleared_fields(options: _BodyFieldOptions, clears: dict[str, bool]) -> dict[str, None]:
+def _cleared_fields(options: _BodyFieldOptions, clears: _ClearOptions) -> dict[str, None]:
     """The cleared fields, each sent as ``null``; a field given with its clear is a usage error."""
     given = options.given()
-    for field, clear in clears.items():
+    cleared = asdict(clears)
+    for field, clear in cleared.items():
         refuse_value_with_its_clear("--" + field.replace("_", "-"), given=given[field], cleared=clear)
-    return {field: None for field, clear in clears.items() if clear}
+    return {field: None for field, clear in cleared.items() if clear}
+
+
+def _post_body(ctx: typer.Context, path: str, body: dict[str, Any]) -> None:
+    """Post ``body`` to ``path`` and render the answer."""
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.post(path, json=body)
+    emit_result(ctx_obj, data)
+
+
+def _given_fields(
+    kwargs: str | None,
+    kwargs_file: str | None,
+    description: str | None,
+    extensions: str | None,
+    options: _BodyFieldOptions,
+) -> dict[str, Any]:
+    """The given fields a create's body and a new version's share, as they go on the wire; an omitted one is absent."""
+    fields = _body_fields(options, kwargs_file=kwargs_file)
+    values: dict[str, Any] = {
+        "fixed_kwargs": load_json_object_arg(
+            kwargs, kwargs_file, param_hint="--kwargs", file_param_hint="--kwargs-file"
+        ),
+        "description": description,
+        "extensions": None if extensions is None else parse_extension_combos(extensions, param_hint="--extensions"),
+    }
+    return {**{field: value for field, value in values.items() if value is not None}, **fields}
 
 
 def _create_body(
@@ -176,18 +215,8 @@ def _create_body(
     options: _BodyFieldOptions,
 ) -> dict[str, Any]:
     """The create's body, as the create and its dry run both send it; an omitted description is absent."""
-    fields = _body_fields(options, kwargs_file=kwargs_file)
-    fixed_kwargs = load_json_object_arg(kwargs, kwargs_file, param_hint="--kwargs", file_param_hint="--kwargs-file")
-    body: dict[str, Any] = {
-        "name": name,
-        "base_tool": base_tool,
-        "fixed_kwargs": fixed_kwargs if fixed_kwargs is not None else {},
-    }
-    if description is not None:
-        body["description"] = description
-    if extensions is not None:
-        body["extensions"] = parse_extension_combos(extensions, param_hint="--extensions")
-    return {**body, **fields}
+    fields = _given_fields(kwargs, kwargs_file, description, extensions, options)
+    return {"name": name, "base_tool": base_tool, "fixed_kwargs": {}, **fields}
 
 
 def _version_body(
@@ -196,20 +225,11 @@ def _version_body(
     description: str | None,
     extensions: str | None,
     options: _BodyFieldOptions,
-    clears: dict[str, bool],
+    clears: _ClearOptions,
 ) -> dict[str, Any]:
     """The new version's body, as the save and its dry run both send it; an omitted field is absent."""
     cleared = _cleared_fields(options, clears)
-    fields = _body_fields(options, kwargs_file=kwargs_file)
-    fixed_kwargs = load_json_object_arg(kwargs, kwargs_file, param_hint="--kwargs", file_param_hint="--kwargs-file")
-    body: dict[str, Any] = {}
-    if fixed_kwargs is not None:
-        body["fixed_kwargs"] = fixed_kwargs
-    if description is not None:
-        body["description"] = description
-    if extensions is not None:
-        body["extensions"] = parse_extension_combos(extensions, param_hint="--extensions")
-    return {**body, **fields, **cleared}
+    return {**_given_fields(kwargs, kwargs_file, description, extensions, options), **cleared}
 
 
 @app.command("list")
@@ -271,7 +291,6 @@ def create_preset(
     Example: ``tai presets create g --base-tool echo --description d \
     --input-schema-file s.json --input-map-file m.jq``
     """
-    ctx_obj = app_context(ctx)
     options = _BodyFieldOptions(
         output_schema,
         output_schema_file,
@@ -286,10 +305,9 @@ def create_preset(
         output_map_file,
         output_map_template,
     )
-    body = _create_body(name, base_tool, description, kwargs, kwargs_file, extensions, options)
-    with ctx_obj.client() as client:
-        data = client.post("/api/presets", json=body)
-    emit_result(ctx_obj, data)
+    _post_body(
+        ctx, "/api/presets", _create_body(name, base_tool, description, kwargs, kwargs_file, extensions, options)
+    )
 
 
 @app.command("delete")
@@ -396,13 +414,9 @@ def save_version(
         output_map_file,
         output_map_template,
     )
-    clears = {
-        "output_schema": clear_output_schema,
-        "input_schema": clear_input_schema,
-        "state_binding": clear_state_binding,
-        "input_map": clear_input_map,
-        "output_map": clear_output_map,
-    }
+    clears = _ClearOptions(
+        clear_output_schema, clear_input_schema, clear_state_binding, clear_input_map, clear_output_map
+    )
     body = _version_body(kwargs, kwargs_file, description, extensions, options, clears)
     if not body:
         raise typer.BadParameter(
@@ -442,10 +456,7 @@ def rename_preset(
 
     Example: ``tai presets rename old_name new_name``
     """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.post(f"/api/presets/{seg(name)}/rename", json={"new_name": new_name})
-    emit_result(ctx_obj, data)
+    _post_body(ctx, f"/api/presets/{seg(name)}/rename", {"new_name": new_name})
 
 
 @app.command("referees")
@@ -501,7 +512,6 @@ def validate_preset(
     Example: ``tai presets validate greet --base-tool echo --description 'Greet' \
     --kwargs '{"prefix":"hi"}'``
     """
-    ctx_obj = app_context(ctx)
     options = _BodyFieldOptions(
         output_schema,
         output_schema_file,
@@ -516,10 +526,11 @@ def validate_preset(
         output_map_file,
         output_map_template,
     )
-    body = _create_body(name, base_tool, description, kwargs, kwargs_file, extensions, options)
-    with ctx_obj.client() as client:
-        data = client.post("/api/presets/validate", json=body)
-    emit_result(ctx_obj, data)
+    _post_body(
+        ctx,
+        "/api/presets/validate",
+        _create_body(name, base_tool, description, kwargs, kwargs_file, extensions, options),
+    )
 
 
 @app.command("validate-version")
@@ -565,7 +576,7 @@ def validate_version(
     Example: ``tai presets validate-version greet --output-map '{answer: .}' \
     --clear-input-map``
     """
-    ctx_obj = app_context(ctx)
+    # jscpd:ignore-start — each command hands on its own options, and states which ones it takes
     options = _BodyFieldOptions(
         output_schema,
         output_schema_file,
@@ -580,17 +591,12 @@ def validate_version(
         output_map_file,
         output_map_template,
     )
-    clears = {
-        "output_schema": clear_output_schema,
-        "input_schema": clear_input_schema,
-        "state_binding": clear_state_binding,
-        "input_map": clear_input_map,
-        "output_map": clear_output_map,
-    }
+    clears = _ClearOptions(
+        clear_output_schema, clear_input_schema, clear_state_binding, clear_input_map, clear_output_map
+    )
     body = _version_body(kwargs, kwargs_file, description, extensions, options, clears)
-    with ctx_obj.client() as client:
-        data = client.post(f"/api/presets/{seg(name)}/versions/validate", json=body)
-    emit_result(ctx_obj, data)
+    # jscpd:ignore-end — the options are handed on
+    _post_body(ctx, f"/api/presets/{seg(name)}/versions/validate", body)
 
 
 @app.command("set-version-tags")

@@ -11,6 +11,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from tai42_kit.clients.redis_text import redis_text
 from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 
 from tai42_skeleton.utils.redis_typing import awaited
@@ -50,12 +51,8 @@ class SortedSetPosition:
         return cls(score=value, member=member)
 
 
-def _text(member: str | bytes) -> str:
-    return member.decode() if isinstance(member, bytes) else member
-
-
 def _positions(window: list[tuple[str | bytes, float]]) -> list[SortedSetPosition]:
-    return [SortedSetPosition(score=float(score), member=_text(member)) for member, score in window]
+    return [SortedSetPosition(score=float(score), member=redis_text(member)) for member, score in window]
 
 
 def _read_at_score(target: Any, key: str, score: float, *, descending: bool) -> Any:

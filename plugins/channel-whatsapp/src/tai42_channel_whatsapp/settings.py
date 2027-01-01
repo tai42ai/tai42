@@ -8,14 +8,13 @@ its connection's. Every secret is a ``SecretStr`` (never in a repr/log/traceback
 
 from __future__ import annotations
 
-import json
 from typing import Annotated
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import NoDecode, SettingsConfigDict
 from tai42_contract.channels import ChannelDeliveryError
 from tai42_kit.clients import RedisConnectionSettings
-from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.settings import TaiBaseSettings, read_string_list, settings_cache
 
 
 class WhatsAppSettings(TaiBaseSettings):
@@ -88,25 +87,8 @@ class WhatsAppSettings(TaiBaseSettings):
 
     @field_validator("allowed_recipients", mode="before")
     @classmethod
-    def _parse_allowed_recipients(cls, value: object) -> object:
-        """Normalize ``allowed_recipients`` from a list, a JSON string, or a comma-separated string.
-
-        A list passes through; a string parses as JSON when it starts with ``[`` else
-        splits on commas (items stripped, empties dropped); anything else is rejected
-        loudly.
-        """
-        if isinstance(value, list):
-            return value
-        if isinstance(value, str):
-            text = value.strip()
-            if text.startswith("["):
-                items = json.loads(text)
-                for item in items:
-                    if not isinstance(item, str):
-                        raise ValueError(f"allowed_recipients JSON list items must be strings, got {item!r}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-                return [item for item in (part.strip() for part in items) if item]
-            return [item for item in (part.strip() for part in text.split(",")) if item]
-        raise ValueError("allowed_recipients must be a comma-separated string or a list")
+    def _parse_allowed_recipients(cls, value: object) -> list[str]:
+        return read_string_list(value)
 
 
 @settings_cache

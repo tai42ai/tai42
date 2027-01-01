@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, override
 
 import pytest
 from langchain.agents.middleware import SummarizationMiddleware
@@ -143,9 +143,8 @@ def test_a_vendors_native_event_hook_cannot_bypass_the_recording(monkeypatch, tm
         def _stream_chat_model_events(self, *args, **kwargs):
             raise AssertionError("a live call outside the recording")
 
-        async def _astream_chat_model_events(self, *args, **kwargs):
+        def _astream_chat_model_events(self, *args, **kwargs):
             raise AssertionError("a live call outside the recording")
-            yield
 
     async def drain(model):
         stream = await model.astream_events("hi", version="v3")
@@ -329,6 +328,7 @@ def test_a_vendor_without_async_hooks_is_covered(monkeypatch, tmp_path):
         calls: list = Field(default_factory=list)
 
         @property
+        @override
         def _llm_type(self) -> str:
             return "sync-only"
 

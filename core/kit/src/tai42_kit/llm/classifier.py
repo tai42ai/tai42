@@ -25,6 +25,8 @@ so a caller never receives an answer it did not declare.
 
 import asyncio
 import inspect
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated, Any, Literal, cast
 
 from langchain_core.decisions import BaseDecisionModel, ClassifierRequest, ClassifierResponse, Question, State
@@ -32,7 +34,7 @@ from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
-from tai42_contract.monitoring import MonitoringLevel, SpanKind, TokenUsage
+from tai42_contract.monitoring import SpanKind, TokenUsage
 from tai42_contract.tools import report_dispatch_usage
 
 from tai42_kit.llm._model_cache import ModelCache
@@ -41,6 +43,7 @@ from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.replay import replayed_classifier
 from tai42_kit.monitoring import resolve_trace_context
+from tai42_kit.monitoring.span_failure import failure_recorded_on
 
 QuestionContent = str | dict[str, JsonValue] | list[JsonValue]
 """Instruction text or structured content the classifier judges against: free text, a JSON object, or a JSON array."""
@@ -276,31 +279,29 @@ def _monitored_classifier(
         if usage is not None:
             report_dispatch_usage(usage)
 
-    def invoke(request: ClassifyRequest, config: RunnableConfig | None = None) -> ClassifyResponse:
+    @contextmanager
+    def _call_span(config: RunnableConfig | None) -> Iterator[Any]:
+        """The call's span; a failure inside is recorded on it and goes on."""
         writer = tai42_app.monitoring.active.writer
         context = resolve_trace_context(dict(config) if config is not None else None)
-        with writer.start_span(name="classifier", kind=SpanKind.LLM, trace_context=context) as span:
-            try:
-                response = pipeline.invoke(request, config)
-                _record(response, span)
-                _check_answers(request, response)
-            except Exception as exc:
-                span.update(level=MonitoringLevel.ERROR, status_message=str(exc))
-                raise
-            return response
+        with (
+            writer.start_span(name="classifier", kind=SpanKind.LLM, trace_context=context) as span,
+            failure_recorded_on(span),
+        ):
+            yield span
+
+    def _checked(request: ClassifyRequest, response: ClassifyResponse, span: Any) -> ClassifyResponse:
+        _record(response, span)
+        _check_answers(request, response)
+        return response
+
+    def invoke(request: ClassifyRequest, config: RunnableConfig | None = None) -> ClassifyResponse:
+        with _call_span(config) as span:
+            return _checked(request, pipeline.invoke(request, config), span)
 
     async def ainvoke(request: ClassifyRequest, config: RunnableConfig | None = None) -> ClassifyResponse:
-        writer = tai42_app.monitoring.active.writer
-        context = resolve_trace_context(dict(config) if config is not None else None)
-        with writer.start_span(name="classifier", kind=SpanKind.LLM, trace_context=context) as span:
-            try:
-                response = await pipeline.ainvoke(request, config)
-                _record(response, span)
-                _check_answers(request, response)
-            except Exception as exc:
-                span.update(level=MonitoringLevel.ERROR, status_message=str(exc))
-                raise
-            return response
+        with _call_span(config) as span:
+            return _checked(request, await pipeline.ainvoke(request, config), span)
 
     return RunnableLambda(invoke, afunc=ainvoke, name="classifier")
 
@@ -347,7 +348,7 @@ def _build_decision_model(cls: type[Any], kwargs: dict[str, Any]) -> BaseDecisio
 
 
 def _typesafe_class() -> type[Any]:
-    from langchain_typesafe import TypeSafeClassifier  # pyright: ignore[reportMissingImports]
+    from langchain_typesafe import TypeSafeClassifier
 
     return TypeSafeClassifier
 
@@ -359,7 +360,7 @@ def _openai_class() -> type[Any]:
 
 
 def _google_class() -> type[Any]:
-    from langchain_google_genai.classifier import GoogleGenAIClassifier  # pyright: ignore[reportMissingImports]
+    from langchain_google_genai.classifier import GoogleGenAIClassifier
 
     return GoogleGenAIClassifier
 

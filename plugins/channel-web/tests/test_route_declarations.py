@@ -5,10 +5,11 @@ The family is a declaration, not the path stem, so a remapped mount base keeps t
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 from tai42_contract.app import RateLimitBudget
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.routes.limits import CHAT_RATE_LIMIT_BUDGET, CHAT_RATE_LIMIT_FAMILY
 
 from .conftest import _StubApp
@@ -30,7 +31,7 @@ _CHAT_DOORS = {
 }
 
 
-def _routes(stub_app: _StubApp) -> dict[tuple[str, str], object]:
+def _routes(stub_app: _StubApp) -> dict[tuple[str, str], SimpleNamespace]:
     return {(method, route.path): route for route in stub_app.http.routes for method in route.methods}
 
 
@@ -43,7 +44,7 @@ def test_the_chat_budget_is_120_and_30() -> None:
 def test_every_chat_door_declares_the_chat_family_and_its_true_metadata(stub_app: _StubApp, door) -> None:
     route = _routes(stub_app)[door]
     reads_body, statuses, media = _CHAT_DOORS[door]
-    declared = route.declared  # type: ignore[attr-defined]
+    declared = route.declared
     assert declared is not None
     # The family is declared, so a remapped mount (``channels_<other>`` by path) keeps it.
     assert declared.rate_limit_family == CHAT_RATE_LIMIT_FAMILY
@@ -52,11 +53,11 @@ def test_every_chat_door_declares_the_chat_family_and_its_true_metadata(stub_app
     assert declared.reads_body is reads_body
     assert declared.error_statuses == statuses
     assert declared.success_status == 200
-    assert route.success_media_types == media  # type: ignore[attr-defined]
+    assert route.success_media_types == media
 
 
 def test_the_upload_door_declares_its_own_family(stub_app: _StubApp) -> None:
-    declared = _routes(stub_app)[("POST", "/uploads/{identity}")].declared  # type: ignore[attr-defined]
+    declared = _routes(stub_app)[("POST", "/uploads/{identity}")].declared
     assert declared.rate_limit_family == "channels_web_uploads"
     assert declared.rate_limit_budget == RateLimitBudget(limit=20, burst=5)
 

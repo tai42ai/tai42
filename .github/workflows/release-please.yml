@@ -41,19 +41,19 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: env.HAS_RELEASE_TOKEN == 'true'
         with:
-          node-version: "22"
+          node-version: '22'
           cache: npm
           cache-dependency-path: scripts/release-please/package-lock.json
       - name: Install release-please
         if: env.HAS_RELEASE_TOKEN == 'true'
         working-directory: scripts/release-please
-        run: npm ci
+        run: npm ci --omit=dev
       # The python-workspace plugin asks scripts/range_sync.py which members'
       # ranges the release moves, so the run needs a Python on PATH.
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         if: env.HAS_RELEASE_TOKEN == 'true'
         with:
-          version: "0.11.26"
+          version: '0.11.26'
           enable-cache: true
       - run: uv python install 3.13
         if: env.HAS_RELEASE_TOKEN == 'true'
@@ -106,7 +106,7 @@ jobs:
           fetch-depth: 0 # full history so the release-diff detection below can merge-base main
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
-          version: "0.11.26"
+          version: '0.11.26'
           enable-cache: true
       - run: uv python install 3.13
       # The committed frontend bundles embed the project version in their

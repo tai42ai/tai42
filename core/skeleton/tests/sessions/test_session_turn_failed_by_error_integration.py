@@ -29,6 +29,7 @@ from tai42_contract.agent_kinds import (
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import AnswerFormat
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
+from tests.operations.sessions._kinds import kind_events
 
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.operations.sessions import stop_session
@@ -66,7 +67,7 @@ async def _input_turn(world: SessionWorld, events: Sequence[KindEvent]) -> str:
         for event in events:
             yield event
 
-    world.kind.turn = turn  # type: ignore[method-assign]
+    world.kind.turn = turn
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -119,7 +120,7 @@ async def test_a_turn_failed_by_its_kind_and_then_by_the_platform_carries_the_pl
         yield _FAILS
         raise RuntimeError("the engine broke")
 
-    world.kind.turn = failing_then_raising  # type: ignore[method-assign]
+    world.kind.turn = failing_then_raising
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "turn.ended")
@@ -154,7 +155,7 @@ async def test_an_input_turn_s_pending_ask_is_withdrawn_failed_only_where_its_er
         await park_until(world.kind.hold_turn)
         yield error
 
-    world.kind.turn = asking  # type: ignore[method-assign]
+    world.kind.turn = asking
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
     await asks_stored(world, session_id)
@@ -182,7 +183,7 @@ async def test_a_stopped_turn_its_kind_then_failed_stays_aborted_with_no_error(w
         await park_until(world.kind.hold_turn)
         yield _FAILS
 
-    world.kind.turn = failing_at_its_interrupt  # type: ignore[method-assign]
+    world.kind.turn = failing_at_its_interrupt
     session_id = await world.opened()
     await world.turn_held(session_id, "hi")
     await stop_session(session_id)
@@ -224,14 +225,14 @@ async def test_an_input_turn_whose_holder_is_lost_after_its_kind_failed_it_ends_
         yield _FAILS
         await asyncio.Event().wait()
 
-    world.kind.turn = failing_then_held  # type: ignore[method-assign]
+    world.kind.turn = failing_then_held
     session_id = await world.opened()
     await world.send(session_id, "hi")
     await world.until_event(session_id, "error")
     await holder_lost(session_id)
 
-    world.kind.turn = _ending_with_its_final  # type: ignore[method-assign]
-    world.kind.attach = _attached_mid_turn  # type: ignore[method-assign]
+    world.kind.turn = _ending_with_its_final
+    world.kind.attach = _attached_mid_turn
     await taken_by_the_next_holder(session_id)
     await world.until_event(session_id, "turn.ended")
 
@@ -242,21 +243,20 @@ async def test_an_input_turn_whose_holder_is_lost_after_its_kind_failed_it_ends_
 async def test_an_input_turn_whose_holder_is_lost_after_the_platform_failed_it_ends_failed_under_the_next(
     world: SessionWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def raising(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
-        raise RuntimeError("the engine broke")
-        yield  # pragma: no cover - makes this a generator
+    def raising(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
+        return kind_events(then=RuntimeError("the engine broke"))
 
     ending = asyncio.Event()
     with monkeypatch.context() as held:
         held.setattr(turns, "write_turn_end", call_held_between(ending, asyncio.Event(), turns.write_turn_end))
-        world.kind.turn = raising  # type: ignore[method-assign]
+        world.kind.turn = raising
         session_id = await world.opened()
         await world.send(session_id, "hi")
         await asyncio.wait_for(ending.wait(), WAIT_TIMEOUT_S)
         await holder_lost(session_id)
 
-    world.kind.turn = _ending_with_its_final  # type: ignore[method-assign]
-    world.kind.attach = _attached_mid_turn  # type: ignore[method-assign]
+    world.kind.turn = _ending_with_its_final
+    world.kind.attach = _attached_mid_turn
     await taken_by_the_next_holder(session_id)
     await world.until_event(session_id, "turn.ended")
 
@@ -276,7 +276,7 @@ async def test_an_engine_turn_whose_holder_is_lost_after_its_kind_failed_it_ends
         taken_up.set_result(await rt.open_turn(ENGINE_ORIGIN, "fe1"))
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
     again = await asyncio.wait_for(taken_up, WAIT_TIMEOUT_S)
     await again.emit(_FINAL)

@@ -56,7 +56,7 @@ register_door(PUBLIC_PLUGIN_DOOR)
     response_model=OpaqueJson,
     action="read",
 )
-async def epsilon_ping(request: Request) -> Response:
+async def epsilon_ping(_request: Request) -> Response:
     """Return a fixed marker payload identifying the epsilon fixture router."""
     return JSONResponse({"data": {"epsilon": "pong", "pid": os.getpid()}})
 
@@ -69,7 +69,7 @@ async def epsilon_ping(request: Request) -> Response:
     tags=["e2e-epsilon"],
     response_model=OpaqueJson,
 )
-async def epsilon_open(request: Request) -> Response:
+async def epsilon_open(_request: Request) -> Response:
     """Return a fixed marker payload from the fixture's declared-public route."""
     return JSONResponse({"data": {"epsilon": "open", "pid": os.getpid()}})
 
@@ -83,6 +83,6 @@ async def epsilon_open(request: Request) -> Response:
     response_model=OpaqueJson,
     action="write",
 )
-async def epsilon_open_write(request: Request) -> Response:
+async def epsilon_open_write(_request: Request) -> Response:
     """Return a fixed marker from the authed POST sibling of the public GET /open."""
     return JSONResponse({"data": {"epsilon": "open-write", "pid": os.getpid()}})

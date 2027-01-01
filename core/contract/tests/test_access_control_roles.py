@@ -110,7 +110,7 @@ def test_invalid_level_raises():
     # A level outside none/read/write is rejected by the Literal type at
     # construction — never coerced.
     with pytest.raises(ValidationError):
-        RoleDefinition(name="editor", description="", grants={"presets": "admin"})  # pyright: ignore[reportArgumentType]
+        RoleDefinition.model_validate({"name": "editor", "description": "", "grants": {"presets": "admin"}})
 
 
 def test_empty_string_tag_raises():

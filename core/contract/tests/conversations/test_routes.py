@@ -24,7 +24,9 @@ from tai42_contract.conversations import (
     conversation_door_kind,
     door_channel,
 )
-from tai42_contract.conversations.routes import _require_https_url  # pyright: ignore[reportPrivateUsage]
+from tai42_contract.conversations.routes import (
+    _require_https_url,  # pyright: ignore[reportPrivateUsage] - the published pattern runs first at every public door and hides this check
+)
 from tai42_contract.media_formats import ConversionLine
 
 

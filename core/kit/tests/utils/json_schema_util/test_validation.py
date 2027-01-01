@@ -9,7 +9,7 @@ import threading
 from collections.abc import Iterator
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any
+from typing import Any, override
 
 import pytest
 from jsonschema import Draft4Validator, Draft7Validator, Draft202012Validator, FormatChecker
@@ -123,7 +123,8 @@ def schema_server():
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *_args: object) -> None:
+        @override
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
     server = HTTPServer(("127.0.0.1", 0), _Handler)
@@ -373,9 +374,9 @@ def checked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[object]]:
     seen: list[object] = []
     real = validation.check_schema_rules
 
-    def _count(schema: object, *args: object, **kwargs: object) -> None:
+    def _count(schema: object, *args: Any, **kwargs: Any) -> None:
         seen.append(schema)
-        real(schema, *args, **kwargs)  # type: ignore[arg-type]
+        real(schema, *args, **kwargs)
 
     monkeypatch.setattr(validation, "check_schema_rules", _count)
     validation._compiled_from_text.cache_clear()

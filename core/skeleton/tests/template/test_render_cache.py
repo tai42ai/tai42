@@ -33,8 +33,8 @@ def test_cache_enabled_exposes_cache_info_and_clear(monkeypatch: pytest.MonkeyPa
     assert manager.get_cache_info() == (0, 8)
 
     async def run() -> None:
-        await manager.render_by_id("a.j2", {"x": 1})  # miss -> populate
-        assert await manager.render_by_id("a.j2", {"x": 2}) == "2"  # hit
+        await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 1}))  # miss -> populate
+        assert await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 2})) == "2"  # hit
         assert store.calls == [("load", "a.j2")]
         assert manager.get_cache_info() == (1, 8)
         manager.clear_cache()
@@ -73,7 +73,7 @@ def test_cache_disabled_has_no_cache_controls(monkeypatch: pytest.MonkeyPatch, s
     assert manager.get_cache_info() is None
     manager.clear_cache()  # no-op, must not raise
 
-    assert asyncio.run(manager.render_by_id("a.j2", {"x": 5})) == "5"
+    assert asyncio.run(manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 5}))) == "5"
 
 
 # --- what a cached template holds ---------------------------------------------
@@ -94,7 +94,7 @@ async def test_a_cached_template_keeps_nothing_of_the_loading_task(monkeypatch: 
 
     async def render_in_scope(value: _Scope) -> str:
         _render_scope.set(value)
-        return await manager.render_by_id("a.j2", {"x": 1})
+        return await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 1}))
 
     assert await asyncio.create_task(render_in_scope(scope)) == "1"
     del scope
@@ -103,7 +103,7 @@ async def test_a_cached_template_keeps_nothing_of_the_loading_task(monkeypatch: 
 
     assert held() is None
     assert compiled_cache_size(manager) == 1
-    assert await manager.render_by_id("a.j2", {"x": 2}) == "2"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 2})) == "2"
     assert store.calls == [("load", "a.j2")]
 
 
@@ -115,7 +115,7 @@ async def test_evict_compiled_public_seam_drops_one_key(monkeypatch: pytest.Monk
     # drops one compiled key and is idempotent on an already-absent key.
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, _ = _manager({"m.j2": "{{ x }}"})
-    await manager.render_by_id("m.j2", {"x": 1})
+    await manager.render_templated_text(TemplatedText(id="m.j2", kwargs={"x": 1}))
     assert compiled_cache_size(manager) == 1
 
     manager.evict_compiled("m.j2")
@@ -129,13 +129,13 @@ async def test_evict_dir_public_seam_drops_under_prefix(monkeypatch: pytest.Monk
     # (``dir`` -> ``dir/``), dropping only compilations under it.
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, _ = _manager({"dir/a.j2": "{{ x }}", "other.j2": "{{ y }}"})
-    await manager.render_by_id("dir/a.j2", {"x": 1})
-    await manager.render_by_id("other.j2", {"y": 2})
+    await manager.render_templated_text(TemplatedText(id="dir/a.j2", kwargs={"x": 1}))
+    await manager.render_templated_text(TemplatedText(id="other.j2", kwargs={"y": 2}))
     assert compiled_cache_size(manager) == 2
 
     manager.evict_dir("dir")
     assert compiled_cache_size(manager) == 1
-    assert await manager.render_by_id("other.j2", {"y": 7}) == "7"
+    assert await manager.render_templated_text(TemplatedText(id="other.j2", kwargs={"y": 7})) == "7"
 
 
 # --- the cache's own evictions ----------------------------------------------
@@ -146,15 +146,15 @@ async def test_an_id_the_lru_evicted_is_read_again(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=2))
     manager, store = _manager({"a.j2": "{{ x }}", "b.j2": "{{ y }}", "c.j2": "{{ z }}"})
 
-    await manager.render_by_id("a.j2", {"x": 1})
-    await manager.render_by_id("b.j2", {"y": 1})
-    await manager.render_by_id("c.j2", {"z": 1})  # evicts a.j2 (LRU)
+    await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 1}))
+    await manager.render_templated_text(TemplatedText(id="b.j2", kwargs={"y": 1}))
+    await manager.render_templated_text(TemplatedText(id="c.j2", kwargs={"z": 1}))  # evicts a.j2 (LRU)
     assert compiled_cache_size(manager) == 2
 
-    await manager.render_by_id("b.j2", {"y": 2})
-    await manager.render_by_id("c.j2", {"z": 2})
+    await manager.render_templated_text(TemplatedText(id="b.j2", kwargs={"y": 2}))
+    await manager.render_templated_text(TemplatedText(id="c.j2", kwargs={"z": 2}))
     assert store.calls == [("load", "a.j2"), ("load", "b.j2"), ("load", "c.j2")]
-    await manager.render_by_id("a.j2", {"x": 2})
+    await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 2}))
     assert store.calls == [("load", "a.j2"), ("load", "b.j2"), ("load", "c.j2"), ("load", "a.j2")]
 
 
@@ -163,13 +163,13 @@ async def test_an_id_past_its_ttl_is_read_again_with_an_unbounded_size(monkeypat
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=1, max_size=None))
     manager, store = _manager({"a.j2": "{{ x }}", "b.j2": "{{ y }}"})
 
-    await manager.render_by_id("a.j2", {"x": 1})
-    await manager.render_by_id("b.j2", {"y": 1})
+    await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 1}))
+    await manager.render_templated_text(TemplatedText(id="b.j2", kwargs={"y": 1}))
     assert manager.get_cache_info() == (2, None)
 
     # The TTL runs on the compiled cache's own monotonic clock, which no virtual loop drives.
     await poll_until(lambda: compiled_cache_size(manager) == 0)
-    await manager.render_by_id("a.j2", {"x": 2})
+    await manager.render_templated_text(TemplatedText(id="a.j2", kwargs={"x": 2}))
     assert store.calls == [("load", "a.j2"), ("load", "b.j2"), ("load", "a.j2")]
     assert compiled_cache_size(manager) == 1
 
@@ -178,12 +178,12 @@ async def test_a_dir_delete_drops_only_the_ids_under_it(monkeypatch: pytest.Monk
     """A dir delete drops the compiled ids under its prefix and keeps every other one compiled."""
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, store = _manager({"keep.j2": "{{ x }}", "dir/gone.j2": "{{ y }}"})
-    await manager.render_by_id("keep.j2", {"x": 1})
-    await manager.render_by_id("dir/gone.j2", {"y": 2})
+    await manager.render_templated_text(TemplatedText(id="keep.j2", kwargs={"x": 1}))
+    await manager.render_templated_text(TemplatedText(id="dir/gone.j2", kwargs={"y": 2}))
 
     await manager.delete_template_dir("dir", ["dir/gone.j2"], standing=nullcontext())
     assert compiled_cache_size(manager) == 1
-    assert await manager.render_by_id("keep.j2", {"x": 3}) == "3"
+    assert await manager.render_templated_text(TemplatedText(id="keep.j2", kwargs={"x": 3})) == "3"
     assert store.calls == [("load", "keep.j2"), ("load", "dir/gone.j2")]
 
 
@@ -200,10 +200,10 @@ async def test_reupload_of_included_resource_is_served_fresh(monkeypatch: pytest
     serves the stale compiled include."""
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, _ = _manager({"a.j2": '{% include "b.j2" %}', "b.j2": "one"})
-    assert await manager.render_by_id("a.j2") == "one"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2")) == "one"
 
     await manager.upload_template("b.j2", "two")
-    assert await manager.render_by_id("a.j2") == "two"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2")) == "two"
 
 
 async def test_reupload_of_extended_resource_is_served_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -216,10 +216,10 @@ async def test_reupload_of_extended_resource_is_served_fresh(monkeypatch: pytest
             "base.j2": "one[{% block body %}{% endblock %}]",
         }
     )
-    assert await manager.render_by_id("child.j2") == "one[C]"
+    assert await manager.render_templated_text(TemplatedText(id="child.j2")) == "one[C]"
 
     await manager.upload_template("base.j2", "two[{% block body %}{% endblock %}]")
-    assert await manager.render_by_id("child.j2") == "two[C]"
+    assert await manager.render_templated_text(TemplatedText(id="child.j2")) == "two[C]"
 
 
 async def test_evicting_an_include_rereads_only_that_include(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -229,12 +229,12 @@ async def test_evicting_an_include_rereads_only_that_include(monkeypatch: pytest
     manager, store = _manager(
         {"page.j2": '{% include "lib/a.j2" %}{% include "lib/b.j2" %}', "lib/a.j2": "a", "lib/b.j2": "b"}
     )
-    assert await manager.render_by_id("page.j2") == "ab"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "ab"
 
     store.items["lib/a.j2"] = "A"
     manager.evict_compiled("lib/a.j2")
     reads_before = len(store.calls)
-    assert await manager.render_by_id("page.j2") == "Ab"
+    assert await manager.render_templated_text(TemplatedText(id="page.j2")) == "Ab"
     assert store.calls[reads_before:] == [("load", "lib/a.j2")]
 
 
@@ -243,14 +243,14 @@ async def test_evict_dir_frees_engine_cached_includes(monkeypatch: pytest.Monkey
     the includer itself lies outside the prefix and stays compiled."""
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, store = _manager({"a.j2": '{% include "lib/b.j2" %}', "lib/b.j2": "one"})
-    assert await manager.render_by_id("a.j2") == "one"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2")) == "one"
 
     # Change the included resource directly in the store, then evict its dir. The
     # includer (a.j2) is outside the prefix, so it stays compiled in the manager
     # cache; only the engine-cached dependency is freed.
     store.items["lib/b.j2"] = "two"
     manager.evict_dir("lib")
-    assert await manager.render_by_id("a.j2") == "two"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2")) == "two"
 
 
 async def test_clear_cache_frees_engine_cached_includes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -258,11 +258,11 @@ async def test_clear_cache_frees_engine_cached_includes(monkeypatch: pytest.Monk
     dependency is served fresh afterwards."""
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager, store = _manager({"a.j2": '{% include "b.j2" %}', "b.j2": "one"})
-    assert await manager.render_by_id("a.j2") == "one"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2")) == "one"
 
     store.items["b.j2"] = "two"
     manager.clear_cache()
-    assert await manager.render_by_id("a.j2") == "two"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2")) == "two"
 
 
 async def test_clear_cache_frees_engine_cache_even_when_compiled_cache_off(
@@ -274,11 +274,11 @@ async def test_clear_cache_frees_engine_cache_even_when_compiled_cache_off(
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=0, max_size=8))
     manager, store = _manager({"a.j2": '{% include "b.j2" %}', "b.j2": "one"})
     assert manager.get_cache_info() is None  # compiled caching disabled
-    assert await manager.render_by_id("a.j2") == "one"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2")) == "one"
 
     store.items["b.j2"] = "two"
     manager.clear_cache()
-    assert await manager.render_by_id("a.j2") == "two"
+    assert await manager.render_templated_text(TemplatedText(id="a.j2")) == "two"
 
 
 # --- a dependency edited directly in storage --------------------------------
@@ -340,5 +340,5 @@ async def test_an_include_edited_directly_in_storage_is_served_new_at_once_where
 async def test_a_render_that_caches_nothing_loads_an_include_it_repeats_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=0, max_size=8))
     manager, store = _manager({"rows.j2": "{% for _ in range(5) %}{% include name %}{% endfor %}", "c.j2": "x"})
-    assert await manager.render_by_id("rows.j2", {"name": "c.j2"}) == "xxxxx"
+    assert await manager.render_templated_text(TemplatedText(id="rows.j2", kwargs={"name": "c.j2"})) == "xxxxx"
     assert store.calls == [("load", "rows.j2"), ("load", "c.j2")]

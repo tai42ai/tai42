@@ -52,12 +52,6 @@ class RunView(BaseModel):
     resumedInteractions: list[str] | None = None
 
 
-class RunsExport(BaseModel):
-    """The runs-index export as JSON: every row under the caller's scope and filters, unpaged."""
-
-    items: list[RunView]
-
-
 class RunsPage(BaseModel):
     """One page of the platform runs index; ``next_cursor`` is ``null`` on the last page."""
 

@@ -278,19 +278,7 @@ async def redrive_pending() -> None:
     the previous process, so the rescheduling lives here and not in the periodic sweep.
     A send record left ``sending`` past its settle deadline is settled, never re-sent.
     """
-    store = get_conversations_manager().records
-    await _settle_stranded_sends(store)
-    now = time.time()
-    for work in await store.pending_work(due_only=False):
-        if work.delivery_status is DeliveryStatus.PENDING_DELIVERY:
-            _spawn(deliver(work.message_id))
-        elif work.delivery_status is DeliveryStatus.PROVISIONAL:
-            if work.grace_deadline is not None and now >= work.grace_deadline:
-                await store.confirm_after_grace(work.message_id, now)
-            elif work.grace_deadline is not None:
-                _spawn(_confirm_after_grace(work.message_id, work.grace_deadline - now))
-            else:
-                _spawn(_confirm_after_grace(work.message_id, store.settings.delivery_grace_seconds))
+    await _resume_unfinished(rebuild_grace_timers=True)
 
 
 async def sweep_stalled_deliveries() -> None:
@@ -303,18 +291,29 @@ async def sweep_stalled_deliveries() -> None:
     died with the worker that scheduled it. A send record left ``sending`` past its settle
     deadline is settled, never re-sent.
     """
+    await _resume_unfinished(rebuild_grace_timers=False)
+
+
+async def _resume_unfinished(*, rebuild_grace_timers: bool) -> None:
+    """Settle the stranded sends, re-drive the undelivered records and confirm the provisional ones past their grace.
+
+    With ``rebuild_grace_timers`` a provisional record still inside its grace is read too, and its
+    fallback confirmation is scheduled again.
+    """
     store = get_conversations_manager().records
     await _settle_stranded_sends(store)
     now = time.time()
-    for work in await store.pending_work(due_only=True):
+    for work in await store.pending_work(due_only=not rebuild_grace_timers):
         if work.delivery_status is DeliveryStatus.PENDING_DELIVERY:
             _spawn(deliver(work.message_id))
-        elif (
-            work.delivery_status is DeliveryStatus.PROVISIONAL
-            and work.grace_deadline is not None
-            and now >= work.grace_deadline
-        ):
-            await store.confirm_after_grace(work.message_id, now)
+        elif work.delivery_status is DeliveryStatus.PROVISIONAL:
+            if work.grace_deadline is not None and now >= work.grace_deadline:
+                await store.confirm_after_grace(work.message_id, now)
+            elif rebuild_grace_timers:
+                grace_left = (
+                    store.settings.delivery_grace_seconds if work.grace_deadline is None else work.grace_deadline - now
+                )
+                _spawn(_confirm_after_grace(work.message_id, grace_left))
 
 
 async def _settle_stranded_sends(store: ConversationRecordStore) -> None:

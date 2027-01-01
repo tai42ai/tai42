@@ -44,7 +44,7 @@ def pause_index_configured() -> bool:
     return model_call_redis_settings().redis_url is not None
 
 
-async def threads_with_live_pauses(provider: str, conn_string: str | None, thread_ids: Sequence[str]) -> set[str]:
+async def threads_with_live_pauses(provider: str, conn_string: str | None, thread_ids: Sequence[str]) -> set[str]:  # noqa: ARG001 - every live-thread filter is told the connection; a pause is found by its provider
     """The stored names among ``thread_ids`` on ``provider`` with a live pause; none where no index is configured."""
     if not pause_index_configured():
         return set()

@@ -19,6 +19,7 @@ from contextlib import asynccontextmanager
 import httpx
 import pytest
 
+from tai42_skeleton import asgi
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
@@ -67,8 +68,8 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> DeclaringTokenProvider:
     return declaring
 
 
-async def _register(slug: str, transport: str) -> None:
-    await app.sub_app.mcp_sub_app_router.register_sub_mcp_app(slug, [TOOL_NAME], transport=transport)  # type: ignore[attr-defined]
+async def _register(slug: str, transport: asgi.Transport) -> None:
+    await app.sub_app.mcp_sub_app_router.register_sub_mcp_app(slug, [TOOL_NAME], transport=transport)
 
 
 async def _refused_post(client: httpx.AsyncClient, path: str) -> httpx.Response:
@@ -153,9 +154,9 @@ async def _reload() -> None:
     ids=["streamable", "sse"],
 )
 async def test_a_reload_keeps_the_door(
-    monkeypatch: pytest.MonkeyPatch, transport: str, probe: str, endpoint: str, method: str
+    monkeypatch: pytest.MonkeyPatch, transport: asgi.Transport, probe: str, endpoint: str, method: str
 ) -> None:
-    async with served(monkeypatch, manifest("none"), transport=transport) as server:  # type: ignore[arg-type]
+    async with served(monkeypatch, manifest("none"), transport=transport) as server:
         await _reload()
         async with _client(server.base_url) as client:
             await _assert_door(client, probe, endpoint, method=method)
@@ -228,9 +229,13 @@ async def _announced_message_address(client: httpx.AsyncClient, stream_path: str
     ids=["sse-boot", "sse-sub-mcp"],
 )
 async def test_the_announced_message_address_is_guarded_and_bound_to_the_stream_resource(
-    monkeypatch: pytest.MonkeyPatch, provider: DeclaringTokenProvider, transport: str, stream_path: str, endpoint: str
+    monkeypatch: pytest.MonkeyPatch,
+    provider: DeclaringTokenProvider,
+    transport: asgi.Transport,
+    stream_path: str,
+    endpoint: str,
 ) -> None:
-    async with served(monkeypatch, manifest("none"), transport=transport) as server:  # type: ignore[arg-type]
+    async with served(monkeypatch, manifest("none"), transport=transport) as server:
         await _register("sse-svc", "sse")
         async with _client(server.origin) as client, _announced_message_address(client, stream_path) as address:
             assert address.split("?")[0].endswith("/messages/")

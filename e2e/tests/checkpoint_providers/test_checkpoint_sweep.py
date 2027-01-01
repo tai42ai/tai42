@@ -33,7 +33,7 @@ from langgraph.checkpoint.base import empty_checkpoint
 from tai42_e2e.checkpoint_store import opened_checkpoint_store, thread_config
 from tai42_e2e.stack import TaiStack
 
-from ._checkpoint_support import (  # pyright: ignore[reportMissingImports]
+from ._checkpoint_support import (
     FINISHED_MINUTES,
     SHARED_VALUE_BYTES,
     WAITING_MINUTES,

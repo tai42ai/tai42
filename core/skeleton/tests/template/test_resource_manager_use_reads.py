@@ -54,7 +54,7 @@ def records(monkeypatch: pytest.MonkeyPatch) -> _CountingRecords:
     for path, text in _TEMPLATES.items():
         store.stage_stored_file(path, text.encode(), "text/plain")
     registry = StorageRegistry()
-    registry.register_storage(lambda: store)  # type: ignore[arg-type]
+    registry._provider = store
     monkeypatch.setattr(app._serving_core, "_storage_registry", registry)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
     set_ownership_gate(monkeypatch, enable=False)
@@ -66,17 +66,17 @@ def manager(records: _CountingRecords) -> ResourceManager:
     return app.storage.resource_manager
 
 
-async def test_a_render_by_id_with_includes_reads_its_records_once(manager, records) -> None:
-    assert await manager.render_by_id("t/page.j2") == "PANBC"
+async def test_a_stored_render_with_includes_reads_its_records_once(manager, records) -> None:
+    assert await manager.render_templated_text(TemplatedText(id="t/page.j2")) == "PANBC"
     records.reads = 0
-    assert await manager.render_by_id("t/page.j2") == "PANBC"
+    assert await manager.render_templated_text(TemplatedText(id="t/page.j2")) == "PANBC"
     assert records.reads == 1
 
 
-async def test_a_render_by_id_for_a_locale_reads_every_probe_and_the_closure_once(manager, records) -> None:
-    assert await manager.render_by_id("t/page.j2", locales=("fr-FR", "fr")) == "PANBC"
+async def test_a_stored_render_for_a_locale_reads_every_probe_and_the_closure_once(manager, records) -> None:
+    assert await manager.render_templated_text(TemplatedText(id="t/page.j2"), ("fr-FR", "fr")) == "PANBC"
     records.reads = 0
-    assert await manager.render_by_id("t/page.j2", locales=("fr-FR", "fr")) == "PANBC"
+    assert await manager.render_templated_text(TemplatedText(id="t/page.j2"), ("fr-FR", "fr")) == "PANBC"
     assert records.reads == 1
 
 
@@ -89,7 +89,7 @@ async def test_an_inline_render_with_includes_reads_its_records_once(manager, re
 
 
 async def test_an_include_whose_record_is_gone_since_the_last_render_is_refused(manager, records) -> None:
-    assert await manager.render_by_id("t/page.j2") == "PANBC"
+    assert await manager.render_templated_text(TemplatedText(id="t/page.j2")) == "PANBC"
     del records.records["t/nested.j2"]
     with pytest.raises(TemplateNotFoundError, match=r": file t/nested.j2 does not exist \(deleted\)$"):
-        await manager.render_by_id("t/page.j2")
+        await manager.render_templated_text(TemplatedText(id="t/page.j2"))

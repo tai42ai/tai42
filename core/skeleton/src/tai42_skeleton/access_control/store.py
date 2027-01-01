@@ -45,17 +45,20 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from typing import Any, Final, NamedTuple
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM, UNIVERSAL_SCOPE
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
+from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
 from tai42_skeleton.access_control.policy_rows import (
+    LOCKED_POLICY_SQL,
     POLICY_COLUMNS,
+    POLICY_SQL,
+    insert_policy_body,
     policy_body_from_row,
     refuse_empty_policy_edit,
     resolve_policy_restore,
@@ -170,7 +173,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         """
         public = self._settings().public_resource_id
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -188,7 +191,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         public mapping round-trips instead of silently reverting to protected on restore.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -203,7 +206,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         Empty when no url carries a dynamic pattern.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -219,7 +222,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         A legitimately-unknown route is denied downstream.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -234,7 +237,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         full match, resolves the url template's route. Empty when no dynamic pattern is registered.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -253,7 +256,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         leaves with no url is stripped from every policy that lists it.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             pool.connection() as conn,
             conn.transaction(),
             conn.cursor() as cur,
@@ -281,7 +284,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         """
         url = _canonical_url(url)
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             pool.connection() as conn,
             conn.transaction(),
             conn.cursor() as cur,
@@ -329,7 +332,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         """
         public = self._settings().public_resource_id
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -354,7 +357,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         url = _canonical_url(url)
         public = self._settings().public_resource_id
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             pool.connection() as conn,
             conn.cursor() as cur,
         ):
@@ -382,7 +385,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         if scope_id == UNIVERSAL_SCOPE:
             raise ValueError(f"{scope_id!r} is the universal grant, not a removable scope")
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             pool.connection() as conn,
         ):
             async with conn.transaction(), conn.cursor() as cur:
@@ -405,8 +408,10 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         rows the strip actually committed, even under a concurrent grant.
         """
         await cur.execute(
-            f"UPDATE access_control_policies SET scopes = array_remove(scopes, %s) "  # noqa: S608 query built from constant, code-defined identifiers, not user input
-            f"WHERE %s = ANY(scopes) RETURNING user_id, {POLICY_COLUMNS}",
+            sql.SQL(
+                "UPDATE access_control_policies SET scopes = array_remove(scopes, %s) "
+                "WHERE %s = ANY(scopes) RETURNING user_id, {columns}"
+            ).format(columns=POLICY_COLUMNS),
             (scope_id, scope_id),
         )
         rows = await cur.fetchall()
@@ -420,14 +425,11 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         This is the canonical record the durable version history mirrors verbatim.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
-            await cur.execute(
-                f"SELECT {POLICY_COLUMNS} FROM access_control_policies WHERE user_id = %s",  # noqa: S608 query built from constant, code-defined identifiers, not user input
-                (user_id,),
-            )
+            await cur.execute(POLICY_SQL, (user_id,))
             row = await cur.fetchone()
         return policy_body_from_row(row) if row is not None else None
 
@@ -441,7 +443,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         drift from the pointer the assignment writes.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
@@ -463,13 +465,15 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         records to flag orphans.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
             await cur.execute(
-                f"SELECT user_id, {POLICY_COLUMNS} FROM access_control_policies "  # noqa: S608 query built from constant, code-defined identifiers, not user input
-                "WHERE policy_data ->> %s IS NOT NULL ORDER BY user_id",
+                sql.SQL(
+                    "SELECT user_id, {columns} FROM access_control_policies "
+                    "WHERE policy_data ->> %s IS NOT NULL ORDER BY user_id"
+                ).format(columns=POLICY_COLUMNS),
                 (KEY_FINGERPRINT_CLAIM,),
             )
             rows = await cur.fetchall()
@@ -482,13 +486,15 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         SQL ``NULL``; ``jsonb_typeof`` leaves both out.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
             await cur.execute(
-                f"SELECT user_id, {POLICY_COLUMNS} FROM access_control_policies "  # noqa: S608 query built from constant, code-defined identifiers, not user input
-                "WHERE jsonb_typeof(condition) <> 'null' ORDER BY user_id"
+                sql.SQL(
+                    "SELECT user_id, {columns} FROM access_control_policies "
+                    "WHERE jsonb_typeof(condition) <> 'null' ORDER BY user_id"
+                ).format(columns=POLICY_COLUMNS)
             )
             rows = await cur.fetchall()
         return [(row[0], policy_body_from_row(row[1:])) for row in rows]
@@ -516,22 +522,14 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             "condition": condition,
         }
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             pool.connection() as conn,
             conn.transaction(),
             conn.cursor() as cur,
         ):
             if scopes:
                 await self._lock_and_validate_scopes(cur, scopes)
-            await cur.execute(
-                "INSERT INTO access_control_policies (user_id, scopes, policy_data, condition) VALUES (%s, %s, %s, %s)",
-                (
-                    user_id,
-                    scopes,
-                    Json(policy_data or {}),
-                    Json(condition),
-                ),
-            )
+            await insert_policy_body(cur, user_id, body)
         return body
 
     async def update_policy_fields(self, user_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
@@ -546,7 +544,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         neither a scope nor a condition (worded for a key).
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             pool.connection() as conn,
         ):
             async with conn.transaction(), conn.cursor() as cur:
@@ -577,7 +575,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         fingerprint or owner to preserve. Committed in one transaction.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             pool.connection() as conn,
         ):
             async with conn.transaction(), conn.cursor() as cur:
@@ -595,15 +593,12 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         written, where there is no row.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             pool.connection() as conn,
             conn.transaction(),
             conn.cursor() as cur,
         ):
-            await cur.execute(
-                f"SELECT {POLICY_COLUMNS} FROM access_control_policies WHERE user_id = %s FOR UPDATE",  # noqa: S608 query built from constant, code-defined identifiers, not user input
-                (user_id,),
-            )
+            await cur.execute(LOCKED_POLICY_SQL, (user_id,))
             row = await cur.fetchone()
             if row is None:
                 return None
@@ -620,7 +615,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         backend error propagates loudly.
         """
         async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            self._pool() as pool,
             pool.connection() as conn,
             conn.cursor() as cur,
         ):

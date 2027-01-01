@@ -115,6 +115,7 @@ from tai42_e2e.manifests import (
 from tai42_e2e.manifests.monitoring import compose_monitoring_resources
 from tai42_e2e.manifests.sessions import SESSIONS_CLOCK_IDLE_SECONDS
 from tai42_e2e.oauth_idp import OAuthIdp
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.principals import ensure_members_principals
 from tai42_e2e.pytest_plugin import gated_collect_ignore
 from tai42_e2e.recording_proxy import RecordingConnectProxy, TargetServer
@@ -134,7 +135,6 @@ from tai42_e2e.started_servers import started
 from tai42_e2e.stripe_stub import FakeStripe
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import Variants
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 
 # The monitoring / marketplace / fleet / docker-sandbox / memory suites only collect
 # when their opt-in gate is on. ``infra`` and ``fresh_stack`` come from the pytest11 plugin.

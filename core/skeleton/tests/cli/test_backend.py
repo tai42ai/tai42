@@ -413,7 +413,8 @@ def test_main_runs_on_the_standard_loop_with_future_chaining_bound_only_when_sta
     else:
         monkeypatch.setenv(backend_runtime.PROCESS_PRELUDE_ENV, marker)
     # Recorded so teardown undoes the binding ``main`` installs.
-    monkeypatch.setattr(asyncio.futures, "_chain_future", asyncio.futures._chain_future)  # type: ignore[attr-defined]
+    chained = asyncio.futures._chain_future  # pyright: ignore[reportAttributeAccessIssue] - the name ``main`` rebinds
+    monkeypatch.setattr(asyncio.futures, "_chain_future", chained)
     monkeypatch.setattr(backend_runtime.asyncio, "run", on_asyncio)
     monkeypatch.setattr(uvloop, "run", on_uvloop)
     monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())

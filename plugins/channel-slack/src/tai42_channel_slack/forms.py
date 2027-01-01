@@ -41,7 +41,7 @@ property's condition reads, or a reaction's ``field_changed`` names, carries ``d
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from tai42_contract.interactions.models import declared_choices, has_choice_control
@@ -387,13 +387,13 @@ def view_conversation(payload_view: Mapping[str, Any]) -> str:
     return json.loads(payload_view["private_metadata"])["conversation"]
 
 
-def validate_form_schema(schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
+def validate_form_schema(schema: dict[str, Any], question: str) -> None:
     """Enforce the ask-time-knowable Block Kit caps at ask-time.
 
     Raises :class:`FormSchemaError` naming the offending property or limit: the supported property subset, the
     label, hint and option caps, and the modal's block cap counted with every field shown. The per-send layout,
     option lists and words are not known here and are checked at delivery; a choice control the schema gives no
-    choices is drawn with a stand-in choice whether or not ``option_fields`` names it.
+    choices is drawn with a stand-in choice.
     """
     required = _required_set(schema)
     properties = form_properties(schema)

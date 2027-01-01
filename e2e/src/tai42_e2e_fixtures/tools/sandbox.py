@@ -139,14 +139,16 @@ async def _create(
 ) -> dict:
     """Create a session on ``image``, or on the prepared environment named in its place."""
     prepared = None if prepared_environment is None else PreparedEnvironmentRef.model_validate(prepared_environment)
-    spec = SandboxSessionSpec(
-        image=None if prepared is not None else image,
-        prepared_environment=prepared,
-        workspace_key=workspace_key,
-        durability=durability,  # type: ignore[arg-type]  # validated by the model
-        network=network,  # type: ignore[arg-type]  # validated by the model
-        home_path=home_path,
-        ttl_seconds=ttl_seconds,
+    spec = SandboxSessionSpec.model_validate(
+        {
+            "image": None if prepared is not None else image,
+            "prepared_environment": prepared,
+            "workspace_key": workspace_key,
+            "durability": durability,
+            "network": network,
+            "home_path": home_path,
+            "ttl_seconds": ttl_seconds,
+        }
     )
     session = await sandbox.create_session(spec)
     return {"session_id": session.id, "workspace_path": session.workspace_path}

@@ -16,7 +16,6 @@ from langgraph.types import Interrupt, Send
 
 
 class Shade(enum.Enum):
-    LIGHT = "light"
     DARK = "dark"
 
 

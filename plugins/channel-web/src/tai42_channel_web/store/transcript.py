@@ -15,9 +15,11 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from tai42_kit.clients.redis_text import redis_text
+
 from tai42_channel_web.chat_settings import chat_settings
 from tai42_channel_web.settings import WebSettings
-from tai42_channel_web.store.connection import _as_str, _mint_id, _now_iso, _redis
+from tai42_channel_web.store.connection import _mint_id, _now_iso, _redis
 
 if TYPE_CHECKING:
     from redis.asyncio.client import Pipeline
@@ -458,7 +460,7 @@ async def capture_cursor(redis: Any, identity: str, address: str) -> str:
     would drop an entry written before the first XREAD).
     """
     tail = await redis.xrevrange(transcript_key(identity, address), count=1)
-    return _as_str(tail[0][0]) if tail else "0-0"
+    return redis_text(tail[0][0]) if tail else "0-0"
 
 
 def _next_id(entry_id: str) -> str:
@@ -487,15 +489,15 @@ async def read_backlog_batch(
     entries = await redis.xrange(transcript_key(identity, address), min=start, max=end, count=count)
     frames: list[str] = []
     for entry_id, fields in entries:
-        rendered = _decode_entry({_as_str(k): _as_str(v) for k, v in fields.items()})
+        rendered = _decode_entry({redis_text(k): redis_text(v) for k, v in fields.items()})
         if rendered is None:
-            logger.warning("skipping malformed web transcript backlog entry %s", _as_str(entry_id))
-            frames.append(_unavailable_frame(_as_str(entry_id)))
+            logger.warning("skipping malformed web transcript backlog entry %s", redis_text(entry_id))
+            frames.append(_unavailable_frame(redis_text(entry_id)))
             continue
         frames.append(rendered)
     if len(entries) < count:
         return None, frames
-    return _next_id(_as_str(entries[-1][0])), frames
+    return _next_id(redis_text(entries[-1][0])), frames
 
 
 def tail_frame(entry_id: str, fields: dict[str, str]) -> str:

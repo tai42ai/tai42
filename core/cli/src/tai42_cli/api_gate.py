@@ -135,7 +135,7 @@ def _read_voided_tags(config_path: Path) -> dict[str, str]:
 
 def _all_tags(repo_root: Path) -> set[str]:
     out = subprocess.run(
-        ["git", "tag", "--list"],  # noqa: S607 fixed, trusted executable resolved from PATH
+        ["git", "tag", "--list"],  # noqa: S607 - `git tag --list`, git from the PATH its checkout was made with
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -162,7 +162,8 @@ def _parse_version(version: str) -> tuple[int, int, int]:
     match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", version)
     if not match:
         _fail(f"version {version!r} is not a bare major.minor.patch")
-    return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+    major, minor, patch = (int(part) for part in match.groups())
+    return major, minor, patch
 
 
 def _bump_class(old: str, new: str) -> str:
@@ -195,8 +196,8 @@ def _previous_tag(package: str, new_version: str, repo_root: Path, *, config_pat
         config_path = repo_root / ".github" / "api-gate.yml"
     voided = frozenset(_voided_tags(config_path, repo_root)) if config_path.is_file() else frozenset()
     prefix = f"{package}-v"
-    out = subprocess.run(  # noqa: S603 fixed, trusted argv; no shell and no user input
-        ["git", "tag", "--list", f"{prefix}*"],  # noqa: S607 fixed, trusted executable resolved from PATH
+    out = subprocess.run(  # noqa: S603 - git's own tag listing, its pattern the package the gate is run for
+        ["git", "tag", "--list", f"{prefix}*"],  # noqa: S607 - one package's `git tag --list`, git from PATH as in every checkout
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -247,8 +248,8 @@ def _top_modules_worktree(src: Path) -> set[str]:
 
 
 def _top_modules_ref(ref: str, src_rel: str, repo_root: Path) -> set[str]:
-    out = subprocess.run(  # noqa: S603 fixed, trusted argv; no shell and no user input
-        ["git", "ls-tree", ref, f"{src_rel}/"],  # noqa: S607 fixed, trusted executable resolved from PATH
+    out = subprocess.run(  # noqa: S603 - git's own tree listing, of a tag git listed and the package's own folder
+        ["git", "ls-tree", ref, f"{src_rel}/"],  # noqa: S607 - `git ls-tree` of one tag, git from PATH as in every checkout
         cwd=repo_root,
         capture_output=True,
         text=True,

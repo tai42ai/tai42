@@ -166,7 +166,7 @@ async def test_a_runtime_that_declares_no_prelude_is_refused_in_a_prelude_proces
 @pytest.mark.parametrize("prelude", ["engine.patch", "engine.patch:", ":apply", "engine patch:apply", "a:b:c", 7])
 def test_conformance_rejects_a_prelude_that_is_not_a_module_callable_name(prelude: object) -> None:
     runtime = FakeSchedulerRuntime.from_args([])
-    runtime.process_prelude = prelude  # type: ignore[assignment]
+    runtime.process_prelude = prelude  # pyright: ignore[reportAttributeAccessIssue] - a value that is no such name is the input
 
     assert check_runtime_declarations(runtime) == [
         f"FakeSchedulerRuntime declares process_prelude={prelude!r}, which is not a 'module:callable' name, "

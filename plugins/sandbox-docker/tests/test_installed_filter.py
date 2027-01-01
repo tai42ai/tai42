@@ -6,9 +6,9 @@ import asyncio
 import logging
 from ipaddress import ip_network
 
-import aiohttp  # pyright: ignore[reportMissingImports]
+import aiohttp
 import pytest
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import SandboxError
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources

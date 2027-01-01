@@ -19,10 +19,10 @@ from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_json, run_tai, running_tai
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._model_call_pause_support import paused_on, pending_with
-from ._model_call_support import image_urls, new_ended_row, seen_runs, sent_messages
+from ._model_call_support import image_urls, never_asked_again, new_ended_row, seen_runs, sent_messages
 
 pytestmark = pytest.mark.needs("helper:llm", "probe-tools", "cli", "setting:checkpoint:redis")
 
@@ -103,5 +103,4 @@ async def test_an_interrupted_command_ends_the_run_inside_its_tool_call(
 
     row = await new_ended_row(api, seen, "api:model-call")
     assert row["outcome"] == "aborted", row
-    await asyncio.sleep(6)  # noqa: TID251 — past the tool's own sleep, where a run left going would ask again
-    assert len(llm_stub.requests) == 1
+    await never_asked_again(llm_stub)

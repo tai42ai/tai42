@@ -15,7 +15,7 @@ from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.session_log import event, event_names
 from tai42_e2e.session_setup import close
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._claude_conversation import SHORT_LEASES, conversing, long_reply
 from ._claude_home import conversation, copied
@@ -49,7 +49,7 @@ async def test_a_fork_run_again_after_its_holder_was_lost_leaves_one_conversatio
         fork = str((await api.post(f"/api/sessions/{source}/fork", json={}))["id"])
         home = engine_home(stack, fork)
         first = await _carrying(home)
-        lose_the_holder(stack)
+        await lose_the_holder(stack, source)
 
         await event(api, fork, "session.opened", deadline=TAKE_OVER_DEADLINE)
         assert (await event_names(api, fork)).count("session.opened") == 1

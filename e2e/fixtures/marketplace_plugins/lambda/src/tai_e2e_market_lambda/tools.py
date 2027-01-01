@@ -2,7 +2,8 @@
 
 Importing the module registers ``LambdaPoolSettings``, whose one field
 (``E2E_LAMBDA_POOL_URL``) is recycle-class: the value a pooled resource would be built
-under, read only in a fresh process. The probe returns the value the group reads."""
+under, read only in a fresh process. The probe returns the value the group reads.
+"""
 
 from __future__ import annotations
 

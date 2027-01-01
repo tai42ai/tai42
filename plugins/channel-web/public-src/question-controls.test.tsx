@@ -67,7 +67,7 @@ function statusWording(partial: Partial<StatusWording>): StatusWording {
 
 /** An `onAnswer` that never settles, so the control stays in its in-flight state. */
 function pendingAnswer(): () => Promise<void> {
-  return () => new Promise<void>(() => {});
+  return () => new Promise<void>(() => undefined);
 }
 
 describe('QuestionControls', () => {
@@ -78,7 +78,9 @@ describe('QuestionControls', () => {
     await user.type(screen.getByRole('textbox'), 'ship it');
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', 'ship it');
   });
 
@@ -89,7 +91,9 @@ describe('QuestionControls', () => {
     await user.type(screen.getByRole('textbox', { name: 'Deploy to production?' }), '{{"a": 1}');
     await user.click(screen.getByRole('button', { name: 'Answer' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', '{"a": 1}');
   });
 
@@ -105,7 +109,9 @@ describe('QuestionControls', () => {
 
     await user.click(screen.getByRole('button', { name: 'No' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', false);
   });
 
@@ -115,7 +121,9 @@ describe('QuestionControls', () => {
 
     await user.click(screen.getByRole('button', { name: 'Tonight' }));
 
-    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    await waitFor(() => {
+      expect(onAnswered).toHaveBeenCalled();
+    });
     expect(onAnswer).toHaveBeenCalledWith('int-1', 'Tonight');
   });
 
@@ -135,7 +143,7 @@ describe('QuestionControls', () => {
 
   it('keeps the sending mark out of the group, so it takes no share of a button', async () => {
     const user = userEvent.setup();
-    renderCard(question('confirm'), { onAnswer: () => new Promise<void>(() => {}) });
+    renderCard(question('confirm'), { onAnswer: () => new Promise<void>(() => undefined) });
 
     const confirm = screen.getByRole('button', { name: 'Yes' });
     await user.click(confirm);

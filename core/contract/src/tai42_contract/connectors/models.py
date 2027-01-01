@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any, ClassVar, Literal, Self
 
 from pydantic import (
@@ -37,6 +37,7 @@ from tai42_contract.connectors.providers import (
 )
 from tai42_contract.ownership.kinds import SHARED_CONNECTION_KIND_KEY, KindNoun, OwnedKind, OwnershipLevel
 from tai42_contract.ownership.record import OwnedRecord
+from tai42_contract.utc_instant import utc_instant
 
 # --- Shared identifier validators ---------------------------------------
 
@@ -158,11 +159,7 @@ class ConnectionFacts(OwnedRecord):
     @field_validator("access_token_expires_at", "created_at", "credential_written_at")
     @classmethod
     def _ensure_tz_aware(cls, value: datetime | None) -> datetime | None:
-        if value is None:
-            return None
-        if value.tzinfo is None:
-            raise ValueError("datetime must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return None if value is None else utc_instant(value, "datetime")
 
     @model_validator(mode="after")
     def _check_state(self) -> Self:

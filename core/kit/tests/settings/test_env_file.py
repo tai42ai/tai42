@@ -11,7 +11,7 @@ import importlib
 import os
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -248,7 +248,7 @@ class MixinStoreSettings(DefaultNamespaceMixin, TaiBaseSettings):
 
     registry_exclude: ClassVar[bool] = True
     model_config = SettingsConfigDict(env_prefix="MIXSTORE_")
-    tai_default_fields: ClassVar[dict[str, str]] = {"host": "host"}
+    tai_default_fields: ClassVar[Mapping[str, str]] = {"host": "host"}
 
     host: str | None = None
     port: int = 1
@@ -383,13 +383,17 @@ def _fixture_env(tmp_path: Path) -> None:
     _write(tmp_path / ".env", "\n".join(lines) + "\n")
 
 
+def _register_settings_classes() -> None:
+    """Import the modules whose settings classes the tests over every registered class read."""
+    importlib.import_module("tai42_kit.clients.settings")
+    importlib.import_module("tai42_kit.llm.settings")
+    importlib.import_module("tai42_kit.logging")
+
+
 def test_every_registered_class_resolves_the_same_values_with_and_without_the_cache(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import tai42_kit.clients.settings
-    import tai42_kit.llm.settings
-    import tai42_kit.logging  # noqa: F401
-
+    _register_settings_classes()
     _fixture_env(tmp_path)
 
     # Every kit class that mixes in the default namespace is a registry-excluded base,
@@ -418,14 +422,11 @@ def test_every_registered_class_resolves_the_same_values_with_and_without_the_ca
 
 
 def test_every_registered_class_resolves_the_same_values_with_only_existing(tmp_path: Path) -> None:
-    import tai42_kit.clients.settings
-    import tai42_kit.llm.settings
-    import tai42_kit.logging  # noqa: F401
-
+    _register_settings_classes()
     _fixture_env(tmp_path)
     for cls in _registered_classes():
 
-        class ExtrasLoop(cls):  # type: ignore[valid-type,misc]
+        class ExtrasLoop(cls):
             registry_exclude: ClassVar[bool] = True
             model_config = SettingsConfigDict(dotenv_filtering=None)
 

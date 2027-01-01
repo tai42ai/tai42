@@ -18,7 +18,7 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_contract.template import TemplateNotFoundError
 from tai42_kit.presets.testing import StoredPresets
 
-from .._record_frames import FramedInteractions  # noqa: TID252 shared with the base-call tests
+from .._record_frames import FramedInteractions
 
 
 class _NullTools:

@@ -3,6 +3,8 @@ byte-stable 400s a malformed schema / map payload raises before any store write.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 from tai42_contract.template import TemplatedText
 
@@ -20,14 +22,14 @@ def test_read_edit_extensions_empty_clears() -> None:
 
 
 @pytest.mark.parametrize("reader", [read_input_map, read_output_map])
-def test_read_map_variants(reader: object) -> None:
+def test_read_map_variants(reader: Callable[[object], object]) -> None:
     parsed = TemplatedText(content="{a: .x}")
-    assert reader(None) is None  # type: ignore[operator]
-    assert reader(".x") == ".x"  # type: ignore[operator]
-    assert reader(parsed) is parsed  # type: ignore[operator]
-    assert reader({"content": "{a: .x}"}) == parsed  # type: ignore[operator]
+    assert reader(None) is None
+    assert reader(".x") == ".x"
+    assert reader(parsed) is parsed
+    assert reader({"content": "{a: .x}"}) == parsed
     with pytest.raises(preset_ops.BadRequestError, match="jq program string or a stored-body reference"):
-        reader(42)  # type: ignore[operator]
+        reader(42)
 
 
 def test_read_output_schema_variants() -> None:

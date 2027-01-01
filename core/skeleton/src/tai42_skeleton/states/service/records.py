@@ -55,6 +55,7 @@ from tai42_skeleton.states.service.gate import GatedEntries, ask_attached_templa
 from tai42_skeleton.states.service.rows import _page_limit, _subject_from_row
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.states.store import make_cursor, make_row_cursor, split_row_cursor, store_settings_retention
+from tai42_skeleton.states.store.cursors import row_subject
 from tai42_skeleton.states.store.restore import RestoreOutcome
 from tai42_skeleton.states.store.retention import store_settings_default_retention
 from tai42_skeleton.states.store.writes import DerivedOps
@@ -461,7 +462,7 @@ class _RecordMixin(_StatesServiceBase):
         )
         rows = await self._store.list_subjects(state, kind=kind, limit=page, cursor=cursor, conn=conn)
         return {
-            "subjects": [_subject_from_row(state, r) for r in rows],
+            "subjects": [_subject_from_row(r) for r in rows],
             "next_cursor": _next_cursor(rows, page),
             "held": [h.model_dump(mode="json") for h in held],
         }
@@ -482,7 +483,7 @@ class _RecordMixin(_StatesServiceBase):
         held = await drain_state(self, state, _deadline(), held="skip", scan="search")
         rows = await self._store.search_records(state, filters, limit=page, cursor=cursor)
         return {
-            "matches": [_subject_from_row(state, r) for r in rows],
+            "matches": [_subject_from_row(r) for r in rows],
             "next_cursor": _next_cursor(rows, page),
             "held": [h.model_dump(mode="json") for h in held],
         }
@@ -521,12 +522,7 @@ class _RecordMixin(_StatesServiceBase):
         rows = await self._store.list_records(state, kind=kind, limit=page, cursor=cursor)
         items = [
             RecordCheckItem(
-                subject=StateSubject(
-                    target_kind=row["target_kind"],
-                    target_name=row["target_name"],
-                    kind=row["subject_kind"],
-                    key=row["subject_key"],
-                ),
+                subject=row_subject(row),
                 updated_at=row["updated_at"],
                 reasons=reasons,
             )
@@ -629,12 +625,7 @@ class _RecordMixin(_StatesServiceBase):
         row_list = list(rows)
         for index, row in enumerate(row_list):
             try:
-                subject = StateSubject(
-                    target_kind=row["target_kind"],
-                    target_name=row["target_name"],
-                    kind=row["subject_kind"],
-                    key=row["subject_key"],
-                )
+                subject = row_subject(row)
             except ValidationError as exc:
                 raise SubjectRefusedError(
                     f"restore row {index}: malformed subject "
@@ -673,7 +664,12 @@ class _RecordMixin(_StatesServiceBase):
         return await drain_for_erase(self, target_kind, target_name, subjects, _deadline())
 
     async def restore_aliases(
-        self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
+        self,
+        state: str,
+        rows: Sequence[dict[str, Any]],
+        *,
+        origin: WriteOrigin,  # noqa: ARG002 - links and records are restored by one call form; a link keeps no origin
+        overwrite: bool,
     ) -> RestoreOutcome:
         """Restore the merge links of ``state`` (identity, not a write).
 

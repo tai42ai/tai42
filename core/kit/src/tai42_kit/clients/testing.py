@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
-from typing import Any
+from typing import Any, override
 
 import httpx
+from tai42_contract.app import AppClients
 
 from tai42_kit.clients.facade import client_ctx
 
@@ -30,7 +31,7 @@ def client_ctx_yielding[T](client: T) -> Callable[..., AbstractAsyncContextManag
     """A ``client_ctx`` that yields ``client`` for any client class, ignoring its settings, pool and fresh arguments."""
 
     @asynccontextmanager
-    async def yielding(client_cls: type, *args: Any, **kwargs: Any) -> AsyncIterator[T]:
+    async def yielding(_client_cls: type, *_args: Any, **_kwargs: Any) -> AsyncIterator[T]:
         yield client
 
     return yielding
@@ -45,7 +46,7 @@ def client_ctx_by_class(
     """
 
     @asynccontextmanager
-    async def by_class(client_cls: type, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+    async def by_class(client_cls: type, *_args: Any, **_kwargs: Any) -> AsyncIterator[Any]:
         if opened is not None:
             opened.append(client_cls)
         if client_cls not in clients:
@@ -75,13 +76,14 @@ class ClientsByClass:
         return nullcontext(self.by_class[client_cls])
 
 
-class ClientsYieldingOne:
+class ClientsYieldingOne(AppClients):
     """A ``clients`` facet answering every client class with ``client``, refused while it is unset."""
 
     def __init__(self) -> None:
         """Start with no client set."""
         self.client: Any = None
 
+    @override
     def client_ctx(self, client_cls: type, settings: Any = None, **kwargs: Any) -> AbstractAsyncContextManager[Any]:
         """Answer with the one client set."""
         if self.client is None:

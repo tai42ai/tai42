@@ -129,7 +129,7 @@ async def discover_connector(url: str) -> dict[str, Any]:
 async def create_connector(
     name: str,
     display_name: str,
-    type: str,  # noqa: A002 the field's name in a connector's declaration
+    type: str,  # noqa: A002 - the field's name in a connector's declaration
     definition: dict[str, Any],
     credential: GivenCredential,
     description: str = "",

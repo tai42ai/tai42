@@ -136,7 +136,7 @@ def test_an_open_the_holds_end_cuts_is_answered_nothing() -> None:
 
 @pytest.mark.parametrize("steps_before_the_cut", [0, 1, 5])
 def test_an_open_waiting_at_the_holds_end_is_logged_as_the_holds_end(
-    caplog: pytest.LogCaptureFixture, steps_before_the_cut: int
+    caplog: pytest.LogCaptureFixture, steps_before_the_cut: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(holder, rt)
@@ -148,7 +148,7 @@ def test_an_open_waiting_at_the_holds_end_is_logged_as_the_holds_end(
             await let_run(steps_before_the_cut)
             raise HoldEnded("the hold ended")
 
-        rt.open_turn = cut_open  # type: ignore[method-assign]
+        monkeypatch.setattr(rt, "open_turn", cut_open)
         send(relay, EngineTurnFrame(seq=1, kind="timer"))
         await waiting.wait()
         rt.end_hold()
@@ -163,7 +163,7 @@ def test_an_open_waiting_at_the_holds_end_is_logged_as_the_holds_end(
     assert "the engine's relay ended with the session's hold: the hold ended" in caplog.messages
 
 
-def test_an_open_runs_beside_the_reading() -> None:
+def test_an_open_runs_beside_the_reading(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(holder, rt)
         release = asyncio.Event()
@@ -173,7 +173,7 @@ def test_an_open_runs_beside_the_reading() -> None:
             await release.wait()
             return await open_turn(origin, frame_id)
 
-        rt.open_turn = held_open  # type: ignore[method-assign]
+        monkeypatch.setattr(rt, "open_turn", held_open)
         send(relay, EngineTurnFrame(seq=1, kind="timer"), final(2, 7))
         assert await read(relay) == {"type": "ack", "seq": 2}
         release.set()
@@ -184,7 +184,7 @@ def test_an_open_runs_beside_the_reading() -> None:
 
 @pytest.mark.parametrize("engine_lives", [True, False])
 def test_a_turn_opened_once_its_relays_ended_is_ended_at_once_and_refused_to_an_engine_that_lives(
-    engine_lives: bool,
+    engine_lives: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def scenario(holder: ClaudeCodeKind, rt: FakeSessionRuntime) -> None:
         relay = await started(holder, rt)
@@ -196,7 +196,7 @@ def test_a_turn_opened_once_its_relays_ended_is_ended_at_once_and_refused_to_an_
             await release.wait()
             return await open_turn(origin, frame_id)
 
-        rt.open_turn = held_open  # type: ignore[method-assign]
+        monkeypatch.setattr(rt, "open_turn", held_open)
         send(relay, EngineTurnFrame(seq=1, kind="timer"))
         await opening.wait()
         if engine_lives:

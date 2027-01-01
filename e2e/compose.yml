@@ -41,9 +41,9 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "127.0.0.1:${TAI_E2E_REDIS_PORT:-6379}:6379"
+      - '127.0.0.1:${TAI_E2E_REDIS_PORT:-6379}:6379'
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ['CMD', 'redis-cli', 'ping']
       interval: 2s
       timeout: 3s
       retries: 20
@@ -53,13 +53,13 @@ services:
     # The default of TAI_E2E_PG_CONTAINER.
     container_name: tai42-e2e-postgres
     environment:
-      POSTGRES_USER: "${TAI_E2E_PG_USER:-postgres}"
-      POSTGRES_PASSWORD: "${TAI_E2E_PG_PASSWORD:-postgres}"
-      POSTGRES_DB: "${TAI_E2E_PG_ADMIN_DB:-postgres}"
+      POSTGRES_USER: '${TAI_E2E_PG_USER:-postgres}'
+      POSTGRES_PASSWORD: '${TAI_E2E_PG_PASSWORD:-postgres}'
+      POSTGRES_DB: '${TAI_E2E_PG_ADMIN_DB:-postgres}'
     ports:
-      - "127.0.0.1:${TAI_E2E_PG_PORT:-5432}:5432"
+      - '127.0.0.1:${TAI_E2E_PG_PORT:-5432}:5432'
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${TAI_E2E_PG_USER:-postgres}"]
+      test: ['CMD-SHELL', 'pg_isready -U ${TAI_E2E_PG_USER:-postgres}']
       interval: 2s
       timeout: 3s
       retries: 20
@@ -70,16 +70,16 @@ services:
   # provisions one vhost per stack over the management API on 15672.
   rabbitmq:
     image: rabbitmq:4-management-alpine
-    profiles: ["celery"]
+    profiles: ['celery']
     ports:
-      - "127.0.0.1:${TAI_E2E_RABBITMQ_PORT:-5672}:5672"
-      - "127.0.0.1:${TAI_E2E_RABBITMQ_MGMT_PORT:-15672}:15672"
+      - '127.0.0.1:${TAI_E2E_RABBITMQ_PORT:-5672}:5672'
+      - '127.0.0.1:${TAI_E2E_RABBITMQ_MGMT_PORT:-15672}:15672'
     volumes:
       # The harness user, and celery's transient non-exclusive control queues on
       # RabbitMQ 4 (denied by default). Mounted alongside the image's conf.d defaults.
       - ./deploy/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
       interval: 3s
       timeout: 5s
       retries: 30
@@ -93,11 +93,11 @@ services:
   # it never shares the SUT's product/identity state with the core redis.
   redis-checkpoint:
     image: redis:8
-    profiles: ["checkpoint-redis"]
+    profiles: ['checkpoint-redis']
     ports:
-      - "127.0.0.1:${TAI_E2E_CHECKPOINT_REDIS_PORT:-6380}:6379"
+      - '127.0.0.1:${TAI_E2E_CHECKPOINT_REDIS_PORT:-6380}:6379'
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ['CMD', 'redis-cli', 'ping']
       interval: 2s
       timeout: 3s
       retries: 20
@@ -116,17 +116,17 @@ services:
     # community-maintained AGPLv3 build, drop-in with the same `minio server`
     # entrypoint and the bundled `mc` client the healthcheck below uses.
     image: docker.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z
-    profiles: ["storage"]
+    profiles: ['storage']
     # A fixed console port: left unset, minio picks a free port, releases it and
     # binds it later, and its own outbound connections can take it in between.
     command: server --console-address ":9001" /data
     ports:
-      - "127.0.0.1:${TAI_E2E_S3_PORT:-9002}:9000"
+      - '127.0.0.1:${TAI_E2E_S3_PORT:-9002}:9000'
     environment:
-      MINIO_ROOT_USER: "${TAI_E2E_S3_ACCESS_KEY:-minio}"
-      MINIO_ROOT_PASSWORD: "${TAI_E2E_S3_SECRET_KEY:-miniosecret}"
+      MINIO_ROOT_USER: '${TAI_E2E_S3_ACCESS_KEY:-minio}'
+      MINIO_ROOT_PASSWORD: '${TAI_E2E_S3_SECRET_KEY:-miniosecret}'
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ['CMD', 'mc', 'ready', 'local']
       interval: 3s
       timeout: 3s
       retries: 30
@@ -144,13 +144,17 @@ services:
   # shared with the SUT's.
   langfuse-web:
     image: langfuse/langfuse:4.67.0
-    profiles: ["monitoring"]
+    profiles: ['monitoring']
     # No healthcheck upstream, so a crash-looping web (e.g. a bad ENCRYPTION_KEY)
     # passed `up --wait` silently. Gate readiness on the health route so a boot
     # failure surfaces loudly at the compose step, not as a downstream test
     # timeout. Next.js binds $HOSTNAME (the container id), not localhost.
     healthcheck:
-      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://$${HOSTNAME}:3000/api/public/health || exit 1"]
+      test:
+        [
+          'CMD-SHELL',
+          'wget --quiet --tries=1 --spider http://$${HOSTNAME}:3000/api/public/health || exit 1',
+        ]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -165,19 +169,19 @@ services:
       langfuse-redis:
         condition: service_healthy
     ports:
-      - "127.0.0.1:${TAI_E2E_LANGFUSE_PORT:-3000}:3000"
+      - '127.0.0.1:${TAI_E2E_LANGFUSE_PORT:-3000}:3000'
     environment:
       DATABASE_URL: postgresql://postgres:postgres@langfuse-postgres:5432/langfuse
       SALT: e2e-salt
       # Quoted: 64 bare zeros are a YAML integer, so an unquoted value reaches the
       # container as "0" and fails Langfuse's 64-hex-char (256-bit) key check.
-      ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+      ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
       NEXTAUTH_SECRET: e2e-nextauth-secret
       NEXTAUTH_URL: http://localhost:${TAI_E2E_LANGFUSE_PORT:-3000}
       # Single-node: this is one bare clickhouse with no keeper, so disable
       # Langfuse's cluster mode (else migrations emit ReplicatedMergeTree ON
       # CLUSTER and fail with "no Zookeeper configuration").
-      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      CLICKHOUSE_CLUSTER_ENABLED: 'false'
       CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
       CLICKHOUSE_URL: http://langfuse-clickhouse:8123
       CLICKHOUSE_USER: default
@@ -192,7 +196,7 @@ services:
       LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
       LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
       LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: miniosecret
-      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: 'true'
       # Headless initialization — deterministic e2e keys, no secrets.
       LANGFUSE_INIT_ORG_ID: e2e-org
       LANGFUSE_INIT_PROJECT_ID: e2e-project
@@ -209,8 +213,8 @@ services:
   # its health_check extension (13133) is probed by `otel-collector-health`.
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.162.0
-    profiles: ["monitoring"]
-    command: ["--config=/etc/otelcol/config.yaml"]
+    profiles: ['monitoring']
+    command: ['--config=/etc/otelcol/config.yaml']
     volumes:
       - ./otel-collector.yaml:/etc/otelcol/config.yaml:ro
       - otel-collector-queue:/var/lib/otelcol/queue
@@ -220,9 +224,9 @@ services:
       otel-collector-queue-init:
         condition: service_completed_successfully
     ports:
-      - "127.0.0.1:${TAI_E2E_OTEL_HTTP_PORT:-4318}:4318"
-      - "127.0.0.1:${TAI_E2E_OTEL_METRICS_PORT:-8888}:8888"
-      - "127.0.0.1:${TAI_E2E_OTEL_HEALTH_PORT:-13133}:13133"
+      - '127.0.0.1:${TAI_E2E_OTEL_HTTP_PORT:-4318}:4318'
+      - '127.0.0.1:${TAI_E2E_OTEL_METRICS_PORT:-8888}:8888'
+      - '127.0.0.1:${TAI_E2E_OTEL_HEALTH_PORT:-13133}:13133'
     environment:
       LANGFUSE_HOST: http://langfuse-web:3000
       # base64 of the compose-baked project key pair "public:secret" (langfuse-web's
@@ -233,8 +237,8 @@ services:
   # queue directory is handed to that uid before the collector starts.
   otel-collector-queue-init:
     image: busybox:1.37
-    profiles: ["monitoring"]
-    command: ["chown", "10001:10001", "/var/lib/otelcol/queue"]
+    profiles: ['monitoring']
+    command: ['chown', '10001:10001', '/var/lib/otelcol/queue']
     volumes:
       - otel-collector-queue:/var/lib/otelcol/queue
 
@@ -244,14 +248,14 @@ services:
   # to receive.
   otel-collector-health:
     image: busybox:1.37
-    profiles: ["monitoring"]
-    command: ["sleep", "infinity"]
+    profiles: ['monitoring']
+    command: ['sleep', 'infinity']
     init: true
     depends_on:
       otel-collector:
         condition: service_started
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://otel-collector:13133/"]
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://otel-collector:13133/']
       interval: 10s
       timeout: 3s
       retries: 3
@@ -260,10 +264,14 @@ services:
 
   langfuse-worker:
     image: langfuse/langfuse-worker:4.67.0
-    profiles: ["monitoring"]
+    profiles: ['monitoring']
     # The worker binds $HOSTNAME (the container's address), not localhost.
     healthcheck:
-      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://$${HOSTNAME}:3030/api/health || exit 1"]
+      test:
+        [
+          'CMD-SHELL',
+          'wget --quiet --tries=1 --spider http://$${HOSTNAME}:3030/api/health || exit 1',
+        ]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -279,9 +287,9 @@ services:
       DATABASE_URL: postgresql://postgres:postgres@langfuse-postgres:5432/langfuse
       SALT: e2e-salt
       # See langfuse-web: quoted so the key is not YAML-parsed to "0".
-      ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+      ENCRYPTION_KEY: '0000000000000000000000000000000000000000000000000000000000000000'
       # See langfuse-web: single-node clickhouse, no keeper.
-      CLICKHOUSE_CLUSTER_ENABLED: "false"
+      CLICKHOUSE_CLUSTER_ENABLED: 'false'
       CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
       CLICKHOUSE_URL: http://langfuse-clickhouse:8123
       CLICKHOUSE_USER: default
@@ -296,29 +304,29 @@ services:
       LANGFUSE_S3_EVENT_UPLOAD_REGION: us-east-1
       LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
       LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: miniosecret
-      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: 'true'
 
   langfuse-postgres:
     image: postgres:16-alpine
-    profiles: ["monitoring"]
+    profiles: ['monitoring']
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: langfuse
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
       interval: 2s
       timeout: 3s
       retries: 30
 
   langfuse-clickhouse:
     image: clickhouse/clickhouse-server:26.4.5.143
-    profiles: ["monitoring"]
+    profiles: ['monitoring']
     environment:
       CLICKHOUSE_USER: default
       CLICKHOUSE_PASSWORD: clickhouse
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      test: ['CMD', 'wget', '--spider', '-q', 'http://localhost:8123/ping']
       interval: 3s
       timeout: 3s
       retries: 30
@@ -328,7 +336,7 @@ services:
     # community-maintained AGPLv3 build, drop-in with the same `minio server`
     # entrypoint and the bundled `mc` client the healthcheck below uses.
     image: docker.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z
-    profiles: ["monitoring"]
+    profiles: ['monitoring']
     # Pre-create the event-upload bucket as a filesystem dir before minio starts,
     # exactly as langfuse's official self-hosting compose does. Without it the
     # LANGFUSE_S3_EVENT_UPLOAD_BUCKET (`langfuse`) never exists, so ingestion
@@ -341,16 +349,16 @@ services:
       MINIO_ROOT_USER: minio
       MINIO_ROOT_PASSWORD: miniosecret
     healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
+      test: ['CMD', 'mc', 'ready', 'local']
       interval: 3s
       timeout: 3s
       retries: 30
 
   langfuse-redis:
     image: redis:7
-    profiles: ["monitoring"]
+    profiles: ['monitoring']
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ['CMD', 'redis-cli', 'ping']
       interval: 2s
       timeout: 3s
       retries: 20
@@ -385,7 +393,7 @@ services:
   sandbox-engine:
     # tag 28-dind-rootless, pinned by digest so the engine base cannot float across a pull.
     image: docker:28-dind-rootless@sha256:7c3e797187e43738220462658f4586572cbd3bf009f728b21e34d9c5c06ce431
-    profiles: ["sandbox"]
+    profiles: ['sandbox']
     # One `up --wait sandbox-engine` stands the leg's whole topology up: the private
     # listener and the public peers a session's probes dial. Test scaffolding — not
     # deployment services.
@@ -395,7 +403,7 @@ services:
       sandbox-public-peers:
         condition: service_healthy
     privileged: true
-    user: "0:0"
+    user: '0:0'
     security_opt:
       - seccomp=unconfined
       - apparmor=unconfined
@@ -406,9 +414,9 @@ services:
       - sandbox-public
     ports:
       # mTLS control API on loopback for the host-run tests.
-      - "127.0.0.1:${TAI_E2E_SANDBOX_PORT:-2376}:2376"
+      - '127.0.0.1:${TAI_E2E_SANDBOX_PORT:-2376}:2376'
     volumes:
-      - "${TAI_E2E_SANDBOX_CERT_DIR:-./.sandbox-certs}:/certs/client"
+      - '${TAI_E2E_SANDBOX_CERT_DIR:-./.sandbox-certs}:/certs/client'
     # `exec` inside `su` so signals reach dockerd; DOCKER_TLS_CERTDIR is re-exported
     # because `su` resets a minimal environment.
     entrypoint:
@@ -423,8 +431,8 @@ services:
     # generated. Generous start_period covers first-boot cert generation.
     healthcheck:
       test:
-        - "CMD-SHELL"
-        - "docker --tlsverify --tlscacert /certs/client/ca.pem --tlscert /certs/client/cert.pem --tlskey /certs/client/key.pem -H tcp://127.0.0.1:2376 info >/dev/null 2>&1"
+        - 'CMD-SHELL'
+        - 'docker --tlsverify --tlscacert /certs/client/ca.pem --tlscert /certs/client/cert.pem --tlskey /certs/client/key.pem -H tcp://127.0.0.1:2376 info >/dev/null 2>&1'
       interval: 10s
       timeout: 10s
       retries: 30
@@ -436,9 +444,9 @@ services:
   # engine's resolver. E2E test scaffolding — NOT a deployment service.
   sandbox-ctrl-listener:
     image: alpine:3.20
-    profiles: ["sandbox"]
+    profiles: ['sandbox']
     environment:
-      LISTEN_PORT: "9000"
+      LISTEN_PORT: '9000'
     command:
       - sh
       - -c
@@ -447,7 +455,7 @@ services:
       sandbox-ctrl:
         ipv4_address: 10.111.0.9
     healthcheck:
-      test: ["CMD-SHELL", "netstat -lnt 2>/dev/null | grep -q \":$$LISTEN_PORT\" || exit 1"]
+      test: ['CMD-SHELL', 'netstat -lnt 2>/dev/null | grep -q ":$$LISTEN_PORT" || exit 1']
       interval: 2s
       timeout: 3s
       retries: 30
@@ -461,12 +469,12 @@ services:
   # deployment service.
   sandbox-public-peers:
     image: python:3.13-alpine
-    profiles: ["sandbox"]
+    profiles: ['sandbox']
     cap_add:
       - NET_ADMIN
     # Each role's address: an allow-list's allowed and denied entries, an engine host, a way host.
     environment:
-      LISTEN_PORT: "9000"
+      LISTEN_PORT: '9000'
       ALLOW_ADDRESS: 192.0.2.10
       DENY_ADDRESS: 192.0.2.11
       ENGINE_ADDRESS: 192.0.2.12
@@ -524,7 +532,7 @@ services:
       sandbox-public:
         ipv4_address: 192.0.2.9
     healthcheck:
-      test: ["CMD-SHELL", "test -f /tmp/ready"]
+      test: ['CMD-SHELL', 'test -f /tmp/ready']
       interval: 2s
       timeout: 3s
       retries: 30

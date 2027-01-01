@@ -27,8 +27,8 @@ import pytest
 
 from tai42_e2e import readiness
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
 from tai42_e2e.worker_lives import worker_generations
+from tai42_e2e_waiting import wait_for
 
 # The perpetual lifespan tasks the legs end. Both the interactions expiry reaper and the
 # inbound-media retention reaper run in the serve and the backend process (spawned

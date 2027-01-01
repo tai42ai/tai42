@@ -18,6 +18,7 @@ from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations import BadRequestError, ConflictError, UpstreamError, operation
 from tai42_skeleton.operations._broadcast import apply_response
 from tai42_skeleton.operations.errors import translate_orphan_env_write
+from tai42_skeleton.operations.reload_notes import UNPICKING_A_USED_TOOL_IS_REFUSED
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, merge_secret_marks
 from tai42_skeleton.settings.owned_settings import register_owned_settings_groups
 
@@ -146,14 +147,14 @@ def _set_marker_at_pointer(document: dict[str, Any], segments: list[str], marker
                 node[seg] = [] if nxt.isdigit() else {}
             node = node[seg]
         else:
-            raise ValueError(f"manifest_pointer traverses a non-container at {seg!r} in {'/'.join(segments)!r}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+            raise ValueError(f"manifest_pointer traverses a non-container at {seg!r} in {'/'.join(segments)!r}")  # noqa: TRY004 - the door answers a ``ValueError`` of the pointer as a 400 and a ``TypeError`` as a 500
     last = segments[-1]
     if isinstance(node, list):
         node[_pointer_index(node, last, segments)] = marker
     elif isinstance(node, dict):
         node[last] = marker
     else:
-        raise ValueError(f"manifest_pointer traverses a non-container at {last!r} in {'/'.join(segments)!r}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"manifest_pointer traverses a non-container at {last!r} in {'/'.join(segments)!r}")  # noqa: TRY004 - the last segment's refusal is the door's 400 too, which a ``TypeError`` is not
 
 
 def _pointer_index(node: list[Any], segment: str, segments: list[str]) -> int:
@@ -171,6 +172,7 @@ def _pointer_index(node: list[Any], segment: str, segments: list[str]) -> int:
 
 @operation(
     summary="Write a secret env value and its manifest !ENV marker together, then reload",
+    notes=(UNPICKING_A_USED_TOOL_IS_REFUSED,),
     tags=["manifest"],
     destructive=True,
     reload_gated=True,
@@ -201,11 +203,6 @@ async def set_mcp_secret_env(
     where it refuses its settings as a whole. An explicit ``key`` that is a recycle-class
     setting rolls a worker recycle as every env write does (the response's ``recycle``; this
     worker recycles itself after replying when the roll converged and it needs its own restart).
-    An ``mcp`` selection list whose ``!ENV`` marker would resolve so that a tool something still
-    uses stops being picked is refused with a 409 naming the holders, a 503 with ``code``
-    ``mcp-server-starting`` while the server's start is in progress or ``mcp-server-not-loaded``
-    while this worker has not loaded the server, or a 502 with the recorded cause when this worker
-    holds no listing for the server and its last start or bind failed, before anything is written.
     """
     segments = _parse_manifest_pointer(manifest_pointer)  # loud 400 on a non-mcp head
 

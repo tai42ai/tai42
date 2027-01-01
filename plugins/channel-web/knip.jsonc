@@ -1,0 +1,15 @@
+{
+  // Named by the build scripts alone, and the build scripts by package.json's commands, which
+  // `knip --production` does not read.
+  "entry": ["public-src/index.tsx!", "studio-src/index.tsx!", "scripts/*.mjs!"],
+  "project": [
+    "{public-src,studio-src}/**/*.{ts,tsx}!",
+    "scripts/*.mjs!",
+    // Test support: the tests read it and the product does not.
+    "!public-src/**/*.test-support.{ts,tsx}!",
+    "!public-src/test-setup.ts!",
+    "!studio-src/test-utils.tsx!",
+  ],
+  // A name its own module uses is not dead.
+  "ignoreExportsUsedInFile": true,
+}

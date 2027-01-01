@@ -10,39 +10,44 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Final, Literal, LiteralString
+from typing import Any, Final, Literal
 
-from psycopg import AsyncConnection, AsyncCursor
+from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.rows import dict_row
 from tai42_contract.media_formats import MediaConversionDeclare, MediaConversionRecord
-from tai42_kit.clients.impl.postgres import read_connection
-from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.db.owned_rows import owned_rows_pool, require_owned_rows
+from tai42_skeleton.db.owned_rows import read_owned_rows, require_owned_rows
 from tai42_skeleton.db.transactions import skeleton_transaction
 
 _STORE: Final = "media conversions store"
 
-_COLUMNS: Final = "owner, from_format, to_format, tool, file_argument, is_default, declared_by, declared_at"
+_COLUMNS: Final = sql.SQL("owner, from_format, to_format, tool, file_argument, is_default, declared_by, declared_at")
 
-_SELECT: Final = f"SELECT {_COLUMNS} FROM media_conversions"  # noqa: S608 -- constant fragment
+_SELECT: Final = sql.SQL("SELECT {columns} FROM media_conversions").format(columns=_COLUMNS)
 
-_IN_ORDER: Final = "ORDER BY owner NULLS FIRST, from_format, to_format, declared_at, tool"
+_IN_ORDER: Final = sql.SQL("ORDER BY owner NULLS FIRST, from_format, to_format, declared_at, tool")
 
-_OF_PAIR: Final = "owner IS NOT DISTINCT FROM %(owner)s AND from_format = %(from_format)s AND to_format = %(to_format)s"
+_OF_PAIR: Final = sql.SQL(
+    "owner IS NOT DISTINCT FROM %(owner)s AND from_format = %(from_format)s AND to_format = %(to_format)s"
+)
 
-_CLEAR_DEFAULT: Final = f"UPDATE media_conversions SET is_default = false WHERE {_OF_PAIR} AND is_default"  # noqa: S608 -- constant fragment
+_CLEAR_DEFAULT: Final = sql.SQL(
+    "UPDATE media_conversions SET is_default = false WHERE {of_pair} AND is_default"
+).format(of_pair=_OF_PAIR)
 
-_SET_DEFAULT: Final = f"UPDATE media_conversions SET is_default = true WHERE {_OF_PAIR} AND tool = %(tool)s"  # noqa: S608 -- constant fragment
+_SET_DEFAULT: Final = sql.SQL(
+    "UPDATE media_conversions SET is_default = true WHERE {of_pair} AND tool = %(tool)s"
+).format(of_pair=_OF_PAIR)
 
-_NONE_IS_DEFAULT: Final = f"NOT EXISTS (SELECT 1 FROM media_conversions WHERE {_OF_PAIR} AND is_default)"  # noqa: S608 -- constant fragment
+_NONE_IS_DEFAULT: Final = sql.SQL("NOT EXISTS (SELECT 1 FROM media_conversions WHERE {of_pair} AND is_default)").format(
+    of_pair=_OF_PAIR
+)
 
 # The pair's first declared becomes its default where it has none.
-_FILL_DEFAULT: Final = (
-    f"UPDATE media_conversions SET is_default = true WHERE {_OF_PAIR} AND {_NONE_IS_DEFAULT} "  # noqa: S608 -- constant fragment
-    f"AND tool = (SELECT tool FROM media_conversions WHERE {_OF_PAIR} ORDER BY declared_at, tool LIMIT 1)"
-)
+_FILL_DEFAULT: Final = sql.SQL(
+    "UPDATE media_conversions SET is_default = true WHERE {of_pair} AND {none_is_default} "
+    "AND tool = (SELECT tool FROM media_conversions WHERE {of_pair} ORDER BY declared_at, tool LIMIT 1)"
+).format(of_pair=_OF_PAIR, none_is_default=_NONE_IS_DEFAULT)
 
 type RestoreConversionOutcome = Literal["created", "updated", "skipped_existing"]
 
@@ -66,13 +71,9 @@ def _pair(owner: str | None, from_format: str, to_format: str) -> dict[str, Any]
     return {"owner": owner, "from_format": from_format, "to_format": to_format}
 
 
-async def _read(statement: LiteralString, params: Mapping[str, Any]) -> list[MediaConversionRecord]:
+async def _read(statement: sql.Composed, params: Mapping[str, Any]) -> list[MediaConversionRecord]:
     """The rows ``statement`` selects; a deployment with no skeleton database holds none."""
-    if not component_store_configured(SKELETON_COMPONENT):
-        return []
-    async with owned_rows_pool(_STORE) as pool, read_connection(pool) as conn, conn.cursor(row_factory=dict_row) as cur:
-        await cur.execute(statement, params)
-        return [MediaConversionRecord.model_validate(row) for row in await cur.fetchall()]
+    return [MediaConversionRecord.model_validate(row) for row in await read_owned_rows(_STORE, statement, params)]
 
 
 @asynccontextmanager
@@ -91,30 +92,41 @@ async def _make_default(cur: AsyncCursor[dict[str, Any]], row: Mapping[str, Any]
 
 async def _standing(cur: AsyncCursor[dict[str, Any]], row: Mapping[str, Any]) -> MediaConversionRecord | None:
     """The conversion that stands in ``row``'s list for its pair and tool."""
-    await cur.execute(f"{_SELECT} WHERE {_OF_PAIR} AND tool = %(tool)s", row)
+    await cur.execute(
+        sql.SQL("{select} WHERE {of_pair} AND tool = %(tool)s").format(select=_SELECT, of_pair=_OF_PAIR), row
+    )
     stored = await cur.fetchone()
     return None if stored is None else MediaConversionRecord.model_validate(stored)
 
 
 async def list_conversions(owner: str | None) -> list[MediaConversionRecord]:
     """Every conversion for everyone, then ``owner``'s own; each list by pair, a pair's in the order declared."""
-    return await _read(f"{_SELECT} WHERE owner IS NULL OR owner = %(owner)s {_IN_ORDER}", {"owner": owner})
+    return await _read(
+        sql.SQL("{select} WHERE owner IS NULL OR owner = %(owner)s {in_order}").format(
+            select=_SELECT, in_order=_IN_ORDER
+        ),
+        {"owner": owner},
+    )
 
 
 async def every_conversion() -> list[MediaConversionRecord]:
     """Every conversion of every list, those for everyone first, in :func:`list_conversions`' order."""
-    return await _read(f"{_SELECT} {_IN_ORDER}", {})
+    return await _read(sql.SQL("{select} {in_order}").format(select=_SELECT, in_order=_IN_ORDER), {})
 
 
 async def conversions_naming(tools: Collection[str]) -> list[MediaConversionRecord]:
     """Every conversion of every list whose tool is one of ``tools``, in :func:`list_conversions`' order."""
-    return await _read(f"{_SELECT} WHERE tool = ANY(%(tools)s) {_IN_ORDER}", {"tools": list(tools)})
+    return await _read(
+        sql.SQL("{select} WHERE tool = ANY(%(tools)s) {in_order}").format(select=_SELECT, in_order=_IN_ORDER),
+        {"tools": list(tools)},
+    )
 
 
 async def read_defaults(owners: Collection[str]) -> DefaultConversions:
     """The defaults of the list for everyone and of the own lists of ``owners``, in one read."""
     rows = await _read(
-        f"{_SELECT} WHERE is_default AND (owner IS NULL OR owner = ANY(%(owners)s))", {"owners": list(owners)}
+        sql.SQL("{select} WHERE is_default AND (owner IS NULL OR owner = ANY(%(owners)s))").format(select=_SELECT),
+        {"owners": list(owners)},
     )
     return DefaultConversions({(row.owner, row.from_format, row.to_format): row for row in rows})
 
@@ -169,7 +181,9 @@ async def remove_conversion(owner: str | None, from_format: str, to_format: str,
     """
     row = {**_pair(owner, from_format, to_format), "tool": tool}
     async with _writing() as cur:
-        await cur.execute(f"DELETE FROM media_conversions WHERE {_OF_PAIR} AND tool = %(tool)s", row)  # noqa: S608 -- constant fragment
+        await cur.execute(
+            sql.SQL("DELETE FROM media_conversions WHERE {of_pair} AND tool = %(tool)s").format(of_pair=_OF_PAIR), row
+        )
         if cur.rowcount == 0:
             return False
         await cur.execute(_FILL_DEFAULT, row)
@@ -195,8 +209,10 @@ async def restore_conversions(
         for conversion in conversions:
             row = conversion.model_dump()
             await cur.execute(
-                f"INSERT INTO media_conversions ({_COLUMNS}) VALUES (%(owner)s, %(from_format)s, %(to_format)s, "  # noqa: S608 -- constant fragment
-                "%(tool)s, %(file_argument)s, false, %(declared_by)s, %(declared_at)s) ON CONFLICT DO NOTHING",
+                sql.SQL(
+                    "INSERT INTO media_conversions ({columns}) VALUES (%(owner)s, %(from_format)s, %(to_format)s, "
+                    "%(tool)s, %(file_argument)s, false, %(declared_by)s, %(declared_at)s) ON CONFLICT DO NOTHING"
+                ).format(columns=_COLUMNS),
                 row,
             )
             if cur.rowcount > 0:
@@ -205,8 +221,11 @@ async def restore_conversions(
                 outcomes.append("skipped_existing")
             else:
                 await cur.execute(
-                    "UPDATE media_conversions SET file_argument = %(file_argument)s, declared_by = %(declared_by)s, "  # noqa: S608 -- constant fragment
-                    f"declared_at = %(declared_at)s WHERE {_OF_PAIR} AND tool = %(tool)s",
+                    sql.SQL(
+                        "UPDATE media_conversions SET file_argument = %(file_argument)s, "
+                        "declared_by = %(declared_by)s, declared_at = %(declared_at)s "
+                        "WHERE {of_pair} AND tool = %(tool)s"
+                    ).format(of_pair=_OF_PAIR),
                     row,
                 )
                 outcomes.append("updated")
@@ -217,7 +236,12 @@ async def restore_conversions(
             if overwrite:
                 await _make_default(cur, row)
             else:
-                await cur.execute(f"{_SET_DEFAULT} AND {_NONE_IS_DEFAULT}", row)
+                await cur.execute(
+                    sql.SQL("{set_default} AND {none_is_default}").format(
+                        set_default=_SET_DEFAULT, none_is_default=_NONE_IS_DEFAULT
+                    ),
+                    row,
+                )
         for conversion in conversions:
             await cur.execute(_FILL_DEFAULT, conversion.model_dump())
     return outcomes

@@ -17,9 +17,9 @@ import asyncio
 import inspect
 import sys
 import threading
-from collections.abc import Coroutine, Generator
+from collections.abc import Callable, Coroutine, Generator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, override
 
 from celery import Task, states
 from celery.backends.base import DisabledBackend
@@ -106,6 +106,7 @@ class AsyncTask(Task):
                 self._task_loops = PrivateLoops()
             return self._task_loops
 
+    @override
     def before_start(self, task_id: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
         """Drop the task where its stored state is ``REVOKED``: it was canceled before it started.
 
@@ -173,7 +174,13 @@ async def run_tool(job_id: str, /, **kwargs: Any) -> Any:
     return await run_dispatched_tool(kwargs, job_id=job_id, settings=celery_settings())
 
 
-@celery_app.task(name=CALLBACK_TASK, base=AsyncTask, bind=True)
+def _registered_task(name: str) -> Callable[[Callable[..., Any]], AsyncTask]:
+    """The decorator that makes a function the body of the app's task ``name``, bound to it."""
+    register: Any = celery_app.task(name=name, base=AsyncTask, bind=True)
+    return register
+
+
+@_registered_task(CALLBACK_TASK)
 def callback_task(self: AsyncTask, result: Any, callback: CallbackSchema | dict[str, Any]) -> Any:
     """Run ``callback``, the fields of a :class:`CallbackSchema`, over the parent task's result.
 
@@ -184,8 +191,8 @@ def callback_task(self: AsyncTask, result: Any, callback: CallbackSchema | dict[
     return self.run_async(callback_execution(result, spec, settings=celery_settings()))
 
 
-@celery_app.task(name=TOOL_EXECUTION_TASK, base=AsyncTask, bind=True)
-def tool_execution(self: AsyncTask, *args: Any, **kwargs: Any) -> Any:
+@_registered_task(TOOL_EXECUTION_TASK)
+def tool_execution(self: AsyncTask, *args: Any, **kwargs: Any) -> Any:  # noqa: ARG001 - a message of celery carries args; a tool takes names only
     """Execute one app tool on the worker (the body of every dispatched task), as the task its request id names."""
     with prevent_celery_stream_capture():
         return self.run_async(run_tool(self.request.id, **kwargs))

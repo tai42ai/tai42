@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from importlib import import_module
+from typing import Any
+
 import aiohttp
 import anyio
 import httpx
@@ -11,12 +14,13 @@ from curl_cffi.requests import exceptions as curl_errors
 from langchain_core.exceptions import ModelConnectionError, ModelRateLimitError, ModelTimeoutError
 from mcp.shared.exceptions import McpError
 from mcp.types import INVALID_PARAMS, METHOD_NOT_FOUND, URL_ELICITATION_REQUIRED, ErrorData
-from tai42_contract.errors import ErrorKind, error_kind, is_transport_error
+from tai42_contract.errors import ERROR_KIND_ATTR, ErrorKind, error_kind, is_transport_error
 
-import tai42_kit.clients.impl.curl
-import tai42_kit.clients.impl.mcp
-import tai42_kit.llm.models  # noqa: F401  (importing a client's module registers its kinds)
 from tai42_kit.clients.impl.mcp import FastMCPClient
+
+# Importing each registers the error kinds of its clients.
+import_module("tai42_kit.clients.impl.curl")
+import_module("tai42_kit.llm.models")
 
 _REQUEST = httpx.Request("GET", "http://upstream.invalid/")
 
@@ -76,7 +80,7 @@ def _stub_mcp_client_cls() -> type[FastMCPClient]:
     """A FastMCP pooled client over a stub session (fresh class per test: the pool is keyed by class)."""
 
     class _StubFastMCPClient(FastMCPClient):
-        async def _create(self, **kwargs):
+        async def _create(self, **kwargs) -> Any:
             return _StubSession()
 
         async def _close(self, client):
@@ -124,7 +128,7 @@ async def test_a_wrapper_raised_from_a_stamped_408_resolves_timed_out_and_is_not
 
 async def test_an_already_stamped_mcp_error_keeps_its_stamp():
     err = McpError(ErrorData(code=INVALID_PARAMS, message="m"))
-    err.__tai_error_kind__ = ErrorKind.CONFLICT  # type: ignore[attr-defined]
+    setattr(err, ERROR_KIND_ATTR, ErrorKind.CONFLICT)
     raised = await _raise_inside_lease(err)
     assert error_kind(raised) is ErrorKind.CONFLICT
 

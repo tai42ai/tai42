@@ -51,9 +51,20 @@ class KitFakeRedis(aioredis.FakeRedis, KitAsyncRedis):
         super().__init__(*args, **kwargs)
 
     @classmethod
-    def from_url(cls, url: str, **kwargs: Any) -> KitFakeRedis:
+    def from_url(
+        cls,
+        url: str,
+        single_connection_client: bool = False,
+        auto_close_connection_pool: bool | None = None,
+        **kwargs: Any,
+    ) -> KitFakeRedis:
         """``fakeredis``'s client for ``url``, its connections :data:`KitFakeConnection`."""
         kwargs.setdefault("connection_class", KitFakeConnection)
-        client = super().from_url(url, **kwargs)
+        client = super().from_url(
+            url,
+            single_connection_client=single_connection_client,
+            auto_close_connection_pool=auto_close_connection_pool,
+            **kwargs,
+        )
         assert isinstance(client, cls)
         return client

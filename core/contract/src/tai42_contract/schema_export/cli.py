@@ -38,12 +38,12 @@ def main(argv: list[str] | None = None) -> int:
         committed = json.loads(committed_path.read_text(encoding="utf-8"))
         drift = bundle_drift(fresh, committed)
         if not drift:
-            print(f"served-document bundle is fresh ({committed_path}).", file=sys.stderr)
+            sys.stderr.write(f"served-document bundle is fresh ({committed_path}).\n")
             return 0
-        print(f"served-document bundle at {committed_path} is stale:", file=sys.stderr)
+        sys.stderr.write(f"served-document bundle at {committed_path} is stale:\n")
         for line in drift:
-            print(f"  - {line}", file=sys.stderr)
-        print("regenerate with: tai42-contract-schemas --out <path>", file=sys.stderr)
+            sys.stderr.write(f"  - {line}\n")
+        sys.stderr.write("regenerate with: tai42-contract-schemas --out <path>\n")
         return 1
 
     text = bundle_json(fresh)
@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(text)
     else:
         Path(args.out).write_text(text, encoding="utf-8")
-        print(f"Wrote served-document bundle to {args.out}", file=sys.stderr)
+        sys.stderr.write(f"Wrote served-document bundle to {args.out}\n")
     return 0
 
 

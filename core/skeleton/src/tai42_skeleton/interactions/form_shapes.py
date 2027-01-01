@@ -12,9 +12,10 @@ door and every in-form check have one owner of the rules.
 The typed string formats are asserted by :data:`FORM_FORMAT_CHECKER`. python-jsonschema treats
 ``format`` as a bare annotation unless a ``FormatChecker`` carrying a checker for it is passed, and
 its default set needs packages the skeleton does not declare, so the checker carries exactly the
-form formats: each value's shape is the platform's one regex (:data:`FORMAT_PATTERNS`, shared with
-every surface's client-side check) and a ``date``/``time``/``date-time`` must also name a real
-calendar value (by the stdlib). Every other format stays an annotation.
+form formats: a ``date`` is what :func:`~tai42_contract.interactions.models.is_iso_date` takes, each
+other value's shape is the platform's one regex (:data:`FORMAT_PATTERNS`, shared with every surface's
+client-side check), and a ``time``/``date-time`` must also name a real calendar value (by the stdlib).
+Every other format stays an annotation.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from typing import Any, NamedTuple, cast
 import jsonschema
 from tai42_contract.interactions import AnswerFormat, FormShapeError, FormShapeKind, QuestionFormat, shape_reply
 from tai42_contract.interactions.models.form_choices import named_choices
+from tai42_contract.interactions.models.form_dates import is_iso_date
 from tai42_kit.interactions import options_with_times_written, with_times_written
 from tai42_kit.interactions.form_fields import FormFields, own_fields
 from tai42_kit.interactions.form_shown import shown_form
@@ -56,15 +58,7 @@ def _shape_matches(form_format: str, value: str) -> bool:
 
 def _is_date(value: object) -> bool:
     """A ``date`` value is ``YYYY-MM-DD`` (zero-padded) naming a real calendar date."""
-    if not isinstance(value, str):
-        return True
-    if not _shape_matches("date", value):
-        return False
-    try:
-        datetime.date.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
+    return not isinstance(value, str) or is_iso_date(value)
 
 
 def _is_time(value: object) -> bool:
@@ -178,7 +172,7 @@ def _form_schema(question: QuestionFormat) -> tuple[dict[str, Any], dict[str, An
     payload = question.format_payload or {}
     schema = payload.get("schema")
     if not isinstance(schema, dict):
-        raise ValueError("form_shape_errors needs a FORM question carrying an object schema")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError("form_shape_errors needs a FORM question carrying an object schema")  # noqa: TRY004 - the answer check catches this function's documented ValueError, whatever is wrong
     data = payload.get("data")
     if isinstance(data, dict) and (options := send_options(data)):
         written = options_with_times_written(schema, options, question.time_zone)

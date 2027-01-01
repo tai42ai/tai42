@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Any, Final, NamedTuple, cast
+from typing import Any, Final, NamedTuple, cast, override
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import AnyMessage, BaseMessage, ToolMessage
@@ -161,12 +161,17 @@ def left_pause_ends(messages: Sequence[BaseMessage]) -> list[ToolMessage]:
 class PauseMiddleware(AgentMiddleware):
     """Stop the loop once for a step's pauses, and put their answers in their tool calls' places on resume."""
 
-    name: str = "ModelCallPauseMiddleware"
+    @property
+    @override
+    def name(self) -> str:
+        return "ModelCallPauseMiddleware"
 
+    @override
     def before_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         """Stop for the step's pauses, or put their answers in place on resume."""
         return _park_or_resume(state["messages"])
 
+    @override
     async def abefore_model(self, state: Any, runtime: Any) -> dict[str, Any] | None:
         """Stop for the step's pauses, or put their answers in place on resume."""
         return _park_or_resume(state["messages"])

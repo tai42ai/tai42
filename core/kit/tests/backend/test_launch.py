@@ -379,7 +379,7 @@ async def test_a_runtime_that_pulls_no_work_waits_for_the_boot_too(
         gated.set()
         await wait_until_ready()
 
-    lifecycle.wait_until_ready = _ready  # type: ignore[method-assign]
+    lifecycle.wait_until_ready = _ready
     task = asyncio.create_task(backend_cls().launch(["reporter"]))
     await asyncio.wait_for(gated.wait(), timeout=WAIT_TIMEOUT_S)
     runtime = runtime_cls.latest

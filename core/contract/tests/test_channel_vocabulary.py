@@ -37,6 +37,8 @@ from tai42_contract.interactions.models import (
     validate_action_url,
 )
 
+from ._refusals import assert_frozen
+
 
 def _image() -> MediaItem:
     return MediaItem(kind=MediaKind.IMAGE, url="https://cdn.example/i.png")
@@ -132,8 +134,7 @@ def test_location_name_and_address_bounds():
 
 def test_location_is_frozen():
     loc = LocationElement(latitude=1, longitude=2)
-    with pytest.raises(ValidationError):
-        loc.latitude = 3  # type: ignore[misc]
+    assert_frozen(loc)
 
 
 # -- validate_action_url + options -----------------------------------------------------
@@ -203,7 +204,7 @@ def test_link_option_bounds():
 
 def test_option_is_discriminated_bare_string_rejected():
     with pytest.raises(ValidationError):
-        ChannelNotification(message="m", options=["bare"])  # type: ignore[list-item]
+        ChannelNotification.model_validate({"message": "m", "options": ["bare"]})
 
 
 # -- OptionSection + sectioned lists ---------------------------------------------------
@@ -332,8 +333,7 @@ def test_template_parameters_optional_and_non_empty_when_present():
 
 def test_template_is_frozen():
     t = ChannelTemplate(name="t", language="en")
-    with pytest.raises(ValidationError):
-        t.name = "x"  # type: ignore[misc]
+    assert_frozen(t)
 
 
 # -- AnswerPart mirror -----------------------------------------------------------------

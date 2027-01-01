@@ -70,7 +70,7 @@ def _interrupt_recorded_only(world: SessionWorld) -> None:
     async def interrupt(rt: SessionRuntime) -> None:
         world.kind.calls.append("interrupt")
 
-    world.kind.interrupt = interrupt  # type: ignore[method-assign]
+    world.kind.interrupt = interrupt
 
 
 def _the_end_write(events: list[LoggedEvent]) -> list[LoggedEvent]:
@@ -178,7 +178,7 @@ async def test_a_turn_the_engine_s_end_cut_takes_its_frameless_usage_onto_its_ro
         await park_until(world.kind.hold_turn)
         yield UsageEvent(data=reported)
 
-    world.kind.turn = turn  # type: ignore[method-assign,assignment]
+    world.kind.turn = turn
     session_id = await world.opened()
     await world.turn_held(session_id, "deploy")
 

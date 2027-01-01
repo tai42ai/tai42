@@ -7,6 +7,8 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from pydantic import ValidationError
 
+from .._refusals import assert_frozen
+
 
 def test_reply_window_is_exported_from_the_channels_package():
     import tai42_contract.channels as channels
@@ -29,7 +31,7 @@ def test_open_window_carries_its_close_time():
 def test_closed_and_none_carry_no_close_time(state: str):
     from tai42_contract.channels import ReplyWindow
 
-    window = ReplyWindow(state=state, closes_at=None)  # type: ignore[arg-type]
+    window = ReplyWindow.model_validate({"state": state, "closes_at": None})
     assert window.state == state
     assert window.closes_at is None
 
@@ -46,7 +48,7 @@ def test_closed_or_none_with_a_close_time_is_refused(state: str):
     from tai42_contract.channels import ReplyWindow
 
     with pytest.raises(ValidationError, match="closes_at"):
-        ReplyWindow(state=state, closes_at=datetime(2026, 10, 22, tzinfo=UTC))  # type: ignore[arg-type]
+        ReplyWindow.model_validate({"state": state, "closes_at": datetime(2026, 10, 22, tzinfo=UTC)})
 
 
 def test_a_naive_close_time_is_refused():
@@ -60,7 +62,7 @@ def test_an_unknown_state_is_refused():
     from tai42_contract.channels import ReplyWindow
 
     with pytest.raises(ValidationError):
-        ReplyWindow(state="ajar", closes_at=None)  # type: ignore[arg-type]
+        ReplyWindow.model_validate({"state": "ajar", "closes_at": None})
 
 
 def test_an_unknown_key_is_refused():
@@ -93,8 +95,7 @@ def test_reply_window_is_frozen():
     from tai42_contract.channels import ReplyWindow
 
     window = ReplyWindow(state="none", closes_at=None)
-    with pytest.raises(ValidationError):
-        window.state = "closed"  # type: ignore[misc]
+    assert_frozen(window)
 
 
 def test_close_time_is_held_in_whole_seconds_rounded_down():

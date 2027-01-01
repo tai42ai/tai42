@@ -242,7 +242,7 @@ class SandboxSession(SessionSandbox):
         """End this session: :meth:`Sandbox.destroy_session` on its id."""
 
 
-class Sandbox(NeedsSettings):
+class Sandbox(NeedsSettings, ABC):
     """Abstract sandbox provider for a Tai app.
 
     A provider creates, sleeps, wakes and destroys :class:`SandboxSession` instances over

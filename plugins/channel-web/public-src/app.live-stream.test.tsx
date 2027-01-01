@@ -100,9 +100,9 @@ describe('the conversation a reaction enters', () => {
     await tap(user);
 
     expect(api.reactToMessage).toHaveBeenCalledTimes(1);
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'React' })).not.toHaveAttribute('aria-disabled'),
-    );
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'React' })).not.toHaveAttribute('aria-disabled');
+    });
     expect(screen.getByText('hi')).toBeInTheDocument();
     expect(api.openChatStream).toHaveBeenCalledTimes(1);
   });

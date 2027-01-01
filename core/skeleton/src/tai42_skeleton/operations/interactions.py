@@ -724,7 +724,7 @@ async def list_pending_interactions(limit: int = DEFAULT_PENDING_INTERACTIONS_LI
         return {"items": [], "count": 0, "unreadable": []}
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        items, unreadable = await store.list_pending(r, now=datetime.now(UTC), limit=limit, readable=reader.reads)
+        items, unreadable = await store.list_pending(r, limit=limit, readable=reader.reads)
     return {
         "items": items,
         "count": len(items),

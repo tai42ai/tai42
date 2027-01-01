@@ -28,6 +28,7 @@ from .conftest import (
     BufferedWriterSubclass,
     FileIOSubclass,
     OnceRebindableHandler,
+    OpenText,
     Register,
     SavedStreamHandler,
     StreamFixedHandler,
@@ -65,10 +66,10 @@ def _drop_copied_attribute(stream: object, name: str) -> None:
 
 
 def test_a_built_raw_whose_close_raises_on_a_rollback_still_puts_every_binding_back(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    register: Register, open_text: OpenText, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     path = tmp_path / "stderr.log"
-    stderr = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    stderr = open_text(path)
     monkeypatch.setattr(sys, "stderr", stderr)
     fd = stderr.fileno()
     flushes: list[None] = []
@@ -119,7 +120,9 @@ def test_every_inherited_raw_layer_over_a_descriptor_is_closed_whatever_closing_
     owning = logging.FileHandler(path, encoding="utf-8")
     owning_old = text_stream(owning.stream)
     fd = owning_old.fileno()
-    borrowing = logging.StreamHandler(open(fd, "w", encoding="utf-8", closefd=False))  # noqa: SIM115
+    inherited_text = open(fd, "w", encoding="utf-8", closefd=False)  # noqa: SIM115 - the test drops it to have it finalised
+    borrowing = logging.StreamHandler(inherited_text)
+    del inherited_text
     borrowing_old = text_stream(borrowing.stream)
     inherited_raws = raw_of(owning_old), raw_of(borrowing_old)
     register(owning, borrowing)
@@ -157,6 +160,7 @@ def test_every_inherited_raw_layer_over_a_descriptor_is_closed_whatever_closing_
 @pytest.mark.parametrize("borrowed_first", [False, True])
 def test_a_close_that_finds_its_descriptor_closed_before_the_hook_freed_it_is_reported(
     register: Register,
+    open_text: OpenText,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capfd: pytest.CaptureFixture[str],
@@ -166,7 +170,7 @@ def test_a_close_that_finds_its_descriptor_closed_before_the_hook_freed_it_is_re
     handler = logging.FileHandler(path, encoding="utf-8")
     old = text_stream(handler.stream)
     fd = old.fileno()
-    borrowing = [logging.StreamHandler(open(fd, "w", encoding="utf-8", closefd=False))] if borrowed_first else []  # noqa: SIM115
+    borrowing = [logging.StreamHandler(open_text(fd, closefd=False))] if borrowed_first else []
     closed_beneath: list[None] = []
 
     def flush_closing_the_descriptor() -> None:
@@ -198,11 +202,15 @@ def test_a_close_that_finds_its_descriptor_closed_before_the_hook_freed_it_is_re
 
 
 def test_what_a_close_raises_before_the_ebadf_of_a_descriptor_already_freed_is_reported(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register,
+    open_text: OpenText,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
 ):
     fd = os.open(tmp_path / "file.log", os.O_WRONLY | os.O_CREAT)
-    first = logging.StreamHandler(open(fd, "w", encoding="utf-8"))  # noqa: SIM115
-    second = logging.StreamHandler(open(fd, "w", encoding="utf-8"))  # noqa: SIM115
+    first = logging.StreamHandler(open_text(fd))
+    second = logging.StreamHandler(open_text(fd))
     # The first close frees the number, so the second one's close of it raises ``EBADF``, chained to
     # what its ``flush`` raised before.
     monkeypatch.setattr(raw_of(text_stream(second.stream)), "flush", _flush_raising)
@@ -224,7 +232,7 @@ def test_what_a_close_raises_before_the_ebadf_of_a_descriptor_already_freed_is_r
             text_stream(second.stream).close()
 
 
-def _dup2_failing(fd: int, fd2: int, inheritable: bool = True) -> int:
+def _dup2_failing(_source: int, _target: int, inheritable: bool = True) -> int:
     raise OSError(errno.EBUSY, os.strerror(errno.EBUSY))
 
 
@@ -274,11 +282,15 @@ def test_a_descriptor_that_cannot_be_put_back_leaves_its_handler_on_its_inherite
 
 
 def test_a_descriptor_no_raw_layer_owns_is_never_held_as_a_duplicate_so_its_rebuild_never_puts_it_back(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register,
+    open_text: OpenText,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
 ):
     path = tmp_path / "borrowed.log"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT)
-    handler = logging.StreamHandler(open(fd, "w", encoding="utf-8", closefd=False))  # noqa: SIM115
+    handler = logging.StreamHandler(open_text(fd, closefd=False))
     old = text_stream(handler.stream)
     register(handler)
 
@@ -328,12 +340,13 @@ def test_a_descriptor_that_cannot_be_put_back_reports_each_error_closing_a_raw_l
 @pytest.mark.parametrize("rolled_back_by", ["a handler that does not read back", "a raise"])
 def test_a_descriptor_that_cannot_be_put_back_after_a_rollback_leaves_no_stream_open_over_it(
     register: Register,
+    open_text: OpenText,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capfd: pytest.CaptureFixture[str],
     rolled_back_by: str,
 ):
-    stream = open(tmp_path / "file.log", "w", encoding="utf-8")  # noqa: SIM115
+    stream = open_text(tmp_path / "file.log")
     fd = stream.fileno()
     handler = logging.StreamHandler(stream)
     if rolled_back_by == "a raise":
@@ -376,6 +389,7 @@ def _written_through_raises(write: Callable[[], object]) -> None:
 @pytest.mark.parametrize("owner", ["sys.stderr", "the handler"])
 def test_a_descriptor_that_cannot_be_put_back_closes_every_buffered_writer_over_it(
     register: Register,
+    open_text: OpenText,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capfd: pytest.CaptureFixture[str],
@@ -383,13 +397,13 @@ def test_a_descriptor_that_cannot_be_put_back_closes_every_buffered_writer_over_
 ):
     fd = os.open(tmp_path / "stderr.log", os.O_WRONLY | os.O_CREAT)
     if owner == "sys.stderr":
-        stderr = open(fd, "w", encoding="utf-8")  # noqa: SIM115
-        dunder = open(fd, "w", encoding="utf-8", closefd=False)  # noqa: SIM115
+        stderr = open_text(fd)
+        dunder = open_text(fd, closefd=False)
         handler = logging.StreamHandler(dunder)
         register(logging.lastResort, handler)
     else:
-        stderr = dunder = open(fd, "w", encoding="utf-8", closefd=False)  # noqa: SIM115
-        handler = logging.StreamHandler(open(fd, "w", encoding="utf-8"))  # noqa: SIM115
+        stderr = dunder = open_text(fd, closefd=False)
+        handler = logging.StreamHandler(open_text(fd))
         register(handler)
     other = tmp_path / "other.log"
 
@@ -403,7 +417,7 @@ def test_a_descriptor_that_cannot_be_put_back_closes_every_buffered_writer_over_
 
             _written_through_raises(lambda: handler.stream.write("handler line\n"))
             _written_through_raises(lambda: print("print to sys.stderr", file=sys.stderr))
-            _written_through_raises(lambda: sys.__stderr__.write("sys.__stderr__ line\n"))  # pyright: ignore[reportOptionalMemberAccess]
+            _written_through_raises(lambda: print("sys.__stderr__ line", file=sys.__stderr__))
             assert unraisable == []
             assert capfd.readouterr().err == ""
         finally:
@@ -412,11 +426,15 @@ def test_a_descriptor_that_cannot_be_put_back_closes_every_buffered_writer_over_
 
 
 def test_a_descriptor_that_cannot_be_put_back_is_reported_once_with_every_buffered_writer_over_it(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register,
+    open_text: OpenText,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
 ):
     fd = os.open(tmp_path / "file.log", os.O_WRONLY | os.O_CREAT)
-    owning = logging.StreamHandler(open(fd, "w", encoding="utf-8"))  # noqa: SIM115
-    borrowing = logging.StreamHandler(open(fd, "w", encoding="utf-8", closefd=False))  # noqa: SIM115
+    owning = logging.StreamHandler(open_text(fd))
+    borrowing = logging.StreamHandler(open_text(fd, closefd=False))
     register(owning, borrowing)
     other = tmp_path / "other.log"
 
@@ -441,10 +459,14 @@ def test_a_descriptor_that_cannot_be_put_back_is_reported_once_with_every_buffer
 
 
 def test_a_descriptor_that_cannot_be_put_back_closes_a_buffered_writer_subclass_over_it(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register,
+    open_text: OpenText,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
 ):
     fd = os.open(tmp_path / "file.log", os.O_WRONLY | os.O_CREAT)
-    owning = logging.StreamHandler(open(fd, "w", encoding="utf-8"))  # noqa: SIM115
+    owning = logging.StreamHandler(open_text(fd))
     subclassed = logging.StreamHandler(
         io.TextIOWrapper(BufferedWriterSubclass(io.FileIO(fd, "w", closefd=False)), encoding="utf-8")
     )
@@ -472,15 +494,15 @@ def test_a_descriptor_that_cannot_be_put_back_closes_a_buffered_writer_subclass_
 
 
 def test_a_descriptor_that_cannot_be_put_back_beneath_sys_stderr_leaves_the_report_to_sys_dunder_stderr(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    register: Register, open_text: OpenText, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     last_resort = logging.lastResort
     assert last_resort is not None
     register(last_resort)
     fd = os.open(tmp_path / "stderr.log", os.O_WRONLY | os.O_CREAT)
-    stderr = open(fd, "w", encoding="utf-8")  # noqa: SIM115
+    stderr = open_text(fd)
     dunder_path = tmp_path / "dunder.log"
-    dunder = open(dunder_path, "w", encoding="utf-8")  # noqa: SIM115
+    dunder = open_text(dunder_path)
     monkeypatch.setattr(sys, "stderr", stderr)
     monkeypatch.setattr(sys, "__stderr__", dunder)
     dup2 = os.dup2
@@ -521,18 +543,19 @@ class _ClosedStreamRefusingHandler(logging.StreamHandler[TextIO]):
 @pytest.mark.parametrize("another_handler", [True, False])
 def test_a_handler_that_raises_when_put_back_after_a_failed_put_back_is_named_and_every_other_is_put_back(
     register: Register,
+    open_text: OpenText,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capfd: pytest.CaptureFixture[str],
     another_handler: bool,
 ):
     fd = os.open(tmp_path / "file.log", os.O_WRONLY | os.O_CREAT)
-    refusing = _ClosedStreamRefusingHandler(open(fd, "w", encoding="utf-8"))  # noqa: SIM115
+    refusing = _ClosedStreamRefusingHandler(open_text(fd))
     refusing_old = text_stream(refusing.stream)
     register(refusing)
     borrowing = None
     if another_handler:
-        borrowing = logging.StreamHandler(open(fd, "w", encoding="utf-8", closefd=False))  # noqa: SIM115
+        borrowing = logging.StreamHandler(open_text(fd, closefd=False))
         register(borrowing)
     borrowing_old = None if borrowing is None else borrowing.stream
     other = tmp_path / "other.log"
@@ -563,10 +586,14 @@ def test_a_handler_that_raises_when_put_back_after_a_failed_put_back_is_named_an
 
 
 def test_a_handler_that_refuses_the_rebind_is_not_put_back_after_a_failed_put_back(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register,
+    open_text: OpenText,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
 ):
     fd = os.open(tmp_path / "file.log", os.O_WRONLY | os.O_CREAT)
-    old = open(fd, "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(fd)
     fixed = StreamFixedHandler(old)
     fixed.set_name("fixed")
     register(fixed)
@@ -592,10 +619,14 @@ def test_a_handler_that_refuses_the_rebind_is_not_put_back_after_a_failed_put_ba
 
 
 def test_a_descriptor_that_cannot_be_put_back_leaves_a_raw_layer_subclass_over_it_open_and_reports_what_it_reads(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register,
+    open_text: OpenText,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
 ):
     fd = os.open(tmp_path / "file.log", os.O_WRONLY | os.O_CREAT)
-    old = open(fd, "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(fd)
     owning = logging.StreamHandler(old)
     owning.set_name("owning")
     sub_raw = FileIOSubclass(fd, "w", closefd=False)
@@ -624,10 +655,14 @@ def test_a_descriptor_that_cannot_be_put_back_leaves_a_raw_layer_subclass_over_i
 
 
 def test_a_handler_that_refuses_the_rollback_is_not_put_back_again_after_a_failed_put_back(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register,
+    open_text: OpenText,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
 ):
     fd = os.open(tmp_path / "file.log", os.O_WRONLY | os.O_CREAT)
-    old = open(fd, "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(fd)
     refusing = OnceRebindableHandler(old)
     refusing.set_name("refusing")
     # A handler that does not read back the stream rebuilt for it, so the rebuild is rolled back.

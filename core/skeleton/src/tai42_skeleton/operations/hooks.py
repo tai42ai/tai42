@@ -261,7 +261,7 @@ async def register_hook(
     target_name: str,
     runs_as: str | None = None,
     tool_kwargs: dict[str, Any] | None = None,
-    input: SessionInput | None = None,  # noqa: A002 - the request member's name
+    input: SessionInput | None = None,  # noqa: A002 - the field's name in a hook's registration
     condition: _HOOK_CONDITION_PARAM = None,
     start_expr: _HOOK_START_EXPR_PARAM = None,
     cancel_expr: _HOOK_CANCEL_EXPR_PARAM = None,
@@ -622,7 +622,7 @@ async def list_hook_runs(
     errors=[NotFoundError, ConflictError],
     response_model=HookRunView,
 )
-async def retry_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
+async def retry_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the path parameter's name in the route that retries a hook run
     """Re-queue a failed hook run as a fresh run with the same id, and so the same idempotency key.
 
     A run whose hook started its tool replays that start alone; any other runs its hook again on
@@ -666,7 +666,7 @@ async def retry_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the door's 
     errors=[NotFoundError, ConflictError],
     response_model=HookRunDiscarded,
 )
-async def discard_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
+async def discard_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the path parameter's name in the route that discards a hook run
     """Delete a failed hook run for good: its hook never runs again for that event.
 
     A run of a hook out of the caller's reach is a 404.

@@ -408,7 +408,7 @@ def _bind_in_process(config: uvicorn.Config) -> list[socket.socket]:
     try:
         socks = asyncio.run(_bind_every_address(config), loop_factory=config.get_loop_factory())
     except OSError as exc:
-        logger.error(exc)  # noqa: TRY400 a refusal with its reason, not an unexpected error — no traceback
+        logger.error(exc)  # noqa: TRY400 - an address in use is the operator's to change, its reason the whole line
         sys.exit(STARTUP_FAILURE)
     host = f"[{config.host}]" if ":" in config.host else config.host
     port = socks[0].getsockname()[1]

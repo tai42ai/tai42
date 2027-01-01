@@ -70,8 +70,7 @@ def no_library_rows_store(monkeypatch: pytest.MonkeyPatch) -> None:
     for module in (own_set, jq_library_section):
         monkeypatch.setattr(module, "write_library_files", store.write_library_files)
     monkeypatch.setattr(writes, "require_library_store", store.require_library_store)
-    for module in (store, owned_rows):
-        monkeypatch.setattr(module, "component_store_configured", lambda _component: False)
+    monkeypatch.setattr(owned_rows, "component_store_configured", lambda _component: False)
 
 
 __all__ = ["LibraryRows", "copy_of", "install_library_rows", "no_library_rows_store"]

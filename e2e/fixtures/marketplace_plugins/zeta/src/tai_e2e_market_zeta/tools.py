@@ -5,7 +5,8 @@ manifest patch + reload makes it live in the serving process. The reported
 ``dist_version`` reads the installed distribution's metadata, so a test proves
 exactly which wheel is live in the process that answered. Zeta is the
 plugin-compat fixture: its wheels are forged per spec with a stamped contract
-range, so the same tool proves which COMPAT posture the live wheel declares."""
+range, so the same tool proves which COMPAT posture the live wheel declares.
+"""
 
 from __future__ import annotations
 

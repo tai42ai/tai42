@@ -9,6 +9,7 @@ cannot rebuild, so the hook has exactly one failure to report.
 from __future__ import annotations
 
 import codecs
+import contextlib
 import errno
 import gc
 import io
@@ -17,7 +18,7 @@ import os
 import select
 import socket
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Buffer, Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
@@ -67,28 +68,25 @@ def _pending(reader: int) -> bytes:
 
 @dataclass
 class _Pipes:
-    """Text streams over pipes, each of the standard library's own layers; every one is closed at the end."""
+    """Text streams over pipes, each of the standard library's own layers; every one is closed as ``opened`` ends."""
 
-    readers: list[int] = field(default_factory=list)
-    streams: list[io.TextIOWrapper] = field(default_factory=list)
+    opened: contextlib.ExitStack
 
     def stream(self, encoding: str = "utf-8") -> tuple[int, io.TextIOWrapper]:
         """A pipe's read end, and a text stream over its write end."""
         reader, writer = os.pipe()
-        stream = open(writer, "w", encoding=encoding)  # noqa: SIM115
-        self.readers.append(reader)
-        self.streams.append(stream)
-        return reader, stream
+        self.opened.callback(os.close, reader)
+        return reader, self.over(writer, encoding=encoding)
+
+    def over(self, writer: int, encoding: str = "utf-8") -> io.TextIOWrapper:
+        """A text stream over the pipe's write end ``writer``."""
+        return self.opened.enter_context(open(writer, "w", encoding=encoding))
 
 
 @pytest.fixture
 def pipes() -> Iterator[_Pipes]:
-    made = _Pipes()
-    yield made
-    for stream in made.streams:
-        stream.close()
-    for reader in made.readers:
-        os.close(reader)
+    with contextlib.ExitStack() as opened:
+        yield _Pipes(opened)
 
 
 class _Proxy:
@@ -131,7 +129,7 @@ def _read_once_closed(close: Callable[[], object], path: Path) -> Callable[[], b
 
 def _a_codecs_writer(tmp_path: Path) -> _Shape:
     path = tmp_path / "codecs.log"
-    target = open(path, "wb")  # noqa: SIM115
+    target = open(path, "wb")  # noqa: SIM115 - closed as what it received is read
     writer = codecs.getwriter("utf-8")(target)
     return _Shape(writer, _read_once_closed(target.close, path))
 
@@ -155,7 +153,8 @@ def _a_text_stream_over_a_bytes_io(tmp_path: Path) -> _Shape:
 
 def _a_text_stream_whose_buffer_raises(tmp_path: Path) -> _Shape:
     path = tmp_path / "unreadable.log"
-    stream = UnreadableBufferText(open(path, "wb"), encoding="utf-8")  # noqa: SIM115
+    target = open(path, "wb")  # noqa: SIM115 - the text stream over it closes it
+    stream = UnreadableBufferText(target, encoding="utf-8")
     return _Shape(stream, _read_once_closed(stream.close, path))
 
 
@@ -169,14 +168,14 @@ def _a_text_proxy_whose_buffer_raises(tmp_path: Path) -> _Shape:
 
 def _a_closed_standard_stream(tmp_path: Path) -> _Shape:
     path = tmp_path / "closed.log"
-    stream = open(path, "w", encoding="utf-8")  # noqa: SIM115
-    stream.close()
+    with open(path, "w", encoding="utf-8") as stream:
+        pass
     return _Shape(stream, path.read_bytes)
 
 
 def _a_detached_standard_stream(tmp_path: Path) -> _Shape:
     path = tmp_path / "detached.log"
-    stream = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    stream = open(path, "w", encoding="utf-8")  # noqa: SIM115 - a detached stream can no longer be closed
     buffer = stream.detach()
     return _Shape(stream, _read_once_closed(buffer.close, path))
 
@@ -190,8 +189,8 @@ class _PythonRaw(io.RawIOBase):
     def writable(self) -> bool:
         return True
 
-    def write(self, data: object) -> int:
-        chunk = bytes(data)  # pyright: ignore[reportArgumentType]
+    def write(self, data: Buffer) -> int:
+        chunk = bytes(data)
         self.received += chunk
         return len(chunk)
 
@@ -404,15 +403,13 @@ def test_no_stderr_and_no_dunder_stderr_take_no_report(
 def _reader_gone(pipes: _Pipes) -> io.TextIOWrapper:
     reader, writer = os.pipe()
     os.close(reader)
-    stream = open(writer, "w", encoding="utf-8")  # noqa: SIM115
-    pipes.streams.append(stream)
-    return stream
+    return pipes.over(writer)
 
 
 def _closed_beneath(pipes: _Pipes) -> io.TextIOWrapper:
     reader, writer = os.pipe()
     os.close(reader)
-    stream = open(writer, "w", encoding="utf-8")  # noqa: SIM115
+    stream = pipes.over(writer)
     os.close(writer)
     return stream
 

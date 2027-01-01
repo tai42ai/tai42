@@ -73,17 +73,17 @@ def queued(monkeypatch) -> set[str]:
     return ids
 
 
-def _reply(reply_id: str = "session-s1-7", **fields: object) -> SessionReply:
+def _reply(reply_id: str = "session-s1-7", **fields: Any) -> SessionReply:
     """A reply of the session ``s1``: its text names it, a line names no session."""
     text = fields.pop("text", "the answer")
     return SessionReply(
         reply_id=reply_id,
         route_name="line",
-        address=fields.pop("address", ADDRESS),  # type: ignore[arg-type]
-        text=text,  # type: ignore[arg-type]
-        inbound_kind=fields.pop("inbound_kind", "message"),  # type: ignore[arg-type]
-        session_id=fields.pop("session_id", None if text is None else "s1"),  # type: ignore[arg-type]
-        **fields,  # type: ignore[arg-type]
+        address=fields.pop("address", ADDRESS),
+        text=text,
+        inbound_kind=fields.pop("inbound_kind", "message"),
+        session_id=fields.pop("session_id", None if text is None else "s1"),
+        **fields,
     )
 
 

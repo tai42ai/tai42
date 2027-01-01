@@ -44,7 +44,7 @@ class Connected:
 ClientFactory = Callable[[ConnectPoint], ClaudeSDKClient]
 
 
-class ResumeRefused(Exception):  # noqa: N818 - the word of what Claude Code did
+class ResumeRefused(Exception):  # noqa: N818 - a refused resume is reported and the conversation connects anew
     """Claude Code read the resume and refused it; ``error`` is what the session is told."""
 
     def __init__(self, refusal: ResultError) -> None:

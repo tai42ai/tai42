@@ -11,7 +11,7 @@ import { resolve } from 'node:path';
 
 import type { PluginContext, RoutePanelContribution } from '@tai42/studio-sdk';
 import { screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 
 import { register } from './index';
 import { getMountBase } from './mount-base';
@@ -62,10 +62,12 @@ describe('register', () => {
     const { context, panels } = recordingContext({});
     register(context);
     expect(getMountBase()).toBeNull();
-    expect(panels[0]?.channel).toBe('web');
-    expect(panels[0]?.requiredCapabilities).toBeUndefined();
+    const [panel] = panels;
+    assert.exists(panel);
+    expect(panel.channel).toBe('web');
+    expect(panel.requiredCapabilities).toBeUndefined();
 
-    const Panel = panels[0]!.component;
+    const Panel = panel.component;
     const request = doorRequest({ getGate: vi.fn(), getSettings: vi.fn() });
     renderWithClient(
       <Panel pluginId="tai42_channel_web" route={webRoute()} />,
@@ -82,7 +84,9 @@ describe('the web route panel', () => {
   function renderRegistered(projection?: Projection) {
     const { context, panels } = recordingContext({ web: '/api/channels/web' });
     register(context);
-    const Panel = panels[0]!.component;
+    const [panel] = panels;
+    assert.exists(panel);
+    const Panel = panel.component;
     const request = doorRequest({
       getGate: vi.fn().mockResolvedValue({ enabled: false, codes: [] }),
       getSettings: vi.fn().mockResolvedValue({}),

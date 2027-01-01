@@ -84,7 +84,7 @@ def test_register_binds_the_resolved_policy(monkeypatch: pytest.MonkeyPatch) -> 
     holder.register_sandbox(_FakeSandbox)
     assert isinstance(holder.sandbox, _FakeSandbox)
     # The resolved policy the holder bound is the value the kit create chokepoint enforces.
-    assert holder.sandbox._policy == resolved  # pyright: ignore[reportPrivateUsage]
+    assert holder.sandbox._policy == resolved
 
 
 def test_require_raises_naming_the_manifest_field() -> None:
@@ -121,7 +121,7 @@ def test_same_provider_reregistration_is_tolerated(monkeypatch: pytest.MonkeyPat
     holder.register_sandbox(reloaded)
     assert isinstance(holder.sandbox, reloaded)
     assert holder.sandbox is not first
-    assert holder.sandbox._policy == resolved  # pyright: ignore[reportPrivateUsage]
+    assert holder.sandbox._policy == resolved
 
 
 def test_different_class_registration_is_a_loud_conflict() -> None:
@@ -140,7 +140,7 @@ def test_register_rejects_a_non_managed_provider() -> None:
 
     holder = SandboxHolder()
     with pytest.raises(TypeError, match="ManagedSandbox"):
-        holder.register_sandbox(_NotManaged)  # pyright: ignore[reportArgumentType]
+        holder.register_sandbox(_NotManaged)  # pyright: ignore[reportArgumentType] - the class outside the managed base is what the holder refuses
 
 
 # -- resolved policy ----------------------------------------------------------

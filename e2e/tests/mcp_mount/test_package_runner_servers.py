@@ -43,7 +43,7 @@ from tai42_e2e.manifests.manifest_mcp import served_tool_name
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import Variants
-from tai42_e2e.waiting import WaitTimeoutError
+from tai42_e2e_waiting import WaitTimeoutError
 
 pytestmark = pytest.mark.needs("mutable", "package-runners")
 

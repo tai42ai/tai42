@@ -166,7 +166,7 @@ async def test_a_checkpoint_of_another_thread_is_refused_and_the_thread_stands_a
     saver = rig.savers[DURABLE]
     foreign = saver.get_tuple({"configurable": {"thread_id": stored_thread_name("alice", "other")}})
     assert foreign is not None
-    checkpoint = foreign.config["configurable"]["checkpoint_id"]  # type: ignore[typeddict-item]
+    checkpoint = foreign.config.get("configurable", {})["checkpoint_id"]
     stood = list(saver.list(None))
     model = rig.script()
 

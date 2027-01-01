@@ -23,7 +23,7 @@ from tai42_kit.settings import (
 )
 from tai42_kit.settings.testing import registered_only
 
-from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
+from ..registered_groups import registered_group
 
 
 @pytest.fixture(autouse=True)
@@ -33,7 +33,7 @@ def _clean_registry():
         yield
 
 
-def _define_synth() -> None:
+def _define_synth() -> type[TaiBaseSettings]:
     class SynthSettings(TaiBaseSettings):
         model_config = SettingsConfigDict(env_prefix="SYNTH_")
         env_prefix_owned: ClassVar[bool] = True
@@ -41,28 +41,29 @@ def _define_synth() -> None:
         host: str = "localhost"
         level: int = Field(default=1, validation_alias=AliasChoices("SYNTH_LEVEL", "SYNTH_TIER", "ELSEWHERE_LEVEL"))
 
+    return SynthSettings
 
-def _define_open() -> None:
+
+def _define_open() -> type[TaiBaseSettings]:
     class OpenSettings(TaiBaseSettings):
         model_config = SettingsConfigDict(env_prefix="OPEN_")
 
         knob: int = 1
 
+    return OpenSettings
+
 
 def test_class_info_carries_prefix_and_ownership():
-    _define_synth()
-    _define_open()
-    synth = registered_group("SynthSettings")
+    synth = registered_group(_define_synth().__name__)
     assert synth.env_prefix == "SYNTH_"
     assert synth.env_prefix_owned is True
-    other = registered_group("OpenSettings")
+    other = registered_group(_define_open().__name__)
     assert other.env_prefix == "OPEN_"
     assert other.env_prefix_owned is False
 
 
 def test_field_info_lists_every_accepted_env_var():
-    _define_synth()
-    fields = {f.name: f for f in registered_group("SynthSettings").fields}
+    fields = {f.name: f for f in registered_group(_define_synth().__name__).fields}
     assert fields["host"].accepted_env_vars == ["SYNTH_HOST"]
     assert fields["level"].accepted_env_vars == ["SYNTH_LEVEL", "SYNTH_TIER", "ELSEWHERE_LEVEL"]
 
@@ -73,7 +74,7 @@ def test_case_sensitive_group_keeps_its_names_verbatim():
 
         knob: int = 1
 
-    assert registered_group("CaseSettings").fields[0].accepted_env_vars == ["Case_knob"]
+    assert registered_group(CaseSettings.__name__).fields[0].accepted_env_vars == ["Case_knob"]
 
 
 def test_nested_group_reference_accepts_its_json_env_var():

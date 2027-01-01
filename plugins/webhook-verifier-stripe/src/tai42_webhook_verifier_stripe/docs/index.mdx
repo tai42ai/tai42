@@ -1,6 +1,6 @@
 ---
-title: "Stripe webhook verifier"
-description: "Bind the stripe webhook verifier to a hook topic, name the signing-secret environment variable, and tune the replay window."
+title: 'Stripe webhook verifier'
+description: 'Bind the stripe webhook verifier to a hook topic, name the signing-secret environment variable, and tune the replay window.'
 ---
 
 Registers the `stripe` webhook verifier. It authenticates an inbound delivery's
@@ -35,7 +35,10 @@ deployment verifies several Stripe endpoints with different secrets.
 age past which a delivery is rejected:
 
 ```json
-{"verifier": "stripe", "config": {"secret_env": "STRIPE_WEBHOOK_SECRET", "tolerance_seconds": 300}}
+{
+  "verifier": "stripe",
+  "config": { "secret_env": "STRIPE_WEBHOOK_SECRET", "tolerance_seconds": 300 }
+}
 ```
 
 Only a stale timestamp is rejected; a future timestamp is not, since sender clock skew

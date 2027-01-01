@@ -154,8 +154,10 @@ def _shared_state(flow: Flow) -> dict:
 def _page_address(flow: Flow) -> str:
     """The absolute address of the page ``flow``'s way names, under the route base its item is mounted at."""
     page, source = flow.way.page, flow.entry.source
-    assert page is not None  # noqa: S101 an external way names its page
-    assert isinstance(source, MarketplaceSource)  # noqa: S101 a page is a route of an installed item's
+    if page is None:
+        raise AssertionError("an external way names its page")
+    if not isinstance(source, MarketplaceSource):
+        raise TypeError("a page is a route of an installed item's")
     for route in route_registry.live_routes():
         if route.owner.item_name == source.item and route.mount_base is not None:
             return f"{flow.origin}{route.mount_base}/{page.lstrip('/')}"

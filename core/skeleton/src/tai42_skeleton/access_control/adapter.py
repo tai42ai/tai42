@@ -2,6 +2,7 @@
 
 import logging
 from datetime import UTC, datetime
+from typing import override
 
 from fastmcp.server.auth import AccessToken, TokenVerifier
 from mcp.server.auth.middleware.auth_context import AuthContextMiddleware
@@ -176,6 +177,7 @@ class AuthAdapter(TokenVerifier):
         """Verify ``token`` through the internal verifier, returning the access token or ``None``."""
         return await self._internal_verifier.verify_token(token)
 
+    @override
     def get_middleware(self) -> list[Middleware]:
         """Return the access-control middleware stack this adapter installs."""
         return self._middleware_stack

@@ -37,6 +37,7 @@ import secrets
 
 from starlette.requests import Request
 from starlette.responses import Response
+from tai42_kit.net import forwarded_origin
 
 from tai42_channel_web.settings import WebSettings
 
@@ -141,20 +142,14 @@ def set_session_cookie(response: Response, token: str, settings: WebSettings, mo
 def _request_origin(request: Request) -> str:
     """This request's own public origin as the browser sees it.
 
-    Scheme and host from ``X-Forwarded-Proto`` / ``X-Forwarded-Host`` when present (first
-    value of a list), else the request's own scheme and ``Host``.
-
     The forwarded headers are read with NO trusted-proxy check. That is sound for the
     one thing this feeds: a browser can attach ``X-Forwarded-Host`` only on a
     preflighted cross-origin fetch, and these doors return no CORS headers, so the
     preflight is what fails. A non-browser client can forge it, but it can equally
     omit ``Origin`` — the CSRF guard was never the credential.
     """
-    proto_header = request.headers.get("x-forwarded-proto")
-    proto = proto_header.split(",")[0].strip() if proto_header else request.url.scheme
-    host_header = request.headers.get("x-forwarded-host") or request.headers.get("host")
-    host = host_header.split(",")[0].strip() if host_header else request.url.netloc
-    return f"{proto}://{host}"
+    proto, host = forwarded_origin(request)
+    return f"{proto}://{request.url.netloc if host is None else host}"
 
 
 def is_document_navigation(request: Request) -> bool:

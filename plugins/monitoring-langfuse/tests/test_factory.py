@@ -15,7 +15,8 @@ def otel_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
 
 
-def test_langfuse_without_creds_raises(monkeypatch: pytest.MonkeyPatch, otel_env: None) -> None:
+@pytest.mark.usefixtures("otel_env")
+def test_langfuse_without_creds_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     # Selecting Langfuse but leaving credentials unset is a misconfiguration:
     # it must fail loudly, not silently degrade to no-op.
     for key in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"):
@@ -24,9 +25,8 @@ def test_langfuse_without_creds_raises(monkeypatch: pytest.MonkeyPatch, otel_env
         build_langfuse_backend()
 
 
-def test_langfuse_with_creds_builds_an_otel_writer_stamped_with_the_source(
-    monkeypatch: pytest.MonkeyPatch, otel_env: None
-) -> None:
+@pytest.mark.usefixtures("otel_env")
+def test_langfuse_with_creds_builds_an_otel_writer_stamped_with_the_source(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk")
     monkeypatch.setenv("LANGFUSE_HOST", "http://localhost")

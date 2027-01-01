@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 CONNECTOR_ID = "slack_bot"
 
 #: The connection's credential field and detail the plugin reads, as the connector declares them.
-BOT_TOKEN_FIELD = "bot_token"  # noqa: S105 - a field's key, not a secret
+BOT_TOKEN_FIELD = "bot_token"  # noqa: S105 - the connector's name of the field, no token
 BOT_USER_ID_DETAIL = "bot_user_id"
 
 #: Slack's error words that refuse the token itself; every other error says nothing of the credential.

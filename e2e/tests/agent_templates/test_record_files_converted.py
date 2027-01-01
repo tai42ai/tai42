@@ -25,7 +25,7 @@ from tai42_e2e.session_setup import close, opened, person, person_key, template
 from tai42_e2e.session_store import stored_events_named
 from tai42_e2e.stack import TaiStack
 
-from ..media_formats._media_formats_support import PDF  # noqa: TID252 the media formats' own names
+from ..media_formats._media_formats_support import PDF
 from ._conversions_support import (
     READER,
     converting_template,

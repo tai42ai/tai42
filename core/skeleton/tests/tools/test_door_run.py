@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.interactions import (
@@ -28,6 +29,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import stage_frames
 from tai42_skeleton.tools.door_run import DoorRun, _binding_scope_armed, _door_arguments, door_arguments, door_run
+from tai42_skeleton.tools.stage_frames import StageFrame
 from tai42_skeleton.tools.state_binding import run_attaches
 
 from .._fakes.mcp_surface import clean_server
@@ -44,7 +46,8 @@ pytestmark = [
 
 def test_door_run_with_no_binding_arms_the_guard_and_opens_the_stage_scope() -> None:
     async def run() -> None:
-        outer_frames_token = stage_frames._STAGE_FRAMES.set(("outer-frame",))  # type: ignore[arg-type]
+        outer_frame = Mock(spec=StageFrame)
+        outer_frames_token = stage_frames._STAGE_FRAMES.set((outer_frame,))
         try:
             assert _binding_scope_armed.get() is False
             async with door_run(app, [], {}, "door", run_delivery_id=None) as observed:
@@ -53,7 +56,7 @@ def test_door_run_with_no_binding_arms_the_guard_and_opens_the_stage_scope() -> 
                 observed.observe({"ok": 1})
                 assert observed.succeeded is True
             assert _binding_scope_armed.get() is False
-            assert stage_frames._STAGE_FRAMES.get() == ("outer-frame",)
+            assert stage_frames._STAGE_FRAMES.get() == (outer_frame,)
         finally:
             stage_frames._STAGE_FRAMES.reset(outer_frames_token)
 

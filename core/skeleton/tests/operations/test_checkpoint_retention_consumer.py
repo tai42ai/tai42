@@ -79,7 +79,7 @@ class _Later(datetime):
     """The sweep's clock, two days ahead — past the finished horizon, inside the waiting one."""
 
     @classmethod
-    def now(cls, tz: Any = None) -> Any:  # type: ignore[override]
+    def now(cls, tz: Any = None) -> Any:
         return datetime.now(tz) + timedelta(days=2)
 
 
@@ -221,7 +221,7 @@ async def test_the_sweep_leaves_no_document_of_a_finished_thread_with_more_write
 def _clock_ahead(delta: timedelta) -> type[datetime]:
     class _Ahead(datetime):
         @classmethod
-        def now(cls, tz: Any = None) -> Any:  # type: ignore[override]
+        def now(cls, tz: Any = None) -> Any:
             return datetime.now(tz) + delta
 
     return _Ahead

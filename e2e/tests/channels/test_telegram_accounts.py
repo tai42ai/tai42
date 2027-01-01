@@ -41,7 +41,7 @@ from tai42_e2e.keys import mint_admin_key
 from tai42_e2e.provider_stub import SignedInbound
 from tai42_e2e.restarts import deployment_settings
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._account_support import wait_failed_reply
 from ._support import opened_page, tool_content_text

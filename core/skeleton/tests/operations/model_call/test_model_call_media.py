@@ -12,7 +12,7 @@ import base64
 import contextlib
 import time
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 from fakeredis import aioredis
@@ -191,10 +191,8 @@ async def test_a_refused_call_binds_no_upload_and_an_inputs_refusal_ends_no_wait
         attachments.append(gone)
     else:
 
-        @contextlib.asynccontextmanager
-        async def _still_busy(thread: CallThread) -> AsyncIterator[None]:
+        def _still_busy(thread: CallThread) -> NoReturn:
             raise ThreadBusyError(str(thread.given), 1, thread_wait.PAUSED_STATE)
-            yield
 
         monkeypatch.setattr(operation, "thread_held_for_call", _still_busy)
 

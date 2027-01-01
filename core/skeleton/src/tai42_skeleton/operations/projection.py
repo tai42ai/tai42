@@ -81,11 +81,6 @@ def _tier1_reason(op: OperationMetadata) -> str | None:
     return None
 
 
-def is_tier1(op: OperationMetadata) -> bool:
-    """Whether ``op`` is hardcode-blocked from projection (never projectable)."""
-    return _tier1_reason(op) is not None
-
-
 def is_tier2(op: OperationMetadata) -> bool:
     """Whether ``op`` is default-excluded (authority-changing; includable)."""
     return op.authority_changing or TIER2_FEATURE_TAG in op.tags
@@ -159,11 +154,11 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
     # to resolve them.
     projected.__name__ = op.face_name
     projected.__qualname__ = op.face_name
-    # The tool's description is the operation's own docstring, falling back to its
+    # The tool's description is the operation's own, falling back to its
     # declared ``summary`` — always present — so a projected tool is never
     # description-less (a client-tool conversion rejects a tool with neither).
-    projected.__doc__ = func.__doc__ or op.summary
-    projected.__signature__ = inspect.signature(func, eval_str=True)  # type: ignore[attr-defined]
+    projected.__doc__ = op.description or op.summary
+    projected.__signature__ = inspect.signature(func, eval_str=True)
     projected.__annotations__ = inspect.get_annotations(func, eval_str=True)
     return projected
 

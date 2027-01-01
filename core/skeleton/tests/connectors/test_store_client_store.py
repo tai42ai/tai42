@@ -22,6 +22,7 @@ from tai42_skeleton.connectors.store.client_store import (
     ConnectorClientStore,
     ConnectorStoreNotConfiguredError,
     StoredClientRow,
+    StoredClientSource,
     client_aad,
     open_row,
     seal_credentials,
@@ -36,7 +37,7 @@ NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 def _row(
     *,
-    source: str = "dynamic",
+    source: StoredClientSource = "dynamic",
     issuer: str = ISSUER,
     client_id: str = "c",
     redirect_uri: str | None = CALLBACK,
@@ -50,7 +51,7 @@ def _row(
         connector_id="remote",
         issuer=issuer,
         client_id=client_id,
-        source=source,  # type: ignore[arg-type]
+        source=source,
         redirect_uri=None if source == "manual" else redirect_uri,
         secret_expires_at=expires,
         dead=dead,
@@ -209,4 +210,4 @@ async def test_add_dynamic_refuses_when_the_store_is_off(store_off):
 
 async def test_put_manual_refuses_an_unknown_method():
     with pytest.raises(ValueError, match="private_key_jwt"):
-        await ConnectorClientStore().put_manual("remote", ISSUER, "c", "s", "private_key_jwt")  # type: ignore[arg-type]
+        await ConnectorClientStore().put_manual("remote", ISSUER, "c", "s", "private_key_jwt")  # pyright: ignore[reportArgumentType] - the method outside the type is what the store refuses

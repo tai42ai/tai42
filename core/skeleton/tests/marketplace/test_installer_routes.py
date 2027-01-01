@@ -571,7 +571,7 @@ def _mounting_build(h: Harness, spec: PluginSpec, owned: list[OwnedRoute]) -> li
         served[:] = [route.full_path for route in mounted]
         return persisted
 
-    h.svc._write = _write  # type: ignore[method-assign]
+    h.svc._write = _write
     return served
 
 

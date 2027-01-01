@@ -8,7 +8,6 @@ given; and a drive held past the horizon refuses the call.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 
 import pytest
@@ -32,7 +31,7 @@ from ._model_call_pause_support import (
     holding,
     paused_on,
     pending_with,
-    rows_once_succeeded,
+    rows_once,
     run_subject,
     taken_from,
     waiting_call,
@@ -54,10 +53,10 @@ async def test_an_answer_redelivered_while_its_run_drives_runs_nothing_twice(
     interaction_id = paused_on(await called(api, {"input": text_input(uniq("ask me")), "tools": [ASK, HOLD]}))
     await answer(api, interaction_id, "go on")
     await held(stack, hold)
-    await asyncio.sleep(4)  # noqa: TID251 — past the first redeliveries of the answer, one second and up apart
+    await rows_once(api, interaction_id, "continuation", "parked")
     stack.infra.redis.release(hold)
 
-    rows = await rows_once_succeeded(api, interaction_id, "continuation")
+    rows = await rows_once(api, interaction_id, "continuation", "success")
     # An attempt the live drive turned away ended nothing; one that met the recorded end delivers it again.
     assert {row["outcome"] for row in rows} == {"parked", "success"}, rows
     assert len(decoded_records(stack, hold)) == 1

@@ -17,13 +17,12 @@ owed it, else for the deferred recycle op, which is never dropped.
 from __future__ import annotations
 
 import asyncio
+from importlib import import_module
 from typing import Any, cast
 
 import pytest
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
-import tai42_skeleton.app.bus_settings  # noqa: F401
 import tai42_skeleton.app.lifecycle.bus_subscription as bus_subscription_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, WorkerBus, WorkerIdentity, WorkerKind
@@ -35,6 +34,9 @@ from .._fakes.bus import FakeBus
 from .._worker_bus import enable_bus
 from ..app._lifecycle_without_server import LifecycleWithoutServer
 from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
+
+# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
+import_module("tai42_skeleton.app.bus_settings")
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
 
@@ -65,12 +67,13 @@ class _RecycledMidChangeBus(FakeBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         if not self.recycle_answers:
             self.recycle_answers.append(await self._lifecycle._apply_recycle())
             self.marked_mid_change.append(self.recycling_marks)
             self.armed_mid_change.append(len(self.post_reply_armed))
-        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
 
 
 async def _no_roll(_bus: Any, **_kwargs: Any) -> RecycleReport:
@@ -228,9 +231,10 @@ class _ForkChildBus(FakeBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
         self.held_at_publish.append(self.exit_deferred)
-        return await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        return await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
 
 
 async def test_a_forked_job_childs_change_holds_no_exit(monkeypatch: pytest.MonkeyPatch) -> None:

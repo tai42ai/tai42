@@ -46,6 +46,7 @@ from tai42_skeleton.access_control.standing import live_contexts, resolve_standi
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.mount_map import bind_module
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.scan import _SpecApp, load_api_routes
 from tai42_skeleton.authz import check
@@ -90,7 +91,7 @@ async def _ok(_request: Request) -> Response:
     return JSONResponse({"data": {}})
 
 
-def _by_pair() -> dict[tuple[str, str], object]:
+def _by_pair() -> dict[tuple[str, str], RouteMetadata]:
     return {(method, meta.path): meta for meta in load_api_routes() for method in meta.methods}
 
 
@@ -101,15 +102,15 @@ def test_platform_login_doors_declare_pre_auth() -> None:
     by_pair = _by_pair()
     for pair in (("GET", "/api/login/methods"), ("POST", "/api/login/claim")):
         meta = by_pair[pair]
-        assert meta.pre_auth is True, pair  # type: ignore[attr-defined]
-        assert meta.public is True, pair  # type: ignore[attr-defined]
+        assert meta.pre_auth is True, pair
+        assert meta.public is True, pair
 
 
 @pytest.mark.parametrize("path", ["/api/auth/me", "/api/me/limits", "/api/doors"])
 def test_a_route_any_authenticated_identity_reaches_declares_so(path: str) -> None:
     meta = _by_pair()[("GET", path)]
-    assert meta.any_authenticated is True  # type: ignore[attr-defined]
-    assert meta.authed is True  # type: ignore[attr-defined]
+    assert meta.any_authenticated is True
+    assert meta.authed is True
 
 
 def test_platform_self_service_declarations() -> None:
@@ -154,8 +155,10 @@ def test_platform_self_service_declarations() -> None:
 
 
 def test_synthetic_plugin_routes_record_their_reach(synthetic_routes: ModuleType) -> None:
-    assert route_registry.match("/api/auth/synthetic/one", "GET").self_service is True  # type: ignore[union-attr]
-    assert route_registry.match("/api/auth/synthetic/one", "PUT").self_service is True  # type: ignore[union-attr]
+    for method in ("GET", "PUT"):
+        own = route_registry.match("/api/auth/synthetic/one", method)
+        assert own is not None, method
+        assert own.self_service is True, method
     identity = route_registry.match(synthetic_routes.ANY_AUTHENTICATED_PATH, "GET")
     assert identity is not None
     assert identity.any_authenticated is True

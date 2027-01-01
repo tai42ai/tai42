@@ -21,7 +21,6 @@ from redis.asyncio import Redis
 from redis.exceptions import WatchError
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions import (
-    DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
     InteractionState,
@@ -32,7 +31,7 @@ from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
-from . import serde, ttl
+from . import records, serde, ttl
 from .address import AskAddress
 from .keys import _StoreKeys
 from .pending_order import PendingPosition, PendingQuestion
@@ -109,7 +108,6 @@ class _StoreReads(_StoreKeys):
         self,
         r: Redis,
         *,
-        now: datetime,
         readable: Callable[[AskAddress], bool],
         limit: int = _PENDING_LIST_DEFAULT_LIMIT,
     ) -> tuple[list[dict[str, Any]], list[UnreadableQuestion]]:
@@ -123,9 +121,8 @@ class _StoreReads(_StoreKeys):
         of a stale member (reconciling a vanished member stays the reaper's job) — so
         an audit never perturbs the park lifecycle. The lowest-scored (soonest to
         expire) ``limit`` members are returned; ``limit`` defaults to
-        :data:`_PENDING_LIST_DEFAULT_LIMIT`. ``now`` is accepted for call-site symmetry
-        with :meth:`due_expiries` (the audit lists ALL parks, due or not, so it does
-        not filter on it). For each id the state hash is fetched; an id whose state has
+        :data:`_PENDING_LIST_DEFAULT_LIMIT`, parks due or not. For each id the state hash is
+        fetched; an id whose state has
         vanished (answered/expired/pruned between the index read and the hash read) is
         skipped, so a listed item always has live state, and a park whose address ``readable`` refuses is
         skipped after the bounded scan. A park whose question cannot be read is left out of the items
@@ -281,14 +278,12 @@ class _StoreReads(_StoreKeys):
         raw_state = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
         if raw_state:
             fields = _text_fields(raw_state)
-            raw_delivery = fields.get("delivery")
-            raw_subjects = fields.get("subjects")
             return KillTarget(
                 kind="park" if fields.get("status") == "pending" else "running",
                 group_id=fields.get("group_id"),
-                delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
+                delivery=records.decode_delivery(fields),
                 run_delivery_id=fields.get("run_delivery_id"),
-                subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
+                subjects=records.decode_subjects(fields),
                 continuation_tool=fields.get("continuation_tool"),
                 identity=fields.get("continuation_identity"),
                 fingerprint=fields.get("continuation_fingerprint"),
@@ -299,26 +294,23 @@ class _StoreReads(_StoreKeys):
         )
         if raw_outcome:
             fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_outcome.items()}
-            raw_subjects = fields.get("subjects")
             return KillTarget(
                 kind="outcome",
                 group_id=None,
                 delivery=None,
                 run_delivery_id=None,
-                subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
+                subjects=records.decode_subjects(fields),
             )
         raw_due = await cast(
             "Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.continuation_due_key(interaction_id))
         )
         if raw_due:
             fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_due.items()}
-            raw_delivery = fields.get("delivery")
-            raw_context = fields.get("state_context")
-            due_context = StateContext.model_validate_json(raw_context) if raw_context is not None else None
+            due_context = records.decode_state_context(fields)
             return KillTarget(
                 kind="running",
                 group_id=None,
-                delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
+                delivery=records.decode_delivery(fields),
                 run_delivery_id=fields.get("run_delivery_id"),
                 subjects=(
                     subjects_descriptor(due_subjects)
@@ -700,17 +692,14 @@ class _StoreReads(_StoreKeys):
         (BLPOP nil -> ``None`` -> ``InteractionTimeoutError`` in the caller), which
         is unchanged.
         """
-        # redis-py's async stubs type ``blpop`` with the sync (non-awaitable)
-        # return and an ``int`` timeout; at runtime it is awaitable and accepts a
-        # float (fractional-second) timeout. The value is passed through untouched
-        # — casting it to ``int`` would truncate a sub-second budget to 0, which
-        # BLPOP reads as "block forever". The ignore only silences the stub's
-        # int-only ``timeout`` kwarg; redis supports a float timeout natively.
+        # redis-py types ``blpop`` with a return that may be no awaitable. Its timeout is passed
+        # through as the float it is: cast to ``int``, a sub-second budget would be 0, which
+        # BLPOP reads as "block forever".
         try:
             result = await asyncio.wait_for(
                 cast(
                     "Awaitable[tuple[Any, Any] | None]",
-                    r.blpop([reply_key], timeout=timeout_seconds),  # type: ignore[arg-type]
+                    r.blpop([reply_key], timeout=timeout_seconds),  # pyright: ignore[reportArgumentType] - BLPOP takes a fraction of a second, which redis-py's int leaves out
                 ),
                 timeout=timeout_seconds + grace_seconds,
             )

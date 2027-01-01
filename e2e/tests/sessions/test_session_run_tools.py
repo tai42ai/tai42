@@ -253,7 +253,7 @@ async def test_an_ask_withdrawn_worker_lost_under_the_run_s_answer_is_refused_an
     own_id, ask_id = asks[own_question]["ask_id"], asks[call_question]["ask_id"]
     call_id = asks[call_question]["call_id"]
 
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
 
     withdrawn = await event(api, session_id, "ask.withdrawn", deadline=TAKE_OVER_DEADLINE)
     assert withdrawn["data"] == {"ask_id": ask_id, "cause": "worker lost"}

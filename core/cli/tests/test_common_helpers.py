@@ -49,16 +49,21 @@ def test_parse_json_value_accepts_any_json() -> None:
     assert _common.parse_json_value("[1, 2]", param_hint="--x") == [1, 2]
 
 
-def test_parse_kwargs_merges_json_and_pairs_with_pair_override() -> None:
+def _kwargs(inline: str | None, kw: list[str]) -> dict[str, object]:
+    hints = {"param_hint": "--kwargs", "file_param_hint": "--kwargs-file", "kw_param_hint": "--kw"}
+    return _common.load_kwargs_arg(inline, None, kw, **hints)
+
+
+def test_kwargs_merge_json_and_pairs_with_pair_override() -> None:
     # The base JSON object seeds the mapping; a ``--kw`` pair for the same key wins.
-    result = _common.parse_kwargs('{"a": 1, "b": 2}', ["b=3", "c=hello"])
+    result = _kwargs('{"a": 1, "b": 2}', ["b=3", "c=hello"])
     # ``3`` parses as JSON (an int), while the unquoted ``hello`` falls back to the string.
     assert result == {"a": 1, "b": 3, "c": "hello"}
 
 
 @pytest.mark.parametrize("word", ["NaN", "Infinity", "-Infinity"])
 def test_a_bare_word_that_is_not_json_stays_text_in_a_pair_and_is_refused_in_a_document(word: str) -> None:
-    assert _common.parse_kwargs(None, [f"ticker={word}"]) == {"ticker": word}
+    assert _kwargs(None, [f"ticker={word}"]) == {"ticker": word}
     with pytest.raises(typer.BadParameter, match=f"must be valid JSON: {word} is not JSON"):
         _common.parse_json_value(f'{{"ticker": {word}}}', param_hint="--kwargs")
 
@@ -103,9 +108,9 @@ def test_the_notes_of_a_result_stay_in_its_json(capsys: pytest.CaptureFixture[st
     assert json.loads(_emitted_then_notes(capsys, noted, json_output=True)) == noted
 
 
-def test_parse_kwargs_rejects_pair_without_equals() -> None:
+def test_kwargs_reject_a_pair_without_equals() -> None:
     with pytest.raises(typer.BadParameter, match="key=value"):
-        _common.parse_kwargs(None, ["noequals"])
+        _kwargs(None, ["noequals"])
 
 
 def test_echo_stderr_writes_to_stderr(capsys: pytest.CaptureFixture[str]) -> None:

@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, ChannelInputError, ChannelNotification
 from tai42_contract.conversations import ResolvedReplyTexts
-from tai42_contract.interactions.models import FormReactions, FormWording
+from tai42_contract.interactions.models import FormWording, reaction_triggers
 
 from tai42_channel_whatsapp.channel.flow_publishing import resolve_flow_id
 from tai42_channel_whatsapp.channel.media import send_media_prelude
@@ -215,22 +215,6 @@ def _form_pages_list(send: ChannelDelivery | ChannelNotification) -> list[dict[s
     ]
 
 
-def _reactions_dict(reactions: FormReactions | None) -> dict[str, Any] | None:
-    """The form's reaction triggers as plain JSON, or ``None`` when the form does not react.
-
-    A reactions block with no trigger (no field change, page advance, or submit) is a static
-    form, so it yields ``None`` — the Flow stays the navigate (endpoint-less) Flow.
-    """
-    if reactions is None or not reactions.has_trigger():
-        return None
-    return {
-        "field_changed": list(reactions.field_changed),
-        "page_advanced": list(reactions.page_advanced),
-        "submitted": reactions.submitted,
-        "choices": list(reactions.choices),
-    }
-
-
 def _require_data_endpoint() -> str:
     """The data-endpoint URI an endpoint-driven form publishes against; raise loudly when it cannot be served.
 
@@ -379,7 +363,7 @@ async def deliver_form(number: SendingNumber, address: str, to: str, delivery: C
         raise ChannelDeliveryError(f"form delivery {delivery.interaction_id} is missing its schema")
     pages = _form_pages_list(delivery)
     values, options = _form_values_and_options(delivery)
-    reactions = _reactions_dict(delivery.reactions)
+    reactions = reaction_triggers(delivery.reactions)
     form = _form_wording(delivery)
     open_label = form.open if form is not None else None
     form_title = form.title if form is not None else None

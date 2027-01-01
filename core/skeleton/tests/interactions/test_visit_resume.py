@@ -14,7 +14,7 @@ import asyncio
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from tai42_contract.interactions import (
@@ -89,7 +89,7 @@ def _caller_park(
     iid: str,
     *,
     gid: str = "g1",
-    to: str = "caller",
+    to: Literal["user", "caller"] = "caller",
     fmt: AnswerFormat = AnswerFormat.FREE,
     format_payload: dict | None = None,
     run_delivery_id: str | None = None,
@@ -110,7 +110,7 @@ def _caller_park(
         created_at=now,
         timeout_at=expiry,
         mode="async",
-        to=to,  # type: ignore[arg-type]
+        to=to,
         chain_keys=list(chain_keys),
         continuation_tool=owner,
         continuation_identity="svc-key",
@@ -491,7 +491,7 @@ async def test_a_resume_that_has_no_end_to_deliver_comes_to_nothing(store, fake_
 @pytest.mark.parametrize("to", ["caller", "user"])
 @pytest.mark.parametrize(("hours", "latest"), [(1, "reported"), (5, "stored")])
 async def test_a_step_left_with_a_question_too_stands_to_the_later_deadline_under_the_reported_owner(
-    store, fake_redis, to: str, hours: int, latest: str
+    store, fake_redis, to: Literal["caller", "user"], hours: int, latest: str
 ):
     reported, stored = datetime.now(UTC) + timedelta(hours=3), datetime.now(UTC) + timedelta(hours=hours)
     asked = _caller_park(store, "q1", to=to, fmt=AnswerFormat.TEXT, expiry_at=stored)
@@ -513,7 +513,9 @@ async def test_a_step_whose_driver_reports_nothing_stands_as_its_open_question_i
     assert (sentinel.resume_owner, sentinel.expiry_at) == ("resume_tool", stored)
 
 
-async def _ask_behind(store, fake_redis, iid: str, *chain_keys: str, to: str = "caller", **asked) -> None:
+async def _ask_behind(
+    store, fake_redis, iid: str, *chain_keys: str, to: Literal["user", "caller"] = "caller", **asked
+) -> None:
     """Store the question ``iid`` of a run nested under ``chain_keys``."""
     asked = {"gid": "nested", "fmt": AnswerFormat.TEXT, "owner": "nested_resume", **asked}
     await store.add(fake_redis, _caller_park(store, iid, to=to, chain_keys=chain_keys, **asked), idle_ttl=86400, to=to)

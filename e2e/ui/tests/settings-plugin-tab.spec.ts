@@ -7,6 +7,7 @@
  */
 import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { loginViaUi } from './helpers';
 
 test.describe('', { tag: needs('kind:identity', 'kind:studio_plugins:reference_plugin') }, () => {
@@ -24,9 +25,7 @@ test.describe('', { tag: needs('kind:identity', 'kind:studio_plugins:reference_p
     const pluginsList = page
       .getByRole('navigation', { name: 'Primary' })
       .getByRole('list', { name: 'Plugins' });
-    await expect(
-      pluginsList.getByRole('link', { name: 'Reference', exact: true }),
-    ).toBeVisible();
+    await expect(pluginsList.getByRole('link', { name: 'Reference', exact: true })).toBeVisible();
 
     // The plugin settings tab appears in the Settings workbench, sorted after the
     // core tabs, and renders its content once selected.

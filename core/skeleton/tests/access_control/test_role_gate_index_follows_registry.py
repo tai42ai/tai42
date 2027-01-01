@@ -10,6 +10,7 @@ sub-MCP mount falls through to the public Studio-shell tier.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from importlib import import_module
 
 import pytest
 from tests._route_door import TEST_ROUTES_DOOR
@@ -91,7 +92,7 @@ def test_a_route_of_a_staged_uncommitted_generation_does_not_resolve_on_the_requ
 
 
 def test_an_unrouted_control_plane_get_resolves_to_no_route_with_the_studio_catch_all_served() -> None:
-    import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
+    import_module("tai42_skeleton.routers.plugins")  # the Studio catch-all
     from tai42_skeleton.middleware.audit_log import UNMATCHED_ROUTE
 
     catch_all = next(meta.path for meta in route_registry.live_routes() if meta.public and meta.path.startswith("/{"))

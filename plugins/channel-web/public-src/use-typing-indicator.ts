@@ -22,31 +22,24 @@ export function useTypingIndicator(params: {
   streamHealthy: boolean;
 }): TypingIndicator {
   const { working, ended, streamHealthy } = params;
-  // The active frame the bubble is showing for. Each frame is its own object, so a
-  // repeated assert re-runs the effect below and restarts the lifetime.
-  const [shown, setShown] = useState<WorkingFrame | null>(null);
+  // The frame whose bubble is over before a stop frame said so. Each frame is its own
+  // object, so a repeated assert shows the bubble again and restarts the lifetime.
+  const [over, setOver] = useState<WorkingFrame | null>(null);
+  if ((ended || !streamHealthy) && over !== working) setOver(working);
 
   useEffect(() => {
-    if (!working?.active) {
-      setShown(null);
-      return;
-    }
-    setShown(working);
+    if (!working?.active) return;
     const lapse = setTimeout(() => {
-      setShown((current) => (current === working ? null : current));
+      setOver(working);
     }, working.ttlSeconds * 1000);
     return () => {
       clearTimeout(lapse);
     };
   }, [working]);
 
-  useEffect(() => {
-    if (ended || !streamHealthy) setShown(null);
-  }, [ended, streamHealthy]);
-
   const clearTyping = useCallback(() => {
-    setShown(null);
-  }, []);
+    setOver(working);
+  }, [working]);
 
-  return { typing: shown !== null && !ended && streamHealthy, clearTyping };
+  return { typing: working?.active === true && over !== working, clearTyping };
 }

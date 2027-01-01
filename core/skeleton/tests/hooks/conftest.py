@@ -19,6 +19,7 @@ read hook/link behavior rather than a policy store.
 from __future__ import annotations
 
 import fnmatch
+import importlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import ExitStack
@@ -41,7 +42,7 @@ from .._fakes.tool_hand_over import visit_handed_over
 # app-lifecycle shutdown handler on the bound handle: imported here under the process app,
 # never mid-fire under a test's fake ``tai42_app``.
 with tai42_app.bound(build_app()):
-    import tai42_skeleton.operations.tool_runs  # noqa: F401
+    importlib.import_module("tai42_skeleton.operations.tool_runs")
 
 
 @pytest.fixture(autouse=True)

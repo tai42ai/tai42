@@ -10,11 +10,12 @@ relevant facets (clients, admin, monitoring, storage) at per-test fakes.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import threading
 from collections.abc import Awaitable, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,6 +23,7 @@ from celery.backends.cache import CacheBackend
 from pydantic import TypeAdapter
 from tai42_contract.app import tai42_app
 from tai42_contract.secrets import SecretText
+from tai42_kit.backend import private_loop
 from tai42_kit.backend.fork_safety_testing import unshared_compute_pool
 from tai42_kit.backend.testing import (
     RecordingFireInteractions,
@@ -36,6 +38,12 @@ from tai42_kit.fork_gate import fork_gate
 from tai42_kit.liveness.testing import liveness_file_at
 from tai42_kit.ownership.testing import AccessOffOwnership
 from tai42_kit.plugins.testing import RecordingBackends, RecordingExtensions
+
+# The plugin registers at its import, so each fixture imports what it runs of the plugin after the bind below.
+if TYPE_CHECKING:
+    from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
+
+    from ._beat_clock import Beat
 
 
 class _StubAdmin:
@@ -135,35 +143,48 @@ loop_release_recorder = _LoopReleases()
 # registration side effects are recorded exactly as a host boot would fire
 # them. The single top-package import is the whole discovery surface: it must
 # register the backend, the Celery app + tasks, the tools, and the extensions.
-from tai42_kit.backend import private_loop as _private_loop  # noqa: E402
-
-import tai42_backend_celery  # noqa: E402,F401
+importlib.import_module("tai42_backend_celery")
 
 # A closed job loop's kit release is recorded rather than run, for the whole session, so a test can
 # count the releases and see which loop each ran on (``loop_releases``).
-pytest.MonkeyPatch().setattr(_private_loop, "release_loop_bound_resources", loop_release_recorder.release)
-
-# The beat on a clock the test moves and the store it reads, shared by the schedule modules.
-from ._beat_clock import SCHEDULE_OWNERSHIP, beat, store  # noqa: E402,F401
-
-# The live modules' broker and in-process worker fixtures, shared by every module that drives one.
-from ._live_redis_worker import live_broker, run_worker  # noqa: E402,F401
-
-SCHEDULE_OWNERSHIP_JSON = SCHEDULE_OWNERSHIP.model_dump_json()
-
-#: The ownership fields a listed schedule row carries for :data:`SCHEDULE_OWNERSHIP`.
-SCHEDULE_OWNERSHIP_ROW = {
-    **SCHEDULE_OWNERSHIP.model_dump(mode="json"),
-    "runs_as": None,
-    "runs_as_fingerprint": None,
-    "transferred_by": None,
-    "transferred_at": None,
-}
+pytest.MonkeyPatch().setattr(private_loop, "release_loop_bound_resources", loop_release_recorder.release)
 
 
 @pytest.fixture
 def stub_app() -> _StubApp:
     return stub_app_instance
+
+
+@pytest.fixture
+def beat(stub_app: _StubApp, monkeypatch: pytest.MonkeyPatch) -> Beat:
+    """The beat on a clock the test moves, sharing its Redis stand-in with ``store``."""
+    from ._beat_clock import beat_on_one_store
+
+    return beat_on_one_store(stub_app, monkeypatch)
+
+
+@pytest.fixture
+def store() -> CeleryScheduleStore:
+    from tai42_backend_celery.core.schedule_store import CeleryScheduleStore
+
+    return CeleryScheduleStore()
+
+
+@pytest.fixture
+def live_broker() -> str:
+    """The live Redis broker's URL, pinged."""
+    from ._live_redis_worker import live_broker_url
+
+    return live_broker_url()
+
+
+@pytest.fixture
+def run_worker() -> Iterator[Callable[..., Any]]:
+    """Starts a worker for an app in a background thread; each is stopped at teardown."""
+    from ._live_redis_worker import worker_threads
+
+    with worker_threads() as start:
+        yield start
 
 
 def keep_secret(n: str, value: SecretText) -> None:

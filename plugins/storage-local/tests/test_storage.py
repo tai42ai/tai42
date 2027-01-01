@@ -249,9 +249,9 @@ def unconfigured(monkeypatch: pytest.MonkeyPatch, tmp_path):
     """No root configured: the env var is absent, or set empty (the settings layer reads empty as absent)."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("STORAGE_LOCAL_ROOT_PATH", raising=False)
-    storage_settings.cache_clear()  # type: ignore[attr-defined]
+    storage_settings.cache_clear()
     yield LocalStorage()
-    storage_settings.cache_clear()  # type: ignore[attr-defined]
+    storage_settings.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -287,7 +287,7 @@ def test_a_configured_root_leaves_nothing_missing(storage):
 
 async def test_an_empty_root_reads_as_unset(unconfigured, monkeypatch):
     monkeypatch.setenv("STORAGE_LOCAL_ROOT_PATH", "")
-    storage_settings.cache_clear()  # type: ignore[attr-defined]
+    storage_settings.cache_clear()
     assert storage_settings().root_path is None
     with pytest.raises(NotConfiguredError, match="STORAGE_LOCAL_ROOT_PATH"):
         await unconfigured.list()
@@ -301,9 +301,9 @@ def root_is_a_file(monkeypatch: pytest.MonkeyPatch, tmp_path):
     """The configured root names a file."""
     (tmp_path / "root").write_text("a file")
     monkeypatch.setenv("STORAGE_LOCAL_ROOT_PATH", str(tmp_path / "root"))
-    storage_settings.cache_clear()  # type: ignore[attr-defined]
+    storage_settings.cache_clear()
     yield LocalStorage()
-    storage_settings.cache_clear()  # type: ignore[attr-defined]
+    storage_settings.cache_clear()
 
 
 async def test_an_upload_into_a_root_that_is_a_file_is_refused_as_the_configuration_s_error(root_is_a_file, tmp_path):

@@ -12,7 +12,7 @@ from collections.abc import Mapping
 import pytest
 from pytest_asyncio.plugin import LoopFactory
 
-from .._event_loops import LOOP_FACTORIES  # noqa: TID252 shared with the exec-attachment tests
+from .._event_loops import LOOP_FACTORIES
 
 
 def pytest_asyncio_loop_factories(config: pytest.Config, item: pytest.Item) -> Mapping[str, LoopFactory]:

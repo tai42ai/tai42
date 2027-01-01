@@ -332,7 +332,10 @@ def test_named_staging_isolates_the_committed_generation(
     gizmos.register("live", live)
     gizmos.begin_staging()
     assert gizmos.names_staged() == []
-    nxt = lambda: 2  # noqa: E731
+
+    def nxt() -> int:
+        return 2
+
     gizmos.register("next", nxt)
     assert gizmos.names_staged() == ["next"]
     assert gizmos.items_staged() == [("next", nxt)]

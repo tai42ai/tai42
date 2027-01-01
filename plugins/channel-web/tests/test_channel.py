@@ -21,6 +21,7 @@ from tai42_contract.channels import (
     MessageReaction,
     OptionSection,
     ReplyOption,
+    SettlementEnd,
 )
 from tai42_contract.interactions.models import (
     DisplayBlock,
@@ -134,19 +135,19 @@ def _settled_frames(fake: FakeRedis) -> list[dict]:
 _DEADLINE = datetime.now(UTC) + timedelta(hours=1)
 
 
-def _settlement(end: str, interaction_id: str = "int-1") -> ChannelSettlement:
+def _settlement(end: SettlementEnd, interaction_id: str = "int-1") -> ChannelSettlement:
     return ChannelSettlement(
         interaction_id=interaction_id,
         recipient=f"{IDENTITY}:{VISITOR_ID}",
         timeout_at=_DEADLINE,
-        end=end,  # type: ignore[arg-type]
+        end=end,
     )
 
 
 @pytest.mark.parametrize("end", ["answered", "withdrawn"])
 @pytest.mark.parametrize("answer_format", ["external", "text"])
 async def test_settle_appends_one_settled_frame_and_claims_the_record(
-    fake_redis: FakeRedis, answer_format: str, end: str
+    fake_redis: FakeRedis, answer_format: str, end: SettlementEnd
 ):
     await WebChannel().deliver(make_delivery(answer_format=answer_format))
 

@@ -19,7 +19,7 @@ import pytest
 
 from tai42_kit.logging import fork_safety
 
-from .conftest import Register, raw_of, record, text_stream
+from .conftest import OpenText, Register, raw_of, record, text_stream
 
 
 # The raw's mode is its inherited one's, an append mode built as the write mode, which does not seek.
@@ -80,9 +80,11 @@ def test_an_append_mode_stream_is_rebuilt_without_moving_the_shared_file_offset(
     assert path.read_text(encoding="utf-8") == "first\nafter the rebuild\n"
 
 
-def test_a_stream_that_does_not_own_its_descriptor_is_rebuilt_without_closing_it(register: Register, tmp_path: Path):
+def test_a_stream_that_does_not_own_its_descriptor_is_rebuilt_without_closing_it(
+    register: Register, open_text: OpenText, tmp_path: Path
+):
     fd = os.open(tmp_path / "borrowed.log", os.O_WRONLY | os.O_CREAT)
-    old = open(fd, "w", buffering=1, encoding="latin-1", errors="replace", closefd=False)  # noqa: SIM115
+    old = open_text(fd, buffering=1, encoding="latin-1", errors="replace", closefd=False)
     old.reconfigure(write_through=True)
     handler = logging.StreamHandler(old)
     register(handler)
@@ -108,8 +110,10 @@ def test_a_stream_that_does_not_own_its_descriptor_is_rebuilt_without_closing_it
         os.close(fd)
 
 
-def test_a_stream_two_handlers_share_is_rebuilt_once_and_stays_shared(register: Register, tmp_path: Path):
-    old = open(tmp_path / "shared.log", "w", encoding="utf-8")  # noqa: SIM115
+def test_a_stream_two_handlers_share_is_rebuilt_once_and_stays_shared(
+    register: Register, open_text: OpenText, tmp_path: Path
+):
+    old = open_text(tmp_path / "shared.log")
     first, second = logging.StreamHandler(old), logging.StreamHandler(old)
     register(first, second)
 
@@ -130,10 +134,10 @@ class _SlottedStreamHandler(logging.StreamHandler[TextIO]):
 
 
 def test_a_handler_storing_its_stream_in_a_slot_is_rebuilt_with_the_others_over_its_file(
-    register: Register, tmp_path: Path
+    register: Register, open_text: OpenText, tmp_path: Path
 ):
     path = tmp_path / "slotted.log"
-    old = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(path)
     slotted, plain = _SlottedStreamHandler(old), logging.StreamHandler(old)
     register(slotted, plain)
 
@@ -153,20 +157,20 @@ def test_a_handler_storing_its_stream_in_a_slot_is_rebuilt_with_the_others_over_
 class _StoringPropertyHandler(logging.StreamHandler[TextIO]):
     """A handler whose ``stream`` is a property whose setter stores the stream it is given."""
 
-    @property  # pyright: ignore[reportIncompatibleVariableOverride]
+    @property
     def stream(self) -> TextIO:
         return self._stream
 
     @stream.setter
-    def stream(self, value: TextIO) -> None:
+    def stream(self, value: TextIO) -> None:  # pyright: ignore[reportIncompatibleVariableOverride] - the setter stores what it is given
         self._stream = value
 
 
 def test_a_handler_whose_stream_setter_stores_it_is_rebuilt_with_the_others_over_its_file(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ):
     path = tmp_path / "storing.log"
-    old = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(path)
     storing, plain = _StoringPropertyHandler(old), logging.StreamHandler(old)
     register(storing, plain)
 
@@ -185,9 +189,9 @@ def test_a_handler_whose_stream_setter_stores_it_is_rebuilt_with_the_others_over
 
 
 def test_every_sys_name_bound_to_a_rebuilt_stream_is_rebound(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    register: Register, open_text: OpenText, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    old = open(tmp_path / "stderr.log", "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(tmp_path / "stderr.log")
     stdout = sys.stdout
     monkeypatch.setattr(sys, "stderr", old)
     monkeypatch.setattr(sys, "__stderr__", old)
@@ -205,13 +209,14 @@ def test_every_sys_name_bound_to_a_rebuilt_stream_is_rebound(
 
 
 def test_a_last_resort_handler_writes_to_the_rebuilt_stderr(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    register: Register, open_text: OpenText, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     path = tmp_path / "stderr.log"
-    old = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    old = open_text(path)
     monkeypatch.setattr(sys, "stderr", old)
-    # The class of ``logging.lastResort``: its ``stream`` is ``sys.stderr``, looked up at each write.
-    last_resort = logging._StderrHandler(logging.WARNING)  # pyright: ignore[reportAttributeAccessIssue]
+    # Its ``stream`` is ``sys.stderr``, looked up at each write.
+    last_resort = logging.lastResort
+    assert last_resort is not None
     register(last_resort)
 
     fork_safety._after_in_child()
@@ -228,17 +233,17 @@ def test_a_last_resort_handler_writes_to_the_rebuilt_stderr(
 
 
 def test_streams_without_an_inherited_buffer_lock_are_left_as_they_are_and_unreported(
-    register: Register, tmp_path: Path, capfd: pytest.CaptureFixture[str]
+    register: Register, open_text: OpenText, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ):
-    unbuffered_raw = open(tmp_path / "unbuffered.log", "wb", buffering=0)  # noqa: SIM115
-    closed = open(tmp_path / "closed.log", "w", encoding="utf-8")  # noqa: SIM115
+    unbuffered_raw = open(tmp_path / "unbuffered.log", "wb", buffering=0)  # noqa: SIM115 - ``streams[1]`` closes it
+    closed = open_text(tmp_path / "closed.log")
     closed.close()
     streams: list[TextIO | io.StringIO] = [
         io.StringIO(),
         io.TextIOWrapper(unbuffered_raw, encoding="utf-8", write_through=True),
         closed,
     ]
-    handlers: list[logging.Handler] = [logging.StreamHandler(stream) for stream in streams]
+    handlers = [logging.StreamHandler(stream) for stream in streams]
     delayed = logging.FileHandler(tmp_path / "delayed.log", delay=True)
     gone = logging.StreamHandler(io.StringIO())
     register(*handlers, delayed, gone)
@@ -247,7 +252,7 @@ def test_streams_without_an_inherited_buffer_lock_are_left_as_they_are_and_unrep
     try:
         fork_safety._after_in_child()
 
-        assert [handler.stream for handler in handlers] == streams  # pyright: ignore[reportAttributeAccessIssue]
+        assert [handler.stream for handler in handlers] == streams
         assert not streams[1].closed
         assert delayed.stream is None
         assert capfd.readouterr().err == ""
@@ -329,10 +334,10 @@ def test_a_finaliser_that_logs_never_meets_a_stream_mid_rebuild(
 
 
 def test_text_streams_over_one_buffer_are_rebuilt_over_one_new_buffer(
-    register: Register, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    register: Register, open_text: OpenText, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
     path = tmp_path / "stdout.log"
-    first = open(path, "w", encoding="utf-8")  # noqa: SIM115
+    first = open_text(path)
     # A second text stream over the same buffer, the way a program re-wraps ``sys.stdout``.
     second = io.TextIOWrapper(first.buffer, encoding="utf-8", line_buffering=True)
     unbound = io.TextIOWrapper(first.buffer, encoding="utf-8")
@@ -416,12 +421,12 @@ def test_a_rebuild_leaves_no_descriptor_open_behind_it(register: Register, tmp_p
 
 
 def test_buffered_writers_over_one_descriptor_are_rebuilt_together_whichever_owns_it(
-    register: Register, tmp_path: Path
+    register: Register, open_text: OpenText, tmp_path: Path
 ):
     path = tmp_path / "file.log"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT)
-    owning = logging.StreamHandler(open(fd, "w", encoding="utf-8"))  # noqa: SIM115
-    borrowing = logging.StreamHandler(open(fd, "w", encoding="utf-8", closefd=False))  # noqa: SIM115
+    owning = logging.StreamHandler(open_text(fd))
+    borrowing = logging.StreamHandler(open_text(fd, closefd=False))
     inherited = [text_stream(owning.stream), text_stream(borrowing.stream)]
     register(owning, borrowing)
 

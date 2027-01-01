@@ -222,7 +222,7 @@ class JwksCache:
         self._fetched_at = -math.inf
         self._last_forced_refetch: float | None = None
 
-    async def get_key(self, kid: str, alg: str) -> Key:
+    async def get_key(self, kid: str, alg: str) -> Key:  # noqa: ARG002 - a caller names the algorithm its token is signed by; a key is found by its id alone
         """Return the key for ``kid``, refreshing or refetching as the caching policy allows.
 
         Raises :class:`JwtVerifyError` when the ``kid`` is not in the key set a

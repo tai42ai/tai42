@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from pydantic_settings import BaseSettings
+from tai42_contract.config.settings import SettingsAccessor
 
 from tai42_kit.settings.base import TaiBaseSettings
 from tai42_kit.settings.env_file import EnvFileIdentity, env_file_identity, env_file_in_effect
@@ -197,7 +198,7 @@ class _Values:
         self.drop()
 
 
-def settings_cache[F: Callable](fn: F) -> F:
+def settings_cache[V](fn: Callable[[], V]) -> SettingsAccessor[V]:
     """Cache a zero-arg settings accessor, register it for reset, and epoch-stamp it.
 
     Stamping happens on the CONSTRUCTION path (cache miss), so the stamp records
@@ -213,7 +214,7 @@ def settings_cache[F: Callable](fn: F) -> F:
     key = _key(fn)
     existing = _registered(key, fn, keyed=False)
     if existing is not None:
-        return cast(F, existing.wrapper)
+        return cast(SettingsAccessor[V], existing.wrapper)
     values = _Values(fn)
 
     @functools.wraps(fn)
@@ -235,7 +236,7 @@ def settings_cache[F: Callable](fn: F) -> F:
     _CACHE_CLEARS[key] = _Accessor(
         key=key, wrapper=cached, clear=values.drop, constructor=values.constructor, rebind=_rebind, keyed=False
     )
-    return cast(F, cached)
+    return cast(SettingsAccessor[V], cached)
 
 
 def _env_file_token() -> EnvFileIdentity | None:

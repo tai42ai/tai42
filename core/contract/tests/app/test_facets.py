@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from pydantic import BaseModel
 
+from .._refusals import assert_frozen
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
@@ -382,8 +384,6 @@ def test_declared_route_metadata_carries_a_body_bound_resolved_per_request():
 
 
 def test_rate_limit_budget_is_a_frozen_value_reexported():
-    import dataclasses
-
     from tai42_contract import RateLimitBudget as TopLevel
     from tai42_contract.app import RateLimitBudget as FromApp
     from tai42_contract.app.facets import RateLimitBudget as Source
@@ -392,8 +392,7 @@ def test_rate_limit_budget_is_a_frozen_value_reexported():
     assert FromApp is Source
     budget = Source(limit=3, burst=2)
     assert budget == Source(limit=3, burst=2)
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        budget.limit = 4  # type: ignore[misc]
+    assert_frozen(budget)
 
 
 def test_custom_route_declares_success_media_types_keyword():
@@ -1056,7 +1055,6 @@ def test_app_media_facet_methods_have_the_expected_parameters():
 
 
 def test_stored_media_is_a_frozen_value_of_mime_and_bytes():
-    from pydantic import ValidationError
 
     from tai42_contract.interactions import StoredMedia
     from tai42_contract.interactions.models import StoredMedia as ModelsStoredMedia
@@ -1065,8 +1063,7 @@ def test_stored_media_is_a_frozen_value_of_mime_and_bytes():
     assert set(StoredMedia.model_fields) == {"mime", "data"}
     stored = StoredMedia(mime="image/png", data=b"\x89PNG")
     assert (stored.mime, stored.data) == ("image/png", b"\x89PNG")
-    with pytest.raises(ValidationError):
-        stored.mime = "image/jpeg"  # pyright: ignore[reportAttributeAccessIssue]
+    assert_frozen(stored)
 
 
 def test_accounts_facet_exposes_the_authenticated_credential():
@@ -1131,8 +1128,7 @@ def test_template_ref_is_frozen_and_refuses_an_empty_id_or_site_and_extra_fields
         TemplateRef(id="prompts/a.j2", site="")
     with pytest.raises(ValidationError):
         TemplateRef.model_validate({"id": "prompts/a.j2", "site": "s", "extra": 1})
-    with pytest.raises(ValidationError):
-        ref.id = "other"  # type: ignore[misc]
+    assert_frozen(ref)
 
 
 def test_template_reference_types_are_exported():

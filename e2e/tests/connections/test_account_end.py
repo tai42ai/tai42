@@ -50,6 +50,7 @@ from tai42_e2e.manifests import OWNERSHIP_COMPLETE_INTERVAL_SECONDS
 from tai42_e2e.manifests.feature_env import sandbox_fake_root
 from tai42_e2e.member_admin import handle_for_user, remove_member_raw, resolve_row_action_key, update_member
 from tai42_e2e.notifications_feed import end_told
+from tai42_e2e.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e.principals import (
     PRINCIPALS_PATH,
     create_principal,
@@ -65,7 +66,6 @@ from tai42_e2e.tai_cli import cli_text, run_tai
 from tai42_e2e.team_things import act_on_team_thing, team_things_page, team_things_rows
 from tai42_e2e.tool_calls import wait_served
 from tai42_e2e_fixtures.bind_refusal_names import BIND_REFUSAL_PROBE
-from tai42_e2e_fixtures.oauth_mcp_server import OAuthMcpServer
 from tai42_e2e_fixtures.sandbox_disks import home_disk, workspace_disk
 from tai42_e2e_kinds.names import SIGNIN_CONNECTOR
 

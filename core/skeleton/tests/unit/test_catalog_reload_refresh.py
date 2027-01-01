@@ -14,47 +14,36 @@ from typing import ClassVar, cast
 import pytest
 from tai42_contract.plugins import RouteDecl
 
-from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
-from tai42_skeleton.app.server import ServingCore
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.manifest import Manifest
 
 _PLUGIN_DIST_ROOT = Path(__file__).parent.parent / "app" / "_fixtures" / "_plugin_dist"
 
 
-class _Mixin(TaiMCPLifecycleMixin):
-    """Concrete-enough subclass to exercise update()'s handler re-run without
-    an event server, network, or the full app: start() is stubbed to skip the
-    re-init and there are no live tools to drop."""
+class _AppWithStubbedStart(TaiMCP):
+    """The app whose start() records its manifest and re-inits nothing, so update()'s
+    handler re-run is exercised without an event server or network."""
 
     def __init__(self):
-        super().__init__()
+        super().__init__(name="reload-under-test")
         self.started_with = None
-        self._scaffold_core = ServingCore(
-            cast("object", self),  # type: ignore[arg-type]
-            args=(),
-            auth=None,
-            kwargs={"name": "reload-under-test"},
-        )
-
-    def _mcp_tools(self, config, tools):  # abstract in the mixin
-        pass
 
     async def start(self, manifest):
         self.started_with = manifest
 
 
 async def test_reload_registries_reruns_handlers() -> None:
-    mixin = _Mixin()
+    app = _AppWithStubbedStart()
     ran = []
 
-    @mixin._on_reload
+    @app._on_reload
     async def _reload_marker() -> None:
         ran.append("reload")
 
     manifest = Manifest()
-    await mixin._reload_registries(manifest)
+    await app._reload_registries(manifest)
 
-    assert mixin.started_with is manifest
+    assert app.started_with is manifest
     assert ran == ["reload"]
 
 
@@ -62,14 +51,14 @@ async def test_reload_registries_raises_when_handler_fails() -> None:
     # raise_on_error on the per-epoch rebuild: a failed reload handler must fail the
     # build loudly (so the primitive discards the half-built epoch), never leave the
     # worker silently behind.
-    mixin = _Mixin()
+    app = _AppWithStubbedStart()
 
-    @mixin._on_reload
+    @app._on_reload
     async def _boom() -> None:
         raise RuntimeError("reload blew up")
 
     with pytest.raises(RuntimeError, match="lifecycle handlers failed"):
-        await mixin._reload_registries(Manifest())
+        await app._reload_registries(Manifest())
 
 
 def _forget(prefixes: tuple[str, ...]) -> None:
@@ -114,8 +103,8 @@ async def test_reload_registries_audits_dropped_plugin_routes(monkeypatch: pytes
         # Open a staged generation, as the epoch build+swap primitive does before rebuild.
         registry.begin_staging()
 
-        mixin = _Mixin()
-        mixin._mount_map = {leaf: binding}
+        app = _AppWithStubbedStart()
+        app._mount_map = {leaf: binding}
 
         # Inject the sibling-cache bug at the reimport seam: re-import the leaf ALONE, so
         # the cached sibling never re-fires and the bind-time completeness check refuses.
@@ -126,11 +115,11 @@ async def test_reload_registries_audits_dropped_plugin_routes(monkeypatch: pytes
             with pytest.raises(MountRegistrationError, match="never registered"), bind_module(binding):
                 import_or_reload_package(leaf)  # no sibling extra → route never re-registers
 
-        monkeypatch.setattr(mixin, "start", buggy_start)
+        monkeypatch.setattr(app, "start", buggy_start)
 
         assert registry.match(served_path, "POST") is not None  # committed still live pre-audit
         with pytest.raises(EpochRouteAuditError, match="fixture/web:web"):
-            await mixin._reload_registries(Manifest())
+            await app._reload_registries(Manifest())
     finally:
         _forget(prefixes)
 

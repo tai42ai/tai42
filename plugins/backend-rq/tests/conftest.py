@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import importlib
 import os
 import threading
 import time
@@ -302,7 +303,8 @@ def _patch_redis(monkeypatch: pytest.MonkeyPatch, redis: Any) -> None:
 
 def backend_tools() -> SimpleNamespace:
     """The registered ``backend_*`` tools, each an attribute by its name."""
-    import tai42_backend_rq  # noqa: F401  (import-time tool registration)
+    # The tools register at the package's import.
+    importlib.import_module("tai42_backend_rq")
 
     return SimpleNamespace(**stub_app.tools.registered)
 
@@ -463,11 +465,11 @@ def _make_stateful_scheduler(
                 return ((job, datetime(2030, 1, 1)) for job in list(store.values()))
             return iter(list(store.values()))
 
-        # ``id`` mirrors the rq-scheduler Scheduler.schedule(..., id=...) signature this fake stands in for.
-        def schedule(self, *, scheduled_time, func, args, kwargs, id, meta, **rest):  # noqa: A002
-            store[id] = FakeScheduledJob(id, args=list(args), kwargs=dict(kwargs), meta=dict(meta))
-            times[id] = scheduled_time.timestamp()
-            return store[id]
+        def schedule(self, *, scheduled_time, args, kwargs, meta, **options):
+            name = options["id"]
+            store[name] = FakeScheduledJob(name, args=list(args), kwargs=dict(kwargs), meta=dict(meta))
+            times[name] = scheduled_time.timestamp()
+            return store[name]
 
         def change_execution_time(self, job, date_time):
             if job.id not in times:

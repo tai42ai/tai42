@@ -7,10 +7,12 @@ is ever rebuilt.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
+import os
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import TextIO
 
 import pytest
@@ -18,6 +20,7 @@ import pytest
 from tai42_kit.logging import fork_report_text, fork_safety
 
 Register = Callable[..., None]
+OpenText = Callable[..., io.TextIOWrapper]
 
 
 @pytest.fixture
@@ -30,6 +33,29 @@ def register(monkeypatch: pytest.MonkeyPatch) -> Register:
         refs.extend(weakref.ref(handler) for handler in handlers)
 
     return add
+
+
+@pytest.fixture
+def open_text() -> Iterator[OpenText]:
+    """Open a file, or a descriptor, as a text stream that is closed at the test's end.
+
+    A test, or the hook it runs, may close the stream before.
+    """
+    with contextlib.ExitStack() as opened:
+
+        def open_one(
+            file: str | os.PathLike[str] | int,
+            *,
+            buffering: int = -1,
+            encoding: str = "utf-8",
+            errors: str | None = None,
+            closefd: bool = True,
+        ) -> io.TextIOWrapper:
+            return opened.enter_context(
+                open(file, "w", buffering=buffering, encoding=encoding, errors=errors, closefd=closefd)
+            )
+
+        yield open_one
 
 
 def text_stream(stream: object) -> io.TextIOWrapper:
@@ -77,12 +103,12 @@ class SavedStreamHandler(logging.StreamHandler[TextIO]):
         self._saved = saved
         super().__init__(saved)
 
-    @property  # pyright: ignore[reportIncompatibleVariableOverride]
+    @property
     def stream(self) -> TextIO:
         return self._saved
 
     @stream.setter
-    def stream(self, value: TextIO) -> None:
+    def stream(self, value: TextIO) -> None:  # pyright: ignore[reportIncompatibleVariableOverride] - the handler gives its saved stream however it is set
         del value
 
 
@@ -119,7 +145,7 @@ class UnreadableBufferText(io.TextIOWrapper):
     """A text stream whose ``buffer`` raises when read."""
 
     @property
-    def buffer(self) -> io.BufferedWriter:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def buffer(self) -> io.BufferedWriter:
         raise RuntimeError("the buffer cannot be read")
 
 
@@ -127,7 +153,7 @@ class UnreadableTextProxy:
     """No text stream, but one by its ``__class__``, as a proxy says; its ``buffer`` raises when read."""
 
     @property
-    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleVariableOverride]
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride] - a text proxy's class is read, never set
         return io.TextIOWrapper
 
     @property
@@ -141,7 +167,7 @@ class UnreadableBufferProxy:
     closed = False
 
     @property
-    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleVariableOverride]
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride] - a buffer proxy's class is read, never set
         return io.BufferedWriter
 
     @property

@@ -50,7 +50,7 @@ class _SecretRevealingTool(FunctionTool):
     """
 
     @classmethod
-    def from_function(cls, fn: Callable[..., Any], **kwargs: Any) -> FunctionTool:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def from_function(cls, fn: Callable[..., Any], **kwargs: Any) -> FunctionTool:
         """Build the tool from ``fn`` as FastMCP does, its root as open as ``fn``'s.
 
         FastMCP refuses a function taking ``**extra``; such a function's tool is assembled by
@@ -74,7 +74,7 @@ class _SecretRevealingTool(FunctionTool):
         closed.__name__ = name
         closed.__doc__ = fn.__doc__
         if (fastmcp_meta := get_fastmcp_meta(fn)) is not None:
-            closed.__fastmcp__ = fastmcp_meta  # pyright: ignore[reportFunctionMemberAccess]
+            closed.__fastmcp__ = fastmcp_meta
         parsed = _parse_tool_function(fn)
         tool = super().from_function(closed, **kwargs)
         return tool.model_copy(update={"fn": parsed.fn, "parameters": parsed.input_schema})

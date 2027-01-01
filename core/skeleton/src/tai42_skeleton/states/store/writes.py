@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.errors import LockNotAvailable
 from psycopg.rows import dict_row
 from psycopg.types.json import Json, Jsonb
@@ -22,10 +22,9 @@ from tai42_kit.states.apply import partition_guarded
 from tai42_kit.states.record_validation import validate_document
 
 from tai42_skeleton.states.outbox.keys import record_key
-from tai42_skeleton.states.outbox.predicates import UNAPPLIED
+from tai42_skeleton.states.outbox.predicates import UNAPPLIED, pending_save_on
 
 from .base import ApplyEntry, ApplyEntrySource, _StoreBase
-from .connection import _pool, _settings
 from .cursors import _subject_cols
 from .person_gate import lock_person_gates_shared, person_gate_key
 from .trace import _refuse_composing_shape, stamp_trace, trace_stamp
@@ -75,6 +74,28 @@ class _ProjectionMovedError(Exception):
     """The compare-and-set found a moved base, a moved declaration version, or a ledger conflict."""
 
 
+# A ``state_writes`` row's columns, in the order both its inserts give their values.
+_LEDGER_COLUMNS: Final = sql.SQL(
+    "state, target_kind, target_name, subject_kind, subject_key, seq, at, door, actor, consumer, meta, "
+    "run_id, turn_id, inbound_id, paths, op_id"
+)
+
+
+def _ledger_values(origin: CompletedOrigin, paths: list[list[Any]], op_id: str | None) -> tuple[Any, ...]:
+    """The values of a ``state_writes`` row's columns from ``door`` to ``op_id``, in their order."""
+    return (
+        origin.door,
+        origin.actor,
+        origin.consumer,
+        Jsonb(origin.meta) if origin.meta is not None else None,
+        origin.run_id,
+        origin.turn_id,
+        origin.inbound_id,
+        Jsonb(paths),
+        op_id,
+    )
+
+
 class _RecordWriteStore(_StoreBase):
     """The record write path plus the ``state_writes`` provenance row and ``state_applied_ops`` idempotency ledger."""
 
@@ -122,10 +143,10 @@ class _RecordWriteStore(_StoreBase):
         The row carries the completed origin plus the touched paths.
         """
         await cur.execute(
-            "INSERT INTO state_writes "
-            "(state, target_kind, target_name, subject_kind, subject_key, seq, at, door, actor, consumer, meta, "
-            "run_id, turn_id, inbound_id, paths, op_id) "
-            "VALUES (%s, %s, %s, %s, %s, %s, now(), %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            sql.SQL(
+                "INSERT INTO state_writes ({columns}) "
+                "VALUES (%s, %s, %s, %s, %s, %s, now(), %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            ).format(columns=_LEDGER_COLUMNS),
             (
                 state,
                 tk,
@@ -133,15 +154,7 @@ class _RecordWriteStore(_StoreBase):
                 kind,
                 key,
                 seq,
-                origin.door,
-                origin.actor,
-                origin.consumer,
-                Jsonb(origin.meta) if origin.meta is not None else None,
-                origin.run_id,
-                origin.turn_id,
-                origin.inbound_id,
-                Jsonb(paths),
-                op_id,
+                *_ledger_values(origin, paths, op_id),
             ),
         )
 
@@ -372,30 +385,22 @@ class _RecordWriteStore(_StoreBase):
             # one round-trip.
             paths = [list(op.get("path") or []) for op in applied_ops]
             await cur.execute(
-                "WITH upd AS ("
-                "UPDATE state_records SET data = %s, updated_at = clock_timestamp() "
-                "WHERE state = %s AND target_kind = %s AND target_name = %s "
-                "AND subject_kind = %s AND subject_key = %s "
-                "RETURNING extract(epoch FROM updated_at)::float8 AS seq"
-                "), w AS ("
-                "INSERT INTO state_writes "
-                "(state, target_kind, target_name, subject_kind, subject_key, seq, at, door, actor, consumer, "
-                "meta, run_id, turn_id, inbound_id, paths, op_id) "
-                "SELECT %s, %s, %s, %s, %s, (SELECT seq FROM upd), now(), %s, %s, %s, %s, %s, %s, %s, %s, %s"
-                ") SELECT seq FROM upd",
+                sql.SQL(
+                    "WITH upd AS ("
+                    "UPDATE state_records SET data = %s, updated_at = clock_timestamp() "
+                    "WHERE state = %s AND target_kind = %s AND target_name = %s "
+                    "AND subject_kind = %s AND subject_key = %s "
+                    "RETURNING extract(epoch FROM updated_at)::float8 AS seq"
+                    "), w AS ("
+                    "INSERT INTO state_writes ({columns}) "
+                    "SELECT %s, %s, %s, %s, %s, (SELECT seq FROM upd), now(), %s, %s, %s, %s, %s, %s, %s, %s, %s"
+                    ") SELECT seq FROM upd"
+                ).format(columns=_LEDGER_COLUMNS),
                 (
                     Json(merged),
                     *where,
                     *where,
-                    origin.door,
-                    origin.actor,
-                    origin.consumer,
-                    Jsonb(origin.meta) if origin.meta is not None else None,
-                    origin.run_id,
-                    origin.turn_id,
-                    origin.inbound_id,
-                    Jsonb(paths),
-                    op_id,
+                    *_ledger_values(origin, paths, op_id),
                 ),
             )
             seq_row = await cur.fetchone()
@@ -553,12 +558,7 @@ class _RecordWriteStore(_StoreBase):
         under the declaration ``FOR SHARE`` lock; an undeclared state falls through
         to a plain delete.
         """
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._write_cursor(None) as cur:
             await cur.execute("SELECT name FROM state_declarations WHERE name = %s FOR SHARE", (state,))
             declared = await cur.fetchone() is not None
             if not declared:
@@ -614,12 +614,7 @@ class _RecordWriteStore(_StoreBase):
         """
         tk, tn, kind, key = _subject_cols(subject)
         erased = 0
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._write_cursor(None) as cur:
             await cur.execute(
                 "SELECT state FROM state_records "
                 "WHERE target_kind = %s AND target_name = %s AND subject_kind = %s AND subject_key = %s "
@@ -676,12 +671,7 @@ class _RecordWriteStore(_StoreBase):
                 f"cannot fold across targets: {subject.target_kind}/{subject.target_name} into "
                 f"{into.target_kind}/{into.target_name}"
             )
-        async with (
-            _pool(_settings()) as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-            conn.cursor(row_factory=dict_row) as cur,
-        ):
+        async with self._write_cursor(None) as cur:
             version, subject_kinds = await self._lock_declaration(cur, state, "UPDATE")
             entry = await catalog.write_entry(cur, state, version)
             canonical_into = await self._resolve_admitted(
@@ -699,8 +689,7 @@ class _RecordWriteStore(_StoreBase):
             # The declaration ``FOR UPDATE`` blocks every apply; a pending save enqueued since the
             # caller drained both subjects would apply under keys this fold rewrites.
             await cur.execute(
-                "SELECT EXISTS (SELECT 1 FROM state_outbox WHERE record_keys && %s::text[] "  # noqa: S608 constant status predicates, no input
-                f"AND {UNAPPLIED}) AS pending",
+                sql.SQL("SELECT {pending} AS pending").format(pending=pending_save_on("%s::text[]", UNAPPLIED)),
                 ([record_key(state, s) for s in (subject, into, canonical_into)],),
             )
             pending_row = await cur.fetchone()

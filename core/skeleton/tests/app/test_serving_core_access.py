@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.access_control.identity import IdentityProvider
@@ -15,19 +16,11 @@ from tai42_skeleton.app.lifecycle import serving_core_access
 from tai42_skeleton.app.lifecycle.serving_core_access import ServingCoreAccessMixin
 
 
-def _never_called(*_args: Any, **_kwargs: Any) -> Any:
-    raise AssertionError("a stand-in member that is never called")
-
-
-class _ProbeBase(ServingCoreAccessMixin):
+class _Probe(ServingCoreAccessMixin):
     """The access mixin alone, over a stand-in scaffold core and live epoch."""
 
     def __init__(self, scaffold: Any = None) -> None:
         self._scaffold_core = scaffold
-
-
-# The lifecycle's other abstract members are never reached by the accessor under test.
-_Probe = type("_Probe", (_ProbeBase,), dict.fromkeys(_ProbeBase.__abstractmethods__, _never_called))
 
 
 def _core() -> Any:
@@ -39,7 +32,7 @@ def _epoch(core: Any) -> Epoch:
 
 
 def _provider() -> IdentityProvider:
-    return SimpleNamespace()  # type: ignore[return-value]
+    return Mock(spec=IdentityProvider)
 
 
 @pytest.fixture
@@ -62,7 +55,7 @@ def test_the_builds_work_resolves_the_core_under_construction(live_core: Any) ->
 
 def test_a_build_read_before_its_core_is_installed_raises(live_core: Any) -> None:
     with building(_epoch(None)), pytest.raises(RuntimeError, match="the generation this build work belongs to"):
-        _Probe()._serving_core  # noqa: B018
+        _ = _Probe()._serving_core
 
 
 def test_unmarked_work_resolves_the_live_core(live_core: Any) -> None:
@@ -78,13 +71,13 @@ def test_unmarked_work_with_no_epoch_resolves_the_scaffold(monkeypatch: pytest.M
 def test_no_epoch_and_no_scaffold_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(serving_core_access, "current_epoch_or_none", lambda: None)
     with pytest.raises(RuntimeError, match="no serving epoch is installed and no boot scaffold"):
-        _Probe()._serving_core  # noqa: B018
+        _ = _Probe()._serving_core
 
 
 def test_an_installed_epoch_without_a_core_raises_even_with_a_scaffold(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(serving_core_access, "current_epoch_or_none", lambda: _epoch(None))
     with pytest.raises(RuntimeError, match="the live epoch has no serving core installed"):
-        _Probe(scaffold=_core())._serving_core  # noqa: B018
+        _ = _Probe(scaffold=_core())._serving_core
 
 
 def test_the_live_accessor_ignores_the_build_mark(live_core: Any) -> None:
@@ -119,8 +112,7 @@ def test_read_outside_a_build_is_the_live_core(live_core: Any) -> None:
 
 def test_recorded_providers_are_read_only(live_core: Any) -> None:
     recorded = _Probe().recorded_auth_providers()
-    with pytest.raises(TypeError):
-        recorded["p2"] = _provider()  # type: ignore[index]
+    assert not isinstance(recorded, MutableMapping)
 
 
 def test_recorded_providers_follow_later_records(live_core: Any) -> None:
@@ -132,6 +124,10 @@ def test_recorded_providers_follow_later_records(live_core: Any) -> None:
 
 
 # -- the four operations readers read through the accessor ---------------------
+
+
+def _never_called(*_args: Any, **_kwargs: Any) -> Any:
+    raise AssertionError("a stand-in member that is never called")
 
 
 # A login-attaching accounts provider (so also an accounts provider) that offers a login method; no other

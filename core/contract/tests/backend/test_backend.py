@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-import pytest
-
 from tai42_contract.backend import Backend
+
+from .._refusals import assert_cannot_be_built
 
 
 def test_a_backend_declares_its_drain_bound() -> None:
@@ -26,5 +26,4 @@ def test_a_backend_declaring_no_drain_bound_cannot_be_built() -> None:
         async def launch(self, args: Sequence[str]) -> None:
             return None
 
-    with pytest.raises(TypeError, match="drain_timeout"):
-        _Undeclared()  # pyright: ignore[reportAbstractUsage]
+    assert_cannot_be_built(_Undeclared, "drain_timeout")

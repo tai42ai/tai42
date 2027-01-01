@@ -106,7 +106,7 @@ def test_a_deep_copy_keeps_the_subclass_label_and_budget(make: Callable[..., Any
 class _AsyncSevenLoop(async_retry_mod.Retry):
     __slots__ = ()
 
-    async def call_with_retry(  # type: ignore[override]
+    async def call_with_retry(
         self, do: Any, fail: Any, is_retryable: Any = None, with_failure_count: bool = False
     ) -> Any:
         self._backoff.reset()
@@ -130,9 +130,7 @@ class _AsyncSevenLoop(async_retry_mod.Retry):
 class _SyncSevenLoop(sync_retry_mod.Retry):
     __slots__ = ()
 
-    def call_with_retry(  # type: ignore[override]
-        self, do: Any, fail: Any, is_retryable: Any = None, with_failure_count: bool = False
-    ) -> Any:
+    def call_with_retry(self, do: Any, fail: Any, is_retryable: Any = None, with_failure_count: bool = False) -> Any:
         self._backoff.reset()
         failures = 0
         while True:

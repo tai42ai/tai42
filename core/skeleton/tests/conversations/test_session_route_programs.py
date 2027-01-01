@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.channels import ReplyWindow
-from tai42_contract.conversations import ConversationRoute, OverlapPolicy
+from tai42_contract.conversations import ConversationRoute, ConversationTargetKind, OverlapPolicy
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.states import StateInjection
@@ -70,7 +70,7 @@ def target_kind(request) -> str:
 X1, X2, X3, OWN = (f"{name}{'a' * (43 - len(name))}" for name in ("x1", "x2", "x3", "own-1"))
 
 
-def _program_route(target_kind: str, start: str) -> ConversationRoute:
+def _program_route(target_kind: ConversationTargetKind, start: str) -> ConversationRoute:
     return session_route(target_kind).model_copy(update={"start_expr": TemplatedText(content=start)})
 
 

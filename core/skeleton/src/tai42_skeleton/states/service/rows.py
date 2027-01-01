@@ -18,6 +18,7 @@ from tai42_contract.states.ownership import OwnershipView
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import resolve_schema_body
 
+from tai42_skeleton.states.store.cursors import subject_fields
 from tai42_skeleton.template.stored_uses import held_by
 
 _DEFAULT_PAGE = 200
@@ -67,15 +68,10 @@ def _page_limit(limit: Any) -> int:
     return min(limit, _MAX_PAGE)
 
 
-def _subject_from_row(state: str, row: dict[str, Any]) -> dict[str, Any]:
+def _subject_from_row(row: dict[str, Any]) -> dict[str, Any]:
     """A store subject row → the listing dict ``{subject: {…}, updated_at}``."""
     return {
-        "subject": {
-            "target_kind": row["target_kind"],
-            "target_name": row["target_name"],
-            "kind": row["subject_kind"],
-            "key": row["subject_key"],
-        },
+        "subject": subject_fields(row),
         "updated_at": row["updated_at"],
     }
 

@@ -12,7 +12,7 @@ compresses a msgpack blob above a size under its own type tag.
 from __future__ import annotations
 
 import zlib
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, override
 
 from tai42_kit.llm.checkpoint.chunking import CheckpointValueRef
 from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
@@ -91,7 +91,7 @@ class CheckpointCodec(Protocol):
         ...
 
 
-class BlobCompressCodec:
+class BlobCompressCodec(CheckpointCodec):
     """Compress a msgpack blob above the threshold under its own type tag."""
 
     def __init__(self, threshold: int | None) -> None:
@@ -102,6 +102,7 @@ class BlobCompressCodec:
         """Encode ``obj`` with the saver's serializer; a large msgpack blob is compressed."""
         return self.inline_form(inner, inner.dumps_typed(obj))
 
+    @override
     def inline_form(self, inner: Any, encoded: tuple[str, bytes]) -> tuple[str, bytes]:
         """``encoded``, compressed under its own type tag when it is a msgpack blob above the threshold."""
         type_, data = encoded

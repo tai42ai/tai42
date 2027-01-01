@@ -254,6 +254,20 @@ _COMBO_CHANGE_HELP = (
 )
 
 
+def _change_combos(
+    ctx: typer.Context, name: str, *, add: list[str] | None = None, remove: list[str] | None = None
+) -> None:
+    """Send one change of the extension combos of ``name``, each given as its ``--combo`` text."""
+    ctx_obj = app_context(ctx)
+    change = {
+        side: [parse_extension_combo(raw, param_hint="--combo") for raw in given or []]
+        for side, given in (("add", add), ("remove", remove))
+    }
+    with ctx_obj.client() as client:
+        data = client.post(f"/api/tools/{seg(name)}/extensions/combos", json=change)
+    emit_result(ctx_obj, data)
+
+
 @app.command("extensions-add")
 @covers(("POST", "/api/tools/{name}/extensions/combos"))
 def extensions_add(
@@ -268,11 +282,7 @@ def extensions_add(
 
     Example: ``tai tools extensions-add my_tool --combo '["chain","batch"]'``
     """
-    ctx_obj = app_context(ctx)
-    combos = [parse_extension_combo(raw, param_hint="--combo") for raw in (combo or [])]
-    with ctx_obj.client() as client:
-        data = client.post(f"/api/tools/{seg(name)}/extensions/combos", json={"add": combos, "remove": []})
-    emit_result(ctx_obj, data)
+    _change_combos(ctx, name, add=combo)
 
 
 @app.command("extensions-remove")
@@ -289,11 +299,7 @@ def extensions_remove(
 
     Example: ``tai tools extensions-remove my_tool --combo '["chain","batch"]'``
     """
-    ctx_obj = app_context(ctx)
-    combos = [parse_extension_combo(raw, param_hint="--combo") for raw in (combo or [])]
-    with ctx_obj.client() as client:
-        data = client.post(f"/api/tools/{seg(name)}/extensions/combos", json={"add": [], "remove": combos})
-    emit_result(ctx_obj, data)
+    _change_combos(ctx, name, remove=combo)
 
 
 # -- Background tool runs (``tai tools runs ...``) ---------------------------

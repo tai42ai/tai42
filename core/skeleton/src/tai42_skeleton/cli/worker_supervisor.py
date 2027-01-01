@@ -27,7 +27,7 @@ import logging
 import signal
 import socket
 import sys
-from typing import Any
+from typing import Any, override
 
 from uvicorn import Config, Server
 from uvicorn.config import STARTUP_FAILURE
@@ -98,6 +98,7 @@ class ExitReportingMultiprocess(Multiprocess):
 
     startup_failed: bool = False
 
+    @override
     def keep_subprocess_alive(self) -> None:
         """Replace every worker that exited or missed its health ping, as uvicorn does, logging which it was.
 

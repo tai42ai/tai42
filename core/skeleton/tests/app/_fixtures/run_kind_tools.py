@@ -25,7 +25,7 @@ async def model_job(q: str) -> str:
 
 
 @tai42_app.tools.tool(meta={TOOL_META_RUN_KIND: "model-call"})
-async def model_call_job(input: dict[str, Any], thread: str | None = None) -> dict[str, Any]:  # noqa: A002 the model call's face names its argument ``input``
+async def model_call_job(input: dict[str, Any], thread: str | None = None) -> dict[str, Any]:  # noqa: A002 - the model call's face names its argument ``input``
     """A model call's face: its input and its thread, the turn's hand-over receipt marked as it writes them."""
     receipt = current_hand_over_receipt()
     if receipt is not None:

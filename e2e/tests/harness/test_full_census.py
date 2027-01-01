@@ -11,17 +11,20 @@ processes, no infra."""
 from __future__ import annotations
 
 import threading
-from dataclasses import dataclass
-from types import SimpleNamespace
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from tai42_e2e.procs import ProcessHandle
 from tai42_e2e.readiness import expected_backend_processes, expected_fleet_present, wait_full_census
+from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.supervisor import RespawnSupervisor
 from tai42_e2e.topology import StackConfig, Topology
-from tai42_e2e.variants import BACKENDS, BusWorker
-from tai42_e2e.waiting import WaitTimeoutError
+from tai42_e2e.variants import BusWorker
+from tai42_e2e_waiting import WaitTimeoutError
+
+from ._unbooted_stack import StandingProcess, UnbootedStack, unbooted_config
 
 pytestmark = pytest.mark.needs("no-stack")
 
@@ -31,17 +34,6 @@ _GEVENT_WORKER_PID = 103
 _EVENTLET_WORKER_PID = 104
 _BEAT_PID = 105
 _SERVE_PID = 201
-
-
-@dataclass
-class _Running:
-    """A live process as the census wait reads it: its name and pid."""
-
-    name: str
-    pid: int
-
-    def is_running(self) -> bool:
-        return True
 
 
 def _row(kind: str, pid: int, *, state: str = "ready") -> BusWorker:
@@ -59,47 +51,25 @@ def _resyncing_serve_rows() -> list[BusWorker]:
 
 def _stack(census: list[BusWorker]) -> TaiStack:
     """A bare one-serve-worker stack with the backend worker and the queue ``b`` worker running."""
-    stack = object.__new__(TaiStack)
-    stack.config = StackConfig(  # type: ignore[misc]
-        name="census",
-        topology=Topology.MULTIWORKER,
-        manifest={},
-        env={},
-        workers=1,
-        run_backend=True,
-        queue_workers=("b",),
-    )
-    stack.infra = SimpleNamespace(variants=SimpleNamespace(backend=BACKENDS["arq"]))  # type: ignore[assignment]
-    stack.procs = {  # type: ignore[attr-defined]
-        "backend": _Running("backend", _BACKEND_PID),
-        "backend-queue-b": _Running("backend-queue-b", _QUEUE_WORKER_PID),
+    config = replace(unbooted_config(name="census", run_backend=True), queue_workers=("b",))
+    stack = UnbootedStack(config, HarnessSettings(backend="arq"), read_census=lambda: census)
+    stack.procs = {
+        "backend": StandingProcess("backend", _BACKEND_PID),
+        "backend-queue-b": StandingProcess("backend-queue-b", _QUEUE_WORKER_PID),
     }
-    stack.supervisor = RespawnSupervisor(stack)
-    stack.census = lambda: census  # type: ignore[method-assign]
     return stack
 
 
 def _green_pool_stack(census: list[BusWorker]) -> TaiStack:
     """A bare one-serve-worker celery stack with the backend worker, its beat and a worker per green pool running."""
-    stack = object.__new__(TaiStack)
-    stack.config = StackConfig(  # type: ignore[misc]
-        name="census",
-        topology=Topology.MULTIWORKER,
-        manifest={},
-        env={},
-        workers=1,
-        run_backend=True,
-        green_pool_workers=True,
-    )
-    stack.infra = SimpleNamespace(variants=SimpleNamespace(backend=BACKENDS["celery"]))  # type: ignore[assignment]
-    stack.procs = {  # type: ignore[attr-defined]
-        "backend": _Running("backend", _BACKEND_PID),
-        "backend-beat": _Running("backend-beat", _BEAT_PID),
-        "backend-gevent": _Running("backend-gevent", _GEVENT_WORKER_PID),
-        "backend-eventlet": _Running("backend-eventlet", _EVENTLET_WORKER_PID),
+    config = replace(unbooted_config(name="census", run_backend=True), green_pool_workers=True)
+    stack = UnbootedStack(config, HarnessSettings(backend="celery"), read_census=lambda: census)
+    stack.procs = {
+        "backend": StandingProcess("backend", _BACKEND_PID),
+        "backend-beat": StandingProcess("backend-beat", _BEAT_PID),
+        "backend-gevent": StandingProcess("backend-gevent", _GEVENT_WORKER_PID),
+        "backend-eventlet": StandingProcess("backend-eventlet", _EVENTLET_WORKER_PID),
     }
-    stack.supervisor = RespawnSupervisor(stack)
-    stack.census = lambda: census  # type: ignore[method-assign]
     return stack
 
 
@@ -146,17 +116,7 @@ def test_the_fleet_is_not_present_while_a_backend_process_is_missing_from_the_ce
     assert not expected_fleet_present(_stack(rows), rows)
 
 
-class _Unstarted:
-    """A process the supervisor has published under its name but not started yet."""
-
-    name = "backend-queue-b"
-
-    @property
-    def pid(self) -> int:
-        raise RuntimeError(f"process {self.name!r} not started")
-
-
-def test_the_fleet_is_read_after_a_respawn_in_progress_has_started_its_process() -> None:
+def test_the_fleet_is_read_after_a_respawn_in_progress_has_started_its_process(tmp_path: Path) -> None:
     # The supervisor publishes a respawned handle under the process's name, then starts it,
     # all under its lock: the presence check reads the pids under that lock, so it waits for
     # the started process and never reads the handle in between.
@@ -172,11 +132,13 @@ def test_the_fleet_is_read_after_a_respawn_in_progress_has_started_its_process()
 
     reader = threading.Thread(target=read)
     with stack.supervisor.lock:
-        stack.procs["backend-queue-b"] = _Unstarted()  # type: ignore[assignment]
+        stack.procs["backend-queue-b"] = ProcessHandle(
+            name="backend-queue-b", argv=[], cwd=tmp_path, env={}, log_path=tmp_path / "backend-queue-b.log"
+        )
         reader.start()
         reader.join(timeout=0.5)
         assert reader.is_alive(), f"the check read the fleet mid-respawn: {result}"
-        stack.procs["backend-queue-b"] = _Running("backend-queue-b", _QUEUE_WORKER_PID + 1)  # type: ignore[assignment]
+        stack.procs["backend-queue-b"] = StandingProcess("backend-queue-b", _QUEUE_WORKER_PID + 1)
     reader.join(timeout=5)
 
     assert result == [True]

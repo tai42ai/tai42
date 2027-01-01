@@ -386,9 +386,9 @@ async def test_pending_route_clamps_limit(wired, monkeypatch):
     captured: dict[str, int] = {}
     real = InteractionStore.list_pending
 
-    async def spy(self, r, *, now, readable, limit):
+    async def spy(self, r, *, readable, limit):
         captured["limit"] = limit
-        return await real(self, r, now=now, readable=readable, limit=limit)
+        return await real(self, r, readable=readable, limit=limit)
 
     monkeypatch.setattr(InteractionStore, "list_pending", spy)
     # Above the cap clamps down; below 1 clamps up — never refused.
@@ -408,7 +408,7 @@ async def test_pending_route_non_integer_limit_400(wired):
 async def test_pending_route_default_limit_500(wired, monkeypatch):
     captured: dict[str, int] = {}
 
-    async def spy(self, r, *, now, readable, limit):
+    async def spy(self, r, *, readable, limit):
         captured["limit"] = limit
         return [], []
 

@@ -102,7 +102,7 @@ def test_allowed_recipients_list_passes_through(no_whatsapp_env):
 
 def test_allowed_recipients_other_type_raises(no_whatsapp_env):
     with pytest.raises(ValidationError, match="comma-separated string or a list"):
-        WhatsAppSettings(allowed_recipients=123)  # type: ignore[arg-type]
+        WhatsAppSettings.model_validate({"allowed_recipients": 123})
 
 
 def test_require_delivery_setting_raises_delivery_error_naming_env_var():

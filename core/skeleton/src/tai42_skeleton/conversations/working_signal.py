@@ -207,7 +207,8 @@ class _RunSignal:
     def open_turn(self, record: ConversationRecord, route: ConversationRoute, channel: Any, expiry: float) -> None:
         """Know the turn's user at once and open its first stretch as its target starts running."""
         channel_name = door_channel(record.door)
-        assert channel_name is not None  # noqa: S101 (start_turn starts no loop without a channel)
+        if channel_name is None:
+            raise RuntimeError(f"conversations: the working signal of record {record.message_id} has no channel")
         self.target = (channel_name, record.our_identity, record.client_address)
         self._configure(route, channel, expiry)
         self._open_stretch()
@@ -410,14 +411,19 @@ class _RunSignal:
         if delivered_input(record) is None:
             raise _LoopEndError
 
+    def _known_target(self) -> _Target:
+        if self.target is None:
+            raise RuntimeError(f"conversations: the user the working signal of {self.run_id} is shown to is not known")
+        return self.target
+
     async def _frame(self, *, active: bool) -> None:
         """Send one indicator frame naming the newest message the loop's user sent on its conversation.
 
         A failed read of that message ends the loop; a vendor fault propagates to the caller.
         """
-        assert self.target is not None  # noqa: S101 (frames are sent only once the user is known)
+        target = self._known_target()
         try:
-            medium_message_id = await cache.get_conversations_manager().records.newest_inbound_message_id(*self.target)
+            medium_message_id = await cache.get_conversations_manager().records.newest_inbound_message_id(*target)
         except Exception:
             logger.error(
                 "conversations: reading the newest inbound of %s on route %s for the working signal of %s failed; "
@@ -429,8 +435,8 @@ class _RunSignal:
             )
             raise _LoopEndError from None
         await self._channel.signal_working(
-            recipient=self.target[2],
-            sender_identity=self.target[1],
+            recipient=target[2],
+            sender_identity=target[1],
             medium_message_id=medium_message_id,
             active=active,
         )
@@ -442,7 +448,7 @@ class _RunSignal:
         assert counts as shown from the moment it starts, so a cancellation landing while it is in
         flight still leaves the clear owed.
         """
-        assert self.target is not None  # noqa: S101 (asserts run only once the user is known)
+        channel_name = self._known_target()[0]
         shown_before = self.active_sent
         self.active_sent = True
         try:
@@ -454,7 +460,7 @@ class _RunSignal:
             logger.warning(
                 "conversations: refreshing the working signal for %s on channel %s failed",
                 self.run_id,
-                self.target[0],
+                channel_name,
                 exc_info=True,
             )
             self.active_sent = shown_before

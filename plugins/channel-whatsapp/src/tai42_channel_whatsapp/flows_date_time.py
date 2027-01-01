@@ -205,10 +205,11 @@ def joined_values(schema: dict[str, Any] | None, values: dict[str, Any], *, half
     refuses — and else left out, as one with none is.
     """
     out = dict(values)
+    if schema is None:
+        return out
     for name, (date, time) in split_parts(schema).items():
         day, clock = out.pop(date, None) or "", out.pop(time, None) or ""
         if day and clock:
-            assert schema is not None  # noqa: S101 a split field stands in a schema
             zone = schema["properties"][date][DATE_TIME_KEY]["timeZone"]
             out[name] = written_date_time(f"{day}T{written_time(clock)}", zone)
         elif half and (day or clock):

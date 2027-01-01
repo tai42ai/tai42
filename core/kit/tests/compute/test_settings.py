@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from tai42_kit.compute import ComputeSettings, compute_settings
 
-from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
+from ..registered_groups import registered_group
 
 
 def test_default_is_two_workers() -> None:

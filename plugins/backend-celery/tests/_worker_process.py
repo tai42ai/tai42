@@ -13,18 +13,19 @@ remote ``shutdown`` command.
 
 from __future__ import annotations
 
+import importlib
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import tests.conftest  # noqa: F401
-
-from tai42_backend_celery.core import liveness_step
-from tai42_backend_celery.core.app import create_celery_app
+importlib.import_module("tests.conftest")
 
 
 def main(queue: str, hostname: str) -> None:
     """Run the worker until the process is told to stop."""
+    from tai42_backend_celery.core import liveness_step
+    from tai42_backend_celery.core.app import create_celery_app
+
     app = create_celery_app()
     argv = ["worker", "-P", "solo", "-Q", queue, "-n", hostname, "-l", "ERROR"]
     with liveness_step.hub_as_engine_loop(app):

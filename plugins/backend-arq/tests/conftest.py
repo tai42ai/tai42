@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import importlib
 import itertools
 import threading
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -36,6 +37,7 @@ from tai42_kit.fork_gate import fork_gate
 from tai42_kit.liveness.testing import liveness_file_at
 from tai42_kit.ownership.testing import AccessOffOwnership
 from tai42_kit.plugins.testing import RecordingBackends, RecordingExtensions
+from tai42_kit.settings import reset_all_settings
 
 # -- The recording stub app ------------------------------------------------------
 
@@ -97,6 +99,8 @@ class StubApp:
     def __init__(self) -> None:
         self.ownership = AccessOffOwnership()
         self.tools = RecordingWorkerTools()
+        #: What the tools' runs answer through, and the record of each run awaited on it; one per test.
+        self.tool_reply = AsyncMock(return_value=None)
         self.extensions = RecordingExtensions()
         self.backends = RecordingBackends()
         self.lifecycle = WorkerLifecycle()
@@ -110,7 +114,7 @@ _stub_app = StubApp()
 tai42_app.bind(_stub_app)
 
 # Imported AFTER the bind so every import-time registration lands in the stub.
-import tai42_backend_arq  # noqa: E402,F401
+importlib.import_module("tai42_backend_arq")
 
 
 @pytest.fixture(autouse=True)
@@ -143,7 +147,7 @@ def _unguarded_fork_gate() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _reset_stub_run_tool() -> None:
-    _stub_app.tools.reply = AsyncMock(return_value=None)
+    _stub_app.tools.reply = _stub_app.tool_reply = AsyncMock(return_value=None)
     _stub_app.tools.detached_seen.clear()
     _stub_app.tools.bounded_seen.clear()
     _stub_app.tools.offloads.clear()
@@ -370,22 +374,20 @@ def bind_pool(monkeypatch: pytest.MonkeyPatch) -> Callable[[Any], None]:
 @pytest.fixture
 def redis_url(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     """Serve an in-process fake Redis over TCP and point the backend's settings at it."""
-    from tai42_backend_arq import settings as settings_module
-
     server = TcpFakeServer(("127.0.0.1", 0), server_type="redis")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     host, port = server.server_address[:2]
     url = f"redis://{host}:{port}/0"
     monkeypatch.setenv("ARQ_REDIS_URL", url)
-    settings_module.arq_settings.cache_clear()
+    reset_all_settings()
     try:
         yield url
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
-        settings_module.arq_settings.cache_clear()
+        reset_all_settings()
 
 
 def handle_of(job_factory: Callable[..., Any]) -> Callable[..., Any]:
@@ -464,7 +466,7 @@ async def queue(redis_url: str, settings_queue: str, monkeypatch: pytest.MonkeyP
 
     from tai42_backend_arq.settings import job_deserializer, job_serializer
 
-    async def no_redis_info(redis: Any, log_func: Any) -> None:
+    async def no_redis_info(*_args: Any) -> None:
         return None
 
     # A worker's start logs the server's ``INFO``, a command the fake server does not serve.
@@ -543,6 +545,6 @@ class HangingJob:
     async def status(self) -> Any:
         return self._status
 
-    async def result(self, timeout: float | None = None, *, poll_delay: float = 0.5) -> Any:
+    async def result(self, timeout: float | None = None) -> Any:
         self.entered.set()
         await asyncio.Event().wait()

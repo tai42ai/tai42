@@ -39,18 +39,20 @@ from ..config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, disca
 
 
 class _Admin:
-    def __init__(self, result: object, *, raise_reload: Exception | None = None) -> None:
+    def __init__(self, result: dict[str, Any], *, raise_reload: Exception | None = None) -> None:
         self._result = result
         self._raise_reload = raise_reload
         self.calls = 0
 
-    async def reload_config(self) -> object:
+    async def reload_config(self) -> dict[str, Any]:
         self.calls += 1
         if self._raise_reload is not None:
             raise self._raise_reload
         return self._result
 
-    async def reload_from(self, *_args: object, persist: Any = None, settled: Any = None, **_kwargs: object) -> object:
+    async def reload_from(
+        self, *_args: object, persist: Any = None, settled: Any = None, **_kwargs: object
+    ) -> dict[str, Any]:
         result = await self.reload_config()
         await run_store_steps(persist, settled)
         return result
@@ -171,7 +173,7 @@ async def test_an_env_the_server_cannot_start_with_is_a_bad_request_with_nothing
         UnknownOwnedSettingError("stored env: unknown setting(s) under an owned env prefix")
     )
     store = FakeConfigStore(manifest={"mcp": []}, env={"KEPT": "1"})
-    bus = _install(monkeypatch, admin=_Admin(None, raise_reload=failure), manager=store)
+    bus = _install(monkeypatch, admin=_Admin({}, raise_reload=failure), manager=store)
 
     with pytest.raises(
         BadRequestError, match=r"^the server cannot start with this config: stored env: unknown setting\(s\)"
@@ -323,10 +325,10 @@ def _owe_writer_exit(result: Any) -> Any:
 
 def _stub_env_service(monkeypatch: pytest.MonkeyPatch, result: object) -> None:
     class _Svc:
-        async def apply_env_change(self, env, secret_keys=None):  # type: ignore[no-untyped-def]
+        async def apply_env_change(self, env, secret_keys=None):
             return _owe_writer_exit(result)
 
-        async def apply_env_and_change(self, prepare, *, manifest_pointer=None):  # type: ignore[no-untyped-def]
+        async def apply_env_and_change(self, prepare, *, manifest_pointer=None):
             return _owe_writer_exit(result)
 
     monkeypatch.setattr(config_ops.ConfigService, "from_app", classmethod(lambda cls: _Svc()))
@@ -419,9 +421,9 @@ def _recording_orchestrate(monkeypatch: pytest.MonkeyPatch, admin: _Admin, bus: 
         )
 
     service = config_ops.ConfigService(
-        config_manager=None,  # type: ignore[arg-type]  — a reload reads no store
-        admin=admin,  # type: ignore[arg-type]
-        bus=bus,  # type: ignore[arg-type]
+        config_manager=FakeConfigStore(),
+        admin=admin,
+        bus=bus,
         live_surface_checks=FakeLiveSurfaceChecks(),
         orchestrate=orchestrate,
     )
@@ -570,7 +572,7 @@ async def test_a_projected_profile_apply_runs_the_applier_self_exit_after_its_re
     )
 
     class _Svc:
-        async def apply_replace_env(self, env, *, save_previous, puts_back_what_stood):  # type: ignore[no-untyped-def]
+        async def apply_replace_env(self, env, *, save_previous, puts_back_what_stood):
             return _owe_writer_exit(outcome)
 
     class _Store:

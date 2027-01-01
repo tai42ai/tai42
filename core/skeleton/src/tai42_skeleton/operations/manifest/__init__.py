@@ -43,10 +43,11 @@ The one response shape every ConfigService writer returns from an
 
 from __future__ import annotations
 
-from . import (  # noqa: F401 -- the manifest operations register at import
-    api_tools,
-    reads,
-    runtime,
-    secret_env,
-    sections,
-)
+from importlib import import_module
+
+# The manifest operations register at import.
+import_module("tai42_skeleton.operations.manifest.api_tools")
+import_module("tai42_skeleton.operations.manifest.reads")
+import_module("tai42_skeleton.operations.manifest.runtime")
+import_module("tai42_skeleton.operations.manifest.secret_env")
+import_module("tai42_skeleton.operations.manifest.sections")

@@ -73,8 +73,7 @@ def _either(fields: list[FieldInfo], *, required: bool) -> FieldInfo:
 
 
 def _union_of(types: tuple[Any, ...]) -> Any:
-    # A runtime union over a tuple of types; PEP-604 ``|`` has no dynamic-tuple form.
-    return Union[types]  # noqa: UP007
+    return Union[types]  # noqa: UP007 - typing caches a union by its members alone, so a fold with ``|`` can change their order
 
 
 def advertised(field: FieldInfo) -> FieldInfo:

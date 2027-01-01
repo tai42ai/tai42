@@ -13,7 +13,7 @@ import os
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, override
 from urllib.parse import parse_qs, urlparse
 
 from tai42_kit.net import url_guard
@@ -48,11 +48,11 @@ def url_guard_disabled() -> Iterator[None]:
     kept_reader = url_guard.url_guard_settings
     for key in kept_env:
         del os.environ[key]
-    url_guard.url_guard_settings = lambda: url_guard.UrlGuardSettings(enabled=False)  # type: ignore[assignment]
+    url_guard.url_guard_settings = lambda: url_guard.UrlGuardSettings(enabled=False)
     try:
         yield
     finally:
-        url_guard.url_guard_settings = kept_reader  # type: ignore[assignment]
+        url_guard.url_guard_settings = kept_reader
         os.environ.update(kept_env)
 
 
@@ -108,7 +108,8 @@ class _ConfiguredReplyHandler(http.server.BaseHTTPRequestHandler):
     do_POST = _respond
     do_DELETE = _respond
 
-    def log_message(self, *args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         """Keep the per-request log off the test output."""
 
 
@@ -177,7 +178,8 @@ class _RoutedReplyHandler(http.server.BaseHTTPRequestHandler):
     do_POST = _handle
     do_DELETE = _handle
 
-    def log_message(self, *args: Any) -> None:
+    @override
+    def log_message(self, format: str, *args: Any) -> None:
         """Keep the per-request log off the test output."""
 
 

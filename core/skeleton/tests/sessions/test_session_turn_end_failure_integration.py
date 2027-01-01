@@ -30,6 +30,7 @@ from tai42_contract.agent_kinds import (
     WorkFinished,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
+from tests.operations.sessions._kinds import kind_events
 
 from tai42_skeleton.sessions import writes
 from tai42_skeleton.sessions.actor import opening, turn_end, turns
@@ -99,7 +100,7 @@ async def _taken_over_idle(world: SessionWorld, session_id: str) -> Holder:
         world.kind.runtime = rt
         return "idle"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     return await taken_by_the_next_holder(session_id)
 
 
@@ -159,7 +160,7 @@ async def test_a_turn_ended_worker_lost_takes_its_own_logged_usage_and_never_its
         await rt.work("w1").emit(work_usage)
         return "idle"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
 
     (ended,) = await world.until_event(session_id, "turn.ended")
@@ -284,13 +285,13 @@ async def test_an_input_turn_whose_error_write_fails_ends_the_hold_with_its_task
 
     async def broken_turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         await park_until(release)
-        raise RuntimeError("engine broke")
-        yield  # pragma: no cover - makes this a generator
+        async for event in kind_events(then=RuntimeError("engine broke")):
+            yield event
 
     async def append_failure_fails(*_args: Any, **_where: Any) -> None:
         raise RuntimeError("log down")
 
-    world.kind.turn = broken_turn  # type: ignore[method-assign]
+    world.kind.turn = broken_turn
     monkeypatch.setattr(turns, "append_failure", append_failure_fails)
     caplog.set_level(logging.ERROR)
     session_id = await world.opened()

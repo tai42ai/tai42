@@ -15,7 +15,15 @@ test('a test that needs nothing beyond the page and the key still declares', () 
   expect(needs()).toEqual(['@needs']);
 });
 
-for (const need of ['nonesuch', 'kind', 'kind:', 'off:', 'off:storage:local', 'mutable:much', 'constructor']) {
+for (const need of [
+  'nonesuch',
+  'kind',
+  'kind:',
+  'off:',
+  'off:storage:local',
+  'mutable:much',
+  'constructor',
+]) {
   test(`"${need}" is refused`, () => {
     expect(() => needs('mutable', need)).toThrow(`unknown need(s) ${need};`);
   });

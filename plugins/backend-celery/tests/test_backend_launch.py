@@ -375,9 +375,8 @@ def process_logging() -> Iterator[None]:
     sys.stdout, sys.stderr, Logging._setup = old[2], old[3], old[4]
 
 
-def test_a_celery_command_leaves_the_root_logger_to_the_launch(
-    process_logging: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("process_logging")
+def test_a_celery_command_leaves_the_root_logger_to_the_launch(monkeypatch: pytest.MonkeyPatch) -> None:
     """The launch configured the root logger before it runs the Celery CLI, and re-applies it on a
     config reload: Celery neither replaces its handlers nor redirects ``sys.stderr`` into logging
     (a re-applied root handler would then write into that redirect, which logs back into the root

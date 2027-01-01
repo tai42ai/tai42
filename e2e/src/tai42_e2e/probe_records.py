@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 
 async def first_record(

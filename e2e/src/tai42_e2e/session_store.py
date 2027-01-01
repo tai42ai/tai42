@@ -8,7 +8,7 @@ from typing import Any, LiteralString
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.stack_postgres import connect_stack_postgres
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 
 def _stored(stack: TaiStack, query: LiteralString, session_id: str, *more: str) -> list[tuple[Any, ...]]:
@@ -90,16 +90,23 @@ def stored_state(stack: TaiStack, session_id: str) -> str:
     return str(stored)
 
 
+def stored_holder(stack: TaiStack, session_id: str) -> str | None:
+    """The token of the session's hold as the stack's Postgres holds it, a lapsed hold's until the next take; ``None``
+    where no worker holds the session."""
+    [(holder,)] = _stored(stack, "SELECT holder FROM sessions WHERE id = %s", session_id)
+    return None if holder is None else str(holder)
+
+
 async def hold_released(stack: TaiStack, session_id: str) -> None:
     """Return once no worker holds the opened session.
 
-    ``session.opened`` is logged before the holder's open is over, and an input sent meanwhile is answered queued; sent
-    after the release it takes the hold and is answered with the turn it starts.
+    ``session.opened`` is logged before the holder's open is over, and an input sent meanwhile is answered queued. Sent
+    after the release it is answered with the turn it starts where its sender takes the hold; the walk of another worker
+    may take it first, and the input is then answered queued.
     """
 
     async def released() -> bool:
-        [(holder,)] = _stored(stack, "SELECT holder FROM sessions WHERE id = %s", session_id)
-        return holder is None
+        return stored_holder(stack, session_id) is None
 
     await wait_for_async(released, deadline=SESSION_DEADLINE, message=f"session {session_id} was never released")
 
@@ -110,6 +117,7 @@ __all__ = [
     "stored_events",
     "stored_events_named",
     "stored_expiry",
+    "stored_holder",
     "stored_state",
     "stored_writes",
     "wakes_written",

@@ -12,6 +12,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from tai42_kit.clients.redis_text import redis_text
+
 from tai42_skeleton.conversations.delivery_events import (
     announce_delivery_status,
     delivery_status_payload,
@@ -29,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 
 def _text(value: bytes | str | int) -> str:
-    return value.decode() if isinstance(value, bytes) else str(value)
+    return str(value) if isinstance(value, int) else redis_text(value)
 
 
 @dataclass(frozen=True)

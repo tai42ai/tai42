@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { DragEvent } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { mountPageRoot, type RouteReplies } from '@/page-root.test-support';
 import { attachKind, formatBytes, imagesFromClipboard, useDropZone, useUploads } from '@/uploads';
@@ -43,7 +43,7 @@ function mountShell(): void {
 beforeEach(() => {
   mountShell();
   vi.stubGlobal('fetch', fetchMock);
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
 
 afterEach(() => {
@@ -60,7 +60,7 @@ interface HookProps {
   onSessionEnded: () => void;
 }
 
-function online(maxAttachments: number | null = 10, onSessionEnded: () => void = () => {}) {
+function online(maxAttachments: number | null = 10, onSessionEnded: () => void = () => undefined) {
   return renderHook((props: HookProps) => useUploads(props), {
     initialProps: { identity: 'site-alpha', connected: true, maxAttachments, onSessionEnded },
   });
@@ -88,9 +88,13 @@ describe('adding a file', () => {
     fetchMock.mockResolvedValue(accepted());
     const { result } = online();
 
-    act(() => result.current.addFiles([image()]));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
 
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('ready'));
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('ready');
+    });
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('/api/channels/web/uploads/site-alpha');
     expect(init.method).toBe('POST');
@@ -104,27 +108,35 @@ describe('adding a file', () => {
     fetchMock.mockResolvedValue(accepted());
     const { result } = online();
 
-    act(() => result.current.addFiles([image()]));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
 
-    await waitFor(() => expect(result.current.items[0]?.previewUrl).toMatch(/^data:/));
+    await waitFor(() => {
+      expect(result.current.items[0]?.previewUrl).toMatch(/^data:/);
+    });
     const preview = result.current.readyMedia[0];
     expect(preview?.kind).toBe('image');
     expect(preview?.url).toMatch(/^data:/);
   });
 
   it('holds the tray in flight until the upload settles', async () => {
-    let resolve: (r: Response) => void = () => {};
+    let resolve: (r: Response) => void = () => undefined;
     fetchMock.mockReturnValue(new Promise<Response>((r) => (resolve = r)));
     const { result } = online();
 
-    act(() => result.current.addFiles([image()]));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
 
     expect(result.current.anyInFlight).toBe(true);
     expect(result.current.items[0]?.status).toBe('uploading');
     await act(async () => {
       resolve(accepted());
     });
-    await waitFor(() => expect(result.current.anyInFlight).toBe(false));
+    await waitFor(() => {
+      expect(result.current.anyInFlight).toBe(false);
+    });
   });
 });
 
@@ -142,9 +154,13 @@ describe('a rejected upload', () => {
     fetchMock.mockResolvedValue(refusal(status, code));
     const { result } = online();
 
-    act(() => result.current.addFiles([image()]));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
 
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('failed'));
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('failed');
+    });
     expect(result.current.items[0]?.reason).toBe(reason);
     expect(result.current.announcement).toContain('failed');
     expect(result.current.readyMediaIds).toEqual([]);
@@ -170,9 +186,13 @@ describe('a rejected upload', () => {
     fetchMock.mockResolvedValue(refusal(status, code));
     const { result } = online();
 
-    act(() => result.current.addFiles([image()]));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
 
-    await waitFor(() => expect(result.current.items[0]?.reason).toBe(reason));
+    await waitFor(() => {
+      expect(result.current.items[0]?.reason).toBe(reason);
+    });
   });
 
   it('ends the session when the door no longer resolves the visitor, wearing the reload copy', async () => {
@@ -185,8 +205,12 @@ describe('a rejected upload', () => {
     const onSessionEnded = vi.fn();
     const { result } = online(10, onSessionEnded);
 
-    act(() => result.current.addFiles([image()]));
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('failed'));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('failed');
+    });
 
     expect(result.current.items[0]?.reason).toBe(
       'Your chat session ended — reload the page to start a new one.',
@@ -204,8 +228,12 @@ describe('a rejected upload', () => {
     const onSessionEnded = vi.fn();
     const { result } = online(10, onSessionEnded);
 
-    act(() => result.current.addFiles([image()]));
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('failed'));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('failed');
+    });
 
     expect(onSessionEnded).not.toHaveBeenCalled();
   });
@@ -213,13 +241,23 @@ describe('a rejected upload', () => {
   it('re-issues the upload on retry', async () => {
     fetchMock.mockResolvedValueOnce(refusal(400, 'media_read_failed'));
     const { result } = online();
-    act(() => result.current.addFiles([image()]));
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('failed'));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('failed');
+    });
 
     fetchMock.mockResolvedValueOnce(accepted());
-    act(() => result.current.retry(result.current.items[0]!.id));
+    const [refused] = result.current.items;
+    assert.exists(refused);
+    act(() => {
+      result.current.retry(refused.id);
+    });
 
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('ready'));
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('ready');
+    });
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
@@ -229,18 +267,25 @@ describe('cancelling and removing', () => {
     fetchMock.mockImplementation(
       (_url, init: RequestInit) =>
         new Promise<Response>((_resolve, reject) => {
-          init.signal?.addEventListener('abort', () =>
-            reject(new DOMException('aborted', 'AbortError')),
-          );
+          init.signal?.addEventListener('abort', () => {
+            reject(new DOMException('aborted', 'AbortError'));
+          });
         }),
     );
     const { result } = online();
-    act(() => result.current.addFiles([image()]));
-    const id = result.current.items[0]!.id;
+    act(() => {
+      result.current.addFiles([image()]);
+    });
+    const [held] = result.current.items;
+    assert.exists(held);
 
-    act(() => result.current.remove(id));
+    act(() => {
+      result.current.remove(held.id);
+    });
 
-    await waitFor(() => expect(result.current.items).toHaveLength(0));
+    await waitFor(() => {
+      expect(result.current.items).toHaveLength(0);
+    });
   });
 });
 
@@ -248,9 +293,13 @@ describe('the optimistic preview media', () => {
   it('uses the client data URL for an image', async () => {
     fetchMock.mockResolvedValue(accepted());
     const { result } = online();
-    act(() => result.current.addFiles([image()]));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
 
-    await waitFor(() => expect(result.current.items[0]?.previewUrl).toMatch(/^data:/));
+    await waitFor(() => {
+      expect(result.current.items[0]?.previewUrl).toMatch(/^data:/);
+    });
     expect(result.current.readyMedia[0]?.kind).toBe('image');
     expect(result.current.readyMedia[0]?.url).toMatch(/^data:/);
   });
@@ -270,8 +319,12 @@ describe('the optimistic preview media', () => {
     vi.stubGlobal('FileReader', FailingReader);
     const { result } = online();
 
-    act(() => result.current.addFiles([image('photo.png')]));
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('ready'));
+    act(() => {
+      result.current.addFiles([image('photo.png')]);
+    });
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('ready');
+    });
 
     expect(result.current.items[0]?.previewUrl).toBeNull();
     expect(result.current.readyMedia).toEqual([
@@ -283,9 +336,13 @@ describe('the optimistic preview media', () => {
     fetchMock.mockResolvedValue(accepted({ kind: 'video', mime: 'video/mp4' }));
     const { result } = online();
     const clip = new File(['x'], 'clip.mp4', { type: 'video/mp4' });
-    act(() => result.current.addFiles([clip]));
+    act(() => {
+      result.current.addFiles([clip]);
+    });
 
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('ready'));
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('ready');
+    });
     const preview = result.current.readyMedia[0];
     // A document-card chip (filename, no player), not a <video> pointed at a served
     // url that 404s until the message binds the id.
@@ -300,7 +357,9 @@ describe('the per-message cap', () => {
     fetchMock.mockResolvedValue(accepted());
     const { result } = online(2);
 
-    act(() => result.current.addFiles([image('a.png'), image('b.png'), image('c.png')]));
+    act(() => {
+      result.current.addFiles([image('a.png'), image('b.png'), image('c.png')]);
+    });
 
     expect(result.current.items).toHaveLength(2);
     expect(result.current.announcement).toBe('You can attach up to 2 files per message.');
@@ -311,10 +370,14 @@ describe('the per-message cap', () => {
     fetchMock.mockResolvedValue(accepted());
     const { result } = online(1);
 
-    act(() => result.current.addFiles([image('a.png')]));
+    act(() => {
+      result.current.addFiles([image('a.png')]);
+    });
     expect(result.current.atCap).toBe(true);
 
-    act(() => result.current.addFiles([image('b.png')]));
+    act(() => {
+      result.current.addFiles([image('b.png')]);
+    });
 
     expect(result.current.items).toHaveLength(1);
     expect(result.current.announcement).toBe('You can attach up to 1 file per message.');
@@ -323,7 +386,9 @@ describe('the per-message cap', () => {
   it('announces the cap on request, for an attach attempt made at the cap', () => {
     const { result } = online(3);
 
-    act(() => result.current.announceCap());
+    act(() => {
+      result.current.announceCap();
+    });
 
     expect(result.current.announcement).toBe('You can attach up to 3 files per message.');
   });
@@ -331,7 +396,9 @@ describe('the per-message cap', () => {
   it('announces nothing for a cap request when the shell advertised no cap', () => {
     const { result } = online(null);
 
-    act(() => result.current.announceCap());
+    act(() => {
+      result.current.announceCap();
+    });
 
     expect(result.current.announcement).toBe('');
   });
@@ -340,7 +407,9 @@ describe('the per-message cap', () => {
     fetchMock.mockResolvedValue(accepted());
     const { result } = online(null);
 
-    act(() => result.current.addFiles([image('a.png'), image('b.png'), image('c.png')]));
+    act(() => {
+      result.current.addFiles([image('a.png'), image('b.png'), image('c.png')]);
+    });
 
     expect(result.current.items).toHaveLength(3);
     expect(result.current.atCap).toBe(false);
@@ -354,11 +423,19 @@ describe('removing only the ids a send carried', () => {
       .mockResolvedValueOnce(refusal(415, 'media_type_not_allowed'));
     const { result } = online();
 
-    act(() => result.current.addFiles([image('ok.png'), image('bad.png')]));
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('ready'));
-    await waitFor(() => expect(result.current.items[1]?.status).toBe('failed'));
+    act(() => {
+      result.current.addFiles([image('ok.png'), image('bad.png')]);
+    });
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('ready');
+    });
+    await waitFor(() => {
+      expect(result.current.items[1]?.status).toBe('failed');
+    });
 
-    act(() => result.current.removeIds(result.current.readyMediaIds));
+    act(() => {
+      result.current.removeIds(result.current.readyMediaIds);
+    });
 
     expect(result.current.items).toHaveLength(1);
     expect(result.current.items[0]?.status).toBe('failed');
@@ -374,11 +451,13 @@ describe('offline', () => {
         identity: 'site-alpha',
         connected: false,
         maxAttachments: 10,
-        onSessionEnded: () => {},
+        onSessionEnded: () => undefined,
       }),
     );
 
-    act(() => result.current.addFiles([image()]));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
 
     expect(result.current.items[0]?.reason).toBe('Kein Netz.');
     expect(result.current.announcement).toBe('photo.png — Kein Netz.');
@@ -391,11 +470,13 @@ describe('offline', () => {
         identity: 'site-alpha',
         connected: false,
         maxAttachments: 10,
-        onSessionEnded: () => {},
+        onSessionEnded: () => undefined,
       },
     });
 
-    act(() => result.current.addFiles([image()]));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
 
     expect(result.current.items[0]?.status).toBe('pending');
     expect(result.current.items[0]?.reason).toBe(
@@ -407,10 +488,12 @@ describe('offline', () => {
       identity: 'site-alpha',
       connected: true,
       maxAttachments: 10,
-      onSessionEnded: () => {},
+      onSessionEnded: () => undefined,
     });
 
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('ready'));
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('ready');
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
@@ -432,12 +515,18 @@ describe('the drop zone', () => {
     const onFiles = vi.fn();
     const { result } = renderHook(() => useDropZone(onFiles, true));
 
-    act(() => result.current.onDragEnter(dragEvent()));
+    act(() => {
+      result.current.onDragEnter(dragEvent());
+    });
     expect(result.current.active).toBe(true);
 
-    act(() => result.current.onDragOver(dragEvent()));
+    act(() => {
+      result.current.onDragOver(dragEvent());
+    });
     const file = image();
-    act(() => result.current.onDrop(dragEvent([file])));
+    act(() => {
+      result.current.onDrop(dragEvent([file]));
+    });
 
     expect(onFiles).toHaveBeenCalledWith([file]);
     expect(result.current.active).toBe(false);
@@ -446,8 +535,12 @@ describe('the drop zone', () => {
   it('drops the highlight when the drag leaves', () => {
     const { result } = renderHook(() => useDropZone(vi.fn(), true));
 
-    act(() => result.current.onDragEnter(dragEvent()));
-    act(() => result.current.onDragLeave(dragEvent()));
+    act(() => {
+      result.current.onDragEnter(dragEvent());
+    });
+    act(() => {
+      result.current.onDragLeave(dragEvent());
+    });
 
     expect(result.current.active).toBe(false);
   });
@@ -456,7 +549,9 @@ describe('the drop zone', () => {
     const onFiles = vi.fn();
     const { result } = renderHook(() => useDropZone(onFiles, true));
 
-    act(() => result.current.onDragEnter(dragEvent([], ['text/plain'])));
+    act(() => {
+      result.current.onDragEnter(dragEvent([], ['text/plain']));
+    });
     expect(result.current.active).toBe(false);
   });
 
@@ -464,8 +559,12 @@ describe('the drop zone', () => {
     const onFiles = vi.fn();
     const { result } = renderHook(() => useDropZone(onFiles, true));
 
-    act(() => result.current.onDragEnter(dragEvent()));
-    act(() => result.current.onDrop(dragEvent([image()], ['Files'], { defaultPrevented: true })));
+    act(() => {
+      result.current.onDragEnter(dragEvent());
+    });
+    act(() => {
+      result.current.onDrop(dragEvent([image()], ['Files'], { defaultPrevented: true }));
+    });
 
     expect(onFiles).not.toHaveBeenCalled();
     expect(result.current.active).toBe(false);
@@ -476,8 +575,12 @@ describe('the drop zone', () => {
     const taken = dragEvent([], ['Files'], { defaultPrevented: true, dropEffect: 'none' });
     const free = dragEvent();
 
-    act(() => result.current.onDragOver(taken));
-    act(() => result.current.onDragOver(free));
+    act(() => {
+      result.current.onDragOver(taken);
+    });
+    act(() => {
+      result.current.onDragOver(free);
+    });
 
     expect(taken.dataTransfer.dropEffect).toBe('none');
     expect(free.dataTransfer.dropEffect).toBe('copy');
@@ -487,7 +590,9 @@ describe('the drop zone', () => {
     const onFiles = vi.fn();
     const { result } = renderHook(() => useDropZone(onFiles, false));
 
-    act(() => result.current.onDrop(dragEvent([image()])));
+    act(() => {
+      result.current.onDrop(dragEvent([image()]));
+    });
 
     expect(onFiles).not.toHaveBeenCalled();
   });
@@ -510,10 +615,16 @@ describe('clearing the tray', () => {
   it('drops every item', async () => {
     fetchMock.mockResolvedValue(accepted());
     const { result } = online();
-    act(() => result.current.addFiles([image()]));
-    await waitFor(() => expect(result.current.items[0]?.status).toBe('ready'));
+    act(() => {
+      result.current.addFiles([image()]);
+    });
+    await waitFor(() => {
+      expect(result.current.items[0]?.status).toBe('ready');
+    });
 
-    act(() => result.current.clear());
+    act(() => {
+      result.current.clear();
+    });
 
     expect(result.current.items).toHaveLength(0);
     expect(result.current.readyMediaIds).toEqual([]);

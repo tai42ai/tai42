@@ -24,7 +24,7 @@
  * openable even then: it sends nothing, so an ended session does not disable it.
  */
 import { Button, ExternalLinkIcon, Markdown } from '@tai42/studio-sdk';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
 import { servedMediaSrc } from '@/api';
 import type {
@@ -87,7 +87,7 @@ export function MediaItems({ media }: { readonly media: readonly MediaItem[] }):
   return (
     <div className="tcw-media-items" dir="auto">
       {media.map((element, index) => (
-        <MediaElement key={`${element.kind}-${index}-${element.url}`} element={element} />
+        <MediaElement key={`${element.kind}-${String(index)}-${element.url}`} element={element} />
       ))}
     </div>
   );
@@ -101,36 +101,27 @@ function MediaElement({ element }: { readonly element: MediaItem }): ReactElemen
   const address = servedMediaSrc(element.url);
   if (element.kind === 'image') {
     return (
-      <figure className="tcw-media-figure">
+      <CaptionedFigure caption={element.caption}>
         <img className="tcw-media-image" src={address} alt={element.caption ?? ''} loading="lazy" />
-        {element.caption !== null ? (
-          <figcaption className="tcw-media-caption">{element.caption}</figcaption>
-        ) : null}
-      </figure>
+      </CaptionedFigure>
     );
   }
   if (element.kind === 'video') {
     return (
-      <figure className="tcw-media-figure">
+      <CaptionedFigure caption={element.caption}>
         {/* An agent-sent clip carries no <track>; its optional text caption renders
             as the figcaption label below. */}
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- agent video has no caption track; a text figcaption is rendered below */}
         <video className="tcw-media-video" src={address} controls preload="metadata" />
-        {element.caption !== null ? (
-          <figcaption className="tcw-media-caption">{element.caption}</figcaption>
-        ) : null}
-      </figure>
+      </CaptionedFigure>
     );
   }
   if (element.kind === 'audio') {
     return (
-      <figure className="tcw-media-figure">
+      <CaptionedFigure caption={element.caption}>
         {/* eslint-disable-next-line jsx-a11y/media-has-caption -- agent audio has no caption track; a text figcaption is rendered below */}
         <audio className="tcw-media-audio" src={address} controls preload="metadata" />
-        {element.caption !== null ? (
-          <figcaption className="tcw-media-caption">{element.caption}</figcaption>
-        ) : null}
-      </figure>
+      </CaptionedFigure>
     );
   }
   if (element.kind === 'document') {
@@ -140,6 +131,22 @@ function MediaElement({ element }: { readonly element: MediaItem }): ReactElemen
     <a className="tcw-media-link" href={address} target="_blank" rel="noreferrer noopener">
       {element.caption ?? element.url}
     </a>
+  );
+}
+
+/** A picture or a player with the sender's caption under it. */
+function CaptionedFigure({
+  caption,
+  children,
+}: {
+  readonly caption: string | null;
+  readonly children: ReactNode;
+}): ReactElement {
+  return (
+    <figure className="tcw-media-figure">
+      {children}
+      {caption !== null ? <figcaption className="tcw-media-caption">{caption}</figcaption> : null}
+    </figure>
   );
 }
 
@@ -205,10 +212,10 @@ function CardOptions({
     <div className="tcw-buttons" role="group" aria-label={groupLabel}>
       {options.map((option, index) =>
         option.kind === 'link' ? (
-          <LinkAction key={`link-${index}-${option.url}`} option={option} />
+          <LinkAction key={`link-${String(index)}-${option.url}`} option={option} />
         ) : (
           <ReplyChip
-            key={`reply-${index}-${option.text}`}
+            key={`reply-${String(index)}-${option.text}`}
             option={option}
             onSend={onSend}
             locked={locked}
@@ -233,12 +240,12 @@ function CardSections({
   return (
     <div className="tcw-media-sections">
       {sections.map((section, index) => (
-        <div className="tcw-media-section" key={`section-${index}-${section.title}`}>
+        <div className="tcw-media-section" key={`section-${String(index)}-${section.title}`}>
           <p className="tcw-section-title">{section.title}</p>
           <div className="tcw-buttons" role="group" aria-label={section.title}>
             {section.rows.map((row, rowIndex) => (
               <ReplyChip
-                key={`row-${rowIndex}-${row.text}`}
+                key={`row-${String(rowIndex)}-${row.text}`}
                 option={row}
                 onSend={onSend}
                 locked={locked}
@@ -268,7 +275,9 @@ function ReplyChip({
       variant="secondary"
       className="tcw-reply-chip"
       disabled={locked}
-      onClick={() => onSend(option.text, option.id)}
+      onClick={() => {
+        onSend(option.text, option.id);
+      }}
     >
       {option.description !== null ? (
         <span className="tcw-chip-stack">
@@ -305,9 +314,11 @@ function LinkAction({
  * nothing cross-origin. Shared by the media card and the form card. */
 export function LocationPin({ location }: { readonly location: LocationPoint }): ReactElement {
   const coords = `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}`;
+  const latitude = String(location.latitude);
+  const longitude = String(location.longitude);
   const mapUrl =
-    `https://www.openstreetmap.org/?mlat=${location.latitude}&mlon=${location.longitude}` +
-    `#map=16/${location.latitude}/${location.longitude}`;
+    `https://www.openstreetmap.org/?mlat=${latitude}&mlon=${longitude}` +
+    `#map=16/${latitude}/${longitude}`;
   return (
     <div className="tcw-location">
       <span className="tcw-location-pin" aria-hidden="true">

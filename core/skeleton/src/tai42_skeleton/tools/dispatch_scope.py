@@ -29,6 +29,7 @@ from tai42_contract.tools import (
 )
 
 from tai42_skeleton.access_control.user import acting_key
+from tai42_skeleton.interactions.run_end import ending_run_id
 from tai42_skeleton.monitoring.registry import backend_held_for_run
 from tai42_skeleton.runs.chokepoint import RunRecord, record_outermost_run
 from tai42_skeleton.runs.connections_used import connection_used_record, noting_connections
@@ -174,9 +175,6 @@ async def dispatch_scope(
     which applies that binding and opens the run's own empty preset output stage frame stack, so a
     park inside the run sorts the frames it sits under and no stack leaks into another run.
     """
-    # Function-local: the interactions package imports this one.
-    from tai42_skeleton.interactions.run_end import ending_run_id
-
     outermost = outermost_run()
     admitted = await admit_outermost_dispatch(key, run_kind) if outermost else None
     scope = DispatchScope(attempt_sink=None if outermost else _call_attempts.get())

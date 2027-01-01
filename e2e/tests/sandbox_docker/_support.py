@@ -45,9 +45,9 @@ from tai42_e2e.sandbox_engine import (
     sandbox_profile,
 )
 from tai42_e2e.settings import HarnessSettings
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.platform_resolving import platform_resolving
 from tai42_e2e_fixtures.sandbox_registration import sandbox_registration_taken
+from tai42_e2e_waiting import wait_for_async
 
 with sandbox_registration_taken():
     from tai42_sandbox_docker.container_config import (
@@ -101,7 +101,7 @@ TEST_HOME = "/root"
 
 def engine_settings() -> DockerSandboxSettings:
     """The provider's settings for the live engine, read from the environment as in a deployment."""
-    return DockerSandboxSettings()  # pyright: ignore[reportCallIssue]  # the required fields come from the env
+    return DockerSandboxSettings.model_validate({})
 
 
 def build_sandbox() -> DockerSandbox:

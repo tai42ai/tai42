@@ -180,7 +180,7 @@ class _ListsAGoneRecord(Storage):
     async def delete(self, path: str) -> None:
         await self._provider.delete(path)
 
-    async def stat(self, path: str):  # type: ignore[no-untyped-def]
+    async def stat(self, path: str):
         return await self._provider.stat(path)
 
     async def load_range(self, path: str, start: int, length: int) -> bytes:

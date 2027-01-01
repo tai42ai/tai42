@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
-from os.path import commonprefix
+from posixpath import commonpath
 from typing import Final
 
 from tai42_contract.storage import StoragePathConflictError
@@ -142,8 +142,10 @@ class ProviderStoredFileOwnership:
 
         One listing of the records under the deepest directory every one of ``prefixes`` names; no record is read.
         """
+        if not prefixes:
+            return []
         wanted = tuple(_record_key(prefix) for prefix in prefixes)
-        directory = commonprefix(wanted).rsplit("/", 1)[0]
+        directory = commonpath([key.rpartition("/")[0] for key in wanted])
         keys = sorted(key for key in await require_storage_provider().list(directory) if key.startswith(wanted))
         return [key.removeprefix(STORED_FILE_RECORDS_PREFIX) for key in keys]
 

@@ -25,6 +25,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 
 class WaitTimeoutError(TimeoutError):
@@ -115,7 +116,7 @@ def wait_for[T](
                 return last
             if time.monotonic() - wait.started >= deadline:
                 raise WaitTimeoutError(_said(_text(message), deadline, repr(last)))
-            time.sleep(interval)  # noqa: TID251 — the sanctioned poll interval; every other sleep is banned
+            time.sleep(interval)  # noqa: TID251 - wait_for's own poll
 
 
 async def wait_for_async[T](
@@ -135,7 +136,16 @@ async def wait_for_async[T](
                 return last
             if time.monotonic() - wait.started >= deadline:
                 raise WaitTimeoutError(_said(_text(message), deadline, repr(last)))
-            await asyncio.sleep(interval)  # noqa: TID251 — the sanctioned poll interval; every other sleep is banned
+            await asyncio.sleep(interval)  # noqa: TID251 - wait_for_async's own poll
+
+
+async def wait_for_file(path: Path, *, interval: float) -> None:
+    """Return once ``path`` is a file: the act held under test waits on the test, whose own timeout ends it."""
+
+    async def stands() -> bool:
+        return path.is_file()
+
+    await wait_for_async(stands, deadline=math.inf, interval=interval, message=f"{path} was never written")
 
 
 async def wait_for_each_async[I, T](
@@ -186,7 +196,7 @@ async def wait_absent_async[T](
             raise AssertionError(f"{message}: {seen!r}")
         if time.monotonic() - start >= window:
             return
-        await asyncio.sleep(interval)  # noqa: TID251 — the sanctioned poll interval; every other sleep is banned
+        await asyncio.sleep(interval)  # noqa: TID251 - wait_absent_async's own poll
 
 
 def align_to_window(window_seconds: float) -> None:

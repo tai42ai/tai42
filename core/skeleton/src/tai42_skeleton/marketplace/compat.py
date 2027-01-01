@@ -107,6 +107,11 @@ class CompatVerdict:
     status: CompatState
     reason: str | None = None
 
+    @property
+    def refusal(self) -> str | None:
+        """Why the running contract rejects the dist (or module); ``None`` where it does not."""
+        return self.reason if self.status == "incompatible" else None
+
     def as_payload(self) -> dict[str, str | None]:
         """The ``{status, reason}`` object the installed listing serves per row."""
         return {"status": self.status, "reason": self.reason}
@@ -301,9 +306,9 @@ def refuse_incompatible(module: str, kind: str, installed: InstalledPackages | N
     the mapping is read fresh.
     """
     verdict = module_compat(module, installed)
-    if verdict.status == "incompatible":
+    if verdict.refusal is not None:
         raise CorePluginBootError(
-            f"{kind} plugin {module!r} is incompatible and cannot load: {verdict.reason}; "
+            f"{kind} plugin {module!r} is incompatible and cannot load: {verdict.refusal}; "
             "a manifest-declared plugin that cannot load aborts boot — fix or update the plugin, "
             "remove it from the manifest, or point the manifest at a working one"
         )
@@ -342,7 +347,7 @@ def _published_version(row: Any) -> Version | None:
         return None
     raw_version = row.get("version")
     try:
-        return Version(raw_version)  # pyright: ignore[reportArgumentType] — the except is the type guard
+        return Version(raw_version)  # pyright: ignore[reportArgumentType] - a value that is no text is refused by ``Version``, whose words the fault carries
     except (InvalidVersion, TypeError) as exc:
         raise RegistryResponseError(
             f"registry served an unusable published version {raw_version!r}: {exc}", status=None

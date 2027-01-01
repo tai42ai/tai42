@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ReactElement } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createRef, type ReactElement } from 'react';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 import { MAX_MESSAGE_CHARS } from '@/api';
 import { charactersLeftAnnouncement, Composer, type ComposerProps } from '@/composer';
@@ -31,6 +31,7 @@ function renderComposer(overrides: Partial<ComposerProps> = {}): {
   rerenderComposer: (next: Partial<ComposerProps>) => void;
 } {
   const onAddFiles = vi.fn();
+  const inputRef = createRef<HTMLTextAreaElement>();
   const composer = (props: Partial<ComposerProps>): ReactElement => (
     <Composer
       value=""
@@ -38,7 +39,7 @@ function renderComposer(overrides: Partial<ComposerProps> = {}): {
       onSend={vi.fn()}
       disabled={false}
       placeholder="Write a message…"
-      inputRef={() => {}}
+      inputRef={inputRef}
       attachments={[]}
       onAddFiles={onAddFiles}
       onRemoveAttachment={vi.fn()}
@@ -52,7 +53,12 @@ function renderComposer(overrides: Partial<ComposerProps> = {}): {
     />
   );
   const { rerender } = render(composer(overrides));
-  return { onAddFiles, rerenderComposer: (next) => rerender(composer(next)) };
+  return {
+    onAddFiles,
+    rerenderComposer: (next) => {
+      rerender(composer(next));
+    },
+  };
 }
 
 /** A draft with exactly `left` characters of room under the cap. */
@@ -176,7 +182,8 @@ describe('attaching a file', () => {
     const { onAddFiles } = renderComposer();
     const file = new File(['x'], 'doc.pdf', { type: 'application/pdf' });
 
-    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const input = document.querySelector('input[type="file"]');
+    assert.exists(input);
     fireEvent.change(input, { target: { files: [file] } });
 
     expect(onAddFiles).toHaveBeenCalledWith([file]);

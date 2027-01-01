@@ -107,7 +107,7 @@ async def test_a_deadline_passing_during_the_backoff_is_refused_before_the_next_
         """The dispatcher's wall clock: before the deadline until the first send, past it after."""
 
         @classmethod
-        def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+        def now(cls, tz: Any = None) -> datetime:
             return start + timedelta(seconds=2 if channel.delivered else 0)
 
     monkeypatch.setattr(delivery_module, "datetime", _Clock)

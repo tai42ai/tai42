@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
@@ -53,8 +54,8 @@ class _Tools:
     def __init__(self) -> None:
         self.registered: dict[str, Callable[..., Any]] = {}
 
-    def tool(self, *, force, name, tags, annotations, meta, tool_refs):  # type: ignore[no-untyped-def]
-        def decorator(func):  # type: ignore[no-untyped-def]
+    def tool(self, *, force, name, tags, annotations, meta, tool_refs):
+        def decorator(func):
             self.registered[name] = func
             return func
 
@@ -63,12 +64,7 @@ class _Tools:
 
 def _project(reg: OperationRegistry, name: str) -> Callable[..., Any]:
     tools = _Tools()
-
-    class _App:
-        pass
-
-    app = _App()
-    app.tools = tools  # type: ignore[attr-defined]
+    app = SimpleNamespace(tools=tools)
     project_operations(app, ApiToolsConfig(include=[name]), registry=reg, routes=routes_serving_every_operation_of(reg))
     return tools.registered[name]
 

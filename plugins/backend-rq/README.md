@@ -158,6 +158,7 @@ works anywhere.
   work-horse once the job runs 60 seconds past the budget. As the job ends, the
   kit resources bound to its loop are released, then the tasks left on that loop
   are cancelled and run to their end, and the loop closes.
+
 - `beat [-b/--burst] [-i/--interval SECONDS] [-v/--verbose] [--quiet] [--path PATH] [--pid FILE] [-j/--job-class CLASS] [-u/--url URL]`
   — runs the recurring-job scheduler (`rq-scheduler`'s `Scheduler`, with its
   option names and meanings). With no `-i/--interval` it looks for due schedules
@@ -227,7 +228,7 @@ bus subscription; this backend ships no control plane of its own.
 ## Fork safety
 
 The worker installs the kit's fork guard (an `os.register_at_fork` hook) on
-*every* pool. It covers every fork that runs the interpreter's fork hooks:
+_every_ pool. It covers every fork that runs the interpreter's fork hooks:
 `os.fork`, `multiprocessing`'s fork context, and a `subprocess` started with a
 `preexec_fn`. A `subprocess` started without one runs no fork hooks and no
 Python before it execs, so nothing applies to it. Every child the guard covers —
@@ -360,18 +361,18 @@ retry and socket settings are read from `RQ_` alone. Every Redis connection of
 the backend — the tools, the enqueue path, the worker and the beat — is built
 from them.
 
-| Env var | Default | Meaning |
-| --- | --- | --- |
-| `RQ_REDIS_URL` | `redis://localhost:6379/0` | Redis connection URL (broker and results). Each RQ stack takes its own Redis database: its schedules, its list of workers and the beat's lock are not kept apart by the queue name. |
-| `RQ_REDIS_MAX_CONNECTIONS` | — | Optional cap on the pool's connections. |
-| `RQ_RETRY_ATTEMPTS` | `0` | Times a failed Redis connect or command is retried, each retry logged as a warning; `0` makes one attempt. A refused password is never retried by this setting; a waiting worker's own RQ reconnect loop and its pub/sub thread still retry it. |
-| `RQ_RETRY_ON_TIMEOUT` | `false` | With `RQ_RETRY_ATTEMPTS` at `0`, retry a timed-out command once at once. |
-| `RQ_SOCKET_TIMEOUT` | — | Seconds a Redis command may wait on its socket; redis-py's default when unset. |
-| `RQ_SOCKET_CONNECT_TIMEOUT` | — | Seconds a Redis connect may take; redis-py's default when unset. |
-| `RQ_QUEUE_NAME` | `default` | The RQ queue the host enqueues to, `beat` schedules on, and a worker started without `--queue` serves; a `--queue <label>` worker serves `<RQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. It does not keep two stacks apart: each takes its own Redis database. A change restarts the worker and beat processes; every fire goes to the queue the setting names now, a schedule stored under the old name included. |
-| `RQ_MANIFEST_KEY` | `MANIFEST_KEY` | Env key the worker CLI stores the manifest JSON under (inherited by forked work-horses). |
-| `RQ_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the timeout the worker runs every job under (enqueued or scheduler-fired, whatever timeout the job was stored with), and how long a `sync_task` dispatch waits for its job's result. The run is cut shortly before it, to handle its own failure. |
-| `RQ_TOOL_NAME_ARG` | `backend_tool_name` | Kwarg carrying the target tool name in a queued job. |
+| Env var                     | Default                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RQ_REDIS_URL`              | `redis://localhost:6379/0` | Redis connection URL (broker and results). Each RQ stack takes its own Redis database: its schedules, its list of workers and the beat's lock are not kept apart by the queue name.                                                                                                                                                                                                                                                           |
+| `RQ_REDIS_MAX_CONNECTIONS`  | —                          | Optional cap on the pool's connections.                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `RQ_RETRY_ATTEMPTS`         | `0`                        | Times a failed Redis connect or command is retried, each retry logged as a warning; `0` makes one attempt. A refused password is never retried by this setting; a waiting worker's own RQ reconnect loop and its pub/sub thread still retry it.                                                                                                                                                                                               |
+| `RQ_RETRY_ON_TIMEOUT`       | `false`                    | With `RQ_RETRY_ATTEMPTS` at `0`, retry a timed-out command once at once.                                                                                                                                                                                                                                                                                                                                                                      |
+| `RQ_SOCKET_TIMEOUT`         | —                          | Seconds a Redis command may wait on its socket; redis-py's default when unset.                                                                                                                                                                                                                                                                                                                                                                |
+| `RQ_SOCKET_CONNECT_TIMEOUT` | —                          | Seconds a Redis connect may take; redis-py's default when unset.                                                                                                                                                                                                                                                                                                                                                                              |
+| `RQ_QUEUE_NAME`             | `default`                  | The RQ queue the host enqueues to, `beat` schedules on, and a worker started without `--queue` serves; a `--queue <label>` worker serves `<RQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. It does not keep two stacks apart: each takes its own Redis database. A change restarts the worker and beat processes; every fire goes to the queue the setting names now, a schedule stored under the old name included. |
+| `RQ_MANIFEST_KEY`           | `MANIFEST_KEY`             | Env key the worker CLI stores the manifest JSON under (inherited by forked work-horses).                                                                                                                                                                                                                                                                                                                                                      |
+| `RQ_TASK_TIMEOUT`           | `300`                      | The dispatch job budget in seconds: the timeout the worker runs every job under (enqueued or scheduler-fired, whatever timeout the job was stored with), and how long a `sync_task` dispatch waits for its job's result. The run is cut shortly before it, to handle its own failure.                                                                                                                                                         |
+| `RQ_TOOL_NAME_ARG`          | `backend_tool_name`        | Kwarg carrying the target tool name in a queued job.                                                                                                                                                                                                                                                                                                                                                                                          |
 
 `RQ_MANIFEST_KEY` is the one value the host holds too, as its own
 `BACKEND_MANIFEST_KEY`: the defaults agree, and a change is made to both together.

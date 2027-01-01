@@ -8,8 +8,11 @@
  * its callers in is an MCP server the stack's runner serves, whose switches the spec flips. The
  * Manifest page shows the servers connectors mount, and the schedule dialog what may be scheduled.
  */
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import assert from 'node:assert/strict';
+
+import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   accountCell,
   apiHeaders,
@@ -23,8 +26,8 @@ import {
   holdNext,
   IDP_CONTROL_URL,
   menuItem,
-  nameAccount,
   mintKey,
+  nameAccount,
   OAUTH_MCP_URL,
   openConnectors,
   openConnectorsBeside,
@@ -481,6 +484,7 @@ test.describe('', { tag: declared }, () => {
     for (const key of [maker, member, admin]) await connectOpen(request, key, connector);
     // An administrator's connection is the one everybody else is served.
     const [theirs] = await ownConnections(request, admin);
+    assert(theirs, 'the administrator holds a connection');
     await send(request, admin, `/api/connections/${theirs.connection_id}/share`, {
       with: '*',
     });

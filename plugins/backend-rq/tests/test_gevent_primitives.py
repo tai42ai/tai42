@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import sys
 import time
-from types import ModuleType
+from types import SimpleNamespace
 
 import gevent
 import gevent.event
@@ -156,9 +156,7 @@ def test_once_gevent_monkey_is_loaded_the_originals_come_from_it(monkeypatch: py
         lookups.append((module, name))
         return gevent_original
 
-    monkey = ModuleType("gevent.monkey")
-    monkey.get_original = _get_original  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "gevent.monkey", monkey)
+    monkeypatch.setitem(sys.modules, "gevent.monkey", SimpleNamespace(get_original=_get_original))
 
     assert unpatched.original("_thread", "start_new_thread") is gevent_original
     assert lookups == [("_thread", "start_new_thread")]

@@ -11,8 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tai42_e2e import waiting
-from tai42_e2e.waiting import WaitTimeoutError, wait_for
+from tai42_e2e_waiting import WaitTimeoutError, running_waits, wait_for
 
 InnerPytest = Callable[..., str]
 
@@ -69,7 +68,7 @@ def test_a_message_given_as_a_callable_is_read_when_the_wait_ends() -> None:
 
 
 def _names_the_condition() -> bool:
-    return any(said.startswith("the condition (after ") for said in waiting.running_waits())
+    return any(said.startswith("the condition (after ") for said in running_waits())
 
 
 def test_a_running_wait_is_named_with_its_last_result_until_it_ends() -> None:
@@ -92,7 +91,7 @@ def _reading_running_waits(said: list[str]) -> Callable[[], bool]:
     """A predicate met at once that records into ``said`` the running waits it reads, its own among them."""
 
     def reads_itself() -> bool:
-        said.extend(waiting.running_waits())
+        said.extend(running_waits())
         return True
 
     return reads_itself
@@ -128,7 +127,7 @@ def test_a_running_wait_whose_result_has_a_repr_that_raises_keeps_its_message() 
     results = [_FalsyWithARaisingRepr(), True]
 
     def reads_itself() -> object:
-        said.extend(waiting.running_waits())
+        said.extend(running_waits())
         return results.pop(0)
 
     wait_for(reads_itself, deadline=1.0, interval=0.01, message="the condition")
@@ -153,7 +152,7 @@ def test_running_waits_started_since_a_moment_leave_out_the_waits_older_than_it(
     said: list[str] = []
 
     def reads_the_newer_waits() -> bool:
-        said.extend(waiting.running_waits(started_since=moment))
+        said.extend(running_waits(started_since=moment))
         return True
 
     def starts_the_newer_wait() -> bool:
@@ -170,7 +169,7 @@ def test_running_waits_started_since_a_moment_leave_out_the_waits_older_than_it(
 
 def test_a_test_timeout_cutting_a_wait_fails_the_test_with_what_the_wait_saw(inner_pytest: InnerPytest) -> None:
     test = (
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "def test_waits():\n"
         "    wait_for(lambda: 0, deadline=300.0, message='the awaited condition')\n"
     )
@@ -183,7 +182,7 @@ def test_a_test_timeout_cutting_a_wait_fails_the_test_with_what_the_wait_saw(inn
 def test_a_test_timeout_cutting_an_async_wait_fails_the_test_with_what_the_wait_saw(inner_pytest: InnerPytest) -> None:
     test = (
         "import asyncio\n"
-        "from tai42_e2e.waiting import wait_for_async\n"
+        "from tai42_e2e_waiting import wait_for_async\n"
         "async def never():\n"
         "    return False\n"
         "def test_waits():\n"
@@ -197,7 +196,7 @@ def test_a_test_timeout_cutting_an_async_wait_fails_the_test_with_what_the_wait_
 def test_a_timeout_on_the_test_function_only_names_the_wait_it_cuts(inner_pytest: InnerPytest) -> None:
     test = (
         "import pytest\n"
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "@pytest.mark.timeout(2, func_only=True)\n"
         "def test_waits():\n"
         "    wait_for(lambda: False, deadline=300.0, message='the awaited condition')\n"
@@ -210,7 +209,7 @@ def test_a_timeout_on_the_test_function_only_names_the_wait_it_cuts(inner_pytest
 def test_a_test_timeout_names_a_wait_whose_predicate_is_blocked(inner_pytest: InnerPytest) -> None:
     test = (
         "import time\n"
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "def stalls():\n"
         "    time.sleep(300)\n"
         "def test_waits():\n"
@@ -224,7 +223,7 @@ def test_a_test_timeout_names_a_wait_whose_predicate_is_blocked(inner_pytest: In
 def test_a_test_timeout_outside_any_wait_names_no_wait_of_an_earlier_test(inner_pytest: InnerPytest) -> None:
     test = (
         "import time\n"
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "def test_waits():\n"
         "    wait_for(lambda: False, deadline=300.0, message='the awaited condition')\n"
         "def test_sleeps():\n"
@@ -241,7 +240,7 @@ def test_a_test_timeout_names_no_wait_on_a_thread_an_earlier_test_left(inner_pyt
         "import contextlib\n"
         "import threading\n"
         "import time\n"
-        "from tai42_e2e.waiting import WaitTimeoutError, wait_for\n"
+        "from tai42_e2e_waiting import WaitTimeoutError, wait_for\n"
         "def keeps_starting_waits():\n"
         "    while True:\n"
         "        with contextlib.suppress(WaitTimeoutError):\n"
@@ -260,7 +259,7 @@ def test_a_test_timeout_names_no_wait_on_a_thread_an_earlier_test_left(inner_pyt
 def test_a_test_timeout_names_the_wait_of_a_thread_the_test_started(inner_pytest: InnerPytest) -> None:
     test = (
         "import threading\n"
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "def waits():\n"
         "    wait_for(lambda: False, deadline=6.0, message='the awaited condition')\n"
         "def test_waits_on_its_own_thread():\n"
@@ -277,7 +276,7 @@ def test_a_test_timeout_names_no_wait_an_earlier_test_left_on_a_shared_event_loo
     test = (
         "import asyncio\n"
         "import pytest\n"
-        "from tai42_e2e.waiting import wait_for_async\n"
+        "from tai42_e2e_waiting import wait_for_async\n"
         "pytestmark = pytest.mark.asyncio(loop_scope='module')\n"
         "async def never():\n"
         "    return False\n"
@@ -296,7 +295,7 @@ def test_a_test_timeout_reads_a_timeout_failure_when_a_waits_message_and_result_
     inner_pytest: InnerPytest,
 ) -> None:
     test = (
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "class Falsy:\n"
         "    def __bool__(self):\n"
         "        return False\n"
@@ -534,7 +533,7 @@ def test_a_passed_tests_finally_near_its_timeout_keeps_a_waits_deadline(inner_py
     test = _CLOSING_LISTENER + (
         "import time\n"
         "from tai42_e2e import ports\n"
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "def test_ends_near_its_timeout():\n"
         "    sock, port = listener()\n"
         "    try:\n"
@@ -619,7 +618,7 @@ def test_a_stack_context_in_a_test_body_runs_its_teardown_to_the_end(inner_pytes
     test = (
         "import time\n"
         "from tai42_e2e.stack import TaiStack\n"
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "class Booted(TaiStack):\n"
         "    def __init__(self):\n"
         "        pass\n"
@@ -643,7 +642,7 @@ def test_a_stack_whose_boot_is_cut_runs_its_teardown_to_the_end(inner_pytest: In
         "import time\n"
         "from tai42_e2e import diagnostics\n"
         "from tai42_e2e.stack import TaiStack\n"
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "class SlowToEnd(TaiStack):\n"
         "    def __init__(self):\n"
         "        pass\n"
@@ -666,7 +665,7 @@ def test_a_stack_whose_boot_is_cut_runs_its_teardown_to_the_end(inner_pytest: In
 def test_a_finally_after_a_cut_wait_keeps_its_waits_deadline_and_runs_to_the_end(inner_pytest: InnerPytest) -> None:
     test = (
         "import time\n"
-        "from tai42_e2e.waiting import wait_for\n"
+        "from tai42_e2e_waiting import wait_for\n"
         "def test_body():\n"
         "    try:\n"
         "        wait_for(lambda: False, deadline=300.0, message='the awaited condition')\n"

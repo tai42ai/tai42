@@ -23,10 +23,10 @@ import logging
 import os
 import secrets
 from collections.abc import AsyncIterator, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
-import aiohttp  # pyright: ignore[reportMissingImports]
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+import aiohttp
+from aiodocker.exceptions import DockerError
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
     SANDBOX_DISKS,
@@ -218,6 +218,7 @@ class DockerSandbox(ManagedSandbox):
         async with self._engine.typed_errors():
             return await self._volume_stands(docker, volume_name(workspace_key, disk))
 
+    @override
     async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
         docker = await self._engine.client()
         async with self._engine.typed_errors():
@@ -437,6 +438,7 @@ class DockerSandbox(ManagedSandbox):
         listed = await docker.networks.list(filters={"name": name})
         return next((network for network in listed if network["Name"] == name), None)
 
+    @override
     async def _prepare_environment(
         self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
     ) -> ReadyEnvironment:
@@ -503,6 +505,7 @@ class DockerSandbox(ManagedSandbox):
                 return None
         return str(shown["Id"])
 
+    @override
     async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
         docker = await self._engine.client()
         return await self._image_id(docker, str(environment.provider_ref["image"])) is not None

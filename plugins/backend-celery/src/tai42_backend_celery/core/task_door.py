@@ -18,6 +18,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from celery.canvas import Signature
 from celery.exceptions import TimeoutError as CeleryTimeoutError
 from celery.exceptions import WorkerLostError
 from celery.result import AsyncResult
@@ -105,7 +106,7 @@ class CeleryTaskDoor:
         queue = derived_queue(celery_settings().queue_name, options.get("queue"))
         send_options = {**options, "queue": queue, **await shown_arguments(kwargs)}
         if callback is not None:
-            send_options["link"] = callback_task.s(callback).set(queue=queue)
+            send_options["link"] = Signature(callback_task, args=(callback,), options={"queue": queue}, app=celery_app)
         now = celery_app.now()
         if (due := _held_until(options, now)) is not None:
             return await asyncio.to_thread(_hold_tool_execution, args, kwargs, send_options, now, due)

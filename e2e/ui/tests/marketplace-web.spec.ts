@@ -8,8 +8,9 @@
  * a `withdrawn` badge). The advisory summary is uniq'd and the withdrawn
  * rendering is asserted, so this stays order-independent from the Studio spec.
  */
-import { expect, test, type Page } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { MP_URL, MP_WEB_URL, mpAdminHeaders, uniq } from './helpers';
 
 test.describe('', { tag: needs('helper:marketplace-site') }, () => {
@@ -36,7 +37,9 @@ test.describe('', { tag: needs('helper:marketplace-site') }, () => {
     }).toPass({ timeout: 20_000 });
   }
 
-  test('browse, facet, and the detail readme/items/versions + advisory-withdrawn arc', async ({ page }) => {
+  test('browse, facet, and the detail readme/items/versions + advisory-withdrawn arc', async ({
+    page,
+  }) => {
     // 1. Browse renders the three seeded listings. The ref is non-interactive text
     // beside each card title, so assert on the ref text rather than a link name.
     await page.goto(MP_WEB_URL);
@@ -69,8 +72,12 @@ test.describe('', { tag: needs('helper:marketplace-site') }, () => {
       .getByRole('table')
       .filter({ has: page.getByRole('columnheader', { name: 'Option', exact: true }) });
     await expect(readmeTable).toBeVisible();
-    await expect(readmeTable.getByRole('columnheader', { name: 'Type', exact: true })).toBeVisible();
-    await expect(readmeTable.getByRole('columnheader', { name: 'Default', exact: true })).toBeVisible();
+    await expect(
+      readmeTable.getByRole('columnheader', { name: 'Type', exact: true }),
+    ).toBeVisible();
+    await expect(
+      readmeTable.getByRole('columnheader', { name: 'Default', exact: true }),
+    ).toBeVisible();
     await expect(readmeTable.getByRole('cell', { name: 'retries', exact: true })).toBeVisible();
 
     // 3b. Items tab: alpha's provided item is a row of the Items table, hidden until
@@ -130,7 +137,9 @@ test.describe('', { tag: needs('helper:marketplace-site') }, () => {
     });
   });
 
-  test('the Kind facet is server-driven and a router/middleware listing browses + filters', async ({ page }) => {
+  test('the Kind facet is server-driven and a router/middleware listing browses + filters', async ({
+    page,
+  }) => {
     // The served item-kind vocabulary comes verbatim from the contract enum
     // (`PluginItemKind`), so `GET /api/v1/kinds` is the source of truth for the facet
     // — a new contract kind flows through with zero web changes. The envelope is

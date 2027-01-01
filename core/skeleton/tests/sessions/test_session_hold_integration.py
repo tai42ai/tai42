@@ -38,6 +38,7 @@ from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.streams import _redis, commands_key, events_key
 
 from .._fakes.hanging_call import hang_signalling
+from ..db.statement_text import statement_text
 from .conftest import (
     ENGINE_ORIGIN,
     LISTENER_LOST,
@@ -453,7 +454,7 @@ async def test_a_take_over_that_finds_the_session_removed_at_its_open_turn_s_com
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "idle"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     read = engine_turns_module.pending_engine_turns
     reads: list[str] = []
 
@@ -646,7 +647,7 @@ def _record_deletes(monkeypatch: pytest.MonkeyPatch, landed: list[str] | None = 
 
     async def noted(write: writes.SessionWrite, sql: Any, params: Any) -> Any:
         answer = await execute(write, sql, params)
-        if sql.startswith("DELETE FROM sessions "):
+        if statement_text(sql).startswith("DELETE FROM sessions "):
             deleted.append(params[0])
             if landed is not None:
                 landed.append("delete")
@@ -1203,7 +1204,7 @@ async def test_a_remove_whose_delete_raises_in_its_write_keeps_the_record_for_th
     before: list[datetime | None] = []
 
     async def the_delete_fails(write: writes.SessionWrite, sql: Any, params: Any) -> Any:
-        if sql.startswith("DELETE FROM sessions ") and not before:
+        if statement_text(sql).startswith("DELETE FROM sessions ") and not before:
             before.append(await lease_until(session_id))
             raise gone
         return await execute(write, sql, params)

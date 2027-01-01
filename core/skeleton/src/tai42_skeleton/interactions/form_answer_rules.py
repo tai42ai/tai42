@@ -17,7 +17,7 @@ from collections.abc import Collection
 from typing import Any
 
 import jsonschema
-from tai42_contract.interactions.models import FormShapeKind, named_choices
+from tai42_contract.interactions.models import FormShapeKind, is_iso_date, named_choices
 from tai42_kit.interactions.form_fields import (
     FormFields,
     FormShapes,
@@ -39,20 +39,8 @@ _DATE_FORMATS = ("date", "date-time")
 # The keys an answer's dates are judged by.
 _DATE_RULE_KEYS = frozenset(DATE_CONSTRAINT_KEYS)
 
-_DATE_RE = re.compile(r"\A\d{4}-\d{2}-\d{2}\Z")
 _DATE_TIME_RE = re.compile(FORMAT_PATTERNS["date-time"])
 _TIME_RE = re.compile(FORMAT_PATTERNS["time"])
-
-
-def _is_iso_date(value: Any) -> bool:
-    """A ``YYYY-MM-DD`` (zero-padded) string naming a real calendar date."""
-    if not isinstance(value, str) or not _DATE_RE.match(value):
-        return False
-    try:
-        datetime.date.fromisoformat(value)
-    except ValueError:
-        return False
-    return True
 
 
 def _prop_is_date(prop: dict[str, Any]) -> bool:
@@ -69,7 +57,7 @@ def _answer_date(value: Any) -> datetime.date | None:
     """
     if not isinstance(value, str):
         return None
-    if _is_iso_date(value):
+    if is_iso_date(value):
         return datetime.date.fromisoformat(value)
     try:
         return datetime.datetime.fromisoformat(value.upper()).date()

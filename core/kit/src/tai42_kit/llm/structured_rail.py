@@ -21,7 +21,7 @@ tokens, and a step's kept answer reaches the stream whole once the step ends.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, override
 
 import pydantic
 from langchain.agents.factory import STRUCTURED_OUTPUT_ERROR_TEMPLATE
@@ -94,6 +94,7 @@ class NativeStructuredOutputStrategy(ProviderStrategy):
         super().__init__(plan.provider_schema)
         self._model_kwargs = native_structured_output_kwargs(plan.provider, plan.name, plan.provider_schema)
 
+    @override
     def to_model_kwargs(self) -> dict[str, Any]:
         """The kwargs that force the provider's native structured output."""
         return self._model_kwargs
@@ -190,6 +191,7 @@ class StructuredOutputRailMiddleware(AgentMiddleware):
             raise CutOffStructuredAnswerError
         return answer, None
 
+    @override
     async def awrap_model_call(
         self,
         request: ModelRequest,

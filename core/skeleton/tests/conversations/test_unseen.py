@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from tai42_contract.conversations import (
@@ -109,7 +109,7 @@ async def _read(
         thread_id,
         target=target,
         skip=frozenset(skip),
-        after=after,  # type: ignore[arg-type]
+        after=after,
     )
 
 
@@ -591,8 +591,10 @@ def _visiting(monkeypatch, module: Any, *acts: VisitAct, ends: VisitOutcome | Ba
     monkeypatch.setattr(module, "visit", _visit)
 
 
-def _act(action: str, phase: str = "committed") -> VisitAct:
-    return VisitAct(action=action, interaction_ids=() if action == "start" else ("i-1",), phase=phase)  # type: ignore[arg-type]
+def _act(
+    action: Literal["cancel", "resume", "take", "start"], phase: Literal["before", "committed"] = "committed"
+) -> VisitAct:
+    return VisitAct(action=action, interaction_ids=() if action == "start" else ("i-1",), phase=phase)
 
 
 async def test_a_cancel_only_visit_records_none_and_is_unseen(conversations_env, monkeypatch):

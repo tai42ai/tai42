@@ -1,6 +1,6 @@
 ---
-title: "GitHub connector"
-description: "Set up the GitHub App, toolsets, and credentials for the GitHub MCP connector."
+title: 'GitHub connector'
+description: 'Set up the GitHub App, toolsets, and credentials for the GitHub MCP connector.'
 ---
 
 Registers the `github` connector: each user's own OAuth connection against GitHub's
@@ -75,19 +75,19 @@ Each sub-service selects the GitHub MCP toolset of its name through the
 and team members and `get_me`. The scope list names the OAuth-App scope each sub-service
 needs; for a GitHub App map each to the equivalent App permission.
 
-| Sub-service | Scopes |
-| --- | --- |
-| `repos` | `repo` |
-| `issues` | `repo` |
-| `pull_requests` | `repo` |
-| `actions` | `repo`, `workflow` |
-| `discussions` | `repo`, `read:discussion` |
-| `code_security` | `repo`, `security_events` |
+| Sub-service         | Scopes                    |
+| ------------------- | ------------------------- |
+| `repos`             | `repo`                    |
+| `issues`            | `repo`                    |
+| `pull_requests`     | `repo`                    |
+| `actions`           | `repo`, `workflow`        |
+| `discussions`       | `repo`, `read:discussion` |
+| `code_security`     | `repo`, `security_events` |
 | `secret_protection` | `repo`, `security_events` |
-| `dependabot` | `repo` |
-| `orgs` | `read:org` |
-| `users` | `read:user` |
-| `gists` | `gist` |
+| `dependabot`        | `repo`                    |
+| `orgs`              | `read:org`                |
+| `users`             | `read:user`               |
+| `gists`             | `gist`                    |
 
 ## See also
 

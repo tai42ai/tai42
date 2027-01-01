@@ -12,7 +12,7 @@ from tai42_agents.claude_code.connector import CONNECTOR
 from tai42_agents.claude_code.settings import ENV_PREFIX, ClaudeCodeSettings
 
 _PAGE = Path(__file__).resolve().parent.parent / "src" / "tai42_agents" / "docs" / "index.mdx"
-_ROW = re.compile(rf"^\| `({ENV_PREFIX}\w+)` \| ([^|]+) \| [^|]+ \|$", re.MULTILINE)
+_ROW = re.compile(rf"^\| `({ENV_PREFIX}\w+)` +\| ([^|]+?) +\| [^|]+ \|$", re.MULTILINE)
 _SHELL_BLOCK = re.compile(r"^```bash\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
 

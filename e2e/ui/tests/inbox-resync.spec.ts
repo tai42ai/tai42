@@ -7,7 +7,7 @@
  * as resynced once every stream the page opened has responded and a pending-list
  * refetch has finished after the last of those responses.
  */
-import { expect, test, type Page, type Request, type Response } from '@playwright/test';
+import { expect, type Page, type Request, type Response, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
 
 import { trackInboxResync } from './helpers';
@@ -19,7 +19,11 @@ test.describe('', { tag: needs() }, () => {
   type Listener = (arg: unknown) => void;
 
   /** A fake page that records listeners and lets the test emit request lifecycle events. */
-  function fakePage(): { page: Page; emit: (event: string, arg: unknown) => void; listeners: () => number } {
+  function fakePage(): {
+    page: Page;
+    emit: (event: string, arg: unknown) => void;
+    listeners: () => number;
+  } {
     const listeners = new Map<string, Set<Listener>>();
     const page = {
       on(event: string, listener: Listener): void {
@@ -70,7 +74,9 @@ test.describe('', { tag: needs() }, () => {
     expect(tracker.waiting()).toBe('1 interactions stream(s) opened without a response yet');
 
     emit('response', responseTo(inboxStream));
-    expect(tracker.waiting()).toBe('no pending-list refetch has finished since the last stream response');
+    expect(tracker.waiting()).toBe(
+      'no pending-list refetch has finished since the last stream response',
+    );
 
     const refetch = baseRequest();
     emit('request', refetch);

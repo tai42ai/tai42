@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, override
 
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.messages import AIMessage
@@ -37,6 +37,7 @@ class RunUsageCallbackHandler(UsageMetadataCallbackHandler):
         super().__init__()
         self._left_out = 0
 
+    @override
     def on_llm_end(self, response: LLMResult, **kwargs: Any) -> None:
         """Sum ``response``'s figures, or count it as left out where it carries none to sum."""
         super().on_llm_end(response, **kwargs)
@@ -50,6 +51,7 @@ class RunUsageCallbackHandler(UsageMetadataCallbackHandler):
             with self._lock:
                 self._left_out += 1
 
+    @override
     def on_llm_error(self, error: BaseException, **kwargs: Any) -> None:
         """Sum the figures of a response the provider ended in an error."""
         if (response := response_ended_in_error(error)) is not None:

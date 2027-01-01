@@ -12,7 +12,25 @@ from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 
 
-class PresetCreate(BaseModel):
+class _PresetBody[DescriptionT](BaseModel):
+    """The fields a create's body and its dry run's share, ``description`` as each of the two asks it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    base_tool: str
+    description: DescriptionT
+    fixed_kwargs: dict[str, Any] = {}
+    extensions: list[list[ExtensionElement]] = []
+    output_schema: TemplatedText | dict[str, Any] | None = None
+    input_schema: TemplatedText | dict[str, Any] | None = None
+    input_map: PresetInputMap = None
+    output_map: PresetOutputMap = None
+    state_binding: StateBinding | None = None
+    conversions: list[ConversionLine] | None = None
+
+
+class PresetCreate(_PresetBody[str]):
     """A preset-creation request.
 
     ``description`` is the bound tool's LLM-facing docstring — REQUIRED non-empty on every
@@ -26,20 +44,6 @@ class PresetCreate(BaseModel):
     files are converted by; ``null`` is none. A key it does not declare — an ownership field the
     platform writes among them — is refused.
     """
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str
-    base_tool: str
-    description: str
-    fixed_kwargs: dict[str, Any] = {}
-    extensions: list[list[ExtensionElement]] = []
-    output_schema: TemplatedText | dict[str, Any] | None = None
-    input_schema: TemplatedText | dict[str, Any] | None = None
-    input_map: PresetInputMap = None
-    output_map: PresetOutputMap = None
-    state_binding: StateBinding | None = None
-    conversions: list[ConversionLine] | None = None
 
 
 class PresetVersionSave(BaseModel):
@@ -82,7 +86,7 @@ class PresetRename(BaseModel):
     new_name: str
 
 
-class PresetValidate(PresetCreate):
+class PresetValidate(_PresetBody[str | None]):
     """The create's dry-run request: the create body, whose ``description`` a draft may omit."""
 
     description: str | None = None

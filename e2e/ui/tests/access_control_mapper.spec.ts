@@ -18,12 +18,16 @@
  */
 import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { apiHeaders, mintKey, seedCredential, uniq } from './helpers';
 
 const declared = needs('kind:identity', 'mutable', 'setting:seeded-access-control');
 
 test.describe('', { tag: declared }, () => {
-  test('map /api/templates to a new scope; UI + API + AND-across-tiers enforcement', async ({ page, request }) => {
+  test('map /api/templates to a new scope; UI + API + AND-across-tiers enforcement', async ({
+    page,
+    request,
+  }) => {
     const scope = uniq('scope');
     const route = '/api/templates';
 

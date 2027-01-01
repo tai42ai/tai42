@@ -36,6 +36,7 @@ def operation(
     name: str | None = None,
     tool_name: str | None = None,
     summary: str,
+    notes: tuple[str, ...] = (),
     tags: list[str] | None = None,
     destructive: bool = False,
     reload_gated: bool = False,
@@ -59,7 +60,9 @@ def operation(
     ``name`` defaults to the function name. ``tool_name`` is the name its tool face is registered
     and curated under where the face's name differs from the operation's; ``None``: the
     operation's name. ``errors`` names the typed error classes the operation may raise (the
-    adapter maps them to statuses; the coverage gate asserts each is exercised). ``meta_executor`` marks a
+    adapter maps them to statuses; the coverage gate asserts each is exercised). ``notes`` are
+    paragraphs its description carries after the docstring: the words it shares with other
+    operations. ``meta_executor`` marks a
     "run a tool/agent by name" operation — hardcode-blocked from MCP projection
     (tier 1). ``caller_context`` marks an operation whose parameters are the
     caller's OWN identity, injected at the HTTP edge from the authenticated request
@@ -111,6 +114,7 @@ def operation(
             tool_name=tool_name,
             func=func,
             summary=summary,
+            notes=notes,
             tags=tuple(tags or ()),
             destructive=destructive,
             reload_gated=reload_gated,

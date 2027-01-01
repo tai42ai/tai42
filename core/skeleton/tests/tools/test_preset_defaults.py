@@ -34,7 +34,7 @@ async def below_its_bound(x: Annotated[int, Field(ge=1)] = 0) -> list[Any]:
     return [x]
 
 
-async def null_for_a_text(x: str = None) -> list[Any]:  # type: ignore[assignment]  # noqa: RUF013
+async def null_for_a_text(x: str = None) -> list[Any]:  # noqa: RUF013 - a null its own hint refuses is the case  # pyright: ignore[reportArgumentType] - the default is meant to break the hint
     """Answer what it is given."""
     return [x]
 

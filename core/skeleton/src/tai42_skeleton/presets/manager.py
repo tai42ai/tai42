@@ -8,7 +8,7 @@ rebuilt. It owns two pieces of process-lifetime state:
   lockstep with what is actually bound: the body the live tool was built from, the store version
   it was read at and the identity of the stored record. The kernel bakes the ``fixed_kwargs`` as
   hidden ``ArgTransform`` defaults with no readable closure, so a reader of the baked kwargs reads
-  them FROM THIS MAP (:meth:`get_spec` / :meth:`baked_kwargs`), never from the tool object;
+  them FROM THIS MAP (:meth:`get_spec`), never from the tool object;
 * the **conflicted records** (:mod:`tai42_skeleton.presets.quarantine`): each stored preset that
   has no live tool here, with the human-readable reason, rather than bricking boot. A name that
   is bound is never conflicted.
@@ -172,13 +172,6 @@ class PresetManager:
             return self._bound[name].body
         except KeyError:
             raise PresetNotFoundError(name) from None
-
-    def baked_kwargs(self, name: str) -> dict[str, Any]:
-        """Return the active baked ``fixed_kwargs`` of a REGISTERED preset.
-
-        Read from the record map, never from the tool object.
-        """
-        return self.get_spec(name).fixed_kwargs
 
     def is_registered(self, name: str) -> bool:
         """Whether ``name`` is a live registered preset."""

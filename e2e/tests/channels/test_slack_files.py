@@ -34,7 +34,7 @@ from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.recording_proxy import TargetServer
 from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._slack_support import SLACK_NEEDS, asked, signing_secret
 from ._vendor_accounts import assert_own_image_limit_counts

@@ -28,7 +28,8 @@ class NamedRecord(NamedTuple):
     owned_kind: str | None
 
 
-class WithheldRecords(NamedTuple):
+@dataclass(frozen=True)
+class WithheldRecords:
     """The withheld rows of one kind under one tag: how many, and ``text``, the count and why they are withheld."""
 
     kind: str

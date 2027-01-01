@@ -146,12 +146,13 @@ def odt_with_headings() -> bytes:
     from odf.text import H, List, ListItem, P
 
     document = OpenDocumentText()
+    (text,) = document.body.childNodes
     item = ListItem()
     item.addElement(P(text="Second body"))
     items = List()
     items.addElement(item)
     for element in (H(outlinelevel=1, text="First"), P(text="First body"), H(outlinelevel=1, text="Second"), items):
-        document.text.addElement(element)  # pyright: ignore[reportAttributeAccessIssue]
+        text.addElement(element)
     out = io.BytesIO()
     document.write(out)
     return out.getvalue()

@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import inspect
 import socket
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpcore
@@ -26,7 +26,7 @@ from tai42_kit.net.testing import configured_reply_server
 from tai42_kit.net.url_guard import UrlGuardError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
+from ..loopback import closed_loopback_port
 from .conftest import UNPACKED_BYTES, EncodedServer, enable_url_guard, peak_memory_of, record_async_clients
 
 
@@ -361,9 +361,8 @@ async def test_fetch_url_raises_on_http_error(monkeypatch: pytest.MonkeyPatch, l
         await fetch_url(f"{local_server.base_url}/missing")
 
 
-async def _exploding_aiter_bytes(self: httpx.Response, chunk_size: int | None = None) -> Any:
+def _exploding_aiter_bytes(self: httpx.Response, chunk_size: int | None = None) -> AsyncIterator[bytes]:
     raise AssertionError("response body iterated before raise_for_status")
-    yield b""  # unreachable; makes this an async generator
 
 
 async def test_fetch_url_raises_for_status_before_reading_body_under_guard(
@@ -411,16 +410,20 @@ async def test_pinning_backend_delegates_unix_socket_and_sleep() -> None:
     backend."""
     calls: dict[str, Any] = {}
 
-    class _FakeWrapped:
-        async def connect_unix_socket(self, path: str, timeout: float | None = None, socket_options: Any = None) -> str:
+    unix_stream = httpcore.AsyncNetworkStream()
+
+    class _FakeWrapped(httpcore.AsyncNetworkBackend):
+        async def connect_unix_socket(
+            self, path: str, timeout: float | None = None, socket_options: Any = None
+        ) -> httpcore.AsyncNetworkStream:
             calls["unix"] = (path, timeout)
-            return "unix-stream"
+            return unix_stream
 
         async def sleep(self, seconds: float) -> None:
             calls["sleep"] = seconds
 
-    backend = _PinningBackend(_FakeWrapped())  # type: ignore[arg-type]
-    assert await backend.connect_unix_socket("/tmp/sock", timeout=1.5) == "unix-stream"
+    backend = _PinningBackend(_FakeWrapped())
+    assert await backend.connect_unix_socket("/tmp/sock", timeout=1.5) is unix_stream
     await backend.sleep(0.25)
     assert calls == {"unix": ("/tmp/sock", 1.5), "sleep": 0.25}
 

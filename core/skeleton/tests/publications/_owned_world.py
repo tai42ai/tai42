@@ -17,7 +17,7 @@ from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.publications.app_lanes import workspace_key
 from tai42_skeleton.publications.app_rows import AppRow, Lane
-from tai42_skeleton.publications.bodies import APP_KIND, content_body, empty_body, read_body
+from tai42_skeleton.publications.bodies import APP_KIND, content_body, empty_body
 from tai42_skeleton.publications.places import app_archive_key, version_file_key
 from tai42_skeleton.publications.store import PublicationRecord, publication_store
 
@@ -84,11 +84,6 @@ class OwnedWorld:
     async def sandboxes(self) -> dict[str, str]:
         """The state of every sandbox that stands, by its key."""
         return {info.workspace_key: info.state for info in await self.sandbox.list_sessions()}
-
-
-async def stores_of(name: str) -> set[str]:
-    """The storage tokens the versions of the publication ``name`` carry."""
-    return {read_body(version.body).store for version in await publication_store().versions(name)}
 
 
 async def acting[T](principal: str, act: Callable[[], Awaitable[T]]) -> T:

@@ -21,6 +21,7 @@ meanwhile), end the record ``failed`` with nothing sent.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -497,11 +498,12 @@ async def _run_single(
                 _who(begun),
             )
 
+    clock: asyncio.Timeout | None = None
     try:
-        async with send_scope(bound, _keep_settle) as scope:
+        async with send_scope(bound, _keep_settle) as clock:
             outcome = await send()
     except TimeoutError as exc:
-        if not scope.expired():
+        if clock is None or not clock.expired():
             await _end(store, begun, status=DeliveryStatus.FAILED, error=named_error_text(exc), ask=None)
             raise
         error = f"the send did not answer within {bound:g}s; the outcome is unknown"

@@ -13,6 +13,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
+from tai42_contract.tools.call_frame import get_run_delivery_id
+
 __all__ = ["RunFollowUp", "current_follow_up", "follow_up_scope"]
 
 
@@ -46,9 +48,6 @@ def follow_up_scope(follow_up: RunFollowUp | None) -> Generator[None]:
 
 def current_follow_up() -> RunFollowUp | None:
     """The follow-up in force, naming its run: the one it was stored with, else the run in force."""
-    # Function-local: the tools package imports this package.
-    from tai42_contract.tools.call_frame import get_run_delivery_id
-
     follow_up = _follow_up.get()
     if follow_up is None or follow_up.run_delivery_id is not None:
         return follow_up

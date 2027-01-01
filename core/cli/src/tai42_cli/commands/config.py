@@ -39,6 +39,51 @@ app.add_typer(env_app, name="env")
 profile_app = typer.Typer(name="profile", help="Manage versioned settings profiles.", no_args_is_help=True)
 app.add_typer(profile_app, name="profile")
 
+_EnvFile = Annotated[
+    Path | None,
+    typer.Option(
+        "--env-file",
+        dir_okay=False,
+        readable=True,
+        help=(
+            "Read KEY=VALUE lines from a file (one per line, split on the first '=', no quote processing; "
+            "blank and '#' lines skipped) instead of putting a secret on the command line (a value on argv "
+            "leaks via ps and shell history)."
+        ),
+    ),
+]
+_Stdin = Annotated[
+    bool,
+    typer.Option(
+        "--stdin",
+        help=(
+            "Read the same KEY=VALUE line format from stdin until EOF, keeping a secret off the command line "
+            "(a value on argv leaks via ps and shell history)."
+        ),
+    ),
+]
+
+
+def _given_assignments(assignment: list[str] | None, env_file: Path | None, stdin: bool) -> dict[str, str]:
+    """The KEY=VALUE entries of the arguments, ``--env-file`` and ``--stdin`` together; none given is empty."""
+    given: dict[str, str] = {}
+    merge_assignments(
+        given,
+        (parse_assignment_arg(token, param_hint="KEY=VALUE") for token in assignment or []),
+        source="command-line arguments",
+    )
+    if env_file is not None:
+        env_file_pairs = parse_env_lines(read_text_file(env_file, param_hint="--env-file"), source=str(env_file))
+        if not env_file_pairs:
+            raise typer.BadParameter("no KEY=VALUE assignments were read from the file.", param_hint="--env-file")
+        merge_assignments(given, env_file_pairs, source="--env-file")
+    if stdin:
+        stdin_pairs = parse_env_lines(read_stdin_text(param_hint="--stdin"), source="--stdin")
+        if not stdin_pairs:
+            raise typer.BadParameter("no KEY=VALUE assignments were read from stdin.", param_hint="--stdin")
+        merge_assignments(given, stdin_pairs, source="--stdin")
+    return given
+
 
 @env_app.command("get")
 @covers(("GET", "/api/config/env"))
@@ -64,29 +109,8 @@ def set_env(
         list[str] | None,
         typer.Argument(help="KEY=VALUE pairs to merge into the stored env (composable with --env-file/--stdin)."),
     ] = None,
-    env_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--env-file",
-            dir_okay=False,
-            readable=True,
-            help=(
-                "Read KEY=VALUE lines from a file (one per line, split on the first '=', no quote processing; "
-                "blank and '#' lines skipped) instead of putting a secret on the command line (a value on argv "
-                "leaks via ps and shell history)."
-            ),
-        ),
-    ] = None,
-    stdin: Annotated[
-        bool,
-        typer.Option(
-            "--stdin",
-            help=(
-                "Read the same KEY=VALUE line format from stdin until EOF, keeping a secret off the command line "
-                "(a value on argv leaks via ps and shell history)."
-            ),
-        ),
-    ] = False,
+    env_file: _EnvFile = None,
+    stdin: _Stdin = False,
 ) -> None:
     """Merge KEY=VALUE pairs into the stored env and reload the fleet.
 
@@ -112,22 +136,7 @@ def set_env(
     Example: ``tai config env set LOG_LEVEL=debug --env-file secrets.env``
     """
     ctx_obj = app_context(ctx)
-    overrides: dict[str, str] = {}
-    merge_assignments(
-        overrides,
-        (parse_assignment_arg(token, param_hint="KEY=VALUE") for token in assignment or []),
-        source="command-line arguments",
-    )
-    if env_file is not None:
-        env_file_pairs = parse_env_lines(read_text_file(env_file, param_hint="--env-file"), source=str(env_file))
-        if not env_file_pairs:
-            raise typer.BadParameter("no KEY=VALUE assignments were read from the file.", param_hint="--env-file")
-        merge_assignments(overrides, env_file_pairs, source="--env-file")
-    if stdin:
-        stdin_pairs = parse_env_lines(read_stdin_text(param_hint="--stdin"), source="--stdin")
-        if not stdin_pairs:
-            raise typer.BadParameter("no KEY=VALUE assignments were read from stdin.", param_hint="--stdin")
-        merge_assignments(overrides, stdin_pairs, source="--stdin")
+    overrides = _given_assignments(assignment, env_file, stdin)
     if not overrides:
         raise typer.BadParameter("provide at least one KEY=VALUE assignment (argument, --env-file, or --stdin).")
     with ctx_obj.client() as client:
@@ -242,30 +251,10 @@ def set_profile(
         list[str] | None,
         typer.Option("--secret-key", help="An env key to mark secret for display masking (repeatable)."),
     ] = None,
-    env_file: Annotated[
-        Path | None,
-        typer.Option(
-            "--env-file",
-            dir_okay=False,
-            readable=True,
-            help=(
-                "Read KEY=VALUE lines from a file (one per line, split on the first '=', no quote processing; "
-                "blank and '#' lines skipped) instead of putting a secret on the command line (a value on argv "
-                "leaks via ps and shell history)."
-            ),
-        ),
-    ] = None,
-    stdin: Annotated[
-        bool,
-        typer.Option(
-            "--stdin",
-            help=(
-                "Read the same KEY=VALUE line format from stdin until EOF, keeping a secret off the command line "
-                "(a value on argv leaks via ps and shell history)."
-            ),
-        ),
-    ] = False,
+    env_file: _EnvFile = None,
+    stdin: _Stdin = False,
 ) -> None:
+    # jscpd:ignore-start — the help of a command is printed whole, its lines broken with the text of that command
     r"""Create or update a profile (whole-body replace).
 
     The env band is the given KEY=VALUE entries; ``--secret-key`` marks which keys are secret. A reserved
@@ -281,27 +270,13 @@ def set_profile(
     Example: ``tai config profile set staging LOG_LEVEL=debug \
     --env-file secrets.env --secret-key API_KEY``
     """
+    # jscpd:ignore-end — the help ends
     ctx_obj = app_context(ctx)
     if name.startswith(RESERVED_PROFILE_PREFIX):
         raise typer.BadParameter(
             f"a profile name starting with {RESERVED_PROFILE_PREFIX!r} is reserved", param_hint="NAME"
         )
-    env: dict[str, str] = {}
-    merge_assignments(
-        env,
-        (parse_assignment_arg(token, param_hint="KEY=VALUE") for token in assignment or []),
-        source="command-line arguments",
-    )
-    if env_file is not None:
-        env_file_pairs = parse_env_lines(read_text_file(env_file, param_hint="--env-file"), source=str(env_file))
-        if not env_file_pairs:
-            raise typer.BadParameter("no KEY=VALUE assignments were read from the file.", param_hint="--env-file")
-        merge_assignments(env, env_file_pairs, source="--env-file")
-    if stdin:
-        stdin_pairs = parse_env_lines(read_stdin_text(param_hint="--stdin"), source="--stdin")
-        if not stdin_pairs:
-            raise typer.BadParameter("no KEY=VALUE assignments were read from stdin.", param_hint="--stdin")
-        merge_assignments(env, stdin_pairs, source="--stdin")
+    env = _given_assignments(assignment, env_file, stdin)
     body = {"description": description, "env": env, "secret_keys": list(secret_key or [])}
     with ctx_obj.client() as client:
         data = client.put(f"/api/config/profiles/{seg(name)}", json=body)

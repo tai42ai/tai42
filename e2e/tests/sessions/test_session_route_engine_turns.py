@@ -19,8 +19,8 @@ from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_log import engine_turns, event, events, events_named
 from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.recording_channel_names import RECORDING_CHANNEL
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:versioning",

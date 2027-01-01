@@ -200,9 +200,9 @@ class _StoreOutcomeWrites(_StoreKeys):
         pipe.delete(self.outcome_key(completion_id))
         pipe.zrem(self.open_caller_key, completion_id)
         pipe.zrem(self.outcome_retention_index_key, completion_id)
-        subjects_field = fields.get("subjects")
-        if subjects_field is not None:
-            for target_kind, target_name, kind, key in records.iter_subject_keys(json.loads(subjects_field)):
+        descriptor = records.decode_subjects(fields)
+        if descriptor is not None:
+            for target_kind, target_name, kind, key in records.iter_subject_keys(descriptor):
                 pipe.srem(self.subject_parks_key(target_kind, target_name, kind, key), completion_id)
 
     @staticmethod
@@ -211,12 +211,11 @@ class _StoreOutcomeWrites(_StoreKeys):
         status = fields["status"]
         if status not in ("finished", "failed"):
             raise RuntimeError(f"waiting outcome {fields.get('completion_id')!r} carries invalid status {status!r}")
-        subjects_field = fields.get("subjects")
         return WaitingOutcome(
             completion_id=fields["completion_id"],
             status=cast("Literal['finished', 'failed']", status),
             result=json.loads(fields["result"]),
-            subjects=json.loads(subjects_field) if subjects_field is not None else None,
+            subjects=records.decode_subjects(fields),
             interaction_id=fields.get("interaction_id"),
             run_delivery_id=fields.get("run_delivery_id"),
         )

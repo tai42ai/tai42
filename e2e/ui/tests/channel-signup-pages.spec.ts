@@ -8,9 +8,8 @@
  * read of its status is the deployment's own answer; the steps made in the chat are played over it.
  * The leaving for the callback page is aborted: the page stays drawn, its last line readable.
  */
-import { expect, test, type Frame, type Page } from '@playwright/test';
+import { expect, type Frame, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
-
 
 const declared = needs(
   'kind:channels:whatsapp',
@@ -124,7 +123,11 @@ test.describe('', { tag: declared }, () => {
     }
 
     /** The dialog tells the page `event`, as Meta's posts its session's. */
-    async function tell(dialog: Frame, event: string, data: Record<string, unknown>): Promise<void> {
+    async function tell(
+      dialog: Frame,
+      event: string,
+      data: Record<string, unknown>,
+    ): Promise<void> {
       const message = JSON.stringify({ type: 'WA_EMBEDDED_SIGNUP', event, data });
       await dialog.evaluate((text) => {
         window.parent.postMessage(text, '*');
@@ -231,7 +234,9 @@ test.describe('', { tag: declared }, () => {
           await expect(statusLine(page)).toHaveText(NOT_FINISHED);
         });
 
-        test('says the connect did not finish where it is opened with no flow', async ({ page }) => {
+        test('says the connect did not finish where it is opened with no flow', async ({
+          page,
+        }) => {
           await playMeta(page);
           await page.goto(WHATSAPP_PAGE);
           await expect(statusLine(page)).toHaveText(NOT_FINISHED);

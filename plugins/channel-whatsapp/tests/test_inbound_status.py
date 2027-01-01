@@ -8,8 +8,6 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.conversations import DeliveryReceipt
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
-
 from .conftest import signed_request, status_payload
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")

@@ -45,7 +45,7 @@ class WebhookVerdict:
     replay_defense: ReplayDefense | None
 
 
-class WebhookVerifyFailure(Exception):  # noqa: N818 - a door outcome, raised and rendered like an error
+class WebhookVerifyFailure(Exception):  # noqa: N818 - a public name the doors catch to answer its status
     """A verification that did not pass; the door answers ``status`` with the constant ``message``."""
 
     __tai_error_kind__ = ErrorKind.UNAUTHORIZED

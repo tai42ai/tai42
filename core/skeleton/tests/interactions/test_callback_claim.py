@@ -297,9 +297,6 @@ class _Correlations:
             ttl_deadline=datetime.now(UTC) + timedelta(minutes=5),
         )
 
-    async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-        raise NotImplementedError
-
     async def get_correlation(self, key: str) -> Correlation | None:
         return self.entry
 

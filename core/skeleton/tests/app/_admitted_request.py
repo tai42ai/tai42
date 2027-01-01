@@ -9,6 +9,8 @@ from collections.abc import Awaitable, Callable
 from tai42_skeleton.app.admission import EpochAdmissionApp
 from tai42_skeleton.app.epoch import Epoch
 
+from ._asgi_ends import unread, unsent
+
 
 def served_request(
     epoch: Epoch,
@@ -26,5 +28,5 @@ def served_request(
         await body()
 
     scope = {"type": "http"} if surface is None else {"type": "http", "app": surface}
-    served = EpochAdmissionApp(_app, epoch)(scope, None, None)  # type: ignore[arg-type]
+    served = EpochAdmissionApp(_app, epoch)(scope, unread, unsent)
     return asyncio.get_running_loop().create_task(served, context=context)

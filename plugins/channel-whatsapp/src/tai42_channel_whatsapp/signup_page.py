@@ -150,7 +150,7 @@ data-version="{escape(graph_version)}" data-callback="{escape(callback_path)}">C
     no_body_reason="An HTML page",
     success_media_types={"GET": ("text/html",)},
 )
-async def whatsapp_signup_page(request: Request) -> Response:
+async def whatsapp_signup_page(request: Request) -> Response:  # noqa: ARG001 - a route's parameter; the page is the same for all
     """The sign-up page; a logged 500 where the deployment names no Meta app or no sign-up configuration."""
     settings = whatsapp_settings()
     try:

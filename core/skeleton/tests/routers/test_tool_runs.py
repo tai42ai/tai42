@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from fastmcp.tools import Tool
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunTerminalFailed
@@ -757,16 +758,16 @@ def _real_binding_for(fn) -> ToolBinding:
     binding = ToolBinding(app_mock)
     app_mock._tool_binding = binding
 
-    async def _get_tool(_key: str):
+    async def _get_tool(key: str) -> Tool:
         return function_tool_running(fn)
 
-    async def _get_tools():
+    async def _get_tools() -> dict[str, Tool]:
         # The submit door resolves the name against the registry before creating a
         # record; register the submitted name so the real run path is reached.
         return {"slow": function_tool_running(fn)}
 
-    binding.get_tool = _get_tool  # type: ignore[method-assign]
-    binding.get_tools = _get_tools  # type: ignore[method-assign]
+    binding.get_tool = _get_tool
+    binding.get_tools = _get_tools
     return binding
 
 

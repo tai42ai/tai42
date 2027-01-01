@@ -15,7 +15,7 @@ from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.sandbox.conformance_harness import ledger_on
 from tai42_kit.sandbox.open_reach_testing import open_reach_in_force
 
-from ..env_gated_tiers import require_opted_in  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_opted_in
 from . import fake_network
 from .host_tools import host_tool
 

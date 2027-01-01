@@ -19,7 +19,6 @@ from langchain_core.exceptions import ContextOverflowError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from langchain_core.messages.utils import trim_messages
-from langgraph.graph.message import Messages, add_messages
 from langgraph.runtime import Runtime
 from tai42_contract.secrets import mask_secrets
 
@@ -256,7 +255,7 @@ async def context_overflow_middlewares(
 
     Returns the middlewares of its methods ordered by :data:`_METHOD_ORDER`, ready to spread into a
     ``create_agent`` ``middleware`` list (which runs every middleware hook
-    automatically). For a raw ``StateGraph`` use :func:`areduce_context`.
+    automatically).
 
     ``summary_model`` writes the summary; with none, ``model``, the model of the conversation, does.
 
@@ -281,61 +280,3 @@ async def context_overflow_middlewares(
         else await _build_middleware(method, settings, system_prompt)
         for method in methods
     ]
-
-
-async def areduce_context(
-    messages: Sequence[AnyMessage],
-    model: BaseChatModel,
-    *,
-    summary_model: BaseChatModel | None = None,
-    middlewares: Sequence[AgentMiddleware] | None = None,
-    state: dict[str, Any] | None = None,
-) -> list[AnyMessage] | None:
-    """Apply ``middlewares``, or the installation's context-overflow strategies, to ``messages`` of ``model``.
-
-    ``summary_model`` writes the summary of the installation's strategies; with none, ``model`` does.
-
-    For custom graphs that don't run ``create_agent``'s middleware pipeline.
-    The two middleware hook families are reduced to one state mutation:
-
-    - ``before_model`` strategies (trimming, summarization) are invoked via
-      ``abefore_model`` and their message updates folded in.
-    - ``context_editing`` (a ``wrap_model_call`` strategy) is applied as a
-      persistent state edit via its public ``ContextEdit.apply``.
-
-    Note the deliberate semantic difference for ``context_editing``: under
-    ``create_agent`` it runs in ``wrap_model_call`` and the cleared messages are
-    transient (the edit is discarded after each model call, full tool outputs
-    stay in checkpoint state). Here the edit is persisted to graph state, so
-    cleared tool outputs are dropped permanently — appropriate for a raw graph
-    that has no per-call wrapper, and consistent with the "clear-tool-uses"
-    intent of reclaiming the context window for good.
-
-    Returns the reduced message list, or ``None`` when nothing changed (so the
-    caller can skip writing state).
-    """
-    if middlewares is None:
-        middlewares = await context_overflow_middlewares(
-            model, settings=ContextOverflowEffective.installation(), summary_model=summary_model
-        )
-    base_state = state or {}
-    # Our middlewares ignore runtime; create_agent supplies it, a raw graph does not.
-    no_runtime = cast(Runtime[Any], None)
-
-    current: list[AnyMessage] = list(messages)
-    changed = False
-    for middleware in middlewares:
-        if isinstance(middleware, ContextEditingMiddleware):
-            edited = _cleared(current, middleware.edits)
-            if edited != current:
-                current = edited
-                changed = True
-            continue
-
-        hook_state = cast(AgentState, {**base_state, "messages": current})
-        update = await middleware.abefore_model(hook_state, no_runtime)
-        if update and update.get("messages"):
-            current = cast(list[AnyMessage], add_messages(cast(Messages, current), update["messages"]))
-            changed = True
-
-    return current if changed else None

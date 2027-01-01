@@ -43,11 +43,11 @@ uv add --editable ../tai42/plugins/tools-twilio
 
 ## Catalog
 
-| Tool | Description |
-| --- | --- |
-| `list_twilio_numbers` | Lists the account's incoming phone numbers, following Twilio's paging to exhaustion, and returns each number's `sid`, `phone_number`, `sms_url`, and `sms_method`. |
-| `get_twilio_number_webhook` | Reads one number's inbound-message webhook and returns its `sid`, `phone_number`, `sms_url`, and `sms_method`. |
-| `set_twilio_number_webhook` | Sets a number's inbound-message webhook to an https URL and returns the updated `sid`, `phone_number`, and `sms_url`. |
+| Tool                        | Description                                                                                                                                                        |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `list_twilio_numbers`       | Lists the account's incoming phone numbers, following Twilio's paging to exhaustion, and returns each number's `sid`, `phone_number`, `sms_url`, and `sms_method`. |
+| `get_twilio_number_webhook` | Reads one number's inbound-message webhook and returns its `sid`, `phone_number`, `sms_url`, and `sms_method`.                                                     |
+| `set_twilio_number_webhook` | Sets a number's inbound-message webhook to an https URL and returns the updated `sid`, `phone_number`, and `sms_url`.                                              |
 
 ## The Twilio connection
 
@@ -72,7 +72,11 @@ Twilio POSTs each message there. `list_twilio_numbers` finds the number's sid,
 It returns:
 
 ```json
-{ "sid": "PN...", "phone_number": "+15551234567", "sms_url": "https://app.example/api/channels/twilio/inbound" }
+{
+  "sid": "PN...",
+  "phone_number": "+15551234567",
+  "sms_url": "https://app.example/api/channels/twilio/inbound"
+}
 ```
 
 `set_twilio_number_webhook` requires an `https` URL and rejects an empty or
@@ -85,10 +89,10 @@ never echoed into the error.
 The tools read the REST base and timeout the deployment's Twilio channel reads: one value
 configures both.
 
-| Setting | Env var | Default | Purpose |
-| --- | --- | --- | --- |
-| API base | `CHANNEL_TWILIO_API_BASE_URL` | `https://api.twilio.com/2010-04-01` | Twilio REST origin (carries the API version prefix). |
-| Request timeout | `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30` | Per-request timeout. |
+| Setting         | Env var                               | Default                             | Purpose                                              |
+| --------------- | ------------------------------------- | ----------------------------------- | ---------------------------------------------------- |
+| API base        | `CHANNEL_TWILIO_API_BASE_URL`         | `https://api.twilio.com/2010-04-01` | Twilio REST origin (carries the API version prefix). |
+| Request timeout | `CHANNEL_TWILIO_HTTP_TIMEOUT_SECONDS` | `30`                                | Per-request timeout.                                 |
 
 The account SID and auth token are the connection's, never settings. A connection that
 lacks either raises loudly (fails closed), naming the connection and never the value.

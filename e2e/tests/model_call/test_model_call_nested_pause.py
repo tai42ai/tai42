@@ -9,7 +9,6 @@ outer thread is taken down at the wait's next read.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Callable
 from typing import Any
 
@@ -34,6 +33,7 @@ from ._model_call_pause_support import (
     pending_with,
     run_subject,
     taken_from,
+    waiting_call,
 )
 from ._model_call_support import (
     MODEL_CALL_TOOL,
@@ -151,9 +151,7 @@ async def test_a_nested_run_that_asks_again_while_a_call_waits_is_taken_down(
     paused_on(await called(api, {"input": text_input(first), "tools": [saved], "thread": thread}))
     await answer(api, (await pending_with(api, one))["interaction_id"], "go on")
     await held(stack, hold)
-    waiting = asyncio.create_task(called(api, {"input": text_input(uniq("second")), "thread": thread}))
-    await asyncio.sleep(2)  # noqa: TID251 — the call reads the paused thread each second; it waits past two reads
-    assert not waiting.done()
+    waiting = await waiting_call(api, {"input": text_input(uniq("second")), "thread": thread})
     stack.infra.redis.release(hold)
 
     assert (await waiting)["answer"] == "second answer"

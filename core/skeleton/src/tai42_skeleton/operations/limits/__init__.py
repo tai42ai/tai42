@@ -12,4 +12,7 @@ by their owners (``usage``).
 
 from __future__ import annotations
 
-from . import doors  # noqa: F401 -- the limits operations register at import
+from importlib import import_module
+
+# The limits operations register at import.
+import_module("tai42_skeleton.operations.limits.doors")

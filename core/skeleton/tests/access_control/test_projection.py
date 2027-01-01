@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from importlib import import_module
 from types import SimpleNamespace
 
 import pytest
@@ -467,7 +468,7 @@ async def test_a_typed_route_is_probed_on_a_path_its_parameter_admits(env: _Env)
 
 @pytest.mark.usefixtures("role_holders")
 async def test_the_agents_entries_routes_project_for_an_administrator_alone(env: _Env):
-    import tai42_skeleton.routers.manifest  # noqa: F401
+    import_module("tai42_skeleton.routers.manifest")
     from tai42_skeleton.access_control.role_gate import reset_route_index
 
     reset_route_index()
@@ -886,9 +887,10 @@ _REACH = {
 
 @pytest.mark.parametrize(("tag", "level"), list(_REACH), ids=lambda value: str(value))
 async def test_a_storage_or_templates_grant_reaches_its_row_of_doors(env: _Env, tag: str, level: str):
-    import tai42_skeleton.routers.storage
-    import tai42_skeleton.routers.storage_presence
-    import tai42_skeleton.routers.templates  # noqa: F401
+    import_module("tai42_skeleton.routers.storage")
+
+    import_module("tai42_skeleton.routers.storage_presence")
+    import_module("tai42_skeleton.routers.templates")
     from tai42_skeleton.access_control import role_grants as role_grants_module
     from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
     from tai42_skeleton.access_control.role_gate import reset_route_index
@@ -909,8 +911,8 @@ async def test_a_storage_or_templates_grant_reaches_its_row_of_doors(env: _Env, 
 
 
 async def test_a_role_granting_hooks_and_not_doors_projects_the_door_registry(env: _Env):
-    import tai42_skeleton.routers.doors
-    import tai42_skeleton.routers.hooks  # noqa: F401
+    import_module("tai42_skeleton.routers.doors")
+    import_module("tai42_skeleton.routers.hooks")
     from tai42_skeleton.access_control import role_grants as role_grants_module
     from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
     from tai42_skeleton.access_control.role_gate import reset_route_index

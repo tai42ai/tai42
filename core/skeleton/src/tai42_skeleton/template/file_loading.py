@@ -57,7 +57,9 @@ try:
     from odf.text import H as OdfHeading
     from odf.text import P as OdfParagraph
     from pptx import Presentation
+    from pptx.shapes.autoshape import Shape
     from pptx.shapes.base import BaseShape
+    from pptx.shapes.graphfrm import GraphicFrame
     from pptx.shapes.group import GroupShape
     from striprtf.striprtf import rtf_to_text
 except ImportError as exc:
@@ -147,12 +149,12 @@ def _media_subtype(mime: str | None, source: str | None, kind: str) -> str:
     return kind
 
 
-def _load_pdf(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_pdf(data: bytes, _mime: str | None, _source: str | None) -> str:
     with _temp_file(data, ".pdf") as path:
         return "\n".join(doc.page_content for doc in PyPDFLoader(path).load())
 
 
-def _load_docx(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_docx(data: bytes, _mime: str | None, _source: str | None) -> str:
     with _temp_file(data, ".docx") as path:
         return "\n".join(doc.page_content for doc in Docx2txtLoader(path).load())
 
@@ -179,7 +181,7 @@ def _sheet_rows(rows: Iterable[Sequence[object]]) -> list[list[str]]:
     return [[*row[:width], *[""] * (width - len(row))] for row in texts]
 
 
-def _load_xlsx(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_xlsx(data: bytes, _mime: str | None, _source: str | None) -> str:
     sections: list[str] = []
     with _temp_file(data, ".xlsx") as path, pd.ExcelFile(path, engine="openpyxl") as workbook:
         for sheet in workbook.book.worksheets:
@@ -196,7 +198,7 @@ def _csv_rows(path: str, width: int) -> pd.DataFrame:
     return pd.read_csv(path, header=None, names=range(width), index_col=False, dtype=str, na_filter=False)
 
 
-def _load_csv(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_csv(data: bytes, _mime: str | None, _source: str | None) -> str:
     with _temp_file(data, ".csv") as path:
         width = pd.read_csv(path, header=None, index_col=False, dtype=str, na_filter=False, nrows=1).shape[1]
         try:
@@ -218,14 +220,14 @@ def _shape_texts(shapes: Iterable[BaseShape]) -> Iterator[str]:
     for shape in shapes:
         if isinstance(shape, GroupShape):
             yield from _shape_texts(shape.shapes)
-        elif shape.has_table:
-            table = shape.table  # pyright: ignore[reportAttributeAccessIssue]
+        elif isinstance(shape, GraphicFrame) and shape.has_table:
+            table = shape.table
             yield _markdown_table([[cell.text for cell in row.cells] for row in table.rows])
-        elif shape.has_text_frame:
-            yield shape.text_frame.text  # pyright: ignore[reportAttributeAccessIssue]
+        elif isinstance(shape, Shape):
+            yield shape.text_frame.text
 
 
-def _load_pptx(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_pptx(data: bytes, _mime: str | None, _source: str | None) -> str:
     with _temp_file(data, ".pptx") as path:
         return "\n".join(text for slide in Presentation(path).slides for text in _shape_texts(slide.shapes))
 
@@ -243,7 +245,7 @@ def _odf_text_blocks(root: OdfElement) -> Iterator[OdfElement]:
         pending.extend(reversed(element.childNodes))
 
 
-def _load_odt(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_odt(data: bytes, _mime: str | None, _source: str | None) -> str:
     with _temp_file(data, ".odt") as path:
         return "\n".join(teletype.extractText(block) for block in _odf_text_blocks(odf_load(path).topnode))
 
@@ -280,13 +282,13 @@ def _markup_text(markup: bytes) -> str:
     return "".join(parts)
 
 
-def _load_epub(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_epub(data: bytes, _mime: str | None, _source: str | None) -> str:
     with _temp_file(data, ".epub") as path:
         book = epub.read_epub(path)
         return "\n".join(_markup_text(item.get_content()) for item in book.get_items_of_type(ebooklib.ITEM_DOCUMENT))
 
 
-def _load_html(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_html(data: bytes, _mime: str | None, _source: str | None) -> str:
     return _markup_text(data)
 
 
@@ -298,11 +300,11 @@ def _decode_utf8(data: bytes, source: str | None) -> str:
         raise ContentNotLoadableError(f"{source!r} is detected as text but is not UTF-8: {exc}") from exc
 
 
-def _load_rtf(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_rtf(data: bytes, _mime: str | None, source: str | None) -> str:
     return rtf_to_text(_decode_utf8(data, source))
 
 
-def _load_text(data: bytes, mime: str | None, source: str | None) -> str:
+def _load_text(data: bytes, _mime: str | None, source: str | None) -> str:
     return _decode_utf8(data, source)
 
 

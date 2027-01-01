@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import typing
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, override
 
 import pytest
 from langchain.agents import create_agent
@@ -108,6 +108,7 @@ class _RecordingChatModel(BaseChatModel):
     _seen: list[list[BaseMessage]] = PrivateAttr(default_factory=list)
 
     @property
+    @override
     def _llm_type(self) -> str:
         return "recording"
 
@@ -117,6 +118,7 @@ class _RecordingChatModel(BaseChatModel):
         self._seen.append(list(messages))
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content="reply"))])
 
+    @override
     def bind_tools(self, tools: Any, *, tool_choice: Any = None, **kwargs: Any) -> Any:
         return self
 

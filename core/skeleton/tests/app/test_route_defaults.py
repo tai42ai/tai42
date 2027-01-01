@@ -41,7 +41,7 @@ class _RecordingApp:
 
     def __init__(self) -> None:
         self._fast_mcp = _RecordingFastMCP()
-        self.http = HttpSurface(self)  # type: ignore[arg-type]
+        self.http = HttpSurface(self)
         self.lifecycle = _SpecLifecycle()
 
 

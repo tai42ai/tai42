@@ -159,11 +159,11 @@ async def import_conversation_routes(
     existence is not checked: a route may name a target a later registration provides.
     """
     if not isinstance(payload, dict):
-        raise ValueError(f"conversations section payload must be an envelope dict, got {type(payload)}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"conversations section payload must be an envelope dict, got {type(payload)}")  # noqa: TRY004 - the import's report states a wrong envelope's ValueError, as for the missing key below
     if "routes" not in payload:
         raise ValueError("conversations envelope is missing the required 'routes' key")
     if not isinstance(payload["routes"], list):
-        raise ValueError("conversations envelope 'routes' must be a list")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError("conversations envelope 'routes' must be a list")  # noqa: TRY004 - the list is the envelope's shape, refused by ValueError as the missing key above
 
     report = _empty_report()
     if not payload["routes"]:

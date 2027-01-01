@@ -11,7 +11,7 @@ import base64
 import socket
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 from langchain_core.language_models import BaseChatModel
@@ -277,6 +277,7 @@ class _Vendor(BaseChatModel):
     seen: list[list[BaseMessage]] = Field(default_factory=list)
 
     @property
+    @override
     def _llm_type(self) -> str:
         return "vendor"
 

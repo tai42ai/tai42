@@ -330,9 +330,8 @@ def _check_scalar_form_value(
     elif ptype == "integer":
         if not isinstance(value, int) or isinstance(value, bool):
             raise ValueError(f"form data value for {name!r} must be an integer")
-    elif ptype == "number":
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            raise ValueError(f"form data value for {name!r} must be a number")
+    elif ptype == "number" and (not isinstance(value, (int, float)) or isinstance(value, bool)):
+        raise ValueError(f"form data value for {name!r} must be a number")
 
 
 def _check_array_form_value(name: str, prop: dict[str, Any], value: Any, options: list[FormOption] | None) -> None:
@@ -342,7 +341,7 @@ def _check_array_form_value(name: str, prop: dict[str, Any], value: Any, options
     if items.get("type") != "string":
         raise ValueError(f"form data value for {name!r} must be a list of strings")
     if not isinstance(value, list):
-        raise ValueError(f"form data value for {name!r} must be a list of strings")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"form data value for {name!r} must be a list of strings")  # noqa: TRY004 - the field's run-time schema asks for a list; the sender of a prefill catches ValueError
     value_list = cast("list[Any]", value)
     if not all(isinstance(item, str) for item in value_list):
         raise ValueError(f"form data value for {name!r} must be a list of strings")

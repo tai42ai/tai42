@@ -13,9 +13,9 @@ import asyncio
 import copy
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, override
 
-from tai42_kit.llm.checkpoint.ledger import as_utc, stale_threads_by_walk
+from tai42_kit.llm.checkpoint.ledger import WalkedThreadLedger, as_utc
 from tai42_kit.llm.checkpoint.providers import CheckpointProvider, CheckpointProviderFacts, register_checkpoint_provider
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
 from tai42_kit.llm.checkpoint.write import CheckpointWrite
@@ -87,7 +87,7 @@ class SqliteHandle:
             return list(await cursor.fetchall())
 
 
-class SqliteFinishedThreadLedger:
+class SqliteFinishedThreadLedger(WalkedThreadLedger):
     """The ledger of a sqlite checkpoint store, two tables on its shared connection."""
 
     def __init__(self, handle: SqliteHandle) -> None:
@@ -105,17 +105,17 @@ class SqliteFinishedThreadLedger:
         rows = [(thread_id,) for thread_id in thread_ids]
         async with self._handle.transaction() as conn:
             await conn.executemany(
-                f"DELETE FROM {FINISHED_THREADS_TABLE} WHERE thread_id = ?",  # noqa: S608 -- constant table name
+                f"DELETE FROM {FINISHED_THREADS_TABLE} WHERE thread_id = ?",  # noqa: S608 - the finished table's name is a constant and sqlite binds no name; each thread id is bound
                 rows,
             )
             if retention is None:
                 await conn.executemany(
-                    f"DELETE FROM {RETENTION_TABLE} WHERE thread_id = ?",  # noqa: S608 -- constant table name
+                    f"DELETE FROM {RETENTION_TABLE} WHERE thread_id = ?",  # noqa: S608 - the retention table's name is a constant and sqlite binds no name; each thread id is bound
                     rows,
                 )
             else:
                 await conn.executemany(
-                    f"INSERT INTO {RETENTION_TABLE} (thread_id, waiting_minutes) VALUES (?, ?) "  # noqa: S608 -- constant table name
+                    f"INSERT INTO {RETENTION_TABLE} (thread_id, waiting_minutes) VALUES (?, ?) "  # noqa: S608 - only the retention table's constant name is written in; the id and the minutes are bound
                     "ON CONFLICT (thread_id) DO UPDATE SET waiting_minutes = excluded.waiting_minutes",
                     [(thread_id, retention.waiting_minutes) for thread_id in thread_ids],
                 )
@@ -125,7 +125,7 @@ class SqliteFinishedThreadLedger:
         when = _sqlite_time(due_at)
         async with self._handle.transaction() as conn:
             await conn.executemany(
-                f"INSERT INTO {FINISHED_THREADS_TABLE} (thread_id, due_at) VALUES (?, ?) "  # noqa: S608 -- constant table name
+                f"INSERT INTO {FINISHED_THREADS_TABLE} (thread_id, due_at) VALUES (?, ?) "  # noqa: S608 - only the finished table's constant name is written in; the id and the due time are bound
                 "ON CONFLICT (thread_id) DO UPDATE SET due_at = excluded.due_at",
                 [(thread_id, when) for thread_id in thread_ids],
             )
@@ -133,8 +133,7 @@ class SqliteFinishedThreadLedger:
     async def finished_before(self, cutoff: datetime, limit: int) -> list[str]:
         """Up to ``limit`` thread ids due at or before ``cutoff``, earliest first."""
         rows = await self._handle.rows(
-            f"SELECT thread_id FROM {FINISHED_THREADS_TABLE} WHERE due_at <= ? "  # noqa: S608 -- constant table name
-            "ORDER BY due_at, thread_id LIMIT ?",
+            f"SELECT thread_id FROM {FINISHED_THREADS_TABLE} WHERE due_at <= ? ORDER BY due_at, thread_id LIMIT ?",  # noqa: S608 - only the finished table's constant name is written in; the cutoff and the limit are bound
             (_sqlite_time(cutoff), limit),
         )
         return [row[0] for row in rows]
@@ -144,7 +143,7 @@ class SqliteFinishedThreadLedger:
         rows = [(thread_id,) for thread_id in thread_ids]
         async with self._handle.transaction() as conn:
             for table in (FINISHED_THREADS_TABLE, RETENTION_TABLE):
-                await conn.executemany(f"DELETE FROM {table} WHERE thread_id = ?", rows)  # noqa: S608 -- constant table name
+                await conn.executemany(f"DELETE FROM {table} WHERE thread_id = ?", rows)  # noqa: S608 - ``table`` is one of the two constants the loop goes over; each thread id is bound
 
     async def declared_waiting(self, thread_ids: Sequence[str]) -> dict[str, int]:
         """The recorded declared waiting of those of ``thread_ids`` that have one."""
@@ -152,14 +151,10 @@ class SqliteFinishedThreadLedger:
         if not ids:
             return {}
         rows = await self._handle.rows(
-            f"SELECT thread_id, waiting_minutes FROM {RETENTION_TABLE} WHERE thread_id IN ({_placeholders(len(ids))})",  # noqa: S608 -- constant table name, bound values
+            f"SELECT thread_id, waiting_minutes FROM {RETENTION_TABLE} WHERE thread_id IN ({_placeholders(len(ids))})",  # noqa: S608 - a constant table and one ``?`` per id, which sqlite has no array to bind for
             ids,
         )
         return {row[0]: int(row[1]) for row in rows}
-
-    async def stale_threads(self, saver: BaseCheckpointSaver, *, now: datetime, default_minutes: int) -> list[str]:
-        """The threads past their waiting horizon, walked through ``saver``."""
-        return await stale_threads_by_walk(saver, self.declared_waiting, now=now, default_minutes=default_minutes)
 
 
 class _ValueRows:
@@ -176,8 +171,7 @@ class _ValueRows:
         for start in range(0, len(ordered), 500):
             page = [bytes.fromhex(digest) for digest in ordered[start : start + 500]]
             rows += await self._handle.rows(
-                f"SELECT {columns} FROM {VALUES_TABLE} WHERE thread_id = ? "  # noqa: S608 -- constant names, bound values
-                f"AND digest IN ({_placeholders(len(page))})",
+                f"SELECT {columns} FROM {VALUES_TABLE} WHERE thread_id = ? AND digest IN ({_placeholders(len(page))})",  # noqa: S608 - ``columns`` is a literal of this class, the table a constant, and one ``?`` stands for each digest
                 (thread_id, *page),
             )
         return rows
@@ -190,7 +184,7 @@ class _ValueRows:
     async def put(self, thread_id: str, blobs: Mapping[str, StoredBlob]) -> None:
         """Insert every blob; a digest already held keeps its row."""
         await self._handle.conn.executemany(
-            f"INSERT INTO {VALUES_TABLE} (thread_id, digest, type, blob) VALUES (?, ?, ?, ?) "  # noqa: S608 -- constant table name
+            f"INSERT INTO {VALUES_TABLE} (thread_id, digest, type, blob) VALUES (?, ?, ?, ?) "  # noqa: S608 - only the value table's constant name is written in; the blob and its key are bound
             "ON CONFLICT (thread_id, digest) DO NOTHING",
             [(thread_id, bytes.fromhex(digest), blob.type, blob.data) for digest, blob in blobs.items()],
         )
@@ -202,12 +196,12 @@ class _ValueRows:
 
     async def held_digests(self, thread_id: str) -> set[str]:
         """Every digest ``thread_id`` holds."""
-        rows = await self._handle.rows(f"SELECT digest FROM {VALUES_TABLE} WHERE thread_id = ?", (thread_id,))  # noqa: S608 -- constant table name
+        rows = await self._handle.rows(f"SELECT digest FROM {VALUES_TABLE} WHERE thread_id = ?", (thread_id,))  # noqa: S608 - the value table's name is a constant and sqlite binds no name; the thread id is bound
         return {bytes(row[0]).hex() for row in rows}
 
     async def delete_thread(self, thread_id: str) -> None:
         """Delete every row of ``thread_id``."""
-        await self._handle.conn.execute(f"DELETE FROM {VALUES_TABLE} WHERE thread_id = ?", (thread_id,))  # noqa: S608 -- constant table name
+        await self._handle.conn.execute(f"DELETE FROM {VALUES_TABLE} WHERE thread_id = ?", (thread_id,))  # noqa: S608 - the value table's name is a constant and sqlite binds no name; the deleted thread's id is bound
 
 
 class SqliteCheckpointValueStore(_ValueRows):
@@ -260,8 +254,8 @@ class SqliteCheckpointProvider(CheckpointProvider):
                 "its file named by LLM_PROVIDER_CHECKPOINT_CONN_STRING"
             )
 
-        import aiosqlite  # pyright: ignore[reportMissingImports]
-        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver  # pyright: ignore[reportMissingImports]
+        import aiosqlite
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
         from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource
 
@@ -285,13 +279,14 @@ class SqliteCheckpointProvider(CheckpointProvider):
 
     def saver(self, resource: CheckpointResource) -> BaseCheckpointSaver:
         """An ``AsyncSqliteSaver`` on the shared connection, ordered by the store's lock; :meth:`open` set it up."""
-        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver  # pyright: ignore[reportMissingImports]
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
         saver = AsyncSqliteSaver(resource.handle.conn)
         saver.lock = resource.handle.lock
         saver.is_setup = True
         return saver
 
+    @override
     def value_encoding(self, saver: BaseCheckpointSaver, compress_threshold: int | None) -> MsgpackValueEncoding:
         """The saver's msgpack, never compressed."""
         from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
@@ -305,6 +300,7 @@ class SqliteCheckpointProvider(CheckpointProvider):
             await write.put_missing(_ValueRows(handle))
             return await land(_in_act(write.saver))
 
+    @override
     async def delete_thread(self, saver: BaseCheckpointSaver, values: CheckpointValueStore, thread_id: str) -> None:
         """The thread's values and the saver's delete in one transaction, which the saver's own commit ends."""
         handle = _handle(saver)
@@ -316,14 +312,14 @@ class SqliteCheckpointProvider(CheckpointProvider):
         """The generation the marker table records."""
         async with resource.handle.transaction() as conn:
             await conn.execute(_FORMAT_SETUP)
-        rows = await resource.handle.rows(f"SELECT generation FROM {FORMAT_TABLE} WHERE id = 1")  # noqa: S608 -- constant table name
+        rows = await resource.handle.rows(f"SELECT generation FROM {FORMAT_TABLE} WHERE id = 1")  # noqa: S608 - the statement holds no value but the format table's constant name
         return int(rows[0][0]) if rows else None
 
     async def record_generation(self, resource: CheckpointResource, generation: int) -> None:
         """Record ``generation`` unless one is recorded."""
         async with resource.handle.transaction() as conn:
             await conn.execute(
-                f"INSERT INTO {FORMAT_TABLE} (id, generation) VALUES (1, ?) ON CONFLICT (id) DO NOTHING",  # noqa: S608 -- constant table name
+                f"INSERT INTO {FORMAT_TABLE} (id, generation) VALUES (1, ?) ON CONFLICT (id) DO NOTHING",  # noqa: S608 - only the format table's constant name is written in; the generation is bound
                 (generation,),
             )
 

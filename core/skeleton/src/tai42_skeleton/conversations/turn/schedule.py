@@ -146,7 +146,7 @@ async def _run_turn(
                 return await overlap.supersede_lead(batch.lead, newer), batch
             resolved, owed_greeting_thread_id = await resolve()
         else:
-            async with overlap.cancel_watch(route, batch):
+            async with overlap.cancel_watch(batch):
                 resolved, owed_greeting_thread_id = await resolve()
     except TurnSupersededError as exc:
         # The turn yielded (a cooperative tool, or the cancel watcher): resolve the lead

@@ -75,7 +75,7 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
         monkeypatch.setattr(module, "states_store_configured", lambda: True)
     set_states_service_gate(monkeypatch, configured=True)
     states_store = FakeStatesStore()
-    service = StatesService(store=states_store)  # type: ignore[arg-type]
+    service = StatesService(store=states_store)
     monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
     monkeypatch.setattr(states_ownership, "PostgresStatesStore", lambda: states_store)
     kinds = OwnershipRegistry()

@@ -22,7 +22,7 @@ class Unset:
     defaulting to it as optional and omits the non-serializable default from the JSON schema.
     """
 
-    __get_pydantic_core_schema__ = classmethod(lambda cls, source, handler: core_schema.any_schema())
+    __get_pydantic_core_schema__ = classmethod(lambda _cls, _source, _handler: core_schema.any_schema())
 
 
 UNSET = Unset()

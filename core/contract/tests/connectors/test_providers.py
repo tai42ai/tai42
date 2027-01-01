@@ -247,7 +247,10 @@ def _form_way(way_id: str = "token", target: str = "env", *, keys: tuple[str, ..
         label="Paste a token",
         credential=WayCredential(
             kind="form",
-            fields=[ConfigFieldSpec(key=key, label=key, target=target, secret=True) for key in keys],  # type: ignore[arg-type]
+            fields=[
+                ConfigFieldSpec.model_validate({"key": key, "label": key, "target": target, "secret": True})
+                for key in keys
+            ],
         ),
     )
 

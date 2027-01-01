@@ -41,6 +41,7 @@ from tai42_kit.settings import settings_env
 
 from tai42_e2e_fixtures.fingerprint import fingerprint
 from tai42_e2e_fixtures.probe_record import open_probe_store, push_probe_record, read_probe_records
+from tai42_e2e_waiting import wait_for_async
 
 #: The header every post to a door carries, and the value the fake services send in it.
 DOOR_SECRET_HEADER: Final[str] = "X-E2E-Channel-Secret"
@@ -139,8 +140,6 @@ class AccountChannel:
         await _pending.release_for(key, settlement.interaction_id)
 
     async def _released(self, address: str) -> None:
-        from tai42_e2e.waiting import wait_for_async
-
         key = address_release_key(self.connector_id, address)
         await wait_for_async(
             lambda: read_probe_records(key),

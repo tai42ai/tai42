@@ -24,14 +24,14 @@ one such provider (Atlassian); a sibling backs the same contract for Google
 
 ## Connector
 
-| Field | Value |
-| --- | --- |
-| id | `atlassian` |
-| item | `atlassian` (`mcp-server`) |
-| way | `signin` (`oauth`) |
-| category | `dev-tools` |
-| authorize | `https://auth.atlassian.com/authorize` |
-| token | `https://auth.atlassian.com/oauth/token` |
+| Field       | Value                                                                                    |
+| ----------- | ---------------------------------------------------------------------------------------- |
+| id          | `atlassian`                                                                              |
+| item        | `atlassian` (`mcp-server`)                                                               |
+| way         | `signin` (`oauth`)                                                                       |
+| category    | `dev-tools`                                                                              |
+| authorize   | `https://auth.atlassian.com/authorize`                                                   |
+| token       | `https://auth.atlassian.com/oauth/token`                                                 |
 | sub-service | `atlassian` (Jira, Confluence and Compass, on `https://mcp.atlassian.com/v1/mcp/authv2`) |
 
 The operator provisions an Atlassian OAuth 2.0 (3LO) app and, once the item is installed, an

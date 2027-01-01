@@ -53,7 +53,7 @@ whose mock legs are left out under real-select:
 While `TAI_E2E_REAL` is empty every mock leg runs and every real leg is left out.
 
 What still carries **real assertions at the test layer** under its own seam: the
-`storage-s3` / `storage-github` round-trips are axis-driven — the *same* test runs
+`storage-s3` / `storage-github` round-trips are axis-driven — the _same_ test runs
 against the `*-real` backend (selected by `TAI_E2E_STORAGE`) rather than being
 left out; and `langfuse` runs against the real Langfuse either way (self-hosted or
 cloud) — no stub, no gate.
@@ -238,17 +238,17 @@ dashboard. Template vars: `CHANNEL_TELEGRAM_BOT_TOKEN`,
 These legs only make outbound calls to the vendor; they need credentials but no
 dashboard registration and no inbound webhook. Set the vars and run.
 
-| Service (`TAI_E2E_REAL=`) | Template vars |
-|---|---|
-| `llm` | `REAL_E2E_LLM_PROVIDER` (default openai), the selected provider's key (e.g. `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`), optional `REAL_E2E_LLM_MODEL` |
-| `embeddings` | `REAL_E2E_EMBEDDING_PROVIDER` (default openai; openai/mistral/google), that provider's key, optional `REAL_E2E_EMBEDDING_MODEL` (toggles independently of `llm`) |
-| `claude_agent` | `ANTHROPIC_API_KEY` — the Claude Code legs that call Anthropic. The leg on the docker provider also needs `TAI_E2E_SANDBOX_DOCKER=1`, the compose file's `sandbox` engine up (`scripts/compose-up.sh sandbox sandbox-engine`) and `TAI_E2E_CLAUDE_BASE_IMAGE`, the engine image as `<name>@sha256:<digest>` |
-| `claude_gateway` | `OPENROUTER_API_KEY` — the Claude Code leg that reaches its model through the gateway (toggles independently of `claude_agent`) |
-| `langfuse` | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` |
-| `storage-s3` | `STORAGE_S3_BUCKET`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`, `_ENDPOINT`, `_ADDRESSING_STYLE`, `_REQUEST_CHECKSUM_CALCULATION` — **also set `TAI_E2E_STORAGE=s3-real`** |
-| `storage-github` | `STORAGE_GITHUB_USERNAME`, `_REPO`, `_BRANCH`, `_TOKEN` — **also set `TAI_E2E_STORAGE=github-real`** |
-| `marketplace-pypi` | none — reads real pypi.org anonymously (toggles independently of `marketplace-github`) |
-| `stripe` (outbound-only) | `STRIPE_SECRET_KEY` — create/list + reconciler recover without the webhook |
+| Service (`TAI_E2E_REAL=`) | Template vars                                                                                                                                                                                                                                                                                               |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `llm`                     | `REAL_E2E_LLM_PROVIDER` (default openai), the selected provider's key (e.g. `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`), optional `REAL_E2E_LLM_MODEL`                                                                                                                                                          |
+| `embeddings`              | `REAL_E2E_EMBEDDING_PROVIDER` (default openai; openai/mistral/google), that provider's key, optional `REAL_E2E_EMBEDDING_MODEL` (toggles independently of `llm`)                                                                                                                                            |
+| `claude_agent`            | `ANTHROPIC_API_KEY` — the Claude Code legs that call Anthropic. The leg on the docker provider also needs `TAI_E2E_SANDBOX_DOCKER=1`, the compose file's `sandbox` engine up (`scripts/compose-up.sh sandbox sandbox-engine`) and `TAI_E2E_CLAUDE_BASE_IMAGE`, the engine image as `<name>@sha256:<digest>` |
+| `claude_gateway`          | `OPENROUTER_API_KEY` — the Claude Code leg that reaches its model through the gateway (toggles independently of `claude_agent`)                                                                                                                                                                             |
+| `langfuse`                | `LANGFUSE_HOST`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`                                                                                                                                                                                                                                               |
+| `storage-s3`              | `STORAGE_S3_BUCKET`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY`, `_ENDPOINT`, `_ADDRESSING_STYLE`, `_REQUEST_CHECKSUM_CALCULATION` — **also set `TAI_E2E_STORAGE=s3-real`**                                                                                                                                    |
+| `storage-github`          | `STORAGE_GITHUB_USERNAME`, `_REPO`, `_BRANCH`, `_TOKEN` — **also set `TAI_E2E_STORAGE=github-real`**                                                                                                                                                                                                        |
+| `marketplace-pypi`        | none — reads real pypi.org anonymously (toggles independently of `marketplace-github`)                                                                                                                                                                                                                      |
+| `stripe` (outbound-only)  | `STRIPE_SECRET_KEY` — create/list + reconciler recover without the webhook                                                                                                                                                                                                                                  |
 
 The two storage seams are **dual-knob**: `TAI_E2E_REAL=storage-s3` (or
 `storage-github`) only enables the credential loud-fail; the storage axis

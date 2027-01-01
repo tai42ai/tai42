@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
+from tai42_contract.utc_instant import utc_instant
 
 
 class Correlation(BaseModel):
@@ -45,9 +46,7 @@ class Correlation(BaseModel):
         # A naive deadline compared against an aware ``now()`` raises TypeError at
         # use time; reject it here and normalize to UTC (same strictness as
         # ChannelDelivery.timeout_at).
-        if value.tzinfo is None:
-            raise ValueError("ttl_deadline must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return utc_instant(value, "ttl_deadline")
 
 
 @runtime_checkable
@@ -56,10 +55,9 @@ class CorrelationStore(Protocol):
 
     A channel that delivers ``ask`` questions whose replies arrive as fresh
     inbound messages keeps a :class:`Correlation` per waiting address so the
-    participant's next reply resolves the right parked ask. This port is the minimal
-    set/get/release surface over that store; the LADDER that acts on
-    how the reply's claim ended (release, retry-in-place, bridge) lives in core and
-    reads this port — it is not the store's concern.
+    participant's next reply resolves the right parked ask; the channel writes the record as it
+    delivers the question. This port is the get/release surface over that store the LADDER
+    reads, which acts on how the reply's claim ended (release, retry-in-place, bridge).
 
     ``key`` is an OPAQUE channel-computed correlation key: it absorbs the divergent
     per-channel shapes — a Twilio number pair, a Slack ``thread_ts``, a Telegram
@@ -71,16 +69,6 @@ class CorrelationStore(Protocol):
     channel implements it separately (or not at all), and the core handler is
     handed one explicitly rather than reaching it off the channel instance.
     """
-
-    async def set_correlation(self, key: str, entry: Correlation, *, ttl_seconds: int) -> bool:
-        """Reserve ``key`` for ``entry`` with a ``ttl_seconds`` expiry, NX.
-
-        Returns True when the key was free and is now held; False when the key is
-        already held — the one-pending-per-address guarantee, so a second parked
-        ask for the same address never silently overwrites the first. ``ttl_seconds``
-        bounds how long the reservation survives without a reply.
-        """
-        ...
 
     async def get_correlation(self, key: str) -> Correlation | None:
         """Return the record held under ``key``, or ``None`` when none is held.

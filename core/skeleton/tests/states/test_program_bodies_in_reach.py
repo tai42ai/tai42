@@ -34,7 +34,7 @@ from .._fakes.jq_library_rows import install_library_rows
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
-from .fake_service_store import FakeStatesStore, _subject
+from .fake_service_store import FakeStatesStore, _subject, fake_store_of
 
 _SCHEMA = {"type": "object", "properties": {"ledger": {"type": "array", "items": {"type": "object"}}}}
 _GOOD = "(.ledger // []) | length > 0"
@@ -77,7 +77,7 @@ def _staged(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Staged]:
         records = stage_gated_stored_files(monkeypatch)
         # The refusal's caller view reads the caller's readable tags as the use check does.
         monkeypatch.setattr(caller_view_module, "readable_feature_tags", check_module.readable_feature_tags)
-        service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+        service = StatesService(store=FakeStatesStore())
         monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
         with provider_bound(instance.app._jq_library):
             yield _Staged(service, records)
@@ -129,7 +129,7 @@ async def test_a_program_runs_as_its_text_rendered_for_its_saver_whatever_become
         await staged.service.replace(_STATE.name, _subject(), {"ledger": []}, origin=_ORIGIN)
         await storage_ops.upload_resource("a/h", content_text="undefined_def_x(1)")
     shared = StateOwnership(owner="a", visibility="shared", shared_with=["b"])
-    staged.service._store.own_state(_STATE.name, shared)  # type: ignore[attr-defined]
+    fake_store_of(staged.service).own_state(_STATE.name, shared)
 
     with bound_caller_identity("b"):
         result = await staged.service.eval_template_jq(_STATE.name, _subject(), "uses", {})
@@ -164,7 +164,7 @@ async def test_a_principal_whose_role_reads_no_stored_file_renders_a_template_ca
 async def test_a_replace_reads_a_sharee_s_state_with_the_sharee_s_right(staged: _Staged) -> None:
     text = json.dumps({"type": "object", "properties": {"n": {"type": "integer"}}})
     stage_stored_file(staged.records, "b/schema", text, owner="b")
-    store: FakeStatesStore = staged.service._store  # type: ignore[assignment]
+    store = fake_store_of(staged.service)
     with bound_caller_identity("a"):
         async with bound_view("a"):
             await staged.service.put_template(_inline("tee", _GOOD), replace=False)
@@ -179,7 +179,9 @@ async def test_a_replace_reads_a_sharee_s_state_with_the_sharee_s_right(staged: 
     with bound_caller_identity("a"):
         async with bound_view("a"):
             await staged.service.put_template(_inline("tee", ".ledger | length > 1"), replace=True)
-    assert set((await staged.service.effective_schema_for("alerts"))["properties"]) == {"n", "box"}
+    with bound_caller_identity("b"):
+        served = await staged.service.served_declaration("alerts")
+    assert set(served["effective_schema"]["properties"]) == {"n", "box"}
 
 
 async def test_a_record_write_renders_its_state_s_schema_with_no_account_bound(staged: _Staged) -> None:
@@ -218,7 +220,7 @@ async def test_a_sharee_s_run_that_fails_names_the_program_and_the_cause_with_no
         await staged.service.attach(_STATE.name, "tee", AttachBody(path=[]))
         await staged.service.replace(_STATE.name, _subject(), {"ledger": []}, origin=_ORIGIN)
     shared = StateOwnership(owner="a", visibility="shared", shared_with=["b"])
-    staged.service._store.own_state(_STATE.name, shared)  # type: ignore[attr-defined]
+    fake_store_of(staged.service).own_state(_STATE.name, shared)
     del library.files["base.jq"]
     instance.app._fire_template_evicted(TemplateEviction(path="jq-library", prefix=True))
 
@@ -241,7 +243,7 @@ async def test_a_sharee_s_attach_whose_declarations_check_gives_nothing_holds_no
         async with bound_view("a"):
             await staged.service.put_template(StateTemplateDocument.model_validate(document), replace=False)
     shared = StateTemplateOwnership(owner="a", visibility="shared", shared_with=["b"])
-    staged.service._store.own_template("tee", shared)  # type: ignore[attr-defined]
+    fake_store_of(staged.service).own_template("tee", shared)
 
     with bound_caller_identity("b"):
         await staged.service.put_declaration(_STATE)

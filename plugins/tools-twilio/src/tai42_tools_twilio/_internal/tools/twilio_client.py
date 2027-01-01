@@ -5,9 +5,7 @@ Basic auth (``AccountSid:AuthToken``): lists an account's IncomingPhoneNumbers t
 paging exhaustion, reads one number resource, and updates a number's ``SmsUrl``.
 
 Every non-2xx raises ``ValueError`` loudly with the status and body and is never
-caught or remapped. The ``Authorization`` header is never echoed into a raise, and
-redirects are OFF so libcurl cannot replay the Basic-auth header onto a redirect
-host.
+caught or remapped. The ``Authorization`` header is never echoed into a raise.
 
 The account SID and auth token are those of the connection each client call is
 handed; one that lacks either raises naming the connection.
@@ -17,14 +15,13 @@ from __future__ import annotations
 
 import base64
 import json
-from typing import Any, cast
+from typing import Any
 from urllib.parse import quote, urlencode, urljoin
 
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
-from tai42_contract.app import tai42_app
 from tai42_contract.connectors import ResolvedConnection
-from tai42_kit.clients.impl.curl import CurlClient
+from tai42_kit.clients import request_once
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 # Hard ceiling on the paging loop: an unbounded follow of ``next_page_uri`` is not
@@ -59,7 +56,7 @@ def twilio_settings() -> TwilioSettings:
 ACCOUNT_SID_DETAIL = "account_sid"
 
 #: The field of the connector's way that holds the account's auth token.
-AUTH_TOKEN_FIELD = "auth_token"  # noqa: S105 the name of a field, not a secret value
+AUTH_TOKEN_FIELD = "auth_token"  # noqa: S105 - Twilio's word for the field, no token
 
 
 def _account_sid(connection: ResolvedConnection) -> str:
@@ -88,32 +85,6 @@ def _auth_header(connection: ResolvedConnection) -> str:
     return "Basic " + base64.b64encode(raw).decode("ascii")
 
 
-async def _http_request(
-    method: str,
-    url: str,
-    *,
-    headers: dict[str, str],
-    data: str | None = None,
-) -> tuple[int, dict[str, str], str]:
-    """Issue one request through a fresh curl session and return ``(status, lowercased headers, body text)``.
-
-    Redirects are OFF: the request carries ``Authorization: Basic <token>``, and libcurl replays custom
-    headers across a redirect hop -- a 302 off Twilio would hand the Basic-auth header to another host.
-    """
-    session_ctx = tai42_app.clients.client_ctx(CurlClient, session_params={}, fresh=True)
-    async with session_ctx as session:
-        resp = await session.request(
-            url=url,
-            method=cast("Any", method),
-            headers=headers,
-            data=data,
-            timeout=twilio_settings().http_timeout_seconds,
-            allow_redirects=False,
-        )
-        resp_headers = {key.lower(): value for key, value in resp.headers.items() if value is not None}
-        return resp.status_code, resp_headers, resp.text
-
-
 async def _account_json(
     connection: ResolvedConnection, method: str, url: str, *, act: str, form: dict[str, str] | None = None
 ) -> dict[str, Any]:
@@ -125,7 +96,9 @@ async def _account_json(
     if form is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     data = urlencode(form) if form is not None else None
-    status, _resp_headers, text = await _http_request(method, url, headers=headers, data=data)
+    status, _resp_headers, text = await request_once(
+        method, url, headers=headers, data=data, timeout=twilio_settings().http_timeout_seconds
+    )
     if not 200 <= status < 300:
         raise ValueError(f"Twilio incoming phone number {act} failed: HTTP {status} {text}")
     return json.loads(text)

@@ -90,6 +90,10 @@ async def test_a_prepare_after_a_restart_installs_the_filter(sandbox: DockerSand
         await free_environment_key(sandbox, definition)
 
 
+async def _read_in_silence() -> None:
+    await asyncio.Event().wait()
+
+
 async def test_a_create_after_a_restart_the_stream_told_nothing_of_installs_the_filter(sandbox: DockerSandbox) -> None:
     await sandbox.create_session(session_spec("restart-before"))
     assert await filter_stands(sandbox)
@@ -100,7 +104,7 @@ async def test_a_create_after_a_restart_the_stream_told_nothing_of_installs_the_
     held = await installed_filter(sandbox._settings().host)
     await held.close()
     held._closing = False
-    held._stream = asyncio.create_task(asyncio.Event().wait())  # type: ignore[assignment]
+    held._stream = asyncio.create_task(_read_in_silence())
     held.installed_reach = reach_in_force()
 
     after = await sandbox.create_session(session_spec("restart-after"))

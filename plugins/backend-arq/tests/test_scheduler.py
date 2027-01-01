@@ -8,11 +8,13 @@ from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import meteorjson
 import pytest
+from arq.connections import ArqRedis
 from arq.constants import job_key_prefix
-from arq.jobs import JobStatus
+from arq.jobs import Job, JobStatus
 from tai42_contract.backend import IntervalCadence, ScheduleRecord, ScheduleRowError
 from tai42_kit.backend.stored_schedules import stored_schedule_records
 from tai42_kit.backend.testing import schedule_store_on
@@ -63,7 +65,7 @@ def _job_type(**results: Any) -> type:
                 raise value
             return value
 
-        async def abort(self, *, timeout: float | None = None, poll_delay: float = 0.5) -> bool:
+        async def abort(self, *, timeout: float | None = None) -> bool:
             value = results.get(f"abort:{self.job_id}", True)
             if isinstance(value, Exception):
                 raise value
@@ -97,36 +99,37 @@ def _seed(redis: Any, name: str, *, definition: bool = True, **overrides: bytes)
 # -- wait_job_result ---------------------------------------------------------------
 
 
-async def test_wait_job_result_returns_result() -> None:
-    class _Job:
-        async def result(self, timeout: float | None = None) -> Any:
-            return {"ok": True}
-
-    assert await scheduler.wait_job_result(_Job()) == {"ok": True}  # type: ignore[arg-type]
+def _arq_job() -> Job:
+    """An arq job over a client that is never connected: each test stands in for the method it reads."""
+    return Job("job-1", ArqRedis())
 
 
-async def test_wait_job_result_converts_replayed_abort_to_failure() -> None:
+async def test_wait_job_result_returns_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Job, "result", AsyncMock(return_value={"ok": True}))
+
+    assert await scheduler.wait_job_result(_arq_job()) == {"ok": True}
+
+
+async def test_wait_job_result_converts_replayed_abort_to_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stored abort replays out of ``Job.result`` as its revived
     ``CancelledError``; it re-raises as ``TaskFailedError`` carrying the stored
     detail so it can never read as a cancellation of the calling task."""
-
-    class _Job:
-        async def result(self, timeout: float | None = None) -> Any:
-            raise asyncio.CancelledError("CancelledError()")
+    monkeypatch.setattr(Job, "result", AsyncMock(side_effect=asyncio.CancelledError("CancelledError()")))
 
     with pytest.raises(TaskFailedError, match=r"CancelledError\(\)") as excinfo:
-        await scheduler.wait_job_result(_Job())  # type: ignore[arg-type]
+        await scheduler.wait_job_result(_arq_job())
     assert excinfo.value.error_type == "CancelledError"
     assert isinstance(excinfo.value.__cause__, asyncio.CancelledError)
 
 
-async def test_wait_job_result_reraises_own_cancellation() -> None:
+async def test_wait_job_result_reraises_own_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     """A cancellation of the task CALLING ``wait_job_result`` surfaces from the
     same ``await`` as a replayed stored abort. It must propagate as the
     cancellation it is, never convert into a ``TaskFailedError``."""
-    job = HangingJob()
-    task = asyncio.get_running_loop().create_task(scheduler.wait_job_result(job))  # type: ignore[arg-type]
-    await job.entered.wait()
+    hanging = HangingJob()
+    monkeypatch.setattr(Job, "result", hanging.result)
+    task = asyncio.get_running_loop().create_task(scheduler.wait_job_result(_arq_job()))
+    await hanging.entered.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -135,24 +138,24 @@ async def test_wait_job_result_reraises_own_cancellation() -> None:
 # -- request_job_abort ---------------------------------------------------------------
 
 
-async def test_abort_job_reraises_own_cancellation() -> None:
+async def test_abort_job_reraises_own_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     """arq's ``Job.abort`` catches a CancelledError raised while it polls the
     result key and returns ``True`` -- including a cancellation of the task
     CALLING it. ``abort_job`` re-raises that swallowed cancellation instead of
     handing back a false confirmed-abort verdict."""
     entered = asyncio.Event()
 
-    class _SwallowingJob:
-        async def abort(self, *, timeout: float | None = None, poll_delay: float = 0.5) -> bool:
-            entered.set()
-            try:
-                await asyncio.Event().wait()
-            except asyncio.CancelledError:
-                # Exactly what arq's abort() does with the poll's CancelledError.
-                return True
-            raise AssertionError("unreachable")
+    async def _swallowing_abort(*_args: Any, **_options: Any) -> bool:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            # Exactly what arq's abort() does with the poll's CancelledError.
+            return True
+        raise AssertionError("unreachable")
 
-    task = asyncio.get_running_loop().create_task(scheduler.abort_job(_SwallowingJob(), timeout=0))  # type: ignore[arg-type]
+    monkeypatch.setattr(Job, "abort", _swallowing_abort)
+    task = asyncio.get_running_loop().create_task(scheduler.abort_job(_arq_job(), timeout=0))
     await entered.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

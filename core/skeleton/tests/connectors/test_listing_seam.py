@@ -21,6 +21,7 @@ from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 from tai42_contract.connectors.models import ConnectorRef, ResolvedConnection
 from tai42_contract.connectors.providers import ConnectorDescriptor, McpServerDescriptor, SubServiceDescriptor
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_kit.clients.impl.mcp import FastMCPClient
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 import tai42_skeleton.connectors.managed_listing as listing_mod
@@ -476,20 +477,18 @@ _LOOKALIKE_REFUSAL = (
 )
 
 
-class _ClosingPool:
+class _ClosingPool(FastMCPClient):
     """A pool that refuses to open anything."""
 
-    @asynccontextmanager
-    async def current(self, *, config: dict[str, Any]):
+    def current(self, **kwargs: Any) -> Any:
         raise AssertionError("a refused entry opens no session")
-        yield
 
 
 async def _door_call(config: TaiMCPConfig) -> None:
     async def run(client, meta):
         return await client.call_tool_mcp("send", {}, meta=meta)
 
-    await ti.with_managed_auth(config, "http", _ClosingPool(), run, tool_name="send")  # type: ignore[arg-type]
+    await ti.with_managed_auth(config, "http", _ClosingPool(), run, tool_name="send")
 
 
 async def _door_forced_refresh(config: TaiMCPConfig) -> None:
@@ -561,12 +560,12 @@ def test_the_check_refuses_to_judge_an_entry_that_is_not_managed():
 
 
 async def test_a_failing_close_of_a_session_is_logged_and_never_replaces_the_calls_outcome(caplog):
-    class _Pool:
-        async def close_where(self, match):
+    class _Pool(FastMCPClient):
+        async def close_where(self, match: Any) -> int:
             raise RuntimeError("socket not closed")
 
     with caplog.at_level(logging.INFO, logger="tai42_skeleton.connectors.token_injection"):
-        await ti._close_sessions(_Pool(), {}, "under test")  # type: ignore[arg-type]
+        await ti._close_sessions(_Pool(), {}, "under test")
     [record] = [r for r in caplog.records if "pooled MCP session" in r.getMessage()]
     assert record.levelno == logging.WARNING
     assert record.exc_info is not None

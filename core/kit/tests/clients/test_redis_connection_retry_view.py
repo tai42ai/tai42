@@ -148,9 +148,7 @@ def test_the_view_forwards_the_supported_errors_and_mirrors_the_given_retry(sync
     view.update_supported_errors([OSError])
     assert OSError in copied._supported_errors
     assert view._supported_errors == copied._supported_errors
-    assert (view._backoff, view.get_retries()) == (copied._backoff, 4)
-    view.update_retries(1)
-    assert (view.get_retries(), copied._retries) == (1, 1)
+    assert (view._backoff, view._retries) == (copied._backoff, 4)
 
 
 async def test_async_the_view_is_outermost_again_after_a_raise_and_after_a_cancel_in_the_backoff() -> None:

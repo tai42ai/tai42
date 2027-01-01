@@ -18,7 +18,7 @@ import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 import referencing.exceptions
@@ -349,7 +349,8 @@ def test_the_answer_check_agrees_with_the_ask_on_every_accepted_reference(schema
 
 def test_a_pydantic_answer_outside_its_enum_names_the_field():
     question = QuestionFormat(answer_format=AnswerFormat.FREE, format_payload={"schema": normalize_schema(_Model)})
-    with pytest.raises(AnswerMismatchError, match=re.escape("'green' is not one of ['red', 'blue']")) as caught:
+    named = re.escape(f"'green' is not one of {[_Color.RED.value, _Color.BLUE.value]}")
+    with pytest.raises(AnswerMismatchError, match=named) as caught:
         check_answer(question, {"color": "green", "inner": {"n": 1}})
     assert caught.value.field == "color"
 
@@ -369,7 +370,8 @@ def hits() -> Iterator[tuple[str, list[str]]]:
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *_: Any) -> None:
+        @override
+        def log_message(self, format: str, *args: Any) -> None:
             return
 
     server = HTTPServer(("127.0.0.1", 0), _Handler)

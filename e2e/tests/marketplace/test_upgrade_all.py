@@ -29,9 +29,8 @@ from tai42_e2e.fixture_catalog import (
 )
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.marketplace_installed import installed_refs
-from tai42_e2e.pkgsource import BuiltWheel
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._market_support import (
     FIXTURE_INDEX_LEG,
@@ -120,10 +119,10 @@ async def _uninstall_both(stack: TaiStack) -> None:
     await uninstall_and_assert_clean(stack, ZETA_REF, package=ZETA_PACKAGE, tool_name=_ZETA_TOOL)
 
 
+@pytest.mark.usefixtures("zeta_catalog")
 async def test_upgrade_all_upgrades_compatible_and_reports_per_ref(
     marketplace_service: MarketplaceService,
     marketplace_stack: TaiStack,
-    zeta_catalog: tuple[BuiltWheel, BuiltWheel],
 ) -> None:
     stack = marketplace_stack
     await _install_both_at_oldest(stack)
@@ -137,10 +136,10 @@ async def test_upgrade_all_upgrades_compatible_and_reports_per_ref(
 
 
 @pytest.mark.needs("cli")
+@pytest.mark.usefixtures("zeta_catalog")
 async def test_cli_upgrade_all_drives_the_same_path(
     marketplace_service: MarketplaceService,
     marketplace_stack: TaiStack,
-    zeta_catalog: tuple[BuiltWheel, BuiltWheel],
     tmp_path: Path,
 ) -> None:
     stack = marketplace_stack

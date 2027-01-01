@@ -1,6 +1,6 @@
 ---
-title: "GitHub storage"
-description: "Configure the GitHub-repository storage provider, its token scopes, the 1 MiB write cap, and the API calls each read costs."
+title: 'GitHub storage'
+description: 'Configure the GitHub-repository storage provider, its token scopes, the 1 MiB write cap, and the API calls each read costs.'
 ---
 
 Stores content as files on a branch of a GitHub repository, which makes every write
@@ -12,16 +12,16 @@ storage_module: tai42_storage_github
 
 ## Configuration
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `STORAGE_GITHUB_USERNAME` | unset | Repository owner — a user or an organisation. Required: unset, the kinds summary reports `storage` **off** naming it and the first operation raises. |
-| `STORAGE_GITHUB_REPO` | unset | Repository name. Required: unset, the kinds summary reports `storage` **off** naming it and the first operation raises. |
-| `STORAGE_GITHUB_BRANCH` | `main` | Branch read and written. |
-| `STORAGE_GITHUB_TOKEN` | unset | Access token. Omit only for a public repository, which is then read-only in practice. |
-| `STORAGE_GITHUB_TIMEOUT_TOTAL` | `15.0` | Total HTTP timeout in seconds. |
-| `STORAGE_GITHUB_MAX_CONNECTIONS` | `200` | Connection-pool ceiling. |
-| `STORAGE_GITHUB_MAX_KEEPALIVE_CONNECTIONS` | `50` | Keep-alive pool size. |
-| `STORAGE_GITHUB_KEEPALIVE_EXPIRY` | `300.0` | Keep-alive expiry in seconds. |
+| Variable                                   | Default | Effect                                                                                                                                               |
+| ------------------------------------------ | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_GITHUB_USERNAME`                  | unset   | Repository owner — a user or an organisation. Required: unset, the kinds summary reports `storage` **off** naming it and the first operation raises. |
+| `STORAGE_GITHUB_REPO`                      | unset   | Repository name. Required: unset, the kinds summary reports `storage` **off** naming it and the first operation raises.                              |
+| `STORAGE_GITHUB_BRANCH`                    | `main`  | Branch read and written.                                                                                                                             |
+| `STORAGE_GITHUB_TOKEN`                     | unset   | Access token. Omit only for a public repository, which is then read-only in practice.                                                                |
+| `STORAGE_GITHUB_TIMEOUT_TOTAL`             | `15.0`  | Total HTTP timeout in seconds.                                                                                                                       |
+| `STORAGE_GITHUB_MAX_CONNECTIONS`           | `200`   | Connection-pool ceiling.                                                                                                                             |
+| `STORAGE_GITHUB_MAX_KEEPALIVE_CONNECTIONS` | `50`    | Keep-alive pool size.                                                                                                                                |
+| `STORAGE_GITHUB_KEEPALIVE_EXPIRY`          | `300.0` | Keep-alive expiry in seconds.                                                                                                                        |
 
 ## Token scopes
 
@@ -32,9 +32,9 @@ is ignored, as are proxy environment variables.
 ## Quirks
 
 <Warning>
-Two limits shape what this provider suits. Writes are capped at 1 MiB and a larger
-payload raises before the request. Reads are GitHub REST API calls, and GitHub
-allows 60 of them an hour without a token and 5000 with one.
+  Two limits shape what this provider suits. Writes are capped at 1 MiB and a larger payload raises
+  before the request. Reads are GitHub REST API calls, and GitHub allows 60 of them an hour without
+  a token and 5000 with one.
 </Warning>
 
 A whole read and a stat are one REST call each, made at the configured branch, so

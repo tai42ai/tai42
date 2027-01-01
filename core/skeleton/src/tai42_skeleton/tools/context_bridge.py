@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 from uuid import uuid4
 
 from fastmcp.server.context import Context, set_context
@@ -117,6 +117,7 @@ class PlatformBridgeContext(Context):
             response_description=response_description,
         )
 
+    @override
     async def sample(
         self,
         messages: str | Sequence[str | SamplingMessage],

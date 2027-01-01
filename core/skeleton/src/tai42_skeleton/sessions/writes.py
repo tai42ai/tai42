@@ -14,11 +14,14 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, Final, LiteralString
 
+from psycopg import sql
+from psycopg.abc import QueryNoTemplate
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.sessions.act_refusals import LeftToNextHolderError
+from tai42_skeleton.sessions.lease_terms import LEASE_AHEAD
 from tai42_skeleton.sessions.log import LoggedEvent, insert_event
 from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.sessions.store import lock_record_on, read_record_on
@@ -30,7 +33,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-_RENEW_SQL: Final = "UPDATE sessions SET lease_until = now() + make_interval(secs => %s) WHERE id = %s AND holder = %s"
+_RENEW_SQL: Final = sql.SQL(
+    "UPDATE sessions SET lease_until = {lease_ahead} WHERE id = %(id)s AND holder = %(token)s"
+).format(lease_ahead=LEASE_AHEAD)
 
 # The record's columns a write may set; a JSONB column's value is adapted as JSON.
 _SETTABLE: Final[dict[str, LiteralString]] = {
@@ -126,14 +131,15 @@ class SessionWrite:
 
     async def set(self, session_id: str, **fields: Any) -> None:
         """Set the record's ``fields``."""
-        assignments: list[str] = []
+        assignments: list[sql.Composed] = []
         values: list[Any] = []
         for name, value in fields.items():
-            column = _SETTABLE[name]
-            assignments.append(f"{column} = %s")
+            assignments.append(sql.SQL("{column} = %s").format(column=sql.SQL(_SETTABLE[name])))
             values.append(Json(value) if name in _JSON_COLUMNS else value)
-        sql = f"UPDATE sessions SET {', '.join(assignments)} WHERE id = %s"  # noqa: S608 -- whitelisted columns
-        await self._conn.execute(sql, (*values, session_id))
+        statement = sql.SQL("UPDATE sessions SET {assignments} WHERE id = %s").format(
+            assignments=sql.SQL(", ").join(assignments)
+        )
+        await self._conn.execute(statement, (*values, session_id))
 
     async def write_command(self, session_id: str, kind: str, payload: dict[str, Any]) -> int:
         """Write a command on the session's queue; its wake entry follows the commit."""
@@ -174,7 +180,7 @@ class SessionWrite:
             ),
         )
 
-    async def execute(self, sql: LiteralString, params: Sequence[Any] | dict[str, Any]) -> Any:
+    async def execute(self, sql: QueryNoTemplate, params: Sequence[Any] | dict[str, Any]) -> Any:
         """Run one more statement in the transaction."""
         return await self._conn.execute(sql, params)
 
@@ -226,7 +232,7 @@ async def fenced_write(token: str, session_ids: Sequence[str]) -> AsyncIterator[
     lease = sessions_settings().lease_seconds
     async with skeleton_transaction() as conn:
         for session_id in session_ids:
-            cursor = await conn.execute(_RENEW_SQL, (lease, session_id, token))
+            cursor = await conn.execute(_RENEW_SQL, {"lease": lease, "id": session_id, "token": token})
             if cursor.rowcount != 1:
                 raise LeaseLostError(session_id)
         write = SessionWrite(conn)

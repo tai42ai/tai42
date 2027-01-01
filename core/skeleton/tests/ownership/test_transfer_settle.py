@@ -24,6 +24,7 @@ from ..access_control.conftest import (
     UNLANDED_TRANSFERS_SQL,
     FakeAccessControlPg,
 )
+from ..db.statement_text import Query
 
 MOVED_AT = datetime(2026, 1, 2, 3, 4, tzinfo=UTC)
 MOVED = Widget(owner="alice", transferred_by="alice", transferred_at=MOVED_AT)
@@ -41,8 +42,8 @@ class _LockHolder:
         cursor = self._conn.cursor()
         execute = cursor.execute
 
-        async def recorded(sql: str, params: Any = ()) -> None:
-            await execute(sql, params)
+        async def recorded(query: Query, params: tuple[Any, ...] = ()) -> None:
+            await execute(query, params)
             self.executed.append(self._pg.executed[-1])
 
         cursor.execute = recorded

@@ -11,32 +11,34 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, cast
 
+from psycopg import sql
 from tai42_contract.access_control.models import PrincipalKind
 
 from tai42_skeleton.db.transactions import skeleton_transaction
-from tai42_skeleton.ownership.holds import LAPSED, LEASE_AHEAD, lease_seconds
+from tai42_skeleton.ownership.holds import lease_seconds
+from tai42_skeleton.sessions.lease_terms import LAPSED, LEASE_AHEAD
 
-_COLUMNS: Final = (
+_COLUMNS: Final = sql.SQL(
     "id, kind, name, former_owner, former_owner_name, former_owner_kind, owner, owner_name, "
     "transferred_by, transferred_by_name, transferred_at, landed_at"
 )
 
-_INSERT_SQL: Final = (
-    f"INSERT INTO owner_transfers ({_COLUMNS}, holder, lease_until) "  # noqa: S608 -- constant fragment
+_INSERT_SQL: Final = sql.SQL(
+    "INSERT INTO owner_transfers ({columns}, holder, lease_until) "
     "VALUES (%(id)s, %(kind)s, %(name)s, %(former_owner)s, %(former_owner_name)s, %(former_owner_kind)s, "
     "%(owner)s, %(owner_name)s, %(transferred_by)s, %(transferred_by_name)s, %(transferred_at)s, %(landed_at)s, "
-    f"%(holder)s, {LEASE_AHEAD})"
-)
+    "%(holder)s, {lease_ahead})"
+).format(columns=_COLUMNS, lease_ahead=LEASE_AHEAD)
 
 # ``told_at IS NULL`` holds of every row not landed; it is what the table's partial index covers;
 # ordered by former owner, so two settles lock the former owners' end rows in one order.
-_UNLANDED_SQL: Final = (
-    f"SELECT {_COLUMNS} FROM owner_transfers "  # noqa: S608 -- constant fragment
+_UNLANDED_SQL: Final = sql.SQL(
+    "SELECT {columns} FROM owner_transfers "
     "WHERE told_at IS NULL AND landed_at IS NULL AND kind = %(kind)s AND name = ANY(%(names)s) "
     "ORDER BY former_owner"
-)
+).format(columns=_COLUMNS)
 
-_READ_SQL: Final = f"SELECT {_COLUMNS} FROM owner_transfers WHERE id = %(id)s"  # noqa: S608 -- constant fragment
+_READ_SQL: Final = sql.SQL("SELECT {columns} FROM owner_transfers WHERE id = %(id)s").format(columns=_COLUMNS)
 
 # Neither is fenced by the row's holder: the mark is written under the record's lock by its transfer, or by a
 # write of the record that shows it landed, and lands twice without harm; the delete under the record's lock
@@ -48,13 +50,13 @@ _DELETE_SQL: Final = "DELETE FROM owner_transfers WHERE id = %(id)s"
 _TOLD_SQL: Final = "UPDATE owner_transfers SET told_at = now(), holder = NULL WHERE id = %(id)s AND holder = %(holder)s"
 
 # One row is taken, the oldest not in ``passed``, so a hold is taken only when its row is told.
-_TAKE_UNTOLD_SQL: Final = (
-    f"UPDATE owner_transfers SET holder = %(holder)s, lease_until = {LEASE_AHEAD} "  # noqa: S608 -- constant fragment
+_TAKE_UNTOLD_SQL: Final = sql.SQL(
+    "UPDATE owner_transfers SET holder = %(holder)s, lease_until = {lease_ahead} "
     "WHERE id = (SELECT id FROM owner_transfers "
-    f"WHERE told_at IS NULL AND NOT (id = ANY(%(passed)s::uuid[])) AND {LAPSED} "
+    "WHERE told_at IS NULL AND NOT (id = ANY(%(passed)s::uuid[])) AND {lapsed} "
     "ORDER BY transferred_at LIMIT 1 FOR UPDATE SKIP LOCKED) "
-    f"RETURNING {_COLUMNS}"
-)
+    "RETURNING {columns}"
+).format(columns=_COLUMNS, lease_ahead=LEASE_AHEAD, lapsed=LAPSED)
 
 
 @dataclass(frozen=True, slots=True)

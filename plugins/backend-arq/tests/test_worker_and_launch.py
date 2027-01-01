@@ -22,6 +22,7 @@ import pytest
 from arq import Worker
 from tai42_contract.backend.runtime import CONSUMING_RUNTIME, ExecutionMode, ProgressLiveness
 from tai42_kit.liveness import LivenessFile, backend_liveness_settings
+from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_arq import worker
 from tai42_backend_arq.backend import ArqBackend
@@ -77,7 +78,7 @@ class _StubPool:
     async def delete(self, key: str) -> None:
         self.deleted.append(key)
 
-    async def close(self, close_connection_pool: bool = False) -> None:
+    async def close(self, **_: Any) -> None:
         self.closed = True
 
 
@@ -214,17 +215,17 @@ async def test_build_hands_the_worker_a_ready_pool_on_the_kit_connection_seam(wo
     from arq import ArqRedis
     from tai42_kit.clients.impl.redis import _LoggedAsyncRetry
 
-    from tai42_backend_arq.settings import arq_settings, job_deserializer, job_serializer
+    from tai42_backend_arq.settings import job_deserializer, job_serializer
 
     monkeypatch.setenv("ARQ_REDIS_URL", "redis://configured:6391/4")
     monkeypatch.setenv("ARQ_RETRY_ATTEMPTS", "2")
     monkeypatch.setenv("ARQ_SOCKET_TIMEOUT", "3")
     monkeypatch.setenv("ARQ_QUEUE_NAME", "own:queue")
-    arq_settings.cache_clear()
+    reset_all_settings()
     try:
         await _built()
     finally:
-        arq_settings.cache_clear()
+        reset_all_settings()
 
     kwargs = worker_env.latest().kwargs
     assert "redis_settings" not in kwargs
@@ -423,8 +424,6 @@ async def test_launch_rejects_an_unknown_worker_option(worker_env) -> None:
 
 
 async def test_launch_worker_parses_its_options_and_runs_the_worker(worker_env, monkeypatch) -> None:
-    from tai42_kit.settings import reset_all_settings
-
     # An unset ``--job-timeout`` reads the dispatch job budget.
     monkeypatch.setenv("ARQ_TASK_TIMEOUT", "77")
     reset_all_settings()
@@ -450,8 +449,6 @@ async def test_launch_reports_into_the_liveness_file_and_removes_it(worker_env, 
 
 
 async def test_an_explicit_job_timeout_flag_wins_over_the_setting(worker_env, monkeypatch) -> None:
-    from tai42_kit.settings import reset_all_settings
-
     monkeypatch.setenv("ARQ_TASK_TIMEOUT", "77")
     reset_all_settings()
     try:
@@ -539,8 +536,6 @@ async def test_launch_cancellation_lets_the_arq_drain_finish_before_unwinding(wo
 def test_the_drain_window_tracks_the_live_job_completion_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     """``job_completion_wait`` is how long arq lets in-flight jobs finish, so it
     is the worker's drain window — read LIVE, not frozen at import."""
-    from tai42_kit.settings import reset_all_settings
-
     from tai42_backend_arq.settings import arq_settings
 
     runtime = ArqWorkerRuntime.from_args([])

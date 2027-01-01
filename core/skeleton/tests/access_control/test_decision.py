@@ -12,7 +12,7 @@ import logging
 import re
 from collections.abc import Iterator
 from dataclasses import replace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastmcp.server.auth import AccessToken
@@ -68,7 +68,7 @@ def _stack(seen: dict[str, Any]) -> ASGIApp:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
 
-    backend = AccessControlAuthBackend(_Verifier(), AccessControlSettings())  # type: ignore[arg-type]
+    backend = AccessControlAuthBackend(cast("Any", _Verifier()), AccessControlSettings())
     return AccessDecisionMiddleware(app, backend=backend, on_error=handle_auth_error)
 
 

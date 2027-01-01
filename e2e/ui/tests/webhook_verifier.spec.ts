@@ -7,7 +7,8 @@
  */
 import { expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
-import { apiHeaders, seedCredential, uniq } from './helpers';
+
+import { apiHeaders, seedCredential } from './helpers';
 
 const declared = needs('kind:webhook_verifiers:github', 'mutable', 'setting:webhook-secret');
 
@@ -17,7 +18,10 @@ test.describe('', { tag: declared }, () => {
     return `topic-${Math.random().toString(16).slice(2, 10)}`;
   }
 
-  test('bind the github verifier to a topic; UI + API + unsigned rejection', async ({ page, request }) => {
+  test('bind the github verifier to a topic; UI + API + unsigned rejection', async ({
+    page,
+    request,
+  }) => {
     const topic = topicName();
     const unboundTopic = topicName();
 
@@ -32,7 +36,9 @@ test.describe('', { tag: declared }, () => {
     await form.getByRole('combobox', { name: 'Topic' }).fill(topic);
     await form.getByRole('combobox', { name: 'Verifier' }).click();
     await page.getByRole('option', { name: 'github' }).click();
-    await form.getByRole('textbox', { name: 'Config (JSON)' }).fill(JSON.stringify({ secret_env: 'E2E_GH_WEBHOOK_SECRET' }));
+    await form
+      .getByRole('textbox', { name: 'Config (JSON)' })
+      .fill(JSON.stringify({ secret_env: 'E2E_GH_WEBHOOK_SECRET' }));
     await form.getByRole('button', { name: 'Bind verifier' }).click();
 
     // UI: the bound row shows the topic verified by `github` (the per-row unbind
@@ -42,7 +48,9 @@ test.describe('', { tag: declared }, () => {
     // API: the binding is carried under `data.topic_verifiers`.
     const hooks = await request.get('/api/hooks', { headers: apiHeaders() });
     expect(hooks.status(), await hooks.text()).toBe(200);
-    const body = (await hooks.json()) as { data: { topic_verifiers: Record<string, { verifier: string }> } };
+    const body = (await hooks.json()) as {
+      data: { topic_verifiers: Record<string, { verifier: string }> };
+    };
     expect(body.data.topic_verifiers[topic]?.verifier).toBe('github');
 
     // Sharp negative: an UNSIGNED POST to the BOUND topic is rejected (the github

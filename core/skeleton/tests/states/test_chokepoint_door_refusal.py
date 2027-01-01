@@ -45,17 +45,17 @@ def _context(door: str) -> StateContext:
 
 def test_completing_an_origin_under_no_context_is_refused(pg_svc: StatesService) -> None:
     with pytest.raises(MissingDoorContextError):
-        pg_svc._complete_origin(_ORIGIN)  # pyright: ignore[reportPrivateUsage]
+        pg_svc._complete_origin(_ORIGIN)
 
 
 def test_completing_an_origin_under_an_undeclared_door_is_refused(pg_svc: StatesService) -> None:
     with state_context(_context("probe-undeclared")), pytest.raises(UndeclaredDoorError):
-        pg_svc._complete_origin(_ORIGIN)  # pyright: ignore[reportPrivateUsage]
+        pg_svc._complete_origin(_ORIGIN)
 
 
 def test_completing_an_origin_under_a_declared_door_stamps_it(pg_svc: StatesService) -> None:
     with state_context(_context(_PROBE_DOOR)):
-        completed = pg_svc._complete_origin(_ORIGIN)  # pyright: ignore[reportPrivateUsage]
+        completed = pg_svc._complete_origin(_ORIGIN)
     assert (completed.door, completed.actor, completed.consumer) == (_PROBE_DOOR, "alice", "run")
 
 

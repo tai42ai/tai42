@@ -26,7 +26,7 @@ from tai42_kit.process_existence import process_group_exists
 from tai42_kit.process_testing import kill_process_group
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound_blocking
 
-from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
+from ..backend.preludes import RESHAPING_PRELUDES
 
 PRELUDES = [*RESHAPING_PRELUDES, "prelude_without_poll:remove_poll"]
 

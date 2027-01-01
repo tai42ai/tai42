@@ -105,8 +105,8 @@ def session(conversations_env, monkeypatch) -> _Session:
     return fake
 
 
-def _route(monkeypatch, target_kind: str, policy: OverlapPolicy) -> ConversationRoute:
-    route = _channel_route(target_kind=target_kind).model_copy(update={"overlap": policy})  # type: ignore[arg-type]
+def _route(monkeypatch, target_kind: ConversationTargetKind, policy: OverlapPolicy) -> ConversationRoute:
+    route = _channel_route(target_kind=target_kind).model_copy(update={"overlap": policy})
     if target_kind == "session":
         route = route.model_copy(update={"target_name": "s-1"})
     _wire(monkeypatch, FakeManager(route), FakeChannel())

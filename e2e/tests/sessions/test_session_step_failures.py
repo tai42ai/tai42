@@ -131,7 +131,7 @@ async def test_a_start_failing_at_a_take_over_that_finds_the_engine_gone_fails_t
         "fail_text": "the engine would not restart",
     }
     session_id = await opened(api, await template(api, uniq, keep_running=True, kind_settings=script))
-    lose_the_holder(sessions_takeover_stack)
+    await lose_the_holder(sessions_takeover_stack, session_id)
 
     failed = await event(api, session_id, "session.failed", deadline=TAKE_OVER_DEADLINE)
     assert failed["data"] == {"code": "start_failed", "message": "the engine would not restart"}

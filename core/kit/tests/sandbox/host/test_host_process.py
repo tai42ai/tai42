@@ -36,8 +36,8 @@ from tai42_kit.time_testing import (
     poll_until_blocking,
 )
 
-from ...fifo_release import release_the_reader  # noqa: TID252 shared across the suite's packages
-from ...stream_drain import drain  # noqa: TID252 shared across the suite's packages
+from ...fifo_release import release_the_reader
+from ...stream_drain import drain
 from .children import (
     GROUP_SURVIVOR,
     HOLD_ENDED,

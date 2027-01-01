@@ -420,6 +420,12 @@ def media_as_sent(item: MediaItem) -> MediaItem:
     return item if item.converted is None else item.model_copy(update={"converted": None})
 
 
+def media_list_as_sent(items: list[MediaItem]) -> list[MediaItem]:
+    """``items`` within the list-level caps (:func:`check_media_list`), each :func:`media_as_sent`."""
+    check_media_list(items)
+    return [media_as_sent(item) for item in items]
+
+
 def validate_action_url(value: str) -> str:
     """Validate a tappable link-action URL — the ``url`` a link button/anchor opens when tapped.
 

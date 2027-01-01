@@ -182,7 +182,7 @@ def test_snapshot_resolves_each_unrecorded_name_once(monkeypatch: pytest.MonkeyP
     calls: list[str] = []
     real_find_spec = importlib.util.find_spec
 
-    def counting(name: str, package: str | None = None):  # type: ignore[no-untyped-def]
+    def counting(name: str, package: str | None = None):
         calls.append(name)
         return real_find_spec(name, package)
 

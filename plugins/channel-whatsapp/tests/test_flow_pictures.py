@@ -8,7 +8,7 @@ import http.server
 import threading
 import time
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, override
 from urllib.parse import urlsplit
 
 import pytest
@@ -348,7 +348,7 @@ async def test_a_display_update_picture_past_the_limit_names_its_slot(
 
 class _DripHandler(http.server.BaseHTTPRequestHandler):
     # Answers 200 with a large declared body, then sends one byte per interval until the client hangs up.
-    server: _DripServer
+    client_closed: threading.Event
 
     def do_GET(self) -> None:  # http.server dispatch name
         self.send_response(200)
@@ -362,18 +362,19 @@ class _DripHandler(http.server.BaseHTTPRequestHandler):
                 self.wfile.write(b"x")
                 self.wfile.flush()
         except OSError:
-            self.server.client_closed.set()
+            self.client_closed.set()
 
-    def log_message(self, *args: Any) -> None:  # silence per-request logging
+    @override
+    def log_message(self, format: str, *args: Any) -> None:  # silence per-request logging
         pass
 
 
 class _DripServer(http.server.ThreadingHTTPServer):
-    daemon_threads = True
-
     def __init__(self) -> None:
-        super().__init__(("127.0.0.1", 0), _DripHandler)
         self.client_closed = threading.Event()
+        super().__init__(
+            ("127.0.0.1", 0), type("_BoundDripHandler", (_DripHandler,), {"client_closed": self.client_closed})
+        )
 
 
 @pytest.fixture

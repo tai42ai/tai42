@@ -228,9 +228,7 @@ async def ask(
         recipient=recipient,
         on_mismatch=AnswerMismatchPolicy(on_mismatch),
         audience=audience,
-        # A ``list[dict]`` is a valid ``list[MediaItem | dict]`` argument; the
-        # invariant-list check is a type-system limitation, not a runtime one.
-        media=media,  # type: ignore[arg-type]
+        media=None if media is None else [*media],
         mode=mode,
         expiry_at=expiry_at,
         to=to,

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast, override
 
 from langgraph.checkpoint.redis.aio import AsyncRedisSaver
 from langgraph.checkpoint.redis.base import CHECKPOINT_PREFIX, CHECKPOINT_WRITE_PREFIX
@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from redis.asyncio import Redis as AsyncRedis
     from redis.asyncio.client import Pipeline
 
+    from tai42_kit.llm.checkpoint.checkpoint import _GuardedSerializer
     from tai42_kit.llm.checkpoint.stores.redis import RedisCheckpointValueStore
 
 # Documents per search of a thread's keys.
@@ -47,11 +48,11 @@ _DOCUMENT_KEYS: Final = (f"{CHECKPOINT_PREFIX}:", f"{CHECKPOINT_WRITE_PREFIX}:")
 
 def _with_thread(config: RunnableConfig, thread_id: Any) -> RunnableConfig:
     """``config`` naming ``thread_id`` as its thread."""
-    return {**config, "configurable": {**config["configurable"], "thread_id": thread_id}}  # pyright: ignore[reportTypedDictNotRequiredAccess]
+    return {**config, "configurable": {**(config.get("configurable") or {}), "thread_id": thread_id}}
 
 
 def _thread(config: RunnableConfig) -> Any:
-    return config["configurable"]["thread_id"]  # pyright: ignore[reportTypedDictNotRequiredAccess]
+    return (config.get("configurable") or {})["thread_id"]
 
 
 def _tuple_with_thread(found: CheckpointTuple, thread_id: Any) -> CheckpointTuple:
@@ -81,6 +82,7 @@ class GuardedAsyncRedisSaver(AsyncRedisSaver):
         self._search_client = search_client
         super().__init__(redis_client=redis_client, **options)
 
+    @override
     def create_indexes(self) -> None:
         """Build the checkpoint and the pending-write index without connecting to Redis."""
         clients = {"redis_client": self._redis, "search_client": self._search_client}
@@ -116,21 +118,23 @@ class GuardedAsyncRedisSaver(AsyncRedisSaver):
         found = await super().aget_tuple(_with_thread(config, encode_thread_name(thread_id)))
         return None if found is None else _tuple_with_thread(found, thread_id)
 
+    @override
     async def alist(
         self,
         config: RunnableConfig | None,
         *,
-        filter: dict[str, Any] | None = None,  # noqa: A002 -- the library's parameter name
+        filter: dict[str, Any] | None = None,
         before: RunnableConfig | None = None,
         limit: int | None = None,
     ) -> AsyncIterator[CheckpointTuple]:
         """The checkpoints of the thread ``config`` or ``filter`` names, of every thread where neither does."""
         if config:
             config = _with_thread(config, encode_thread_name(_thread(config)))
-        if filter and "thread_id" in filter:
-            filter = {**filter, "thread_id": encode_thread_name(filter["thread_id"])}  # noqa: A001
+        wanted = filter
+        if wanted and "thread_id" in wanted:
+            wanted = {**wanted, "thread_id": encode_thread_name(wanted["thread_id"])}
         listed = cast(
-            "AsyncGenerator[CheckpointTuple]", super().alist(config, filter=filter, before=before, limit=limit)
+            "AsyncGenerator[CheckpointTuple]", super().alist(config, filter=wanted, before=before, limit=limit)
         )
         async with aclosing(listed) as tuples:
             async for found in tuples:
@@ -239,6 +243,7 @@ class GuardedAsyncRedisSaver(AsyncRedisSaver):
         async for page in index.paginate(query, page_size=_THREAD_PAGE):
             yield page
 
+    @override
     def _dump_metadata(self, metadata: CheckpointMetadata) -> str:
-        _type, data = self.serde.dumps_metadata_typed(metadata)  # pyright: ignore[reportAttributeAccessIssue]
+        _type, data = cast("_GuardedSerializer", self.serde).dumps_metadata_typed(metadata)
         return data.decode().replace("\\u0000", "")

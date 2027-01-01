@@ -24,6 +24,8 @@ from tai42_contract.sessions import (
     tools_entry_refusal,
 )
 
+from .._refusals import assert_frozen
+
 _NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
@@ -87,8 +89,7 @@ def test_a_record_reads_and_is_read_only() -> None:
         "chat-line:1",
     )
     assert record.open_work == {"w-1": 1}
-    with pytest.raises(ValidationError):
-        record.state = "running"  # type: ignore[misc]
+    assert_frozen(record)
 
 
 def test_a_record_s_compute_and_disk_class_are_values_or_none_for_the_provider_s_own_defaults() -> None:

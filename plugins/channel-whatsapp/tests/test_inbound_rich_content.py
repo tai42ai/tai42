@@ -27,7 +27,6 @@ from tai42_kit.clients.testing import queued_response
 from tai42_kit.interactions import MediaIngestOwn
 from tai42_kit.net import MediaFetchError, UrlGuardError
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_whatsapp.connection import SendingNumber
 from tai42_channel_whatsapp.media_download import fetch_media_metadata
 

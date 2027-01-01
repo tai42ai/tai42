@@ -36,6 +36,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.stored_text import stored_text
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.utils.redis_typing import awaited
 
@@ -290,7 +291,7 @@ async def set_cancel_marker(record: ConversationRecord) -> None:
 
 async def _read_cancel_marker(settings: ConversationsSettings, key: str) -> _CancelMarker | None:
     async with client_ctx(RedisClient, settings.redis) as r:
-        raw = await awaited(r.get(key))
+        raw = await stored_text(r, key)
     if raw is None:
         return None
     data = json.loads(raw)
@@ -311,7 +312,7 @@ class _CancelSignal:
 
 
 @asynccontextmanager
-async def cancel_watch(route: ConversationRoute, batch: Batch) -> AsyncIterator[None]:
+async def cancel_watch(batch: Batch) -> AsyncIterator[None]:
     """Cancel the turn in favour of a newer message while the body runs — the cancel watcher.
 
     A task polls the shared per-thread cancel marker every ``overlap_cancel_poll_seconds``. When

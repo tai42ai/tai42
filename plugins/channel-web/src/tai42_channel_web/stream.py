@@ -44,10 +44,10 @@ from contextlib import contextmanager
 from typing import Any
 
 from starlette.requests import Request
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_channel_web.settings import WebSettings
 from tai42_channel_web.store import connection, transcript, working
-from tai42_channel_web.store.connection import _as_str
 
 logger = logging.getLogger(__name__)
 
@@ -153,10 +153,10 @@ async def _read_tail(
     result = await redis.xread({transcript_key: transcript_cursor, working_key: working_cursor}, block=block_ms)
     ordered: list[tuple[int, int, str]] = []
     for stream_name, messages in result or ():
-        is_working = _as_str(stream_name) == working_key
+        is_working = redis_text(stream_name) == working_key
         for message_id, raw_fields in messages:
-            entry_id = _as_str(message_id)
-            fields = {_as_str(k): _as_str(v) for k, v in raw_fields.items()}
+            entry_id = redis_text(message_id)
+            fields = {redis_text(k): redis_text(v) for k, v in raw_fields.items()}
             if is_working:
                 working_cursor = entry_id
                 rendered = working.working_frame(entry_id, fields)

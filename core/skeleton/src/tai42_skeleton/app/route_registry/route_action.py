@@ -95,7 +95,7 @@ def _resolve_route_action(action: RouteAction | None, methods: tuple[str, ...], 
                 "in the authenticated path, so a fenced/secret class on an authed=False route silently opens it — "
                 "a public route must be read/write (or authed=True to keep the fence)"
             )
-        return action  # type: ignore[return-value]
+        return action
     derived = derive_route_action(methods)
     if action is None:
         if authed:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import random
+import secrets
 from asyncio import AbstractEventLoop
 from collections.abc import Awaitable, Callable
 from typing import Final
@@ -22,6 +22,8 @@ logger = logging.getLogger(__name__)
 # The longest wait, in seconds, before each further try of a commit answered 409. The wait is
 # random below it, so two processes that met once do not meet again in step.
 CONFLICT_WAITS: Final = (0.25, 0.5, 1.0, 2.0, 2.0, 2.0, 2.0)
+
+_waits = secrets.SystemRandom()
 
 # A lock belongs to one event loop, and lives while a commit holds it or waits for it.
 _turns: WeakValueDictionary[AbstractEventLoop, asyncio.Lock] = WeakValueDictionary()
@@ -43,5 +45,5 @@ async def commit_in_turn(commit: Callable[[], Awaitable[httpx.Response]]) -> htt
             logger.info(
                 "GitHub answered 409 to a commit on the storage branch; it is made again: %s", answer.text[:200]
             )
-            await asyncio.sleep(random.uniform(0, longest_wait))  # noqa: S311 non-cryptographic randomness (jitter/backoff/id)
+            await asyncio.sleep(_waits.uniform(0, longest_wait))
         return await commit()

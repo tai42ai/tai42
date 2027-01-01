@@ -1,19 +1,13 @@
-"""build_agent_input / build_system_message / build_user_output /
-structured-output extraction: pure message-shaping and
-structured-output-validation helpers."""
+"""The system prompt's message, and the validation of a structured output."""
 
 from datetime import datetime
-from typing import cast
 
 import pytest
-from langchain_core.messages import AIMessage, SystemMessage
+from langchain_core.messages import SystemMessage
 from pydantic import BaseModel, Field, ValidationError
 
 from tai42_kit.llm.runtime import (
-    build_agent_input,
     build_system_message,
-    build_user_output,
-    extract_structured_output,
     validate_structured_output,
 )
 from tai42_kit.utils.data.json_schema_util import (
@@ -23,42 +17,6 @@ from tai42_kit.utils.data.json_schema_util import (
     inject_int64_bounds,
     json_schema_to_pydantic_model,
 )
-
-
-def test_build_agent_input_plain_user_messages():
-    out = build_agent_input("hi", "there")
-    assert out == {"messages": [{"role": "user", "content": "hi"}, {"role": "user", "content": "there"}]}
-
-
-def test_build_agent_input_coerces_content_to_str():
-    # Pass a non-str to exercise the str() coercion of message content.
-    out = build_agent_input(cast(str, 42))
-    assert out["messages"] == [{"role": "user", "content": "42"}]
-
-
-def test_build_agent_input_user_content_kwargs_marks_only_last_message():
-    # The cache breakpoint marks the end of the stable prefix, so only the final
-    # user turn becomes a structured content block; earlier turns stay plain.
-    out = build_agent_input("first", "last", user_content_kwargs={"cache_control": {"type": "ephemeral"}})
-    assert out == {
-        "messages": [
-            {"role": "user", "content": "first"},
-            {
-                "role": "user",
-                "content": [{"type": "text", "text": "last", "cache_control": {"type": "ephemeral"}}],
-            },
-        ]
-    }
-
-
-def test_build_agent_input_no_user_content_kwargs_stays_plain_strings():
-    out = build_agent_input("a", "b", user_content_kwargs=None)
-    assert out == {"messages": [{"role": "user", "content": "a"}, {"role": "user", "content": "b"}]}
-
-
-def test_build_agent_input_user_content_kwargs_without_messages_raises():
-    with pytest.raises(ValueError, match="no user messages to carry them on"):
-        build_agent_input(user_content_kwargs={"cache_control": {"type": "ephemeral"}})
 
 
 def test_build_system_message_plain():
@@ -80,61 +38,14 @@ def test_build_system_message_empty_is_none():
 
 def test_build_system_message_content_kwargs_without_message_raises():
     # An empty system message with system_content_kwargs is a caller config error —
-    # the keys have no carrier — so it raises loudly rather than silently discarding
-    # them (symmetric with build_agent_input's kwargs-with-no-carrier raise).
+    # the keys have no carrier — so it raises loudly rather than discarding them.
     with pytest.raises(ValueError, match="no system message to carry them on"):
         build_system_message("", {"cache_control": {"type": "ephemeral"}})
     with pytest.raises(ValueError, match="no system message to carry them on"):
         build_system_message(None, {"cache_control": {"type": "ephemeral"}})
 
 
-def test_build_user_output_empty():
-    assert build_user_output({}) == ""
-    assert build_user_output({"messages": []}) == ""
-
-
-def test_build_user_output_string_content():
-    assert build_user_output({"messages": [AIMessage(content="hello")]}) == "hello"
-
-
-def test_build_user_output_thinking_and_text_yields_only_the_text():
-    msg = AIMessage(
-        content=[
-            {"type": "thinking", "thinking": "let me see", "signature": "sig"},
-            {"type": "text", "text": "Hello"},
-        ]
-    )
-    assert build_user_output({"messages": [msg]}) == "Hello"
-
-
-def test_build_user_output_joins_split_text_blocks_with_nothing_between():
-    msg = AIMessage(
-        content=[
-            {"type": "text", "text": "The answer is "},
-            {"type": "text", "text": "42", "citations": [{"type": "char_location", "cited_text": "42"}]},
-            {"type": "text", "text": "."},
-        ]
-    )
-    assert build_user_output({"messages": [msg]}) == "The answer is 42."
-
-
-def test_build_user_output_ignores_server_tool_blocks():
-    msg = AIMessage(
-        content=[
-            {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}},
-            {"type": "web_search_tool_result", "tool_use_id": "s1", "content": [{"type": "web_search_result"}]},
-            {"type": "text", "text": "found it"},
-        ]
-    )
-    assert build_user_output({"messages": [msg]}) == "found it"
-
-
-def test_build_user_output_last_item_not_a_message_raises():
-    with pytest.raises(AttributeError):
-        build_user_output({"messages": [{"content": "a dict, not a message"}]})
-
-
-# --- structured-output extraction/validation -------------------------------
+# --- structured-output validation -------------------------------
 # The dict schema + instances below exercise a *constraint keyword*
 # (``minimum``), which a shallow structural check would miss but the faithful
 # draft-2020-12 validate catches.
@@ -157,31 +68,11 @@ class _Person(BaseModel):
     age: int
 
 
-def test_extract_missing_raises_loudly():
-    with pytest.raises(RuntimeError, match="no structured_response"):
-        extract_structured_output({"messages": []}, response_format=object())
-
-
-def test_extract_none_structured_raises_loudly():
-    with pytest.raises(RuntimeError, match="no structured_response"):
-        extract_structured_output({"structured_response": None}, response_format=object())
-
-
-def test_dict_schema_validates_conforming_value():
-    out = extract_structured_output({"structured_response": _VALID}, response_format=_SCHEMA)
-    assert out == _VALID
-
-
-def test_dict_schema_mismatch_raises():
-    with pytest.raises(JsonSchemaValidationError):
-        extract_structured_output({"structured_response": _INVALID}, response_format=_SCHEMA)
-
-
 def test_dict_schema_emits_a_basemodel_value_as_a_plain_dict():
     """A produced pydantic instance (the shape the tool tier parses to) is dumped to
-    JSON-native types for a dict-authored schema, so the extracted value is a plain dict —
+    JSON-native types for a dict-authored schema, so the value is a plain dict —
     the shape a dict schema promises its consumers — not the model instance."""
-    out = extract_structured_output({"structured_response": _Person(name="ada", age=36)}, response_format=_SCHEMA)
+    out = validate_structured_output(_Person(name="ada", age=36), _SCHEMA)
     assert out == {"name": "ada", "age": 36}
     assert not isinstance(out, _Person)
 
@@ -199,20 +90,20 @@ def test_dict_schema_keeps_an_omitted_optional_absent_not_null():
 
 
 def test_pydantic_model_validates_and_coerces():
-    out = extract_structured_output({"structured_response": _VALID}, response_format=_Person)
+    out = validate_structured_output(_VALID, _Person)
     assert isinstance(out, _Person)
     assert out.age == 36
 
 
 def test_pydantic_model_mismatch_raises():
     with pytest.raises(ValidationError):
-        extract_structured_output({"structured_response": {"name": "ada"}}, response_format=_Person)
+        validate_structured_output({"name": "ada"}, _Person)
 
 
 def test_non_schema_response_format_passes_through():
     """A langchain response strategy (neither a model class nor a dict) is
     returned as produced, without validation."""
-    out = extract_structured_output({"structured_response": _VALID}, response_format=object())
+    out = validate_structured_output(_VALID, object())
     assert out == _VALID
 
 

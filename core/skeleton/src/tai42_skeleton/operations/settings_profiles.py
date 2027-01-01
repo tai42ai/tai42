@@ -58,6 +58,7 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations._broadcast import profile_apply_response
 from tai42_skeleton.operations.config import _stored_env
+from tai42_skeleton.operations.reload_notes import CALLING_SESSION_ENDS, UNPICKING_A_USED_TOOL_IS_REFUSED
 from tai42_skeleton.operations.response_models.config import (
     OkResult,
     ProfileDiff,
@@ -366,6 +367,7 @@ async def _save_previous_version(stored_env: dict[str, str]) -> None:
 
 @operation(
     summary="Apply a settings profile — replace the stored env and reload the fleet",
+    notes=(UNPICKING_A_USED_TOOL_IS_REFUSED, CALLING_SESSION_ENDS),
     tags=["config"],
     destructive=True,
     reload_gated=True,
@@ -427,15 +429,6 @@ async def apply_profile(name: str) -> Any:
     its own restart; ``roll_deferred`` is then ``true``, ``roll_deferred_to`` names that member, and ``recycle`` and
     ``awaiting_respawn`` are empty, the roll not judged in this reply. Otherwise ``roll_deferred``
     is ``false`` and ``roll_deferred_to`` ``null``. 404 for an absent name.
-    An ``mcp`` selection list whose ``!ENV`` marker would resolve so that a tool something still
-    uses stops being picked is refused with a 409 naming the holders, a 503 with ``code``
-    ``mcp-server-starting`` while the server's start is in progress or ``mcp-server-not-loaded``
-    while this worker has not loaded the server, or a 502 with the recorded cause when this worker
-    holds no listing for the server and its last start or bind failed, before anything is snapshotted.
-
-    Called over MCP, the reload answers on the session that called it and then retires that session with
-    the generation it ran on: a later call on the same session fails (streamable HTTP answers it 404,
-    and an SSE session's stream closes), so the client starts a new session to go on.
     """
     require_versioned_store()
     try:

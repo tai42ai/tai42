@@ -78,16 +78,16 @@ allowlist — an unlisted recipient fails loudly, nothing is sent; a question
 without a requested recipient goes to the operator default. The allowlist bounds
 sends alone and checks no answer.
 
-| Env var | Meaning |
-| --- | --- |
-| `CHANNEL_SLACK_SIGNING_SECRET` | the Slack app's signing secret, verifying both inbound doors (SecretStr) |
-| `CHANNEL_SLACK_DEFAULT_CONNECTION` | connection id, as `tai connections list` prints it, of the bot that sends what goes out on no conversation route; unset, such a send is refused |
-| `CHANNEL_SLACK_ALLOWED_RECIPIENTS` | whitelist of channel/DM ids a caller may request — comma-separated or a JSON list; empty rejects every requested recipient |
-| `CHANNEL_SLACK_DEFAULT_RECIPIENT` | channel/DM id (`C…`/`D…`) used when the caller requests none |
-| `CHANNEL_SLACK_REDIS_URL` | the plugin's store, e.g. `redis://redis:6379/0`; unset, `TAI_DEFAULT_REDIS_URL` |
-| `CHANNEL_SLACK_API_BASE_URL` | Slack Web API origin, default `https://slack.com/api`; a test stand-in's address |
-| `CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS` | outbound HTTP budget, default `30` |
-| `CHANNEL_SLACK_DEDUPE_TTL` | handled-`event_id` replay-guard window, seconds, default `172800` |
+| Env var                              | Meaning                                                                                                                                         |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CHANNEL_SLACK_SIGNING_SECRET`       | the Slack app's signing secret, verifying both inbound doors (SecretStr)                                                                        |
+| `CHANNEL_SLACK_DEFAULT_CONNECTION`   | connection id, as `tai connections list` prints it, of the bot that sends what goes out on no conversation route; unset, such a send is refused |
+| `CHANNEL_SLACK_ALLOWED_RECIPIENTS`   | whitelist of channel/DM ids a caller may request — comma-separated or a JSON list; empty rejects every requested recipient                      |
+| `CHANNEL_SLACK_DEFAULT_RECIPIENT`    | channel/DM id (`C…`/`D…`) used when the caller requests none                                                                                    |
+| `CHANNEL_SLACK_REDIS_URL`            | the plugin's store, e.g. `redis://redis:6379/0`; unset, `TAI_DEFAULT_REDIS_URL`                                                                 |
+| `CHANNEL_SLACK_API_BASE_URL`         | Slack Web API origin, default `https://slack.com/api`; a test stand-in's address                                                                |
+| `CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS` | outbound HTTP budget, default `30`                                                                                                              |
+| `CHANNEL_SLACK_DEDUPE_TTL`           | handled-`event_id` replay-guard window, seconds, default `172800`                                                                               |
 
 The credential/target fields default to unset, so importing the package never
 demands configuration; a delivery or inbound event that needs an unset one
@@ -333,8 +333,8 @@ fields with every entry kept, and whose Submit sends the answer.
 **Submit.** Slack waits three seconds for an answer to a submit. A form with no submit check,
 and no change still being worked on, is answered with its outcome at once: accepted, the modal
 closes. A form that runs a check on submit, or one submitted while a change is still being
-worked on, first shows *Sending your answer…* (the caller's `wording.status.sending` when set)
-and then what came of it: *Your answer was sent.*, the review page where it was not shown yet,
+worked on, first shows _Sending your answer…_ (the caller's `wording.status.sending` when set)
+and then what came of it: _Your answer was sent._, the review page where it was not shown yet,
 the fields again with what is wrong and every entry kept, or the reply `question_unavailable`.
 A field that the submitted values bring into view is shown before anything is sent, and the
 person submits again.
@@ -372,15 +372,15 @@ a missing required value is the Slack client's own check.
 
 **Form buttons and title.** The modal's chrome carries the sender's own words, the platform's
 as the default, all read from the per-send `wording` catalogue. The **open** button on the chat
-message reads `wording.form.open` (else *Fill form*, cap 75 characters). The modal's **submit**
+message reads `wording.form.open` (else _Fill form_, cap 75 characters). The modal's **submit**
 reads the **last** page's `button_label` (the form's terminal action; a non-terminal page's
 label is not drawn — Slack renders every page in one modal with one submit), else — for a form
-with **no pages** — the caller's `wording.form.submit`, else *Submit*. The modal's **close**
-reads `wording.form.cancel` (else *Cancel*) and its **title** reads `wording.form.title` (else
-*Please respond*); each is capped at Slack's **24**-character modal-text limit and refused
+with **no pages** — the caller's `wording.form.submit`, else _Submit_. The modal's **close**
+reads `wording.form.cancel` (else _Cancel_) and its **title** reads `wording.form.title` (else
+_Please respond_); each is capped at Slack's **24**-character modal-text limit and refused
 loudly over it. The whole catalogue rides the question's record, so the modal built at click
 time and every redraw show the caller's words. The review's button back to the fields reads
-`wording.form.back` (else *Back*, cap 75 characters). A choice list's `wording.choice.label`
+`wording.form.back` (else _Back_, cap 75 characters). A choice list's `wording.choice.label`
 and a non-form question's `wording.answer` controls draw nothing on Slack: the choices are
 inline buttons (no list opener) and a Tier-1 ask is a text link (no button) with no input hint.
 
@@ -389,10 +389,10 @@ inline buttons (no list opener) and a Tier-1 ask is a text link (no button) with
 **select** (`static_select`/`multi_static_select`), capped at Slack's **150**-character
 placeholder limit and refused loudly over it; a radio or checkbox group has no
 placeholder slot and draws none, and an absent label leaves Slack's own default prompt.
-A review with nothing filled in reads `wording.form.review_empty` (else *No answers to
-review yet.*). A boolean field's two
-radio options read `wording.form.fields[name].true_label` / `false_label` (else *Yes* /
-*No*), each capped at Slack's **75**-character option-text limit and refused loudly at
+A review with nothing filled in reads `wording.form.review_empty` (else _No answers to
+review yet._). A boolean field's two
+radio options read `wording.form.fields[name].true_label` / `false_label` (else _Yes_ /
+_No_), each capped at Slack's **75**-character option-text limit and refused loudly at
 send over it; the review readback shows the same words.
 
 **Message lines.** A Tier-1 (`confirm`/`external`) ask's link and
@@ -409,13 +409,13 @@ The channel words no refusal of its own. Each is a reply of the platform with a 
 moment the person reads it from the conversation route's `reply_texts`, in the conversation's
 language, else in its built-in text; `tai conversations reply-codes --door channel:slack` lists the codes.
 
-| Moment | Reply |
-|---|---|
-| A tap on a button, or an act on an open form, of a question that has ended | `question_unavailable` |
-| A form that could not update itself, or whose answer could not be passed on | `form_update_failed` |
-| A submitted form's answer the platform refuses, under the field | `answer_rejected`, its `{reason}` the platform's own, else `no_reason_retry` |
-| A field whose value breaks its shape after the form wrote into the answer | the `field_*` reply of the shape |
-| A thread reply that does not fit its question | `answer_rejected`, or `answer_rejected_final` when the refusal closes the question; none under the ask's `bridge` policy |
+| Moment                                                                      | Reply                                                                                                                    |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| A tap on a button, or an act on an open form, of a question that has ended  | `question_unavailable`                                                                                                   |
+| A form that could not update itself, or whose answer could not be passed on | `form_update_failed`                                                                                                     |
+| A submitted form's answer the platform refuses, under the field             | `answer_rejected`, its `{reason}` the platform's own, else `no_reason_retry`                                             |
+| A field whose value breaks its shape after the form wrote into the answer   | the `field_*` reply of the shape                                                                                         |
+| A thread reply that does not fit its question                               | `answer_rejected`, or `answer_rejected_final` when the refusal closes the question; none under the ask's `bridge` policy |
 
 A message's button and an open form stay after their question's records are gone. The button's
 value is the question's id, and the form's `private_metadata` that id and the conversation's: the

@@ -1,6 +1,5 @@
 """Kit base for env-sourced settings groups."""
 
-import json
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -104,7 +103,3 @@ class TaiBaseSettings(BaseSettings):
         """Return a dict with defaults added for missing keys (never override user config)."""
         defaults = self.model_dump(exclude_none=True)
         return {**defaults, **(user_config or {})}  # user_config always wins on conflict
-
-    def load_with_fallbacks(self, user_config: str) -> dict:
-        """Parse ``user_config`` JSON (or empty) and merge it over the defaults."""
-        return self.with_fallbacks(json.loads(user_config) if user_config else {})

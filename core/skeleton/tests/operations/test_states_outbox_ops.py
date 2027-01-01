@@ -23,17 +23,19 @@ from tai42_skeleton.operations import (
     ValidationRejectedError,
 )
 from tai42_skeleton.operations import states_outbox as ops
-from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxRow, OutboxSubject
+from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxRow, OutboxSubject, RowStatus
 from tai42_skeleton.states.service.pending_saves import RetryOutcome
 
 _CREATED = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t-1")
 
 
-def _row(row_id: int, *, status: str = "failed", last_error: str | None = "ValueValidationError: refused") -> OutboxRow:
+def _row(
+    row_id: int, *, status: RowStatus = "failed", last_error: str | None = "ValueValidationError: refused"
+) -> OutboxRow:
     return OutboxRow(
         id=row_id,
-        status=status,  # type: ignore[arg-type]
+        status=status,
         record_keys=[],
         subject_keys=[],
         targets=[],

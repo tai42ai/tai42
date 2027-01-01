@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.hooks import HookParams, TopicVerifierBinding
+from tai42_kit.clients.redis_text import redis_text
 from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.backup import webhooks_section
@@ -326,7 +327,7 @@ async def test_same_name_twice_last_wins(store) -> None:
     # H2 is the live record; H1's record was displaced (deleted, NO tombstone).
     assert store.settings.trigger_record_key(h2) in store.redis._strings
     assert store.settings.trigger_record_key(h1) not in store.redis._strings
-    assert trigger_links.as_str(store.redis._get_str(store.settings.trigger_name_key("A"))) == h2
+    assert redis_text(store.redis._get_str(store.settings.trigger_name_key("A"))) == h2
     assert store.redis._get_str(store.settings.trigger_tomb_key(h1)) is None
 
 

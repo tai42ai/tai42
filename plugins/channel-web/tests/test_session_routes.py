@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import pytest
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.store.entry_gate import mint_entry_code, set_gate
 
 from .conftest import (

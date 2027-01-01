@@ -58,7 +58,7 @@ The host's entry sets it once it has run the prelude, before it imports anything
 runtime declares."""
 
 
-class ProcessPreludeRequired(RuntimeError):  # noqa: N818 - a restart the host answers, not an error condition
+class ProcessPreludeRequired(RuntimeError):  # noqa: N818 - a public signal the host answers by starting again with the prelude, not an error
     """The selected runtime declares a process prelude this process was not started with.
 
     Raised by the launch before anything of the runtime starts. The host answers it by starting

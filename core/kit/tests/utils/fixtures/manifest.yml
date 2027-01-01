@@ -9,12 +9,12 @@
 # `@tai42_app.*` registration decorators (tools, agents, storage, monitoring, ...).
 
 # --- Startup module hooks (import paths into your own package) ---------------
-backend_module: ""          # registers the agent backend (e.g. "myapp.backend")
-storage_module: ""          # registers the Storage provider (e.g. "tai42_storage_local")
-monitoring_module: ""       # registers a monitoring backend (optional)
-default_routers: none       # default router set to mount: all | api | none
+backend_module: '' # registers the agent backend (e.g. "myapp.backend")
+storage_module: '' # registers the Storage provider (e.g. "tai42_storage_local")
+monitoring_module: '' # registers a monitoring backend (optional)
+default_routers: none # default router set to mount: all | api | none
 
-lifecycle_modules:          # modules with on_startup / on_reload handlers
+lifecycle_modules: # modules with on_startup / on_reload handlers
   # The DEFAULT identity provider: the redis-backed api-key provider. It registers
   # itself as the "redis" identity provider at import (import-only, the same
   # mechanism the shared_secret webhook verifier below uses). The skeleton ships NO
@@ -28,7 +28,7 @@ lifecycle_modules:          # modules with on_startup / on_reload handlers
   # secret. Provider verifiers (e.g. github) ship as their own packages, added
   # here the same way.
   # - tai42_skeleton.webhooks.builtin.shared_secret
-routers_modules: []         # modules adding HTTP routers
+routers_modules: [] # modules adding HTTP routers
   # The interactions HTTP surface (SSE stream + human answer door + the public
   # callback routes that external-format ask questions wake through) ships as
   # a router module; opt it in when you use ask, and required for `external`.
@@ -56,13 +56,13 @@ routers_modules: []         # modules adding HTTP routers
   # aggregator, public) and the authed `POST /api/auth/logout` dispatcher. Opt it in
   # when an accounts provider is installed.
   # - tai42_skeleton.routers.login
-middlewares_modules: []     # modules adding your own middlewares
+middlewares_modules: [] # modules adding your own middlewares
   # The app-level rate limiter is registered automatically — always on, so a public
   # route never ships without flood control. Its coverage is DERIVED from the route
   # registry: every route registered `authed=False` is throttled, a plugin's new
   # public route included, with no list to keep in step. Tune or turn off a route
   # family's budget via TAI_RATE_LIMIT_* env (every family enabled by default).
-extensions_modules: []      # modules registering tool extensions
+extensions_modules: [] # modules registering tool extensions
   # The skeleton ships built-in tool extensions; opt one in by naming its module
   # here, then attach it to a tool via that tool's `extensions:` map (see the
   # `tools` block below). `monitor` traces a standalone tool call as one live

@@ -1,8 +1,7 @@
 """The Twilio :class:`CorrelationStore` over the plugin-owned pending/seen keys.
 
-Conformance for the contract port — a NX reserve, a non-destructive peek, and an
-idempotent release round-trip on the fake redis, the one-pending-per-pair guarantee
-the NX enforces — plus the ``reserve_pending``/``release_pending`` deliver-path front
+Conformance for the contract port — a non-destructive peek and an idempotent release
+round-trip on the fake redis — plus the ``reserve_pending``/``release_pending`` deliver-path front
 door and the ``MessageSid`` delivery guard.
 """
 
@@ -46,19 +45,12 @@ def _entry(callback_url: str = _CALLBACK, interaction_id: str = "int-1") -> Corr
     return Correlation(callback_url=callback_url, interaction_id=interaction_id, ttl_deadline=_deadline())
 
 
-# -- the contract port: set (NX) / get (peek) / release (idempotent) -------------
+# -- the contract port: get (peek) / release (idempotent) ------------------------
 
 
-@pytest.mark.parametrize("ttl", [0, -5])
-async def test_non_positive_ttl_raises(fake_redis: FakeRedis, ttl: int):
-    with pytest.raises(ValueError, match="TTL must be positive"):
-        await twilio_correlation_store.set_correlation(_KEY, _entry(), ttl_seconds=ttl)
-    assert fake_redis.store == {}
-
-
-async def test_set_get_round_trip(fake_redis: FakeRedis):
+async def test_reserve_get_round_trip(fake_redis: FakeRedis):
     entry = _entry(interaction_id="int-9")
-    assert await twilio_correlation_store.set_correlation(_KEY, entry, ttl_seconds=300) is True
+    await twilio_correlation_store.reserve(_KEY, entry)
 
     got = await twilio_correlation_store.get_correlation(_KEY)
     assert got is not None
@@ -72,25 +64,15 @@ async def test_get_unknown_returns_none(fake_redis: FakeRedis):
     assert await twilio_correlation_store.get_correlation(_KEY) is None
 
 
-async def test_set_is_nx_one_pending_per_pair(fake_redis: FakeRedis):
-    first = await twilio_correlation_store.set_correlation(_KEY, _entry(interaction_id="first"), ttl_seconds=300)
-    assert first is True
-    # A second reserve on the held pair is refused — never a blind overwrite.
-    second = await twilio_correlation_store.set_correlation(_KEY, _entry(interaction_id="second"), ttl_seconds=300)
-    assert second is False
-    held = await twilio_correlation_store.get_correlation(_KEY)
-    assert held is not None
-    assert held.interaction_id == "first"
-
-
 async def test_release_frees_the_pair_and_is_idempotent(fake_redis: FakeRedis):
-    await twilio_correlation_store.set_correlation(_KEY, _entry(), ttl_seconds=300)
+    await twilio_correlation_store.reserve(_KEY, _entry())
     await twilio_correlation_store.release_correlation(_KEY)
     assert not fake_redis.store
     # A second release on the now-free pair is a no-op, never an error, and the pair
     # can be reserved again.
     await twilio_correlation_store.release_correlation(_KEY)
-    assert await twilio_correlation_store.set_correlation(_KEY, _entry(), ttl_seconds=300) is True
+    await twilio_correlation_store.reserve(_KEY, _entry())
+    assert await twilio_correlation_store.get_correlation(_KEY) is not None
 
 
 # -- the deliver-path front door: reserve_pending / release_pending --------------
@@ -147,6 +129,9 @@ async def test_double_reserve_rejected(fake_redis: FakeRedis):
             _deadline(),
             on_mismatch=AnswerMismatchPolicy.RETRY,
         )
+    held = await twilio_correlation_store.get_correlation(_KEY)
+    assert held is not None
+    assert held.interaction_id == "int-1"
 
 
 async def test_reserve_past_deadline_raises_and_stores_nothing(fake_redis: FakeRedis):

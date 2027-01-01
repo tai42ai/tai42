@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from tai42_skeleton.app.epoch import start_periodic_loop
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.records import PRUNE_START, PruneCursor
 from tai42_skeleton.conversations.settings import conversations_settings
@@ -33,35 +34,11 @@ def start_delivery_sweep() -> None:
     deliveries run on and retires with its generation. Cancels any previous task.
     """
     global _sweep_task
-    task = _sweep_task
-    if task is not None and not task.done():
-        task.cancel()
     interval = conversations_settings().delivery_sweep_interval_seconds
     logger.info("conversations: sweeping for stalled deliveries and lapsed intakes every %ss", interval)
-    _sweep_task = asyncio.create_task(_sweep_loop(interval), name="tai-conversations-delivery-sweep")
-    _sweep_task.add_done_callback(_on_sweep_done)
-    _register_sweep_with_epoch(_sweep_task)
-
-
-def _register_sweep_with_epoch(task: asyncio.Task[None]) -> None:
-    """Register this sweep task's cancel with the current epoch.
-
-    The epoch retire cancels exactly the generation's own sweep and no timer outlives its epoch. A
-    no-op when no epoch is installed. The task was started on the serving loop, the loop the retire
-    runs on, so the cancel awaits its end.
-    """
-    from tai42_skeleton.app.epoch import current_epoch_or_none
-
-    epoch = current_epoch_or_none()
-    if epoch is None:
-        return
-
-    async def _cancel() -> None:
-        if task.done():
-            return
-        await cancel_and_wait(task)
-
-    epoch.register_periodic_loop(_cancel)
+    _sweep_task = start_periodic_loop(
+        _sweep_loop(interval), name="tai-conversations-delivery-sweep", on_done=_on_sweep_done, replacing=_sweep_task
+    )
 
 
 async def stop_delivery_sweep() -> None:

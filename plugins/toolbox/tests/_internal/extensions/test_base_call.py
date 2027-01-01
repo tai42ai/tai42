@@ -16,7 +16,7 @@ from tai42_toolbox._internal.extensions.base_call import chosen_connection
 from tai42_toolbox.extensions.batch import batch
 from tai42_toolbox.extensions.chain import chain
 
-from ..._record_frames import FramedInteractions  # noqa: TID252 shared with the extension tests
+from ..._record_frames import FramedInteractions
 
 
 async def send(text: str) -> str:

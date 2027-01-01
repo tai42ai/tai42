@@ -83,7 +83,7 @@ def test_wrap_rejects_control_param_collision(bad):
         inspect.Parameter("callback_url", inspect.Parameter.KEYWORD_ONLY, annotation=str),
         inspect.Parameter(bad, inspect.Parameter.KEYWORD_ONLY, annotation=str),
     ]
-    collide.__signature__ = inspect.Signature(params)  # type: ignore[attr-defined]
+    collide.__signature__ = inspect.Signature(params)
 
     with pytest.raises(TaiValidationError, match=f"'{bad}'"):
         ask_external(collide, "collide", "desc")

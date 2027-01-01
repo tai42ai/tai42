@@ -51,7 +51,7 @@ class RecordingTools(_RecordingFacet):
         """A copy of the registered tools and their tags."""
         return {"registered": dict(self.registered), "tags": dict(self.tags)}
 
-    def tool(self, func: Callable[..., Any] | None = None, /, *args: Any, **kwargs: Any) -> Any:
+    def tool(self, func: Callable[..., Any] | None = None, /, *args: Any, **kwargs: Any) -> Any:  # noqa: ARG002 - the facet takes them; a recording keeps the tags alone
         """Register ``func``, or return the decorator that registers the function it is given."""
         tags = kwargs.get("tags", set())
 

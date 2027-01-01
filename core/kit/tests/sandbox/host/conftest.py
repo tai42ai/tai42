@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Mapping
 import pytest
 from pytest_asyncio.plugin import LoopFactory
 
-from ..._event_loops import LOOP_FACTORIES  # noqa: TID252 shared with the client tests
+from ..._event_loops import LOOP_FACTORIES
 from .children import SPAWNED
 
 

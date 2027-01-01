@@ -8,8 +8,10 @@
  * keeps both actions.
  */
 import { readFileSync } from 'node:fs';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+
+import { expect, type Locator, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { seedCredential, uniq } from './helpers';
 
 test.describe('', { tag: needs('kind:storage:local') }, () => {
@@ -79,7 +81,8 @@ test.describe('', { tag: needs('kind:storage:local') }, () => {
     const id = `${uniq('pixel')}.png`;
     // The PNG signature and an IHDR chunk header: bytes that are not UTF-8 text.
     const png = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+      0x52,
     ]);
 
     await seedCredential(page);
@@ -89,7 +92,9 @@ test.describe('', { tag: needs('kind:storage:local') }, () => {
     await page.getByRole('button', { name: 'Upload' }).click();
     const dialog = page.getByRole('dialog', { name: 'Upload resource' });
     await dialog.getByRole('radio', { name: 'Files' }).check();
-    await dialog.getByLabel('Choose files').setInputFiles([{ name: id, mimeType: 'image/png', buffer: png }]);
+    await dialog
+      .getByLabel('Choose files')
+      .setInputFiles([{ name: id, mimeType: 'image/png', buffer: png }]);
     await dialog.getByRole('button', { name: 'Upload' }).click();
     await expect(dialog).toBeHidden();
 

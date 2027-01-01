@@ -114,7 +114,7 @@ def _emit_status(statuses: list[ComponentStatus], discovery: MigrationChainDisco
         _echo_discovery_notes(discovery)
 
 
-def _run(coro):  # type: ignore[no-untyped-def]
+def _run(coro):
     """Run a migration coroutine, mapping the kit's connection and chain faults to clean CLI failures.
 
     A connection error names the credential-free database it was for; an unset setting, the registry's

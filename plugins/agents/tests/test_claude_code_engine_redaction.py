@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import NoReturn
+from unittest.mock import Mock
 
 import pytest
 
@@ -649,10 +650,7 @@ def test_a_record_that_cannot_be_removed_fails_naming_it(
 ) -> None:
     record_placed_values(engine_home, {"A_TOKEN": SECRET})
 
-    def refuse(self: Path, missing_ok: bool = False) -> NoReturn:
-        raise OSError("the removal was refused")
-
-    monkeypatch.setattr(Path, "unlink", refuse)
+    monkeypatch.setattr(Path, "unlink", Mock(side_effect=OSError("the removal was refused")))
     with pytest.raises(RedactionFailed) as failure:
         redact_owed(engine_home, home)
     assert str(failure.value) == f"OSError: the removal was refused at {record}"

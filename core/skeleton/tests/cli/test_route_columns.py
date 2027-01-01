@@ -27,15 +27,16 @@ import ast
 import importlib
 import importlib.util
 from collections.abc import Mapping
+from importlib import import_module
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from tai42_cli.commands import _common, _route_columns
 
 # Importing the app imports every command module (needed for the router universe
 # ``load_api_routes`` enumerates, and it is the surface these calls live on).
-import tai42_cli.app  # noqa: F401
-from tai42_cli.commands import _common, _route_columns
+import_module("tai42_cli.app")
 
 _COMMANDS_DIR = Path(_common.__file__).parent
 _GEN_PATH = Path(__file__).with_name("_gen_route_columns.py")
@@ -78,13 +79,11 @@ class _EmitCall:
 
 
 def _route_tuple(node: ast.AST) -> tuple[str, str] | None:
-    if (
-        isinstance(node, ast.Tuple)
-        and len(node.elts) == 2
-        and all(isinstance(elt, ast.Constant) and isinstance(elt.value, str) for elt in node.elts)
-    ):
-        return (node.elts[0].value, node.elts[1].value)  # type: ignore[attr-defined]
-    return None
+    match node:
+        case ast.Tuple(elts=[ast.Constant(value=str(method)), ast.Constant(value=str(path))]):
+            return method, path
+        case _:
+            return None
 
 
 def _literal_name(node: ast.expr) -> str:
@@ -342,10 +341,8 @@ def test_a_union_of_row_models_sharing_one_field_list_renders_those_fields() -> 
     class _Other(BaseModel):
         label: str
 
-    shared = Annotated[_First | _Second, Field(discriminator="kind")]
-
     class _Shared(BaseModel):
-        items: list[shared]  # type: ignore[valid-type]
+        items: list[Annotated[_First | _Second, Field(discriminator="kind")]]
 
     class _Mixed(BaseModel):
         items: list[_First | _Other]

@@ -9,6 +9,7 @@ Needs jq (the ``prometheus`` extra brings it); the module fails loudly at import
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import json
 import logging
 from collections import deque
@@ -25,7 +26,7 @@ from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.error_text import error_text
 
 try:
-    import jq  # noqa: F401
+    importlib.import_module("jq")
 except ImportError as exc:
     raise ImportError(
         "The 'prometheus_metrics' tool extension needs the jq library. "

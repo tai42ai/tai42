@@ -253,7 +253,7 @@ class PublicationFilesImportQuery(BaseModel):
     ),
     action="fenced",
 )
-async def export_publication_files_archive(request: Request) -> Response:
+async def export_publication_files_archive(request: Request) -> Response:  # noqa: ARG001 - the server hands every route handler its request
     """Stream every publication's files as one tar, an entry per stored object at its key."""
     try:
         archive = await publication_files_archive(require_storage_provider())

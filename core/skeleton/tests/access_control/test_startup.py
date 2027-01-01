@@ -155,7 +155,7 @@ class _FakeAccountsProvider(AccountsProvider):
         return []
 
     def display_name(self) -> str:
-        return self._display_name  # pyright: ignore[reportReturnType]  a bad declaration is under test
+        return self._display_name  # pyright: ignore[reportReturnType] - a bad declaration is under test
 
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])

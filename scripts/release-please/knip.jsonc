@@ -1,0 +1,6 @@
+{
+  // The release workflow and the release-label check start these by path; `!` marks what runs in production.
+  "entry": ["run.js!", "projection.js!", "train-branches.js!"],
+  "project": ["*.{js,mjs,cjs}!"],
+  "ignoreExportsUsedInFile": true,
+}

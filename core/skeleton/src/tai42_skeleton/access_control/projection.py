@@ -413,7 +413,7 @@ async def _build_surface(
     try:
         standing = await resolve_standing(enforcer, user_id, version=version, verified_claims=claims)
     except StandingDenied as denied:
-        logger.error(  # noqa: TRY400 a refusal outcome with its reason, not an unexpected error — no traceback
+        logger.error(  # noqa: TRY400 - a standing that changed is an outcome, its reason in the line
             "access_control: projection refused for %s — %s", user_id, denied
         )
         raise standing_changed_refusal() from denied

@@ -211,6 +211,30 @@ export interface TranscriptProps {
   readonly pinToken: number;
 }
 
+/**
+ * The day the dividers are labelled against. "Today" and "Yesterday" are read off it, so a
+ * page left open across midnight would keep yesterday's labels until something else
+ * arrived; one timer per day re-dates them on the boundary itself. The state holds the
+ * BOUNDARY rather than the wall clock, so a timer that fires a moment early cannot re-arm
+ * itself for the same midnight twice.
+ */
+function useToday(): number {
+  const [today, setToday] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const midnight = startOfNextDay(today);
+    const timer = setTimeout(
+      () => {
+        setToday(midnight);
+      },
+      Math.max(0, midnight - Date.now()),
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [today]);
+  return today;
+}
+
 export function Transcript({
   identity,
   entries,
@@ -231,17 +255,7 @@ export function Transcript({
   const [pinned, setPinned] = useState(true);
   const [seen, setSeen] = useState(0);
   const [announce, setAnnounce] = useState(false);
-  // The day the dividers are labelled against. "Today" and "Yesterday" are read
-  // off it, so a page left open across midnight would keep yesterday's labels
-  // until something else arrived; one timer per day re-dates them on the boundary
-  // itself. The state holds the BOUNDARY rather than the wall clock, so a timer
-  // that fires a moment early cannot re-arm itself for the same midnight twice.
-  const [today, setToday] = useState<number>(() => Date.now());
-  useEffect(() => {
-    const midnight = startOfNextDay(today);
-    const timer = setTimeout(() => setToday(midnight), Math.max(0, midnight - Date.now()));
-    return () => clearTimeout(timer);
-  }, [today]);
+  const today = useToday();
   const rows = useMemo(() => buildRows(entries, today), [entries, today]);
 
   // Where the last scroll to the tail left the view.
@@ -263,8 +277,20 @@ export function Transcript({
     const el = scrollRef.current;
     if (el === null) return;
     if (isAtBottom(el)) setPinned(true);
-    else if (el.scrollTop < tailTopRef.current) flushSync(() => setPinned(false));
+    else if (el.scrollTop < tailTopRef.current)
+      flushSync(() => {
+        setPinned(false);
+      });
   }, []);
+
+  // A send re-arms the follow; the tail scroll and the unread count then fall out of it.
+  const [lastPinToken, setLastPinToken] = useState(pinToken);
+  if (pinToken !== lastPinToken) {
+    setLastPinToken(pinToken);
+    setPinned(true);
+  }
+  // At the tail everything that arrived is seen; the count is kept from the moment of leaving it.
+  if (pinned && seen !== entries.length) setSeen(entries.length);
 
   // Follow the tail on new content while pinned. The typing bubble counts as
   // growth — it appears below the last message and would otherwise be cut off.
@@ -272,9 +298,7 @@ export function Transcript({
   // for one frame first.
   const growth = entries.length + (typing ? 1 : 0);
   useLayoutEffect(() => {
-    if (!pinned) return;
-    setSeen(entries.length);
-    scrollToTail();
+    if (pinned) scrollToTail();
   }, [growth, entries.length, pinned, scrollToTail]);
 
   // Follow the tail through a change of height no entry brings: a picture that loads, a
@@ -287,14 +311,10 @@ export function Transcript({
     const observer = new ResizeObserver(scrollToTail);
     observer.observe(region);
     observer.observe(list);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+    };
   }, [pinned, scrollToTail]);
-
-  // A send re-arms the follow; the tail scroll and the unread count then fall out
-  // of the effect above.
-  useEffect(() => {
-    setPinned(true);
-  }, [pinToken]);
 
   // The live region stays silent until the replayed backlog has settled, so a
   // returning visitor does not have their whole stored conversation read out.
@@ -302,8 +322,12 @@ export function Transcript({
   // before announcements start. A later replay patches entries where they are.
   useEffect(() => {
     if (loading || announce) return;
-    const timer = setTimeout(() => setAnnounce(true), 0);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(() => {
+      setAnnounce(true);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+    };
   }, [loading, announce]);
 
   const jumpToLatest = useCallback(() => {
@@ -377,7 +401,7 @@ export function Transcript({
             data-testid="jump-to-latest"
           >
             <ArrowDownIcon aria-hidden="true" />
-            {unread > 0 ? `${unread} new` : 'Jump to latest'}
+            {unread > 0 ? `${String(unread)} new` : 'Jump to latest'}
           </Button>
         </div>
       ) : null}
@@ -385,17 +409,11 @@ export function Transcript({
   );
 }
 
-interface EntryRowProps {
-  readonly identity: string;
+interface EntryRowProps extends Omit<
+  TranscriptProps,
+  'entries' | 'typing' | 'loading' | 'pinToken'
+> {
   readonly row: Extract<TranscriptRow, { kind: 'entry' }>;
-  readonly settled: ReadonlyMap<string, SettledEnd>;
-  readonly locked: boolean;
-  readonly onAnswer: (interactionId: string, answer: unknown) => Promise<void>;
-  readonly onAnswered: () => void;
-  readonly onRetry: (retryId: string) => void;
-  readonly onSend: SendReply;
-  readonly onSubmitForm: (token: string, values: Record<string, unknown>) => Promise<void>;
-  readonly onReact: SendReaction;
 }
 
 function EntryRow({
@@ -484,7 +502,13 @@ function MessageRow({
           status={message.status}
           error={message.error}
           groupStart={message.media === null && groupStart}
-          {...(retryId !== null ? { onRetry: () => onRetry(retryId) } : {})}
+          {...(retryId !== null
+            ? {
+                onRetry: () => {
+                  onRetry(retryId);
+                },
+              }
+            : {})}
         />
       ) : null}
     </>

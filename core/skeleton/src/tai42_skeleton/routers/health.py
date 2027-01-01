@@ -73,16 +73,14 @@ class ReadinessStatus(BaseModel):
     success_media_types={"GET": ("text/plain",)},
     authed=False,
 )
-async def health_check(request):
+async def health_check(request):  # noqa: ARG001 - the server hands every route handler its request
     """Answer a liveness probe with ``OK`` (no auth, text/plain)."""
     return PlainTextResponse("OK")
 
 
 async def _ping_redis(settings: ClientSettings) -> None:
     async with client_ctx(RedisClient, settings) as r:
-        # redis-py types the async ``ping`` with the sync ``bool`` return, so pyright
-        # sees the awaited value as non-awaitable; it is a coroutine at runtime.
-        await r.ping()  # pyright: ignore[reportGeneralTypeIssues]
+        await r.ping()
 
 
 async def _ping_postgres(settings: ClientSettings) -> None:
@@ -131,7 +129,7 @@ async def _ping_connection(client_cls: type, settings: ClientSettings) -> Except
     enveloped=False,
     authed=False,
 )
-async def readiness_check(request: Request) -> JSONResponse:
+async def readiness_check(request: Request) -> JSONResponse:  # noqa: ARG001 - the server hands every route handler its request
     """Readiness probe: ping every backing store this deployment has wired.
 
     Pings exactly the Redis/Postgres connections the gated-in subsystems use,

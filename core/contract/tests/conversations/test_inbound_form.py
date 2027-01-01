@@ -50,7 +50,7 @@ def test_validate_entry_params_refuses_a_non_str_value():
     from tai42_contract.conversations import validate_entry_params
 
     with pytest.raises(ValueError, match="must be a string"):
-        validate_entry_params({"k": 1})  # type: ignore[dict-item]
+        validate_entry_params({"k": 1})  # pyright: ignore[reportArgumentType] - a value that is no text is what the check refuses
 
 
 def test_validate_entry_params_refuses_an_over_long_value():

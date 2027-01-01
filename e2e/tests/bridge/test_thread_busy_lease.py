@@ -27,7 +27,7 @@ import pytest
 
 from tai42_e2e.channel_doors import TWILIO_INBOUND_PATH, post_inbound
 from tai42_e2e.manifests import BRIDGE_SYNC_DOOR_WAIT_SECONDS, BRIDGE_TWILIO_CLIENT
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, wait_send_to
 

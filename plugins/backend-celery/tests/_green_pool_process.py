@@ -77,7 +77,9 @@ _HELPERS = {"gevent": _GEVENT_HELPERS, "eventlet": _EVENTLET_HELPERS}
 # The plugin and the stub app the suite binds (``conftest``), imported once the process is patched.
 _PLUGIN_IMPORTS = """
 sys.path.insert(0, sys.argv[2])
-import tests.conftest  # noqa: F401
+import importlib
+
+importlib.import_module("tests.conftest")
 
 from tai42_backend_celery.core import liveness_step
 from tai42_backend_celery.core.app import celery_app

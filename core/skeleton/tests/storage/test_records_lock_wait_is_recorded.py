@@ -14,6 +14,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from typing import Any, cast
 
 import pytest
 from tai42_contract.tools import TemplateRef
@@ -90,7 +91,7 @@ async def test_a_supervised_run_waiting_on_a_held_record_is_left_out_of_the_reti
     install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = cast("Any", ClosingSupervisor(log))
     elsewhere = _HeldElsewhere(records)
     await elsewhere.take()
 
@@ -205,18 +206,18 @@ async def test_a_supervised_run_holding_the_record_is_ordinary_work_again(record
 class _EntryFails(MemoryStoredFileOwnership):
     """A store whose lock-taking entries raise on entry, holding nothing."""
 
-    def held(self, resource_ids: Collection[str]) -> AbstractAsyncContextManager[HeldMemoryRecords]:
-        return self._failing()
-
-    def claim_or_hold(
-        self, resource_id: str, ownership: StoredFileOwnership
-    ) -> AbstractAsyncContextManager[HeldMemoryRecords]:
-        return self._failing()
+    @asynccontextmanager
+    async def held(self, resource_ids: Collection[str]) -> AsyncIterator[HeldMemoryRecords]:
+        await self._reach_records()
+        yield HeldMemoryRecords({})
 
     @asynccontextmanager
-    async def _failing(self) -> AsyncIterator[HeldMemoryRecords]:
+    async def claim_or_hold(self, resource_id: str, ownership: StoredFileOwnership) -> AsyncIterator[HeldMemoryRecords]:
+        await self._reach_records()
+        yield HeldMemoryRecords({})
+
+    async def _reach_records(self) -> None:
         raise RuntimeError("records unreachable")
-        yield HeldMemoryRecords({})  # pragma: no cover - the entry raises first
 
 
 async def test_an_entry_that_raises_ends_the_wait_and_propagates(monkeypatch: pytest.MonkeyPatch) -> None:

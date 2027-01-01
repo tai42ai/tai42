@@ -88,10 +88,10 @@ class GracefulExit:
     The latch and the deferred exits are the real :class:`ExitLatch`; ``deferred_exits`` reads the
     held changes' reasons, oldest first. ``exit_requests`` records every graceful exit asked of it
     by reason, and every departure signal by the reason its decision carried (the first is the
-    one the real latch signals); ``recycling_marks`` counts the ``recycling`` presence writes and
-    ``census_leaves`` the ends of the census life. As on the real bus, every door that begins the
-    leaving — the first pull of the latch — starts the ``recycling`` announce
-    (:meth:`mark_recycling`, read at that moment) as a task, which :meth:`leaving_announced` awaits.
+    one the real latch signals); ``recycling_marks`` counts the ``recycling`` presence writes.
+    As on the real bus, every door that begins the leaving — the first pull of the latch — starts
+    the ``recycling`` announce (:meth:`mark_recycling`, read at that moment) as a task, which
+    :meth:`leaving_announced` awaits.
     Like the real latch it leaves every deferred exit to its change. A class using it calls
     ``__init__`` when it is built.
     """
@@ -100,7 +100,6 @@ class GracefulExit:
         self.exit_latch = ExitLatch()
         self.exit_requests: list[str] = []
         self.recycling_marks = 0
-        self.census_leaves = 0
         self.post_reply_armed: list[Callable[[], object]] = []
         self.leaving_announce: asyncio.Task[None] | None = None
 
@@ -182,7 +181,7 @@ class GracefulExit:
         self.recycling_marks += 1
 
     async def leave_census(self) -> None:
-        self.census_leaves += 1
+        """The fake's rows are a test's own; the end of the census life changes none."""
 
     def arm_post_reply(self, action: Callable[[], object]) -> None:
         """Record the action a recycle op arms to run after its reply; the fake never fires it."""

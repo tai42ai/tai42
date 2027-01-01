@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from tai42_e2e import child_env, ports, readiness, spawning
 from tai42_e2e.port_ownership import pids_in_session
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping
@@ -146,9 +146,8 @@ def wait_after_restart(
     """Wait until the restarted process ``name`` serves again: its health route (and, on a bus
     stack, its fresh READY census lives), the metrics route, or the backend process's fresh census life."""
     deadline = stack.infra.settings.boot_timeout
-    if name.startswith("serve") or name == "embed":
-        idx = 0 if name in ("serve", "serve-a", "embed") else 1
-        port = stack.app_ports[idx]
+    if stack.serves_the_app(name):
+        [port] = stack.ports_for(name)
         readiness.wait_http_ok(stack, f"{stack.base_url(port)}/health", deadline, "app health")
         if child_env.needs_bus(stack.config):
             # The respawned process answers /health and MCP requests before its workers
@@ -222,7 +221,7 @@ def _restart_census_kind(stack: TaiStack, name: str) -> str | None:
     bus (the metrics server, or a busless stack's serve/embed process)."""
     if name in readiness.expected_backend_processes(stack):
         return "backend"
-    if (name.startswith("serve") or name == "embed") and child_env.needs_bus(stack.config):
+    if stack.serves_the_app(name) and child_env.needs_bus(stack.config):
         return "serve"
     return None
 

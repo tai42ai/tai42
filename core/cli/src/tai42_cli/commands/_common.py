@@ -114,7 +114,7 @@ def app_context(ctx: typer.Context) -> AppContext:
     """The :class:`AppContext` the root callback placed on the Typer context."""
     obj = ctx.obj
     if not isinstance(obj, AppContext):
-        raise RuntimeError("CLI invocation context is not initialized")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise RuntimeError("CLI invocation context is not initialized")  # noqa: TRY004 - a root callback that never ran
     return obj
 
 
@@ -191,19 +191,6 @@ def _apply_kw_pairs(result: dict[str, Any], kw: Sequence[str] | None, *, param_h
             result[key] = _load_json(raw)
         except ValueError:
             result[key] = raw
-
-
-def parse_kwargs(kwargs_json: str | None, kw: Sequence[str] | None) -> dict[str, Any]:
-    """Build a kwargs mapping from an optional ``--kwargs`` JSON object plus repeated ``--kw`` pairs.
-
-    Each ``--kw key=value`` value is parsed as JSON, falling back to the literal string. A
-    ``--kw`` pair overrides the same key from ``--kwargs``.
-    """
-    result: dict[str, Any] = {}
-    if kwargs_json is not None:
-        result.update(parse_json_object(kwargs_json, param_hint="--kwargs"))
-    _apply_kw_pairs(result, kw, param_hint="--kw")
-    return result
 
 
 def load_kwargs_arg(
@@ -441,13 +428,8 @@ def read_secret_arg(
     argv leaks via ``ps`` and shell history); a ``-`` path reads it from stdin,
     stripped. Giving both sources is a usage error; giving neither returns ``None``.
     """
-    if inline is not None and file is not None:
-        raise typer.BadParameter(f"give only one of {param_hint} or {file_param_hint}", param_hint=file_param_hint)
-    if inline is not None:
-        return inline
-    if file is not None:
-        return read_file_or_stdin(file, param_hint=file_param_hint).strip()
-    return None
+    text = load_text_arg(inline, file, param_hint=param_hint, file_param_hint=file_param_hint)
+    return text if text is None or file is None else text.strip()
 
 
 def reject_double_stdin(*sources: str | None, param_hint: str) -> None:

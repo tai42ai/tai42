@@ -52,7 +52,7 @@ def _validate_b64_key(value: str | None, *, env_var: str, min_bytes: int, exact:
         return None
     try:
         decoded = base64.b64decode(value, validate=True)
-    except (ValueError, base64.binascii.Error) as exc:  # type: ignore[attr-defined]
+    except ValueError as exc:
         raise ValueError(f"{env_var} is not valid base64") from exc
     if exact and len(decoded) != min_bytes:
         raise ValueError(f"{env_var} must decode to exactly {min_bytes} bytes (got {len(decoded)})")

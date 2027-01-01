@@ -198,7 +198,10 @@ class BusSubscriptionMixin(LifecycleState):
         except asyncio.CancelledError:
             raise
         except BusNotDeploymentGivenError:
-            # Logged at ERROR with the exit already requested; no resync follows.
+            # The withdraw has already requested the exit; no resync follows.
+            logger.exception(
+                "worker bus: this process lost its bus settings and exits for its supervisor to start it again"
+            )
             return
         except Exception:
             logger.error(
@@ -243,9 +246,9 @@ class BusSubscriptionMixin(LifecycleState):
         moves the effective bus settings off the bus this process is a member of (a value locating
         it, its Redis URL or namespace, was a withdrawn copy:
         :func:`~tai42_skeleton.app.boot_rules.check_bus_stays_deployment_given`) ends the
-        process: the refusal is logged at ERROR, ``/ready`` names the bus subscription as dead,
-        a graceful exit is requested for the supervisor to start the process again (its boot
-        then refuses with the same text), and the :class:`BusNotDeploymentGivenError` is raised.
+        process: ``/ready`` names the bus subscription as dead, a graceful exit is requested for
+        the supervisor to start the process again (its boot then refuses with the same text), and
+        the :class:`BusNotDeploymentGivenError` is raised to the caller, which reports it.
         """
         from tai42_skeleton.app.applied_env import withdraw_fleet_owned_env
         from tai42_skeleton.config.deployment_env import fleet_deployment_ownership
@@ -263,9 +266,6 @@ class BusSubscriptionMixin(LifecycleState):
                         member=bus.settings, before=before, after=bus_settings(), withdrawn=withdrawn
                     )
         except BusNotDeploymentGivenError as exc:
-            logger.error(  # noqa: TRY400 a refusal outcome with its reason, not an unexpected error — no traceback
-                "worker bus: %s — this process exits for its supervisor to start it again", exc
-            )
             self._dead_perpetual_task = (BUS_SUBSCRIPTION_TASK, type(exc).__name__)
             bus.request_graceful_exit("bus settings are no longer deployment-given")
             raise

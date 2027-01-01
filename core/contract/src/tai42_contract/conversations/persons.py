@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations.routes import ConversationDoor, conversation_door_kind
 from tai42_contract.locale import normalize_optional_locale
+from tai42_contract.utc_instant import utc_instant
 
 
 class PersonAddress(BaseModel):
@@ -61,9 +62,7 @@ class PersonAddress(BaseModel):
         # carry a UTC offset (a naive value sorts before every ``+00:00`` and corrupts
         # the survivor rule); reject a naive datetime and normalize any aware value to
         # UTC (same strictness as InteractionRequest/ChannelDelivery).
-        if value.tzinfo is None:
-            raise ValueError("linked_at must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return utc_instant(value, "linked_at")
 
     @field_serializer("linked_at")
     def _serialize_linked_at(self, value: datetime) -> str:
@@ -112,9 +111,7 @@ class Person(BaseModel):
         # carry a UTC offset (a naive value sorts before every ``+00:00`` and corrupts
         # the survivor rule); reject a naive datetime and normalize any aware value to
         # UTC (same strictness as InteractionRequest/ChannelDelivery).
-        if value.tzinfo is None:
-            raise ValueError("created_at must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return utc_instant(value, "created_at")
 
     @field_serializer("created_at")
     def _serialize_created_at(self, value: datetime) -> str:

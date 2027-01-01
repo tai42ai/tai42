@@ -376,7 +376,7 @@ async def test_revoke_failed_context_delete_raises(
     async def _boom(*_a, **_k):
         raise RuntimeError("redis down")
 
-    broken.delete = _boom  # type: ignore[method-assign]
+    broken.delete = _boom
     install_access_control_redis(monkeypatch, broken)
     with pytest.raises(RuntimeError, match="redis down"):
         await api_key_lifecycle.revoke_api_key("u1")

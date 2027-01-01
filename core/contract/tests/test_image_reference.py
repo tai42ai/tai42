@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
-from pydantic import ValidationError
-
 from tai42_contract.template import ImageReference
+
+from ._refusals import assert_frozen
 
 
 def test_image_reference_carries_url_and_mime():
@@ -20,5 +19,4 @@ def test_image_reference_mime_may_be_unknown_for_a_public_url():
 
 def test_image_reference_is_frozen():
     ref = ImageReference(url="https://example.com/a.png", mime="image/png")
-    with pytest.raises(ValidationError):
-        ref.url = "https://example.com/b.png"  # type: ignore[misc]
+    assert_frozen(ref)

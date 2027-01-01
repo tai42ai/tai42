@@ -268,7 +268,7 @@ class AccessControlSettings(TaiBaseSettings):
         """The always-public route patterns compiled at load."""
         return self._compiled_always_public_route_patterns
 
-    def model_post_init(self, __context):
+    def model_post_init(self, _context):
         """Validate cross-field invariants and compile the path patterns after model init."""
         self._check_provider_present()
         self._check_prefix_sets_disjoint()

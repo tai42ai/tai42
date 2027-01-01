@@ -33,6 +33,13 @@ class ServedRoutes:
         return register
 
 
+class _ServedApp:
+    """An app whose server is the recording route table."""
+
+    def __init__(self, served: ServedRoutes) -> None:
+        self._fast_mcp = served
+
+
 def register_synthetic_route(
     monkeypatch: pytest.MonkeyPatch, handler: Handler, *, path: str, summary: str, declared: DeclaredRouteMetadata
 ) -> tuple[RouteRegistry, ServedRoutes, Any]:
@@ -43,7 +50,7 @@ def register_synthetic_route(
     registry = RouteRegistry()
     monkeypatch.setattr(app_http, "route_registry", registry)
     served = ServedRoutes()
-    surface = app_http.HttpSurface(SimpleNamespace(_fast_mcp=served))  # type: ignore[arg-type]
+    surface = app_http.HttpSurface(_ServedApp(served))
     returned = surface.custom_route(
         path,
         methods=["POST"],

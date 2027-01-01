@@ -42,6 +42,7 @@ from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._identity_provider import install_sole_identity_provider
+from ..db.statement_text import Query, statement_text
 
 
 @pytest.fixture(autouse=True)
@@ -377,12 +378,12 @@ _TRANSFER_COLUMNS = (
     "transferred_by, transferred_by_name, transferred_at, landed_at"
 )
 UNLANDED_TRANSFERS_SQL = (
-    f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers "  # noqa: S608 -- constant fragment
+    f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers "
     "WHERE told_at IS NULL AND landed_at IS NULL AND kind = %(kind)s AND name = ANY(%(names)s) "
     "ORDER BY former_owner"
 )
 TRANSFER_LANDED_SQL = "UPDATE owner_transfers SET landed_at = now() WHERE id = %(id)s"
-TRANSFER_READ_SQL = f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers WHERE id = %(id)s"  # noqa: S608 -- constant fragment
+TRANSFER_READ_SQL = f"SELECT {_TRANSFER_COLUMNS} FROM owner_transfers WHERE id = %(id)s"
 TRANSFER_DELETE_SQL = "DELETE FROM owner_transfers WHERE id = %(id)s"
 _OPEN_ENDS_READ = "SELECT id, principal, principal_name, principal_kind,"
 
@@ -452,8 +453,8 @@ class _PgCursor:
     async def __aexit__(self, *exc) -> bool:
         return False
 
-    async def execute(self, sql: str, params: tuple = ()) -> None:
-        norm = " ".join(sql.split())
+    async def execute(self, query: Query, params: tuple = ()) -> None:
+        norm = " ".join(statement_text(query).split())
         pg = self._pg
         pg.executed.append(norm)
         if pg.fault is not None and norm.startswith(pg.fault[0]):
@@ -753,9 +754,9 @@ class _PgConn:
     def cursor(self) -> _PgCursor:
         return _PgCursor(self._pg)
 
-    async def execute(self, sql: str, params: tuple = ()) -> _PgCursor:
+    async def execute(self, query: Query, params: tuple = ()) -> _PgCursor:
         cursor = _PgCursor(self._pg)
-        await cursor.execute(sql, params)
+        await cursor.execute(query, params)
         return cursor
 
     def transaction(self) -> _PgTxn:

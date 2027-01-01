@@ -16,21 +16,14 @@ public: the guard resolves public/protected from the route table alone, so the
 seed pins ``/trigger/*`` to the public marker and excludes it from the catch-all
 protected pattern. The authed CRUD routes stay under the catch-all (an
 unauthenticated call is denied, the grant matrix then decides).
-
-The ``_rbac_support`` role helpers live in a sibling test directory; pytest's
-prepend import mode only puts a test file's OWN directory on ``sys.path``, so that
-directory is added here so the suite imports the same helpers rather than
-duplicating them.
 """
 
 from __future__ import annotations
 
 import functools
 import secrets
-import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 import redis
@@ -41,13 +34,6 @@ from tai42_e2e.manifests import build_accounts_stack
 from tai42_e2e.seeding import seed_bootstrap_key, seed_route_rows
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import Variants
-
-_TESTS_DIR = Path(__file__).resolve().parent.parent
-for _sibling in ("access_control",):
-    _path = str(_TESTS_DIR / _sibling)
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
-
 
 # -- the dedicated stack builder ---------------------------------------
 

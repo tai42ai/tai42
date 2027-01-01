@@ -670,7 +670,7 @@ async def test_uvicorn_reaches_the_lifespan_shutdown_only_after_the_in_process_r
     server.servers = []
     server.started = True
     lifespan = _RecordedLifespan(run)
-    server.lifespan = lifespan  # type: ignore[assignment]
+    server.lifespan = lifespan
 
     serve_exit._start_drain(server)
     stop = asyncio.create_task(server.shutdown())

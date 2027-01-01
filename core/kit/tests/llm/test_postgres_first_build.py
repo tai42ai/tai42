@@ -17,7 +17,7 @@ import pytest
 
 from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
 
-from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_pg
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("noop_monitoring")]
 

@@ -173,12 +173,12 @@ def _the_reload_fails_after(h: Harness, another_door: Callable[[], Awaitable[obj
     apply = h.svc.apply_env_and_change
 
     async def _apply(*args: Any, **kwargs: Any) -> Any:
-        h.svc.apply_env_and_change = apply  # type: ignore[method-assign]
+        h.svc.apply_env_and_change = apply
         result = await apply(*args, **kwargs)
         await another_door()
         raise FleetBroadcastError("reload_config", result.fleet, RuntimeError("reload failed"))
 
-    h.svc.apply_env_and_change = _apply  # type: ignore[method-assign]
+    h.svc.apply_env_and_change = _apply
 
 
 async def test_an_install_env_revert_keeps_a_secret_mark_another_door_appended(monkeypatch: pytest.MonkeyPatch) -> None:

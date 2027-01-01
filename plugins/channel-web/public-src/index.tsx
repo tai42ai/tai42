@@ -10,20 +10,17 @@
  * The bundle is self-contained: React, the design system, and its stylesheets all
  * ship inside it, so there is no import map and nothing to resolve at load time.
  */
-// This import block is not auto-sorted: `@/styles.css` must stay LAST so its
-// `@layer` registration follows the design system's in the one emitted CSS asset
-// (theme < base precedence). simple-import-sort would hoist the side-effect
-// import to the top and invert `@layer` order, a real visual regression, so the
-// sort rule is pinned off for this block (it reports on the first import line).
-// eslint-disable-next-line simple-import-sort/imports
+// The design system's sheets, then the page's own: the first registers the `@layer` order
+// (theme < base) that the page's sheet writes into, and the page's unlayered rules follow.
+import '@tai42/studio-sdk/tokens.css';
+import '@tai42/studio-sdk/fonts.css';
+import '@tai42/studio-sdk/components.css';
+import '@/styles.css';
+
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { ChatApp } from '@/app';
-
-// The page's own stylesheet, imported LAST (see the pin above) so its `@layer`
-// registration follows the design system's in the one emitted CSS asset.
-import '@/styles.css';
 
 const root = document.getElementById('root');
 if (root === null) {

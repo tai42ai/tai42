@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage
+from langchain_core.messages.tool import ToolCallChunk
 from langchain_core.output_parsers.openai_tools import parse_tool_call
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -168,8 +169,8 @@ def test_a_message_is_copied_and_what_it_was_stays() -> None:
 
 def test_a_streamed_answer_holds_no_secret_in_any_of_its_forms() -> None:
     text = json.dumps(_ARGUMENTS)
-    chunks = [{"name": "store", "args": text, "id": "c1", "index": 0, "type": "tool_call_chunk"}]
-    message = AIMessageChunk(content="", tool_call_chunks=chunks)  # pyright: ignore[reportArgumentType]
+    chunks = [ToolCallChunk(name="store", args=text, id="c1", index=0, type="tool_call_chunk")]
+    message = AIMessageChunk(content="", tool_call_chunks=chunks)
 
     recorded = json.loads(encode_payload(RecordedToolCalls([_store()]).within(message)))
 

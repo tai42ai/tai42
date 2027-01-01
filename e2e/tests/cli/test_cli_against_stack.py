@@ -25,7 +25,7 @@ from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_json, cli_refusal
 
-from ._cli_support import run_cli  # pyright: ignore[reportMissingImports]
+from ._cli_support import run_cli
 
 pytestmark = pytest.mark.needs("cli", "kind:identity", "setting:seeded-access-control")
 

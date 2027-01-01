@@ -46,8 +46,8 @@ from tai42_e2e.session_files import session_file
 from tai42_e2e.session_setup import close, opened, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import run_tai
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_kinds.names import FAKE_KIND
+from tai42_e2e_waiting import wait_for_async
 
 from ._market_support import FIXTURE_INDEX_LEG, plugin_absent, uninstall_complete
 
@@ -133,8 +133,8 @@ async def _update(stack: TaiStack, version: str) -> Any:
     return await stack.api().post("/api/marketplace/update", json={"ref": RHO_REF, "version": version}, timeout=240.0)
 
 
+@pytest.mark.usefixtures("skill_fixtures_seeded")
 async def test_an_installed_skill_reaches_a_session_through_a_template_and_leaves_with_its_uninstall(
-    skill_fixtures_seeded: None,
     marketplace_skills_stack: TaiStack,
     uniq: Callable[[str], str],
     tmp_path: Path,
@@ -199,8 +199,9 @@ async def test_an_installed_skill_reaches_a_session_through_a_template_and_leave
     )
 
 
+@pytest.mark.usefixtures("skill_fixtures_seeded")
 async def test_an_install_of_a_skill_whose_folder_ships_no_file_is_refused_and_unwound(
-    skill_fixtures_seeded: None, marketplace_skills_stack: TaiStack
+    marketplace_skills_stack: TaiStack,
 ) -> None:
     stack = marketplace_skills_stack
     body = {"ref": SIGMA_REF, "version": SIGMA_VERSION}
@@ -214,8 +215,9 @@ async def test_an_install_of_a_skill_whose_folder_ships_no_file_is_refused_and_u
     assert SIGMA_SKILL not in {row["name"] for row in await stack.api().get("/api/skills")}
 
 
+@pytest.mark.usefixtures("skill_fixtures_seeded")
 async def test_an_install_of_a_skill_on_a_deployment_without_stored_files_is_refused_before_pip(
-    skill_fixtures_seeded: None, marketplace_no_store_stack: TaiStack
+    marketplace_no_store_stack: TaiStack,
 ) -> None:
     stack = marketplace_no_store_stack
     body = {"ref": RHO_REF, "version": RHO_V1_VERSION}

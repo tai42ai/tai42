@@ -34,7 +34,7 @@ import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Final
+from typing import Final, override
 
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
@@ -162,6 +162,7 @@ class LocalSandbox(ManagedSandbox):
     async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
         return os.path.lexists(_durable_disk(self._root(), workspace_key, disk))
 
+    @override
     async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
         root = self._root()
         path = _durable_disk(root, workspace_key, disk)
@@ -295,6 +296,7 @@ class LocalSandbox(ManagedSandbox):
             with _step("write the namespace's rules"):
                 await write_rule_lists(directory, lists, owner=owner)
 
+    @override
     async def _describe_compute(
         self, provider_ref: ProviderRef
     ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
@@ -330,6 +332,7 @@ class LocalSandbox(ManagedSandbox):
 
     # -- the prepared environments -------------------------------------------------
 
+    @override
     async def _prepare_environment(
         self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
     ) -> ReadyEnvironment:
@@ -389,6 +392,7 @@ class LocalSandbox(ManagedSandbox):
             raise
         await end_compute(ref)
 
+    @override
     async def _environment_stands(self, cache_key: str, environment: ReadyEnvironment) -> bool:
         return os.path.lexists(HostEnvironments(self._root()).directory(cache_key))
 

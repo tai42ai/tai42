@@ -28,12 +28,14 @@
  * integrity map is ALSO the asset door's serving allowlist, so a file missing
  * from it is a file the browser can never fetch.
  */
-import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
-import { build } from 'vite';
+import { fileURLToPath } from 'node:url';
+
 import react from '@vitejs/plugin-react';
+import { build } from 'vite';
+
+import { integrityOf, PACKAGE_NAME, readPluginVersion } from './bundle-manifest.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, '..');
@@ -42,53 +44,36 @@ const entryFile = resolve(srcDir, 'index.tsx');
 const outDir = resolve(repoRoot, 'src', 'tai42_channel_web', 'public');
 const MANIFEST_FILENAME = 'public-manifest.json';
 
-/** MUST equal the Python package name — the page loader reads the manifest from
- * inside that package, and the freshness gate pins the two together. */
-const PACKAGE_NAME = 'tai42_channel_web';
-
 /** The modules that MUST end up inside the bundle. A standalone page has no
  * import map, so any one of these left as a bare specifier is an unresolvable
  * import at load time — a blank page. */
 const MUST_BE_BUNDLED = ['react', 'react-dom', 'react/jsx-runtime', '@tai42/studio-sdk'];
+
+/** The ways minified code imports one of them: both import positions (`import "x"`,
+ * `from "x"`) in both quote styles. */
+const EXTERNAL_IMPORTS = MUST_BE_BUNDLED.flatMap((specifier) =>
+  ['from', 'import'].flatMap((keyword) =>
+    ['"', "'"].map((quote) => ({ specifier, code: `${keyword}${quote}${specifier}${quote}` })),
+  ),
+);
 
 /** A stylesheet reference to anything but this origin — the page's CSP forbids
  * every foreign origin, so such a URL could only ever be a blocked request. */
 const FOREIGN_URL_RE = /url\(\s*['"]?(?:[a-z][a-z0-9+.-]*:)?\/\//i;
 const REMOTE_IMPORT_RE = /@import\s+(?:url\(\s*)?['"]?(?:[a-z][a-z0-9+.-]*:)?\/\//i;
 
-/** Read the plugin's own version from its pyproject so pyproject stays the single
- * version source and the public manifest can never drift from the Python package. */
-function readPluginVersion() {
-  const source = readFileSync(resolve(repoRoot, 'pyproject.toml'), 'utf8');
-  const match = /^version\s*=\s*"([^"]+)"/m.exec(source);
-  if (match === null) {
-    throw new Error('could not read version from pyproject.toml');
-  }
-  return match[1];
-}
-
-function sha384(bytes) {
-  return 'sha384-' + createHash('sha384').update(bytes).digest('base64');
-}
-
 /**
  * Assert no shared module survived as a bare import specifier in the emitted JS.
- * Both quote styles and both import positions (`import "x"`, `from "x"`) are
- * checked, so a minifier's choice cannot slip one past. Throws on any hit.
+ * Throws on any hit.
+ *
+ * @param {[name: string, source: string][]} files
  */
 function assertSelfContainedJs(files) {
-  const violations = [];
-  for (const [name, source] of files) {
-    for (const specifier of MUST_BE_BUNDLED) {
-      for (const quote of ['"', "'"]) {
-        for (const keyword of ['from', 'import']) {
-          if (source.includes(`${keyword}${quote}${specifier}${quote}`)) {
-            violations.push(`${name}: '${specifier}' is still an external import`);
-          }
-        }
-      }
-    }
-  }
+  const violations = files.flatMap(([name, source]) =>
+    EXTERNAL_IMPORTS.filter(({ code }) => source.includes(code)).map(
+      ({ specifier }) => `${name}: '${specifier}' is still an external import`,
+    ),
+  );
   if (violations.length > 0) {
     throw new Error(
       'the chat page bundle is not self-contained (the page has no import map):\n' +
@@ -102,6 +87,8 @@ function assertSelfContainedJs(files) {
  * absolute/protocol-relative `url()` and no remote `@import`. Anything it named
  * would be refused by the page's `default-src 'none'` CSP at runtime, which
  * shows up as a missing font or image rather than as a build failure.
+ *
+ * @param {string} cssPath
  */
 function assertSameOriginCss(cssPath) {
   const css = readFileSync(cssPath, 'utf8');
@@ -170,27 +157,24 @@ async function main() {
   const emitted = readdirSync(outDir);
   const jsFiles = emitted.filter((name) => name.endsWith('.js'));
   const entries = jsFiles.filter((name) => !name.includes('-chunk-'));
-  if (entries.length !== 1) {
+  const [entry] = entries;
+  if (entry === undefined || entries.length !== 1) {
     throw new Error(
       `expected exactly one emitted JS entry, got ${entries.length}: ${jsFiles.join(', ')}`,
     );
   }
-  const entry = entries[0];
 
   const styles = emitted.filter((name) => name.endsWith('.css'));
-  if (styles.length !== 1) {
+  const [stylesheet] = styles;
+  if (stylesheet === undefined || styles.length !== 1) {
     throw new Error(
       `expected exactly one emitted CSS asset, got ${styles.length}: ${styles.join(', ')}`,
     );
   }
-  assertSameOriginCss(resolve(outDir, styles[0]));
+  assertSameOriginCss(resolve(outDir, stylesheet));
   assertSelfContainedJs(jsFiles.map((name) => [name, readFileSync(resolve(outDir, name), 'utf8')]));
 
-  const integrity = {};
-  for (const name of emitted) {
-    if (name === MANIFEST_FILENAME) continue;
-    integrity[name] = sha384(readFileSync(resolve(outDir, name)));
-  }
+  const integrity = integrityOf(outDir, MANIFEST_FILENAME);
 
   // The page LINKS the entry and every stylesheet, and the door serves ONLY
   // integrity-listed names — so a miss here would 404 in the browser.

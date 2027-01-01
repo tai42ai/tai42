@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from tai42_contract.errors import CallerFacingError
-from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec, RouteDecl
+from tai42_contract.plugins import PluginItemKind, PluginSpec, RouteDecl, RoutesDecl
 from tai42_kit.plugins import PLUGIN_SPEC_FILENAME, parse_plugin_spec
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
@@ -168,7 +168,7 @@ async def build_mount_map(
     called once per top-level package, whose modules share the spec.
     """
     specs: dict[str, PluginSpec | None] = {}
-    resolved: dict[str, tuple[str, PluginItem]] = {}
+    resolved: dict[str, tuple[str, str, RoutesDecl]] = {}
     for module in manifest_modules:
         if module in resolved:
             continue
@@ -178,34 +178,38 @@ async def build_mount_map(
         spec = specs[top_level]
         if spec is None:
             continue
-        item = _route_item_for_module(spec, module)
-        if item is None:
+        declared = _routes_declared_for_module(spec, module)
+        if declared is None:
             continue
-        resolved[module] = (spec.ref, item)
+        item_name, routes = declared
+        resolved[module] = (spec.ref, item_name, routes)
 
     overrides = await load_overrides() if resolved else {}
-    mapping = {module: _binding_for_item(ref, item, overrides.get(ref, {})) for module, (ref, item) in resolved.items()}
+    mapping = {
+        module: _binding_for_item(ref, item_name, routes, overrides.get(ref, {}))
+        for module, (ref, item_name, routes) in resolved.items()
+    }
     _reject_reserved_public_routes(mapping, reserved_prefixes)
     return mapping
 
 
-def _binding_for_item(ref: str, item: PluginItem, route_mounts: Mapping[str, str]) -> MountBinding:
-    assert item.routes is not None  # noqa: S101 only a route-declaring item binds
-    base = route_mounts.get(item.name, item.routes.base)
+def _binding_for_item(ref: str, item_name: str, routes: RoutesDecl, route_mounts: Mapping[str, str]) -> MountBinding:
     return MountBinding(
         owner_ref=ref,
-        item_name=item.name,
-        base=base,
-        declared_routes=tuple(item.routes.paths),
+        item_name=item_name,
+        base=route_mounts.get(item_name, routes.base),
+        declared_routes=tuple(routes.paths),
     )
 
 
-def _route_item_for_module(spec: PluginSpec, module: str) -> PluginItem | None:
-    """The item of ``spec`` declaring routes whose module is ``module``, or ``None``.
+def _routes_declared_for_module(spec: PluginSpec, module: str) -> tuple[str, RoutesDecl] | None:
+    """The name and the routes of the item of ``spec`` whose module is ``module``, or ``None`` when it declares none.
 
     A module of a route-less item, or of no item, binds nothing.
     """
-    return next((item for item in spec.provides if item.module == module and item.routes is not None), None)
+    return next(
+        ((item.name, item.routes) for item in spec.provides if item.module == module and item.routes is not None), None
+    )
 
 
 def packaged_spec_for_module(module: str) -> PluginSpec | None:

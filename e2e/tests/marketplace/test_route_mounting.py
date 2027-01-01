@@ -44,7 +44,7 @@ from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._market_support import FIXTURE_INDEX_LEG, persisted_manifest, plugin_absent, uninstall_complete
 
@@ -148,8 +148,8 @@ async def _uninstall_clean(stack: TaiStack, ref: str, package: str) -> None:
 
 
 @pytest.mark.needs("setting:router-spa-catch-all-last", "process", "files")
+@pytest.mark.usefixtures("route_fixtures_seeded")
 async def test_remap_serves_at_new_base_and_survives_restart(
-    route_fixtures_seeded: None,
     router_merge_stack: TaiStack,
 ) -> None:
     stack = router_merge_stack
@@ -205,8 +205,8 @@ async def test_remap_serves_at_new_base_and_survives_restart(
 
 
 @pytest.mark.needs("setting:router-spa-catch-all-last")
+@pytest.mark.usefixtures("route_fixtures_seeded")
 async def test_plugin_routes_survive_in_process_config_reload(
-    route_fixtures_seeded: None,
     router_merge_stack: TaiStack,
 ) -> None:
     # A route-carrying plugin, hot-loaded, must KEEP serving its routes across a plain
@@ -243,8 +243,8 @@ async def test_plugin_routes_survive_in_process_config_reload(
 
 
 @pytest.mark.needs("setting:router-spa-catch-all-last", "setting:fixture-plugin:theta")
+@pytest.mark.usefixtures("route_fixtures_seeded")
 async def test_route_collision_then_remap_installs_both(
-    route_fixtures_seeded: None,
     router_merge_stack: TaiStack,
 ) -> None:
     stack = router_merge_stack
@@ -305,8 +305,8 @@ async def test_route_collision_then_remap_installs_both(
 
 
 @pytest.mark.needs("kind:identity", "setting:seeded-access-control")
+@pytest.mark.usefixtures("route_fixtures_seeded")
 async def test_public_acceptance_and_per_method_pin(
-    route_fixtures_seeded: None,
     marketplace_authz_stack: TaiStack,
 ) -> None:
     stack = marketplace_authz_stack
@@ -357,8 +357,8 @@ async def test_public_acceptance_and_per_method_pin(
 
 
 @pytest.mark.needs("setting:router-spa-catch-all-last")
+@pytest.mark.usefixtures("route_fixtures_seeded")
 async def test_update_adding_public_route_requires_acceptance_of_only_the_new_row(
-    route_fixtures_seeded: None,
     router_merge_stack: TaiStack,
 ) -> None:
     stack = router_merge_stack

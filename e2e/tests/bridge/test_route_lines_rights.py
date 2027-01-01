@@ -20,9 +20,9 @@ from tai42_e2e.session_setup import person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_json, cli_refusal, run_tai
 
-from ..access_control._rbac_support import create_role  # noqa: TID252 the roles' own door
-from ..agent_templates._conversions_support import PDF_TO_TEXT  # noqa: TID252 the same conversions
-from ..media_formats._media_formats_support import PDF, PNG, TEXT  # noqa: TID252 the media formats' own names
+from ..access_control._rbac_support import create_role
+from ..agent_templates._conversions_support import PDF_TO_TEXT
+from ..media_formats._media_formats_support import PDF, PNG, TEXT
 from ._bridge_support import BridgeHarness
 from ._conversion_route_support import PDF_TO_PNG, Line, slug
 

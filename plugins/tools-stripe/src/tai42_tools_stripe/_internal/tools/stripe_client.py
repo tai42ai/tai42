@@ -5,6 +5,9 @@ lists Checkout Sessions, creates, lists and deletes webhook endpoints, asserts a
 ``livemode`` against the configured key's mode, builds the whitelisted answer, and POSTs it to the
 interaction callback door under the platform's callback pin with a bounded transient retry.
 
+Every call to Stripe carries the secret key (``Authorization: Bearer``), and the callback POST the
+bridge secret (``X-TAI-Bridge-Secret``).
+
 Facts pinned here are read from Stripe's published docs (https://docs.stripe.com) and nowhere else:
 
 - GA API version ``2026-06-24.dahlia`` (docs.stripe.com/api/versioning), sent as ``Stripe-Version``.
@@ -26,8 +29,8 @@ import asyncio
 import hashlib
 import json
 import logging
-import random
-from typing import Any, cast
+import secrets
+from typing import Any
 from urllib.parse import quote, urlencode
 
 from curl_cffi import CurlError
@@ -35,7 +38,7 @@ from pydantic import Field, SecretStr
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors import ResolvedConnection
-from tai42_kit.clients.impl.curl import CurlClient
+from tai42_kit.clients import request_once
 from tai42_kit.interactions import pin_callback_url
 from tai42_kit.net.transient_http import is_transient_status, retry_after_seconds
 from tai42_kit.settings import TaiBaseSettings, settings_cache
@@ -70,7 +73,7 @@ _LIST_PAGE_CEILING = 50
 # Indirection points so tests can observe the backoff without waiting and make the jitter
 # deterministic; nothing else reads them.
 _sleep = asyncio.sleep
-_rng = random.Random()  # noqa: S311 non-cryptographic randomness (jitter/backoff/id)
+_rng = secrets.SystemRandom()
 
 
 class StripeLivemodeMismatchError(Exception):
@@ -131,7 +134,7 @@ def stripe_settings() -> StripeSettings:
 
 
 #: The field of the connector's way that holds the pasted Stripe secret key.
-SECRET_KEY_FIELD = "secret_key"  # noqa: S105 the name of a field, not a secret value
+SECRET_KEY_FIELD = "secret_key"  # noqa: S105 - what the connector calls the field, no key
 
 
 def _secret_key(connection: ResolvedConnection) -> str:
@@ -173,40 +176,55 @@ def _assert_livemode(connection: ResolvedConnection, obj: dict[str, Any]) -> Non
     expected = _expected_livemode(connection)
     actual = obj.get("livemode")
     if not isinstance(actual, bool):
-        raise ValueError(f"Stripe object 'livemode' is missing or not a boolean: {actual!r}")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        raise ValueError(f"Stripe object 'livemode' is missing or not a boolean: {actual!r}")  # noqa: TRY004 - Stripe's answer, which may lack the field whole
     if actual != expected:
         raise StripeLivemodeMismatchError(
             f"Stripe object livemode is {actual} but the configured key expects livemode {expected}"
         )
 
 
-async def _http_request(
-    method: str,
-    url: str,
-    *,
-    headers: dict[str, str],
-    data: str | None = None,
-    params: dict[str, str] | None = None,
-) -> tuple[int, dict[str, str], str]:
-    """Issue one request through a fresh curl session and return ``(status, lowercased headers, body text)``.
+def require_charge(amount: int, currency: str) -> None:
+    """Raise unless ``amount`` is at least 1 and ``currency`` a 3-letter lowercase ISO code."""
+    if amount < 1:
+        raise ValueError(f"amount must be at least 1 (currency's smallest unit); got {amount}")
+    if not (isinstance(currency, str) and len(currency) == 3 and currency.isalpha() and currency.islower()):
+        raise ValueError(f"currency must be a 3-letter lowercase ISO code; got {currency!r}")
 
-    Redirects are OFF: the callback POST carries ``X-TAI-Bridge-Secret`` and both
-    Stripe calls carry ``Authorization: Bearer <key>``, and libcurl replays custom headers across a
-    redirect hop -- a 302 off a validated origin would hand those headers to another host.
+
+def _headers(connection: ResolvedConnection) -> dict[str, str]:
+    """What every call to Stripe carries: the secret key of ``connection`` and the pinned API version."""
+    return {"Authorization": f"Bearer {_secret_key(connection)}", "Stripe-Version": STRIPE_API_VERSION}
+
+
+async def _stripe_json(
+    method: str,
+    path: str,
+    *,
+    act: str,
+    headers: dict[str, str],
+    form: list[tuple[str, str]] | None = None,
+    params: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The JSON Stripe answers one request to ``/v1/{path}`` with; ``form`` is sent form-encoded.
+
+    A non-2xx raises loudly naming ``act``, with Stripe's status and message; no request-header content is
+    ever echoed.
     """
-    session_ctx = tai42_app.clients.client_ctx(CurlClient, session_params={}, fresh=True)
-    async with session_ctx as session:
-        resp = await session.request(
-            url=url,
-            method=cast("Any", method),
-            headers=headers,
-            data=data,
-            params=params,
-            timeout=stripe_settings().request_timeout_seconds,
-            allow_redirects=False,
-        )
-        resp_headers = {key.lower(): value for key, value in resp.headers.items() if value is not None}
-        return resp.status_code, resp_headers, resp.text
+    data: str | None = None
+    if form is not None:
+        headers = {**headers, "Content-Type": "application/x-www-form-urlencoded"}
+        data = urlencode(form)
+    status, _resp_headers, text = await request_once(
+        method,
+        f"{stripe_settings().api_base}/v1/{path}",
+        headers=headers,
+        data=data,
+        params=params,
+        timeout=stripe_settings().request_timeout_seconds,
+    )
+    if not 200 <= status < 300:
+        raise ValueError(f"Stripe {act} failed: HTTP {status} {text}")
+    return json.loads(text)
 
 
 async def create_checkout_session(
@@ -244,17 +262,13 @@ async def create_checkout_session(
         pairs.append((f"metadata[{key}]", value))
 
     idempotency_key = "tai-" + hashlib.sha256(idempotency_basis.encode()).hexdigest()
-    headers = {
-        "Authorization": f"Bearer {_secret_key(connection)}",
-        "Stripe-Version": STRIPE_API_VERSION,
-        "Idempotency-Key": idempotency_key,
-        "Content-Type": "application/x-www-form-urlencoded",
-    }
-    url = f"{stripe_settings().api_base}/v1/checkout/sessions"
-    status, _resp_headers, text = await _http_request("POST", url, headers=headers, data=urlencode(pairs))
-    if not 200 <= status < 300:
-        raise ValueError(f"Stripe checkout session create failed: HTTP {status} {text}")
-    return json.loads(text)
+    return await _stripe_json(
+        "POST",
+        "checkout/sessions",
+        act="checkout session create",
+        headers={**_headers(connection), "Idempotency-Key": idempotency_key},
+        form=pairs,
+    )
 
 
 async def expire_checkout_session(connection: ResolvedConnection, session_id: str) -> dict[str, Any]:
@@ -265,59 +279,49 @@ async def expire_checkout_session(connection: ResolvedConnection, session_id: st
     other non-2xx -- never caught, never remapped to success. No request-header content is ever
     echoed into the raised text.
     """
-    headers = {
-        "Authorization": f"Bearer {_secret_key(connection)}",
-        "Stripe-Version": STRIPE_API_VERSION,
-    }
     # ``session_id`` is caller input; percent-encode the whole segment (``safe=""`` encodes ``/ ? #``)
     # so it cannot escape into a different API path.
-    url = f"{stripe_settings().api_base}/v1/checkout/sessions/{quote(session_id, safe='')}/expire"
-    status, _resp_headers, text = await _http_request("POST", url, headers=headers)
-    if not 200 <= status < 300:
-        raise ValueError(f"Stripe checkout session expire failed: HTTP {status} {text}")
-    return json.loads(text)
+    path = f"checkout/sessions/{quote(session_id, safe='')}/expire"
+    return await _stripe_json("POST", path, act="checkout session expire", headers=_headers(connection))
+
+
+async def _list_all(
+    connection: ResolvedConnection, path: str, *, what: str, page_bound: str, narrowing: dict[str, str]
+) -> list[dict[str, Any]]:
+    """GET every object of Stripe's list at ``path``, narrowed by ``narrowing``.
+
+    Follows Stripe's ``starting_after`` cursor. The loop terminates on ``has_more == false`` and on an empty
+    page, and RAISES at a hard ceiling of ``_LIST_PAGE_CEILING`` pages rather than truncating the listing
+    silently. ``what`` names the listed object in every error, and ``page_bound`` what the ceiling bounds.
+    """
+    headers = _headers(connection)
+    objects: list[dict[str, Any]] = []
+    params = {**narrowing, "limit": str(_LIST_LIMIT)}
+    for _ in range(_LIST_PAGE_CEILING):
+        payload = await _stripe_json("GET", path, act=f"{what} list", headers=headers, params=params)
+        page = payload.get("data") or []
+        objects.extend(page)
+        if not page or not payload.get("has_more"):
+            return objects
+        params["starting_after"] = page[-1]["id"]
+    raise ValueError(f"Stripe {what} list exceeded its {_LIST_PAGE_CEILING}-page ceiling {page_bound}")
 
 
 async def list_checkout_sessions(connection: ResolvedConnection, created_gte: int) -> list[dict[str, Any]]:
     """GET all completed Checkout Sessions created at or after ``created_gte`` (unix seconds).
 
-    Follows Stripe's ``starting_after`` cursor.
     ``status=complete`` narrows server-side (only a completed session can be paid); the caller
-    still tests ``payment_status == "paid"`` because they are different fields. The loop terminates
-    on ``has_more == false`` and on an empty page, and RAISES at a hard ceiling of
-    ``_LIST_PAGE_CEILING`` pages -- naming the ceiling and the ``created_gte`` it was listing from,
-    which is all this function holds -- rather than truncating a reconciliation run silently.
+    still tests ``payment_status == "paid"`` because they are different fields. A listing past the page
+    ceiling RAISES, naming the ceiling and the ``created_gte`` it was listing from, which is all this
+    function holds.
     """
-    url = f"{stripe_settings().api_base}/v1/checkout/sessions"
-    headers = {
-        "Authorization": f"Bearer {_secret_key(connection)}",
-        "Stripe-Version": STRIPE_API_VERSION,
-    }
-    sessions: list[dict[str, Any]] = []
-    starting_after: str | None = None
-    pages = 0
-    while True:
-        if pages >= _LIST_PAGE_CEILING:
-            raise ValueError(
-                f"Stripe checkout session list exceeded its {_LIST_PAGE_CEILING}-page ceiling "
-                f"({_LIST_PAGE_CEILING * _LIST_LIMIT} sessions) listing created[gte]={created_gte}"
-            )
-        params = {"created[gte]": str(created_gte), "status": "complete", "limit": str(_LIST_LIMIT)}
-        if starting_after is not None:
-            params["starting_after"] = starting_after
-        status, _resp_headers, text = await _http_request("GET", url, headers=headers, params=params)
-        if not 200 <= status < 300:
-            raise ValueError(f"Stripe checkout session list failed: HTTP {status} {text}")
-        payload = json.loads(text)
-        pages += 1
-        page = payload.get("data") or []
-        if not page:
-            break
-        sessions.extend(page)
-        if not payload.get("has_more"):
-            break
-        starting_after = page[-1]["id"]
-    return sessions
+    return await _list_all(
+        connection,
+        "checkout/sessions",
+        what="checkout session",
+        page_bound=f"({_LIST_PAGE_CEILING * _LIST_LIMIT} sessions) listing created[gte]={created_gte}",
+        narrowing={"created[gte]": str(created_gte), "status": "complete"},
+    )
 
 
 async def create_webhook_endpoint(
@@ -333,55 +337,24 @@ async def create_webhook_endpoint(
     """
     pairs: list[tuple[str, str]] = [("url", url)]
     pairs.extend(("enabled_events[]", event) for event in enabled_events)
-    headers = {
-        "Authorization": f"Bearer {_secret_key(connection)}",
-        "Stripe-Version": STRIPE_API_VERSION,
-        "Content-Type": "application/x-www-form-urlencoded",
-    }
-    endpoint_url = f"{stripe_settings().api_base}/v1/webhook_endpoints"
-    status, _resp_headers, text = await _http_request("POST", endpoint_url, headers=headers, data=urlencode(pairs))
-    if not 200 <= status < 300:
-        raise ValueError(f"Stripe webhook endpoint create failed: HTTP {status} {text}")
-    return json.loads(text)
+    return await _stripe_json(
+        "POST", "webhook_endpoints", act="webhook endpoint create", headers=_headers(connection), form=pairs
+    )
 
 
 async def list_webhook_endpoints(connection: ResolvedConnection) -> list[dict[str, Any]]:
-    """GET all of the account's webhook endpoints, following Stripe's ``starting_after`` cursor.
+    """GET all of the account's webhook endpoints.
 
-    Stripe never returns a signing ``secret`` on this call -- it is create-only. The loop terminates
-    on ``has_more == false`` and on an empty page, and RAISES at a hard ceiling of
-    ``_LIST_PAGE_CEILING`` pages -- naming the ceiling -- rather than truncating the listing silently.
+    Stripe never returns a signing ``secret`` on this call -- it is create-only. A listing past the page
+    ceiling RAISES, naming the ceiling.
     """
-    url = f"{stripe_settings().api_base}/v1/webhook_endpoints"
-    headers = {
-        "Authorization": f"Bearer {_secret_key(connection)}",
-        "Stripe-Version": STRIPE_API_VERSION,
-    }
-    endpoints: list[dict[str, Any]] = []
-    starting_after: str | None = None
-    pages = 0
-    while True:
-        if pages >= _LIST_PAGE_CEILING:
-            raise ValueError(
-                f"Stripe webhook endpoint list exceeded its {_LIST_PAGE_CEILING}-page ceiling "
-                f"({_LIST_PAGE_CEILING * _LIST_LIMIT} endpoints)"
-            )
-        params = {"limit": str(_LIST_LIMIT)}
-        if starting_after is not None:
-            params["starting_after"] = starting_after
-        status, _resp_headers, text = await _http_request("GET", url, headers=headers, params=params)
-        if not 200 <= status < 300:
-            raise ValueError(f"Stripe webhook endpoint list failed: HTTP {status} {text}")
-        payload = json.loads(text)
-        pages += 1
-        page = payload.get("data") or []
-        if not page:
-            break
-        endpoints.extend(page)
-        if not payload.get("has_more"):
-            break
-        starting_after = page[-1]["id"]
-    return endpoints
+    return await _list_all(
+        connection,
+        "webhook_endpoints",
+        what="webhook endpoint",
+        page_bound=f"({_LIST_PAGE_CEILING * _LIST_LIMIT} endpoints)",
+        narrowing={},
+    )
 
 
 async def delete_webhook_endpoint(connection: ResolvedConnection, endpoint_id: str) -> dict[str, Any]:
@@ -389,17 +362,10 @@ async def delete_webhook_endpoint(connection: ResolvedConnection, endpoint_id: s
 
     A non-2xx raises loudly with Stripe's status and message; no request-header content is echoed.
     """
-    headers = {
-        "Authorization": f"Bearer {_secret_key(connection)}",
-        "Stripe-Version": STRIPE_API_VERSION,
-    }
     # ``endpoint_id`` is caller input; percent-encode the whole segment (``safe=""`` encodes ``/ ? #``)
     # so it cannot escape into a different API path.
-    url = f"{stripe_settings().api_base}/v1/webhook_endpoints/{quote(endpoint_id, safe='')}"
-    status, _resp_headers, text = await _http_request("DELETE", url, headers=headers)
-    if not 200 <= status < 300:
-        raise ValueError(f"Stripe webhook endpoint delete failed: HTTP {status} {text}")
-    return json.loads(text)
+    path = f"webhook_endpoints/{quote(endpoint_id, safe='')}"
+    return await _stripe_json("DELETE", path, act="webhook endpoint delete", headers=_headers(connection))
 
 
 def build_answer_payload(session: dict[str, Any]) -> dict[str, Any]:
@@ -491,7 +457,9 @@ async def post_answer(callback_url: str, payload: dict[str, Any]) -> dict[str, A
     last_error: BaseException | None = None
     for attempt in range(_RETRY_ATTEMPTS):
         try:
-            status, resp_headers, text = await _http_request("POST", callback_url, headers=headers, data=body)
+            status, resp_headers, text = await request_once(
+                "POST", callback_url, headers=headers, data=body, timeout=stripe_settings().request_timeout_seconds
+            )
         except CurlError as exc:
             last_status, last_error = None, exc
             if attempt == _RETRY_ATTEMPTS - 1:

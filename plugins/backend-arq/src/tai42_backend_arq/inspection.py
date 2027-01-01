@@ -15,7 +15,7 @@ refused once running, since arq has no cancel that leaves a running job alone.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, override
 
 from arq.constants import abort_jobs_ss, in_progress_key_prefix
 from arq.jobs import Job, JobResult, JobStatus, ResultNotFound
@@ -251,6 +251,7 @@ class ArqInspection(BackendInspection):
             unconfirmed = f"Task {task_id} abort requested but not confirmed"
             return await _abort_outcome(job, task_id, timeout=arq_settings().task_timeout, unconfirmed=unconfirmed)
 
+    @override
     async def active_tasks(self, worker_name: str | None) -> dict[str, Any]:
         """Each running task's id, in id order, with its ``{"status": "in_progress"}``.
 

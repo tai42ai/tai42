@@ -38,6 +38,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from pydantic import BaseModel, ConfigDict
 from tai42_kit.db import component_binding, component_store_configured, database_password_env
 
+from tai42_skeleton.app.epoch import start_periodic_loop
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.marketplace.client import RegistryClient
 from tai42_skeleton.marketplace.errors import ListingNotFoundError, RegistryResponseError
@@ -211,33 +212,11 @@ def _spawn_poll_if_enabled() -> None:
         settings.url,
         settings.advisories_interval_s,
     )
-    task = asyncio.create_task(
-        _poll_loop(settings.advisories_interval_s, settings.url), name="tai-marketplace-advisories"
+    _poll_task = start_periodic_loop(
+        _poll_loop(settings.advisories_interval_s, settings.url),
+        name="tai-marketplace-advisories",
+        on_done=_on_poll_done,
     )
-    task.add_done_callback(_on_poll_done)
-    _poll_task = task
-    _register_task_with_epoch(task)
-
-
-def _register_task_with_epoch(task: asyncio.Task[None]) -> None:
-    """Register this poll task's cancel with the current epoch.
-
-    So the epoch retire cancels exactly the generation's own task and no timer outlives
-    its epoch. A no-op when no epoch is installed (a bare unit context). The task was
-    started on the serving loop, the loop the retire runs on, so the cancel awaits its end.
-    """
-    from tai42_skeleton.app.epoch import current_epoch_or_none
-
-    epoch = current_epoch_or_none()
-    if epoch is None:
-        return
-
-    async def _cancel() -> None:
-        if task.done():
-            return
-        await cancel_and_wait(task)
-
-    epoch.register_periodic_loop(_cancel)
 
 
 async def _cancel_and_await_poll_task() -> None:

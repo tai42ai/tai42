@@ -21,7 +21,7 @@ from tai42_kit.llm.checkpoint.stores.sqlite import SqliteFinishedThreadLedger, S
 from tai42_kit.llm.checkpoint.thread_marks import mark_threads_active, mark_threads_finished
 from tai42_kit.settings import reset_all_settings
 
-from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
+from ..env_gated_tiers import require_real_pg
 from ._real_redis import real_redis_url
 
 _T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
@@ -89,12 +89,20 @@ _FACTORIES: dict[str, Callable[[Path], AsyncIterator[Any]]] = {
     "memory": _memory_ledger,
     "sqlite": _sqlite_ledger,
     "redis": _redis_ledger,
-    "redis-server": pytest.param(_redis_server_ledger, marks=pytest.mark.integration),  # type: ignore[dict-item]
-    "postgres": pytest.param(_postgres_ledger, marks=pytest.mark.integration),  # type: ignore[dict-item]
+}
+# The ledgers over a real server.
+_SERVER_FACTORIES: dict[str, Callable[[Path], AsyncIterator[Any]]] = {
+    "redis-server": _redis_server_ledger,
+    "postgres": _postgres_ledger,
 }
 
 
-@pytest.fixture(params=list(_FACTORIES.values()), ids=list(_FACTORIES))
+@pytest.fixture(
+    params=[
+        *(pytest.param(factory, id=name) for name, factory in _FACTORIES.items()),
+        *(pytest.param(factory, id=name, marks=pytest.mark.integration) for name, factory in _SERVER_FACTORIES.items()),
+    ]
+)
 async def ledger(request, tmp_path) -> AsyncIterator[Any]:
     factory = request.param
     gen = factory(tmp_path)

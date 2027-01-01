@@ -16,7 +16,7 @@ from tai42_e2e.echo_routes import echo_route_body
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.keys import mint_admin_key
 from tai42_e2e.route_reply_texts import TOO_LARGE_TEXT
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._account_support import transcript_of
 

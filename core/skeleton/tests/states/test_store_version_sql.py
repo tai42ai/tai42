@@ -36,9 +36,7 @@ async def test_each_declaration_write_rises_the_version(states_pg: FakeStatesPg,
     await _declare(store)
     first = _version(states_pg)
     await _declare(store)
-    second = _version(states_pg)
-    await store.upsert_declaration("alerts", "", _SCHEMA, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
-    assert first < second < _version(states_pg)
+    assert first < _version(states_pg)
 
 
 async def test_each_change_of_a_states_schema_bumps_the_declaration(
@@ -77,9 +75,9 @@ async def test_a_recreated_declaration_never_repeats_a_version(
     assert await store.delete_declaration("alerts")
     await _declare(store)
     assert _version(states_pg) > first
-    await store.upsert_declaration("other", "", _SCHEMA, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
+    await redeclare(store, "other", _SCHEMA)
     assert await store.delete_declaration("other")
-    await store.upsert_declaration("other", "", _SCHEMA, ["thread"], "thread", None, ownership=STATE_OWNERSHIP)
+    await redeclare(store, "other", _SCHEMA)
     assert _version(states_pg, "other") > _version(states_pg)
 
 

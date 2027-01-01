@@ -48,8 +48,8 @@ from tai42_e2e.readiness import expected_fleet_present
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import BusWorker, bus_key_root
-from tai42_e2e.waiting import WaitTimeoutError, wait_absent_async
 from tai42_e2e.worker_lives import census_lives, lives_of
+from tai42_e2e_waiting import WaitTimeoutError, wait_absent_async
 
 from ._settings_schema_support import schema_field
 

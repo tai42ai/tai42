@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.conversations import ConversationRoute, TargetConversationConfig
+from tai42_contract.conversations import ConversationRoute, ConversationTargetKind, TargetConversationConfig
 from tai42_contract.interactions import MediaKind
 from tai42_contract.sessions import SessionInput, SessionRecord
 from tai42_contract.states import StateAttach, StateBinding
@@ -30,6 +30,7 @@ from tai42_skeleton.sessions.input_binding import BoundInput
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
 from tai42_skeleton.states.context import current_state_context
+from tai42_skeleton.states.service import StatesService
 
 from ..tools._fake_states_facet import FakeStates, fake_app
 from .conftest import (
@@ -68,10 +69,34 @@ class TargetConfigs:
         )
 
 
-def session_route(target_kind: str = "session") -> ConversationRoute:
+def session_route(target_kind: ConversationTargetKind = "session") -> ConversationRoute:
     """The ``line`` route: a ``session`` target naming :data:`SESSION`, or an ``agent`` target naming a template."""
     target_name = SESSION if target_kind == "session" else "helper"
-    return _channel_route(target_kind=target_kind).model_copy(update={"target_name": target_name})  # type: ignore[arg-type]
+    return _channel_route(target_kind=target_kind).model_copy(update={"target_name": target_name})
+
+
+def serve_session_route(
+    monkeypatch,
+    route: ConversationRoute,
+    *,
+    states: FakeStates | StatesService,
+    binding: StateBinding | None = None,
+    channel: FakeChannel | None = None,
+    multichannel: bool = False,
+) -> None:
+    """Serve ``route`` with its target configs serving ``binding``, under ``states``.
+
+    The reply's send and the reply window read ``channel``, a fresh one by default; the input act's admission reads a
+    media store holding no media.
+    """
+    channel = channel if channel is not None else FakeChannel()
+    _wire(
+        monkeypatch,
+        serve_stores(FakeManager(route), target_configs=TargetConfigs(binding, multichannel=multichannel)),
+        channel,
+    )
+    serve_media(monkeypatch, _HoldsNoMedia())
+    monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
 
 
 def wire_session_route(
@@ -83,20 +108,9 @@ def wire_session_route(
     channel: FakeChannel | None = None,
     multichannel: bool = False,
 ) -> FakeStates:
-    """Serve ``route`` with its target configs serving ``binding``, under ``states`` (one holding a note by default).
-
-    The reply's send and the reply window read ``channel``, a fresh one by default; the input act's admission reads a
-    media store holding no media.
-    """
+    """Serve ``route`` (:func:`serve_session_route`) under ``states``, one holding a note by default; return them."""
     states = states if states is not None else TurnStates(record={"note": "n1"})
-    channel = channel if channel is not None else FakeChannel()
-    _wire(
-        monkeypatch,
-        serve_stores(FakeManager(route), target_configs=TargetConfigs(binding, multichannel=multichannel)),
-        channel,
-    )
-    serve_media(monkeypatch, _HoldsNoMedia())
-    monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
+    serve_session_route(monkeypatch, route, states=states, binding=binding, channel=channel, multichannel=multichannel)
     return states
 
 

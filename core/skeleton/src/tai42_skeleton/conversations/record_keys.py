@@ -1,4 +1,4 @@
-"""Framework-free member decoding, thread-id parsing and route-resume helpers the record store shares.
+"""Framework-free thread-id parsing and route-resume helpers the record store shares.
 
 Shared by the record store's reads and prune passes — no Redis client, no
 settings, pure functions.
@@ -8,11 +8,6 @@ from __future__ import annotations
 
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, ThreadIdError, parse_thread_id
-
-
-def _member(value: str | bytes) -> str:
-    """A sorted-set member as text, whichever form the client is decoding into."""
-    return value.decode() if isinstance(value, bytes) else value
 
 
 def _thread_address_suffix(thread_id: str, route_name: str) -> str | None:

@@ -50,10 +50,10 @@ async def test_two_installations_on_one_redis_each_take_their_own_lock_in_one_in
     one, other = f"one-{uuid4().hex}", f"other-{uuid4().hex}"
     keys = [_run_as_installation(monkeypatch, one)]
     try:
-        assert await completer._complete_lock(30) is True  # pyright: ignore[reportPrivateUsage]
+        assert await completer._complete_lock(30) is True
 
         keys.append(_run_as_installation(monkeypatch, other))
-        assert await completer._complete_lock(30) is True  # pyright: ignore[reportPrivateUsage]
+        assert await completer._complete_lock(30) is True
     finally:
         await client.delete(*keys)
 
@@ -63,8 +63,8 @@ async def test_one_worker_of_an_installation_takes_the_lock_for_an_interval_on_t
 ) -> None:
     key = _run_as_installation(monkeypatch, f"one-{uuid4().hex}")
     try:
-        assert await completer._complete_lock(30) is True  # pyright: ignore[reportPrivateUsage]
-        assert await completer._complete_lock(30) is False  # pyright: ignore[reportPrivateUsage]
+        assert await completer._complete_lock(30) is True
+        assert await completer._complete_lock(30) is False
 
         assert 0 < await client.pttl(key) <= 30_000
     finally:

@@ -20,8 +20,8 @@ from tai42_e2e.session_log import event, event_names, events
 from tai42_e2e.session_setup import ACCOUNT_PASSWORD, close, opened, person, template
 from tai42_e2e.session_store import hold_released, stored_state
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e_fixtures.undeclared_door_names import UNDECLARED_DOOR, UNDECLARED_DOOR_INPUT_PATH
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 

@@ -26,14 +26,13 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, cast
+from typing import Any
 from urllib.parse import quote
 
 from pydantic import Field
 from pydantic_settings import SettingsConfigDict
-from tai42_contract.app import tai42_app
 from tai42_contract.connectors import ResolvedConnection
-from tai42_kit.clients.impl.curl import CurlClient
+from tai42_kit.clients import request_once
 from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 # The GitHub REST API version every request pins. Direct REST carries no SDK-pinned version, and an
@@ -79,7 +78,7 @@ def github_tools_settings() -> GithubToolsSettings:
 
 
 #: The field of the connector's way that holds the pasted GitHub token.
-TOKEN_FIELD = "token"  # noqa: S105 the name of a field, not a secret value
+TOKEN_FIELD = "token"  # noqa: S105 - the key the token is kept under, no token
 
 
 def _token(connection: ResolvedConnection) -> str:
@@ -135,34 +134,6 @@ def _hooks_url(owner: str, name: str) -> str:
     return f"{github_tools_settings().api_base}/repos/{quote(owner, safe='')}/{quote(name, safe='')}/hooks"
 
 
-async def _http_request(
-    method: str,
-    url: str,
-    *,
-    headers: dict[str, str],
-    data: str | None = None,
-) -> tuple[int, dict[str, str], str]:
-    """Issue one request through a fresh curl session and return ``(status, lowercased headers, body)``.
-
-    Redirects are OFF: every request carries ``Authorization: Bearer <token>`` and libcurl
-    replays custom headers across a redirect hop -- a 3xx off the pinned host would hand the
-    token to another host. A non-2xx is returned as its status and body (never raised here)
-    -- the caller decides what a status means.
-    """
-    session_ctx = tai42_app.clients.client_ctx(CurlClient, session_params={}, fresh=True)
-    async with session_ctx as session:
-        resp = await session.request(
-            url=url,
-            method=cast("Any", method),
-            headers=headers,
-            data=data,
-            timeout=github_tools_settings().request_timeout_seconds,
-            allow_redirects=False,
-        )
-        resp_headers = {key.lower(): value for key, value in resp.headers.items() if value is not None}
-        return resp.status_code, resp_headers, resp.text
-
-
 def _next_page_url(link_header: str | None) -> str | None:
     """The ``rel="next"`` URL from a ``Link`` response header, or ``None`` when there is none.
 
@@ -186,8 +157,12 @@ async def create_webhook(
     """
     owner, name = _split_repo(repo)
     body = json.dumps({"config": {"url": url, "content_type": "json", "secret": secret}, "events": events})
-    status, _resp_headers, text = await _http_request(
-        "POST", _hooks_url(owner, name), headers=_headers(connection, json_body=True), data=body
+    status, _resp_headers, text = await request_once(
+        "POST",
+        _hooks_url(owner, name),
+        headers=_headers(connection, json_body=True),
+        data=body,
+        timeout=github_tools_settings().request_timeout_seconds,
     )
     if not 200 <= status < 300:
         raise ValueError(f"GitHub webhook create failed: HTTP {status} {text}")
@@ -210,7 +185,12 @@ async def list_webhooks(connection: ResolvedConnection, repo: str) -> list[dict[
     while next_url is not None:
         if pages >= _LIST_PAGE_CEILING:
             raise ValueError(f"GitHub webhook list exceeded its {_LIST_PAGE_CEILING}-page ceiling for {repo!r}")
-        status, resp_headers, text = await _http_request("GET", next_url, headers=_headers(connection, json_body=False))
+        status, resp_headers, text = await request_once(
+            "GET",
+            next_url,
+            headers=_headers(connection, json_body=False),
+            timeout=github_tools_settings().request_timeout_seconds,
+        )
         if not 200 <= status < 300:
             raise ValueError(f"GitHub webhook list failed: HTTP {status} {text}")
         hooks.extend(
@@ -230,7 +210,12 @@ async def delete_webhook(connection: ResolvedConnection, repo: str, hook_id: int
     """
     owner, name = _split_repo(repo)
     url = f"{_hooks_url(owner, name)}/{hook_id}"
-    status, _resp_headers, text = await _http_request("DELETE", url, headers=_headers(connection, json_body=False))
+    status, _resp_headers, text = await request_once(
+        "DELETE",
+        url,
+        headers=_headers(connection, json_body=False),
+        timeout=github_tools_settings().request_timeout_seconds,
+    )
     if status != 204:
         raise ValueError(f"GitHub webhook delete failed: HTTP {status} {text}")
     return {"repo": repo, "hook_id": hook_id, "deleted": True}

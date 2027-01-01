@@ -6,7 +6,6 @@ The store is in memory and access control is on: ``a`` owns the state ``alerts``
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,7 +13,6 @@ from starlette.responses import Response
 from tai42_contract.states.models import AttachBody
 from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
 
-from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.operations import state_shares, state_templates, states
 from tai42_skeleton.routers import states as router
 from tai42_skeleton.states import views
@@ -26,7 +24,7 @@ from .._fakes.ownership_check import every_role_reads_every_feature
 from .._fakes.states_gate import set_states_service_gate
 from .._http_requests import json_request
 from .._http_responses import response_data, response_error, response_json
-from .fake_service_store import _STATE, FakeStatesStore, _template_doc
+from .fake_service_store import _STATE, FakeStatesStore, _template_doc, fake_store_of, states_facet_over
 
 _TYPED = "def t_size: length;"
 _COPY = "def t_size: length | .;"
@@ -44,10 +42,10 @@ _OF_A = {
 @pytest.fixture(autouse=True)
 async def store(svc: StatesService, monkeypatch: pytest.MonkeyPatch) -> FakeStatesStore:
     """``a``'s state with ``a``'s template attached and its jq file, every ownership write landing in the store."""
-    held: FakeStatesStore = svc._store  # type: ignore[assignment]
+    held = fake_store_of(svc)
     every_role_reads_every_feature(monkeypatch)
     every_owner_live(monkeypatch)
-    facet = StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
+    facet = states_facet_over(svc)
     for module in (states, state_templates, state_shares):
         monkeypatch.setattr(module, "states_facet", lambda: facet)
 

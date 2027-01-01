@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
+from langchain_core.language_models import FakeListChatModel
 from langchain_core.messages import AIMessage, AnyMessage
 
 
 def model_request(messages: list[AnyMessage]) -> ModelRequest:
-    """A request carrying ``messages``; the model is never invoked by a middleware, so a sentinel stands in."""
-    return ModelRequest(model=object(), messages=messages)  # type: ignore[arg-type]
+    """A request carrying ``messages``; the model is never invoked by a middleware, so one with no answer stands in."""
+    return ModelRequest(model=FakeListChatModel(responses=[]), messages=messages)
 
 
 def capturing_handler(seen: list[list[AnyMessage]]) -> Callable[[ModelRequest], ModelResponse]:

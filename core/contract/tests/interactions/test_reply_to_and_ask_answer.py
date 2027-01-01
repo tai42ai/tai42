@@ -14,6 +14,8 @@ from tai42_contract.interactions import ELICIT_META_REPLY_TO, AskAnswer
 from tai42_contract.interactions.models import InteractionResponse
 from tai42_contract.secrets import SecretValue
 
+from .._refusals import assert_frozen
+
 _SECRET = "s3cr3t-value-never-shown"
 
 
@@ -42,8 +44,7 @@ def test_reply_to_refuses_unknown_keys_and_is_frozen():
     with pytest.raises(ValidationError):
         ReplyTo.model_validate({"message_id": "m-1", "status": "not_found", "text": None, "extra": 1})
     quoted = ReplyTo(message_id="m-1", status=ReplyToStatus.NOT_FOUND, text=None)
-    with pytest.raises(ValidationError):
-        quoted.message_id = "m-2"  # type: ignore[misc]
+    assert_frozen(quoted)
 
 
 def test_reply_to_round_trips_through_json():

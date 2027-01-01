@@ -19,6 +19,7 @@ from tai42_skeleton.app.bus import subscribe as bus_subscribe
 
 from .._deployment_settings import turn_default_database_on
 from .kit_redis import KitFakeRedis
+from .refused_entry import RefusedEntry
 
 
 def client_ctx_raising(
@@ -26,10 +27,8 @@ def client_ctx_raising(
 ) -> Callable[..., AbstractAsyncContextManager[Any]]:
     """A ``client_ctx`` whose every opening raises a new ``error_type(message)``."""
 
-    @asynccontextmanager
-    async def client_ctx(client_cls: type, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
-        raise error_type(message)
-        yield  # pragma: no cover - unreachable, makes the function an async generator
+    def client_ctx(client_cls: type, *args: Any, **kwargs: Any) -> RefusedEntry:
+        return RefusedEntry(lambda: error_type(message))
 
     return client_ctx
 

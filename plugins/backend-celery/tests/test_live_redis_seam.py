@@ -34,10 +34,10 @@ import redis
 from celery import _state, states
 from celery.result import AsyncResult
 from tai42_kit.clients.impl.redis import ReentrantPubSub
+from tai42_kit.settings import reset_all_settings
 
 from tai42_backend_celery.core import inspection, task_door
 from tai42_backend_celery.core.redis_seam import KitRedisBackend, KitRedisTransport
-from tai42_backend_celery.core.settings import celery_settings
 
 from ._live_redis_worker import _app_on, _DropsFirstHandshake, _live_marks, _Relay, _result
 
@@ -100,7 +100,7 @@ def _open_door_on(app: Any, monkeypatch: pytest.MonkeyPatch, task_name: str) -> 
     # This process hosts the worker, which arms celery's guard against a wait inside a task.
     _state._set_task_join_will_block(False)
     monkeypatch.setenv("CELERY_QUEUE_NAME", app.conf.task_default_queue)
-    celery_settings.cache_clear()
+    reset_all_settings()
     monkeypatch.setattr(task_door, "celery_app", app)
     monkeypatch.setattr(inspection, "celery_app", app)
     monkeypatch.setattr(task_door, "tool_execution", app.tasks[task_name])
@@ -240,7 +240,7 @@ def _relayed_app(
             app.backend.client.connection_pool.disconnect()
             app.close()
             relay.close()
-            celery_settings.cache_clear()
+            reset_all_settings()
 
 
 def _wait_in_thread(result: Any) -> tuple[threading.Thread, dict[str, Any]]:
@@ -499,7 +499,7 @@ def _handshake_dropping_relay(broker_url: str) -> Iterator[tuple[_DropsFirstHand
             yield relay, f"redis://127.0.0.1:{relay.port}{upstream.path or '/0'}"
         finally:
             relay.close()
-            celery_settings.cache_clear()
+            reset_all_settings()
 
 
 def test_a_result_backend_command_whose_new_connection_drops_in_its_handshake_is_retried(

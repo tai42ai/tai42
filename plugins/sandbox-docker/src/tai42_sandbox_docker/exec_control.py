@@ -37,7 +37,7 @@ from collections.abc import Mapping, Sequence
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
 from tai42_kit.sandbox.exec_group_scripts import (
     kill_finding,

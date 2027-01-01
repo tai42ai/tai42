@@ -32,10 +32,10 @@ async def test_dead_by_default_raises_loudly() -> None:
     )  # provider is None
 
     with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
-        await manager.fetch_template("greeting.j2")
+        await manager.get_template_schema(template_id="greeting.j2")
 
 
-async def test_render_by_id_with_registered_provider() -> None:
+async def test_a_stored_text_renders_with_a_registered_provider() -> None:
     """A registered in-memory provider serves templates the manager renders."""
     registry = StorageRegistry()
 
@@ -54,7 +54,7 @@ async def test_render_by_id_with_registered_provider() -> None:
         load_served_media=unread_served_media,
     )
 
-    rendered = await manager.render_by_id("greeting.j2", {"name": "World"})
+    rendered = await manager.render_templated_text(TemplatedText(id="greeting.j2", kwargs={"name": "World"}))
     assert rendered == "Hello World!"
 
 
@@ -90,7 +90,7 @@ async def test_upload_then_render() -> None:
     )
 
     await manager.upload_template("msg.j2", "Count: {{ n }}")
-    rendered = await manager.render_by_id("msg.j2", {"n": 3})
+    rendered = await manager.render_templated_text(TemplatedText(id="msg.j2", kwargs={"n": 3}))
     assert rendered == "Count: 3"
 
 
@@ -141,7 +141,7 @@ async def test_load_accepts_clean_id() -> None:
 
 
 @pytest.mark.parametrize("key", ["./a", "a/../b", "a//b", "a/", "/a", ".", "a/.."])
-async def test_load_and_fetch_refuse_a_non_canonical_key_with_the_guard_message(key: str) -> None:
+async def test_load_and_schema_read_refuse_a_non_canonical_key_with_the_guard_message(key: str) -> None:
     from tai42_kit.template.path_guard import UnsafeTemplatePathError
 
     registry = StorageRegistry()
@@ -164,11 +164,11 @@ async def test_load_and_fetch_refuse_a_non_canonical_key_with_the_guard_message(
     with pytest.raises(UnsafeTemplatePathError) as loaded:
         await manager.load(key)
     assert str(loaded.value) == message
-    with pytest.raises(TemplateNotFoundError) as fetched:
-        await manager.fetch_template(key)
-    assert str(fetched.value) == message
-    assert isinstance(fetched.value.__cause__, UnsafeTemplatePathError)
-    assert await manager.fetch_template("a/b.txt") == "z"
+    with pytest.raises(TemplateNotFoundError) as read:
+        await manager.get_template_schema(template_id=key)
+    assert str(read.value) == message
+    assert isinstance(read.value.__cause__, UnsafeTemplatePathError)
+    assert await manager.render_templated_text(TemplatedText(id="a/b.txt")) == "z"
 
 
 async def test_resolve_image_rejects_traversal_id() -> None:
@@ -190,11 +190,11 @@ async def test_resolve_image_rejects_traversal_id() -> None:
         await manager.resolve_image("../x")
 
 
-# --- render/fetch/schema by-id containment guard (_load_by_id seam) ----------
+# --- render/schema by-id containment guard (_load_by_id seam) ----------
 
 
-async def test_render_and_fetch_by_id_reject_traversal() -> None:
-    """Every by-id read — fetch/render/schema/undeclared-vars — funnels through
+async def test_render_and_read_by_id_reject_traversal() -> None:
+    """Every by-id read — render/schema/undeclared-vars — funnels through
     ``_load_by_id``, which runs the id through ``safe_template_path`` BEFORE the
     provider. A ``../x`` id names no stored template: it is refused with the contract
     ``TemplateNotFoundError`` carrying the guard's reason, never passed into storage."""
@@ -217,21 +217,21 @@ async def test_render_and_fetch_by_id_reject_traversal() -> None:
         load_served_media=unread_served_media,
     )
 
-    with pytest.raises(TemplateNotFoundError) as fetched:
-        await manager.fetch_template("../x")
-    assert isinstance(fetched.value.__cause__, UnsafeTemplatePathError)
+    with pytest.raises(TemplateNotFoundError, match="non-canonical store key") as read:
+        await manager.get_template_schema(template_id="../x")
+    assert isinstance(read.value.__cause__, UnsafeTemplatePathError)
     with pytest.raises(TemplateNotFoundError, match="non-canonical store key"):
-        await manager.render_by_id("../x")
+        await manager.render_templated_text(TemplatedText(id="../x"))
     with pytest.raises(TemplateNotFoundError, match="non-canonical store key"):
         await manager._render_cache.compiled("../x")
     with pytest.raises(TemplateNotFoundError, match="non-canonical store key"):
-        await manager.get_template_schema(template_id="../x")
-    with pytest.raises(TemplateNotFoundError, match="non-canonical store key"):
         await manager.find_undeclared_variables(template_id="../x")
 
-    # A clean id still fetches and renders through the same seam.
-    assert await manager.fetch_template("greeting.j2") == "Hello {{ name }}!"
-    assert await manager.render_by_id("greeting.j2", {"name": "World"}) == "Hello World!"
+    # A clean id still reads and renders through the same seam.
+    assert await manager.find_undeclared_variables(template_id="greeting.j2") == {"name"}
+    assert (
+        await manager.render_templated_text(TemplatedText(id="greeting.j2", kwargs={"name": "World"})) == "Hello World!"
+    )
 
 
 async def test_delete_template_missing_is_noop_at_the_store_seam() -> None:

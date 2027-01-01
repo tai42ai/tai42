@@ -1,12 +1,13 @@
-"""``ChannelNotification`` — one fire-and-forget message handed to a channel + its caps."""
+"""``MessageContent``, what a message carries, and ``ChannelNotification``, one handed to a channel; their caps."""
 
 from __future__ import annotations
 
 import warnings
-from typing import Any
+from typing import Annotated, Any, ClassVar, Self
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, field_validator, model_validator
 
+from tai42_contract.channels.addresses import address_when_present, address_within_cap
 from tai42_contract.channels.composition import check_interactive_composition
 from tai42_contract.channels.options import (
     Option,
@@ -24,21 +25,13 @@ from tai42_contract.interactions.models import (
     MediaItem,
     Wording,
     check_form_tag,
-    check_media_list,
-    media_as_sent,
+    media_list_as_sent,
 )
 from tai42_contract.time_zone import normalize_optional_time_zone
 
 # Generous abuse bound on a notification's message text — not a UX limit; channels may
 # impose tighter limits. Caps what persists into replayed transcript streams.
 NOTIFICATION_MESSAGE_MAX_CHARS = 65536
-
-# Abuse bound on a notification address (``recipient``, ``sender_identity``) and the sink's
-# ``audience`` identity — short routing values, not message bodies. Each persists into the
-# replayed feed record and ``audience`` also becomes a per-identity Redis key, so an
-# unbounded value would bloat a stored frame or mint an oversized key.
-NOTIFICATION_ADDRESS_MAX_CHARS = 512
-
 
 with warnings.catch_warnings():
     # The ``schema`` field intentionally shadows pydantic's deprecated
@@ -48,7 +41,97 @@ with warnings.catch_warnings():
     # of its own warnings config — narrowly matched, never a blanket ignore.
     warnings.filterwarnings("ignore", message='Field name "schema"', category=UserWarning)
 
-    class ChannelNotification(BaseModel):
+    class MessageContent(BaseModel):
+        """What one message to a person carries: its text and the richer forms sent with it. Frozen.
+
+        :class:`ChannelNotification` adds where the message goes;
+        :class:`~tai42_contract.conversations.AnswerPart` is one message of a turn's answer.
+        ``_noun`` names the carrier in the refusals of :func:`check_interactive_composition`.
+        """
+
+        _noun: ClassVar[str] = "message"
+
+        model_config = ConfigDict(frozen=True)
+
+        message: str  # human-readable text; blank ("") ONLY for a content-only send (media/location carries it)
+        # display media sent WITH the message; None -> none
+        media: Annotated[list[MediaItem], AfterValidator(media_list_as_sent)] | None = None
+        location: LocationElement | None = None  # a shared geographic point; None -> none
+        template: ChannelTemplate | None = None  # out-of-window template send; None -> freeform
+        # flat tappable options (reply/link); None -> none
+        options: Annotated[list[Option] | None, AfterValidator(check_options)] = None
+        # a sectioned option list; None -> none
+        sections: Annotated[list[OptionSection] | None, AfterValidator(check_sections)] = None
+        # single media header above an interactive message; None -> none
+        header: Annotated[MediaItem | None, AfterValidator(check_header)] = None
+        # short trailing line under an interactive message; None -> none
+        footer: Annotated[str | None, AfterValidator(check_footer)] = None
+        # The form answer schema for an ask-less form; the submission enters the conversation as
+        # a participant message. Intentionally named ``schema`` (matches the payload it carries);
+        # shadows the deprecated ``BaseModel.schema()`` alias, which this model never uses.
+        schema: dict[str, Any] | None = None  # pyright: ignore[reportIncompatibleMethodOverride] - named for what it carries
+        # Per-send prefill/options over ``schema`` (the same :class:`ChannelDelivery` keeps),
+        # so an ask-less form can open already filled in; ride ONLY a form send (``schema``).
+        data: FormData | None = None
+        # The form's step layout over ``schema``, present only on a form send: each
+        # :class:`FormPage` names the top-level properties shown on one step.
+        pages: list[FormPage] | None = None
+        # Caller-set opaque per-send correlation for a form send: the channel carries it with
+        # the form and hands it back BESIDE the submission on accept. The platform never
+        # interprets it, only bounds it (:func:`check_form_tag`); rides ONLY a form send
+        # (``schema`` present). None -> no tag.
+        form_tag: Annotated[str, AfterValidator(check_form_tag)] | None = None
+        # The caller's words for this message's platform-drawn texts, grouped by what each
+        # decorates (:class:`~tai42_contract.interactions.models.wording.Wording`). Each member is
+        # admitted only on the surface that draws it (a form ``schema``, a flat
+        # ``options`` list, or a sectioned ``sections`` list), the shared admission the composition
+        # rule reads. None -> each surface shows its own word.
+        wording: Wording | None = None
+        # The time zone of the people the form is sent to, an IANA key: what its dates and times are
+        # read in where a surface does not know the person's own zone. Rides ONLY a form send.
+        time_zone: Annotated[str | None, AfterValidator(normalize_optional_time_zone)] = None
+
+        @field_validator("message")
+        @classmethod
+        def _message_valid(cls, value: str) -> str:
+            # Length cap only; whether a BLANK message is admissible depends on ``media`` (a
+            # media-only send carries no text) and is decided in :meth:`_check_composition` once
+            # every field is bound.
+            if len(value) > NOTIFICATION_MESSAGE_MAX_CHARS:
+                raise ValueError(
+                    f"message must be at most {NOTIFICATION_MESSAGE_MAX_CHARS} characters, got {len(value)}"
+                )
+            return value
+
+        @field_validator("schema")
+        @classmethod
+        def _schema_non_empty(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+            # None means no form; a present schema is a non-empty dict — the same bound the
+            # ask-path ChannelDelivery enforces. The deep shape is the sender's shared
+            # channel-deliverable subset walk, never re-implemented here.
+            if value is not None and not value:
+                raise ValueError("schema must be a non-empty dict when present")
+            return value
+
+        @model_validator(mode="after")
+        def _check_composition(self) -> Self:
+            check_interactive_composition(
+                message=self.message,
+                media=self.media,
+                location=self.location,
+                template=self.template,
+                options=self.options,
+                sections=self.sections,
+                schema=self.schema,
+                header=self.header,
+                footer=self.footer,
+                wording=self.wording,
+                has_pages=self.pages is not None,
+                noun=self._noun,
+            )
+            return self
+
+    class ChannelNotification(MessageContent):
         """One fire-and-forget message handed to a channel.
 
         A notification carries no interaction, no ticket, no ``callback_url`` and
@@ -116,143 +199,16 @@ with warnings.catch_warnings():
         channel — never silently downgraded.
         """
 
-        model_config = ConfigDict(frozen=True)
+        _noun: ClassVar[str] = "notification"
 
-        message: str  # human-readable text; blank ("") ONLY for a content-only send (media/location carries it)
         recipient: str | None = None  # caller-requested address; None -> plugin default
         sender_identity: str | None = None  # internal sending identity; None -> plugin default
-        media: list[MediaItem] | None = None  # display media sent WITH the message; None -> none
-        location: LocationElement | None = None  # a shared geographic point; None -> none
-        template: ChannelTemplate | None = None  # out-of-window template send; None -> freeform
-        options: list[Option] | None = None  # flat tappable options (reply/link); None -> none
-        sections: list[OptionSection] | None = None  # a sectioned option list; None -> none
-        header: MediaItem | None = None  # single media header above an interactive message; None -> none
-        footer: str | None = None  # short trailing line under an interactive message; None -> none
-        # The form answer schema for an ask-less form; the submission enters the conversation as
-        # a participant message. Intentionally named ``schema`` (matches the payload it carries);
-        # shadows the deprecated ``BaseModel.schema()`` alias, which this model never uses.
-        schema: dict[str, Any] | None = None  # pyright: ignore[reportIncompatibleMethodOverride]
-        # Per-send prefill/options over ``schema`` (the same :class:`ChannelDelivery` keeps),
-        # so an ask-less form can open already filled in; ride ONLY a form send (``schema``).
-        data: FormData | None = None
-        # The form's step layout over ``schema``, present only on a form send: each
-        # :class:`FormPage` names the top-level properties shown on one step.
-        pages: list[FormPage] | None = None
-        # Caller-set opaque per-send correlation for a form send: the channel carries it with
-        # the form and hands it back BESIDE the submission on accept. The platform never
-        # interprets it, only bounds it (:func:`check_form_tag`); rides ONLY a form send
-        # (``schema`` present). None -> no tag.
-        form_tag: str | None = None
-        # The caller's words for this notification's platform-drawn texts, grouped by what each
-        # decorates (:class:`~tai42_contract.interactions.models.wording.Wording`). Each member is
-        # admitted only on the notification surface that draws it (a form ``schema``, a flat
-        # ``options`` list, or a sectioned ``sections`` list), the shared admission the composition
-        # rule reads. None -> each surface shows its own word.
-        wording: Wording | None = None
-        # The time zone of the people the form is sent to, an IANA key: what its dates and times are
-        # read in where a surface does not know the person's own zone. Rides ONLY a form send.
-        time_zone: str | None = None
-
-        @field_validator("time_zone")
-        @classmethod
-        def _time_zone_known(cls, value: str | None) -> str | None:
-            return normalize_optional_time_zone(value)
-
-        @field_validator("message")
-        @classmethod
-        def _message_valid(cls, value: str) -> str:
-            # Length cap only; whether a BLANK message is admissible depends on ``media`` (a
-            # media-only send carries no text) and is decided in :meth:`_message_or_media` once
-            # every field is bound.
-            if len(value) > NOTIFICATION_MESSAGE_MAX_CHARS:
-                raise ValueError(
-                    f"message must be at most {NOTIFICATION_MESSAGE_MAX_CHARS} characters, got {len(value)}"
-                )
-            return value
 
         @field_validator("recipient", "sender_identity")
         @classmethod
         def _address_non_empty(cls, value: str | None) -> str | None:
-            if value is not None and not value.strip():
-                raise ValueError("must be a non-empty address when present")
-            if value is not None and len(value) > NOTIFICATION_ADDRESS_MAX_CHARS:
-                raise ValueError(
-                    f"address must be at most {NOTIFICATION_ADDRESS_MAX_CHARS} characters, got {len(value)}"
-                )
-            return value
-
-        @field_validator("media")
-        @classmethod
-        def _check_media(cls, value: list[MediaItem] | None) -> list[MediaItem] | None:
-            # None means no media; the shared list-level caps (non-empty, item count, summed
-            # URI) are the same wire-contract bound on the notify REQUEST as on the ask
-            # REQUEST — the channel refuses anything beyond its own native envelope.
-            if value is not None:
-                check_media_list(value)
-                return [media_as_sent(item) for item in value]
-            return value
-
-        @field_validator("options")
-        @classmethod
-        def _options_valid(cls, value: list[Option] | None) -> list[Option] | None:
-            # None means no options; a present flat list is non-empty and capped. Each option's own
-            # shape (reply text / link label+url) is the ReplyOption/LinkOption concern.
-            return check_options(value)
-
-        @field_validator("sections")
-        @classmethod
-        def _sections_valid(cls, value: list[OptionSection] | None) -> list[OptionSection] | None:
-            return check_sections(value)
-
-        @field_validator("footer")
-        @classmethod
-        def _footer_valid(cls, value: str | None) -> str | None:
-            return check_footer(value)
-
-        @field_validator("header")
-        @classmethod
-        def _header_valid(cls, value: MediaItem | None) -> MediaItem | None:
-            return check_header(value)
-
-        @field_validator("schema")
-        @classmethod
-        def _schema_non_empty(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
-            # None means no form; a present schema is a non-empty dict — the same bound the
-            # ask-path ChannelDelivery enforces. The deep shape is the sender's shared
-            # channel-deliverable subset walk, never re-implemented here.
-            if value is not None and not value:
-                raise ValueError("schema must be a non-empty dict when present")
-            return value
-
-        @field_validator("form_tag")
-        @classmethod
-        def _form_tag_bounded(cls, value: str | None) -> str | None:
-            # None means no tag; a present tag is bounded as pure transport. The platform never
-            # interprets the value and the error names the bound, never the value.
-            if value is not None:
-                check_form_tag(value)
-            return value
-
-        @model_validator(mode="after")
-        def _check_composition(self) -> ChannelNotification:
-            # The shared cross-field interactive-composition rules (including the per-send
-            # ``wording`` admission), so this carrier and AnswerPart can never drift (see
-            # :func:`check_interactive_composition`).
-            check_interactive_composition(
-                message=self.message,
-                media=self.media,
-                location=self.location,
-                template=self.template,
-                options=self.options,
-                sections=self.sections,
-                schema=self.schema,
-                header=self.header,
-                footer=self.footer,
-                wording=self.wording,
-                has_pages=self.pages is not None,
-                noun="notification",
-            )
-            return self
+            address = address_when_present(value)
+            return None if address is None else address_within_cap(address)
 
         @model_validator(mode="after")
         def _check_form_extras(self) -> ChannelNotification:

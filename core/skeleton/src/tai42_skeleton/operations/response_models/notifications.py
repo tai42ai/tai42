@@ -61,7 +61,7 @@ with warnings.catch_warnings():
         sections: list[OptionSection] | None = None
         header: MediaItem | None = None
         footer: str | None = None
-        schema: JsonValue = None  # pyright: ignore[reportIncompatibleMethodOverride]
+        schema: JsonValue = None  # pyright: ignore[reportIncompatibleMethodOverride] - the wire's name; the deprecated method it hides is never called on a record
         data: FormData | None = None
         pages: list[FormPage] | None = None
         wording: Wording | None = None

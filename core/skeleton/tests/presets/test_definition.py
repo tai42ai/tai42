@@ -7,6 +7,7 @@ binding's own errors propagate as the binding validation raises them.
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from tai42_contract.presets import PresetBody
@@ -25,9 +26,10 @@ from tai42_skeleton.presets.definition import (
     require_preset_description,
 )
 from tai42_skeleton.tools import binding_save
+from tai42_skeleton.tools.binding_save import BindingSave
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
-from .._fakes.binding_save_seam import FakeBindingSave, patch_binding_save, patch_saved_binding
+from .._fakes.binding_save_seam import patch_binding_save, patch_saved_binding
 from .._fakes.jq_owner_views import serve_owner_views
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 
@@ -106,7 +108,7 @@ async def test_a_draft_that_omitted_its_description_skips_the_description_rule()
 
 async def test_the_restore_refuses_a_blank_description() -> None:
     with pytest.raises(PresetDefinitionError) as caught:
-        await check_restored_preset_body(FakeBindingSave(None), _body(description=""), name="p", owner="x")  # type: ignore[arg-type]
+        await check_restored_preset_body(Mock(spec=BindingSave), _body(description=""), name="p", owner="x")
     assert str(caught.value) == _BLANK_DESCRIPTION
 
 

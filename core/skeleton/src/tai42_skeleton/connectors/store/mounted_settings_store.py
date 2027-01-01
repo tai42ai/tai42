@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from psycopg import sql
 from psycopg.types.json import Json
 from pydantic import Field
 from tai42_contract.manifest import ExtensionsConfigMixin, MCPServerOwnSettings
@@ -45,12 +46,14 @@ async def read_mounted_settings(
 
     With ``conn`` it reads in that connection's transaction.
     """
-    of_connector = "" if connector_id is None else "WHERE connector_id = %s "
+    of_connector = sql.SQL("" if connector_id is None else "WHERE connector_id = %s ")
     async with skeleton_reading(conn) as reading, reading.cursor() as cur:
         await cur.execute(
-            "SELECT connector_id, sub_service, include, exclude, extensions, "  # noqa: S608 constant filter
-            "call_timeout_seconds, probe_timeout_seconds, schema_max_depth FROM mounted_server_settings "
-            f"{of_connector}ORDER BY connector_id, sub_service",
+            sql.SQL(
+                "SELECT connector_id, sub_service, include, exclude, extensions, "
+                "call_timeout_seconds, probe_timeout_seconds, schema_max_depth FROM mounted_server_settings "
+                "{of_connector}ORDER BY connector_id, sub_service"
+            ).format(of_connector=of_connector),
             () if connector_id is None else (connector_id,),
         )
         rows = await cur.fetchall()

@@ -54,7 +54,7 @@ def _tar(*entries: _Entry, tar_format: int = tarfile.GNU_FORMAT) -> bytes:
 def _unpack(stream: bytes, path: str) -> None:
     """Unpack ``stream`` in ``path`` by an extraction that contains nothing itself."""
     with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as archive:
-        archive.extractall(path, filter="fully_trusted")  # noqa: S202 — the check under test has contained the stream
+        archive.extractall(path, filter="fully_trusted")  # noqa: S202 - the check under test has contained the stream
 
 
 # -- Where each member of a put lands ------------------------------------------
@@ -458,13 +458,22 @@ async def _filtered(stream: bytes, names: set[str], *, size: int = 700) -> tuple
     return b"".join([piece async for piece in passed]), taken
 
 
+def _held_by(archive: tarfile.TarFile, member: tarfile.TarInfo) -> bytes:
+    """What ``archive`` holds for ``member``: nothing for one that is no regular file."""
+    if not member.isreg():
+        return b""
+    held = archive.extractfile(member)
+    assert held is not None
+    return held.read()
+
+
 def _contents(stream: bytes) -> dict[str, tuple[bytes, str, bytes]]:
     with tarfile.open(fileobj=io.BytesIO(stream), mode="r:") as archive:
         return {
             member.name: (
                 member.type,
                 member.linkname,
-                archive.extractfile(member).read() if member.isreg() else b"",  # type: ignore[union-attr]
+                _held_by(archive, member),
             )
             for member in archive.getmembers()
         }

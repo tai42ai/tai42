@@ -16,13 +16,14 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
-from tai42_contract.agent_kinds import ResolvedInput, SessionRuntime
+from tai42_contract.agent_kinds import KindEvent, ResolvedInput, SessionRuntime
 from tai42_contract.conversations import ROUTE_KIND, ConversationRoute
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.sessions import AGENT_TEMPLATE_KIND, AgentTemplateOwnership, SessionInput
 from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.state_context import state_context
+from tests.operations.sessions._kinds import kind_events
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.cache import get_conversations_manager
@@ -427,9 +428,8 @@ def signs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return started
 
 
-async def _failing_turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
-    raise RuntimeError("the engine broke")
-    yield
+def _failing_turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
+    return kind_events(then=RuntimeError("the engine broke"))
 
 
 @pytest.mark.parametrize("end", ["answered", "failed", "stopped"])
@@ -438,7 +438,7 @@ async def test_the_working_sign_is_on_while_the_file_is_converted_and_ends_with_
 ) -> None:
     world = converting.world
     if end == "failed":
-        world.kind.turn = _failing_turn  # type: ignore[method-assign]
+        world.kind.turn = _failing_turn
     begun, released = _held_tool(converting)
     message_id = await line.deliver(await converting.upload(), text="see the file")
     await wait_reached(begun, "the conversion of the file")

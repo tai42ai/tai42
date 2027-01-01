@@ -13,8 +13,8 @@ arguments of each call are returned. If it resolves to anything else — a NON-o
 plugin, keep-set), or a registered operation the projection did not make a tool, which the
 dispatch answers as an unknown tool — ``None`` is returned: per-tool authorization for those
 is out of scope.
-Neither answer is valid unless the operation surface is SETTLED, so mid-rebuild there
-is a third answer, a loud refusal.
+``None`` is an answer only from an operation surface that is SETTLED; an empty one is
+refused loudly.
 """
 
 from __future__ import annotations
@@ -34,12 +34,10 @@ if TYPE_CHECKING:
 
 
 class OperationSurfaceUnsettledError(UnavailableError):
-    """A dispatched name cannot be resolved to an authorizable target while the operation surface rebuilds.
+    """A dispatched name cannot be resolved to an authorizable target while the operation surface is empty.
 
-    A reload clears the registry, repopulates it, and only then lets the routers re-attach
-    each record's route, all while the serving loop keeps dispatching. Inside that window
-    neither an absent name nor a present record is evidence, so the resolver refuses with
-    the run surface's retriable ``reloading`` contract (same message, same ``503``).
+    An absent name is no evidence there, so the resolver refuses with the run surface's
+    retriable ``reloading`` contract (same message, same ``503``).
     """
 
 
@@ -55,33 +53,16 @@ class ResolvedDispatch(NamedTuple):
 
 
 def _assert_capability_decidable(name: str, base: str, registry: Any) -> None:
-    """Assert that ``base`` resolving to no projected operation in ``registry`` is an answer, not a mid-rebuild surface.
+    """Assert that ``base`` resolving to no projected operation in ``registry`` is an answer, not an empty surface.
 
-    Keyed on the registry's own SETTLED flag — no rebuild in flight AND non-empty. A
-    reload that holds the process reload gate without touching the operation surface is
-    not evidence here and must not refuse a dispatch that resolves fine.
+    Keyed on the registry's own SETTLED flag, never on the process reload gate: a reload
+    that holds it leaves the committed surface answering.
     """
     if registry.settled:
         return
     raise OperationSurfaceUnsettledError(
         f"cannot authorize the dispatch of {name!r}: the operation surface is being rebuilt, so {base!r} "
         f"resolving to no projected operation is no answer yet — {REJECT_MESSAGE}"
-    )
-
-
-def _assert_record_usable(name: str, base: str, registry: Any) -> None:
-    """Assert that the record ``registry`` holds for ``base`` is decidable, not a half-rebuilt one.
-
-    A record is usable only once the routers have re-attached its route template and
-    method, which happens after the replay puts it back. Read inside that window it
-    carries no template, or the PREVIOUS generation's — so present-but-torn takes the same
-    retriable refusal as absent.
-    """
-    if registry.settled:
-        return
-    raise OperationSurfaceUnsettledError(
-        f"cannot authorize the dispatch of {name!r}: the operation surface is being rebuilt, so the registry's "
-        f"record for {base!r} may not yet carry the route this dispatch targets — {REJECT_MESSAGE}"
     )
 
 
@@ -156,10 +137,9 @@ async def resolve_dispatch(
 
     ``None`` is returned when the settled base is no projected operation's face.
 
-    Raises :class:`OperationSurfaceUnsettledError` whenever the operation surface is
-    mid-rebuild — neither its silence about the base nor a record it does hold is an
-    answer there, and reading either as one would leave a projected operation
-    unauthorized or key the decision on a route the dispatch is not taking.
+    Raises :class:`OperationSurfaceUnsettledError` while the operation surface is empty — its
+    silence about the base is no answer there, and reading it as one would leave a projected
+    operation unauthorized.
 
     Settles the name through the presets and extension branches over it (:func:`settle_name`), and
     makes no preset's arguments unless the settled base is a projected operation's face.
@@ -173,7 +153,6 @@ async def resolve_dispatch(
     settled = settle_name(name, presets=preset_manager, branches=tools)
     operation = reg.projected_face(settled)
     if operation is not None:
-        _assert_record_usable(name, settled, reg)
         calls = await _base_calls(
             name, call_arguments, tools=tools, preset_manager=preset_manager, deferred=not detached
         )

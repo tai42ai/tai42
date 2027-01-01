@@ -279,7 +279,7 @@ async def test_deregister_raises_a_failed_close_with_the_tools_already_gone(monk
     m = _Mixin()
     m._mcp_bound_tools = {"svc": {"svc__t"}}
     unregistered: list[str] = []
-    m._tool_registry.unregister_tool_base = lambda name: (unregistered.append(name), [])[1]  # type: ignore[method-assign]
+    monkeypatch.setattr(m._tool_registry, "unregister_tool_base", lambda name: (unregistered.append(name), [])[1])
     client = _recording_client([], httpx.ConnectError("no route to host"))
     monkeypatch.setattr(mcp_reload, "FastMCPClient", client)
     async with client().current(config={"title": "svc"}):
@@ -291,7 +291,7 @@ async def test_deregister_raises_a_failed_close_with_the_tools_already_gone(monk
     assert [str(error) for error in raised.value.exceptions] == ["no route to host"]
     assert "svc" not in m._mcp_bound_tools
     assert unregistered == ["svc__t"]
-    assert m.preset_manager.reconciled == [{"svc__t"}]  # pyright: ignore[reportAttributeAccessIssue]
+    assert m.preset_manager.reconciled == [{"svc__t"}]
 
 
 async def test_deregister_driven_from_a_job_loop_reconciles_on_the_serving_loop(monkeypatch):
@@ -306,7 +306,7 @@ async def test_deregister_driven_from_a_job_loop_reconciles_on_the_serving_loop(
     async def record_reconcile(affected_bases: set[str]) -> None:
         recorded.append(asyncio.get_running_loop())
 
-    m.preset_manager.reconcile_bases = record_reconcile  # pyright: ignore[reportAttributeAccessIssue]
+    m.preset_manager.reconcile_bases = record_reconcile
     monkeypatch.setattr(instance, "_app", m)
 
     with owner_loop() as serving_loop, job_loop() as job:
@@ -327,7 +327,7 @@ async def test_deregister_reconcile_runs_on_the_calling_loop_without_serving_loo
     async def record_reconcile(affected_bases: set[str]) -> None:
         recorded.append(asyncio.get_running_loop())
 
-    m.preset_manager.reconcile_bases = record_reconcile  # pyright: ignore[reportAttributeAccessIssue]
+    m.preset_manager.reconcile_bases = record_reconcile
 
     assert m.serving_loop() is None
     out = await m._deregister_mcp("svc")
@@ -353,7 +353,7 @@ def test_the_mcp_doors_are_coroutines_that_run_on_the_serving_loop():
         reconciled_on.append(asyncio.get_running_loop())
 
     m._probe_mcp = AsyncMock(side_effect=probe)
-    m.preset_manager.reconcile_bases = record_reconcile  # pyright: ignore[reportAttributeAccessIssue]
+    m.preset_manager.reconcile_bases = record_reconcile
 
     async def drive() -> tuple[asyncio.AbstractEventLoop, list[Any]]:
         loop = asyncio.get_running_loop()
@@ -372,7 +372,7 @@ def test_the_mcp_doors_are_coroutines_that_run_on_the_serving_loop():
     assert set(reconciled_on) == {loop}
 
 
-async def test_reload_mcp_unregisters_vanished_tool():
+async def test_reload_mcp_unregisters_vanished_tool(monkeypatch):
     # A re-probed MCP that no longer serves a previously-bound tool must drop it
     # from the base registry too (symmetry with deregister_mcp) — not leave it
     # stale until a full reload.
@@ -383,7 +383,7 @@ async def test_reload_mcp_unregisters_vanished_tool():
     # so ``svc__old`` vanished.
     m._mcp_bound_tools = {"svc": {"svc__old", "svc__t"}}
     unregistered: list[str] = []
-    m._tool_registry.unregister_tool_base = lambda name: (unregistered.append(name), [])[1]  # type: ignore[method-assign]
+    monkeypatch.setattr(m._tool_registry, "unregister_tool_base", lambda name: (unregistered.append(name), [])[1])
 
     out = await m._reload_mcp("svc")
 

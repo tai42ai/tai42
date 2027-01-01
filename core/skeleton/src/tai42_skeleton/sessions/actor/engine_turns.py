@@ -243,46 +243,58 @@ async def _start_engine_turn(holder: Holder, command: Command, identity: object,
     reach = await compute_tool_reach(held.template, identity)
     held.read_stop()
     async with held.fenced() as write:
-        record = await held.reread(write)
-        refusal = ended_detail(record, await write.now())
-        if step.taken:
-            refusal = ENGINE_ENDED_BEFORE_TURN
-        elif refusal is not None:
-            await step.ending(_refused(holder, command, refusal))(write)
-        elif await execute_pending_fail(held, write, step.ending(_refused_by_failure(holder, command))):
-            refusal = _session_failed(write)
-        else:
-            number = await next_turn_number(write, held.session_id)
-            turn = RunningTurn(
-                number=number,
-                command_id=command.id,
-                input_id=None,
-                door=ENGINE_DOOR.name,
-                principal=turn_principal(held.record, identity),
-                key=held.record.key,
-                run_id=turn_run_id(held.session_id, number),
-                started_at=_now(),
-                address=origin_address(record),
-                origin_kind_unnamed=_origin_kind_unnamed(command),
-            )
-            step.started(turn)
-            await open_turn_row(held, write, turn)
-            await write.take(command.id, held.token)
-            await write.append(
-                held.session_id,
-                number,
-                "turn.started",
-                {"origin": command.payload["origin"]},
-                str(command.payload["frame_id"]),
-            )
-            await write.set(held.session_id, state="running", last_turn_at=await write.now())
+        taken = await _take_engine_turn(holder, command, identity, step, write)
+        if isinstance(taken, RunningTurn):
             await keep_tool_reach(write, held.session_id, reach)
-    if refusal is not None:
-        raise _NotStartedError(refusal)
+    if isinstance(taken, str):
+        raise _NotStartedError(taken)
     await held.reread()
-    held.turn_binds[number] = TurnBind(door=ENGINE_DOOR.name, identity=identity, reach=reach, retry=held.template.retry)
-    held.turn = turn
-    return number
+    held.turn_binds[taken.number] = TurnBind(
+        door=ENGINE_DOOR.name, identity=identity, reach=reach, retry=held.template.retry
+    )
+    held.turn = taken
+    return taken.number
+
+
+async def _take_engine_turn(
+    holder: Holder, command: Command, identity: object, step: EngineStep, write: SessionWrite
+) -> RunningTurn | str:
+    """The turn whose start ``write`` holds, or why the session's end or failure left the command unapplied."""
+    held = holder.held
+    record = await held.reread(write)
+    refusal = ended_detail(record, await write.now())
+    if step.taken:
+        return ENGINE_ENDED_BEFORE_TURN
+    if refusal is not None:
+        await step.ending(_refused(holder, command, refusal))(write)
+        return refusal
+    if await execute_pending_fail(held, write, step.ending(_refused_by_failure(holder, command))):
+        return _session_failed(write)
+    number = await next_turn_number(write, held.session_id)
+    turn = RunningTurn(
+        number=number,
+        command_id=command.id,
+        input_id=None,
+        door=ENGINE_DOOR.name,
+        principal=turn_principal(held.record, identity),
+        key=held.record.key,
+        run_id=turn_run_id(held.session_id, number),
+        started_at=_now(),
+        address=origin_address(record),
+        origin_kind_unnamed=_origin_kind_unnamed(command),
+    )
+    step.started(turn)
+    await open_turn_row(held, write, turn)
+    await write.take(command.id, held.token)
+    await write.append(
+        held.session_id,
+        number,
+        "turn.started",
+        {"origin": command.payload["origin"]},
+        str(command.payload["frame_id"]),
+    )
+    await write.set(held.session_id, state="running", last_turn_at=await write.now())
+    return turn
 
 
 async def resume_engine_turn(holder: Holder, number: int, frame_id: str) -> None:

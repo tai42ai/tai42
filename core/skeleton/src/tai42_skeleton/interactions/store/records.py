@@ -44,6 +44,24 @@ def decode_chain_keys(fields: dict[str, str]) -> list[str]:
     return json.loads(raw) if raw is not None else []
 
 
+def decode_delivery(fields: dict[str, str]) -> DeliveryAddress | None:
+    """The run's ``delivery`` address a stored hash carries; ``None`` when the field is absent."""
+    raw = fields.get("delivery")
+    return DeliveryAddress.model_validate_json(raw) if raw is not None else None
+
+
+def decode_subjects(fields: dict[str, str]) -> dict[str, Any] | None:
+    """The ``subjects`` descriptor a stored hash carries; ``None`` when the field is absent."""
+    raw = fields.get("subjects")
+    return json.loads(raw) if raw is not None else None
+
+
+def decode_state_context(fields: dict[str, str]) -> StateContext | None:
+    """The captured ``state_context`` a stored hash carries; ``None`` when the field is absent."""
+    raw = fields.get("state_context")
+    return StateContext.model_validate_json(raw) if raw is not None else None
+
+
 def subjects_descriptor(candidates: SubjectCandidates) -> dict[str, Any]:
     """The compact subject descriptor denormalized onto a record so a delete path leaves the index.
 
@@ -396,22 +414,19 @@ def _kill_due_mapping(
 
 def decode_kill_due(interaction_id: str, fields: dict[str, str]) -> KillDue:
     """The :class:`KillDue` a record's ``fields`` hold; a field every writer sets (``terminal``) is required."""
-    raw_delivery = fields.get("delivery")
-    raw_subjects = fields.get("subjects")
-    raw_context = fields.get("state_context")
     return KillDue(
         interaction_id=interaction_id,
         reason=fields.get("reason", ""),
         attempts=int(fields["attempts"]),
         deadline_ms=int(fields["deadline_ms"]),
         terminal=fields["terminal"] or None,
-        delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
+        delivery=decode_delivery(fields),
         run_delivery_id=fields.get("run_delivery_id"),
-        subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
+        subjects=decode_subjects(fields),
         continuation_tool=fields.get("continuation_tool"),
         identity=fields.get("identity"),
         fingerprint=fields.get("fingerprint"),
-        state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
+        state_context=decode_state_context(fields),
         marks_withdrawn=fields.get("marks_withdrawn") == "1",
     )
 

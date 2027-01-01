@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from typing import Any, Final
+from typing import Any, Final, override
 
 import httpcore
 from tai42_contract.sandbox import SandboxError, SandboxExecHandle, SandboxStreamExit, SessionSandbox
@@ -88,6 +88,7 @@ class PortBackend(httpcore.AsyncNetworkBackend):
         """Reach the ports of ``session``."""
         self._session = session
 
+    @override
     async def connect_tcp(
         self,
         host: str,

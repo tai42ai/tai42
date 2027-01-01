@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from importlib import import_module
 from typing import Any, Literal
 
 import pytest
@@ -343,7 +344,7 @@ async def test_an_existing_document_under_overwrite_is_checked(pg, seen) -> None
 
 
 async def test_a_preset_row_the_body_model_refuses_is_refused_naming_the_rule(pg) -> None:
-    import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
+    import_module("tai42_skeleton.presets")  # registers the preset kind's check and body reader
 
     body = {"base_tool": "b", "description": "d", "extensions": [["chain"], []]}
     document = _document(1, "p", kind="preset") | {"ownership": DEPLOYMENT_PRESET_FIELDS}
@@ -359,7 +360,7 @@ async def test_a_preset_row_the_body_model_refuses_is_refused_naming_the_rule(pg
 
 
 async def test_a_preset_row_with_a_blank_description_is_refused_by_the_body_rule(pg) -> None:
-    import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
+    import_module("tai42_skeleton.presets")  # registers the preset kind's check and body reader
 
     document = _document(1, "p", kind="preset") | {"ownership": DEPLOYMENT_PRESET_FIELDS}
     payload = {"documents": [document], "versions": [_version(1, 1, 1, {"base_tool": "b", "description": ""})]}
@@ -371,7 +372,7 @@ async def test_a_preset_row_with_a_blank_description_is_refused_by_the_body_rule
 
 
 async def test_a_preset_row_whose_ownership_record_the_model_refuses_is_refused_naming_the_rule(pg) -> None:
-    import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
+    import_module("tai42_skeleton.presets")  # registers the preset kind's check and body reader
 
     ownership = DEPLOYMENT_PRESET_FIELDS | {"visibility": "sneaky-value"}
     document = _document(1, "p", kind="preset") | {"ownership": ownership}
@@ -384,7 +385,9 @@ async def test_a_preset_row_whose_ownership_record_the_model_refuses_is_refused_
 
 
 async def test_a_role_row_whose_condition_is_no_templated_text_is_refused_naming_the_rule(pg) -> None:
-    import tai42_skeleton.access_control.role_apply  # noqa: F401 — registers the role kind's reader on import
+    import_module(
+        "tai42_skeleton.access_control.role_apply"
+    )  # registers the role kind's reader and its bind after a restore
 
     payload = {
         "documents": [_document(1, "r", kind="role")],
@@ -399,7 +402,7 @@ async def test_a_role_row_whose_condition_is_no_templated_text_is_refused_naming
 
 @pytest.mark.parametrize("mode", ["skip", "overwrite"])
 async def test_a_preset_s_older_version_that_does_not_read_is_left_out(pg, mode: Literal["skip", "overwrite"]) -> None:
-    import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's body reader)
+    import_module("tai42_skeleton.presets")  # registers the preset kind's check and body reader
 
     document = _document(1, "p", active=2, kind="preset") | {"ownership": DEPLOYMENT_PRESET_FIELDS}
     good = {"base_tool": "b", "description": "d"}
@@ -419,7 +422,7 @@ async def test_a_preset_s_older_version_that_does_not_read_is_left_out(pg, mode:
 
 
 def test_presets_register_their_restore_checker_opener() -> None:
-    import tai42_skeleton.presets  # noqa: F401  (the presets package registers its kind's check)
+    import_module("tai42_skeleton.presets")  # registers the preset kind's check and body reader
 
     assert restore_check_opener("preset") is not None
 
@@ -646,6 +649,8 @@ async def test_a_configuration_with_access_control_off_is_restored_whatever_its_
 
 
 def test_roles_register_their_configuration_reader() -> None:
-    import tai42_skeleton.access_control.role_apply  # noqa: F401 — registers the role kind's reader on import
+    import_module(
+        "tai42_skeleton.access_control.role_apply"
+    )  # registers the role kind's reader and its bind after a restore
 
     assert restore_checks.configuration_reader("role") is not None

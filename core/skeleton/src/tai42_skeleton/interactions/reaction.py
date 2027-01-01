@@ -465,7 +465,7 @@ async def _react(
         failure_kind: ReactionFailureKind = "timed_out" if isinstance(exc, _ReactionDeadlineError) else "failed"
         if isinstance(exc, _InvalidUpdateError):
             failure_kind = "invalid_update"
-            logger.error(  # noqa: TRY400 the error's text says what did not fit, a traceback adds nothing
+            logger.error(  # noqa: TRY400 - the error's text says what did not fit, a traceback adds nothing
                 "reaction handler %r for interaction %s failed: %s: %s",
                 reaction_tool,
                 interaction_id,

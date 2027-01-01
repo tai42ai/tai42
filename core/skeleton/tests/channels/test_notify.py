@@ -1399,7 +1399,7 @@ def recording_backend(monkeypatch, recording_monitoring):
         indexed.append({"channel": channel, "ids": provider_message_ids, "trace_id": trace_id, "span_id": span_id})
 
     monkeypatch.setattr(notify_module, "index_send", _index)
-    recording_monitoring.indexed = indexed  # type: ignore[attr-defined]
+    recording_monitoring.indexed = indexed
     return recording_monitoring
 
 

@@ -20,7 +20,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from fakeredis import aioredis
@@ -494,7 +494,9 @@ class RealWorld:
     settings: Any
     reads: dict[str, Any]
 
-    async def park(self, iid: str, *, gid: str = "g1", to: str = "caller", run: str | None = None) -> None:
+    async def park(
+        self, iid: str, *, gid: str = "g1", to: Literal["user", "caller"] = "caller", run: str | None = None
+    ) -> None:
         """Seed an async caller ask ``iid`` whose continuation is ``resume_tool``."""
         from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
@@ -509,7 +511,7 @@ class RealWorld:
             created_at=now,
             timeout_at=expiry,
             mode="async",
-            to=to,  # type: ignore[arg-type]
+            to=to,
             continuation_tool="resume_tool",
             continuation_identity="svc-key",
             continuation_state_context=StateContext(
@@ -520,13 +522,13 @@ class RealWorld:
         )
         await self.store.add(self.redis, request, idle_ttl=86400, to=to)
 
-    async def outcome(self, cid: str, status: str, result: Any) -> None:
+    async def outcome(self, cid: str, status: Literal["finished", "failed"], result: Any) -> None:
         """Seed a waiting outcome ``cid`` a take can claim."""
         await self.store.add_outcome(
             self.redis,
             completion_id=cid,
             interaction_id=cid,
-            status=status,  # type: ignore[arg-type]
+            status=status,
             result=result,
             candidates=park_candidates(),
             retention_ttl=3600,

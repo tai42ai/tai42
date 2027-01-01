@@ -105,7 +105,7 @@ async def test_a_turn_another_holder_takes_up_reads_the_account_it_was_started_a
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     world.kind.hold_turn.set()
     await taken_by_the_next_holder(session_id)
     await until_commands_done(world, session_id, "input")
@@ -130,7 +130,7 @@ async def test_an_engine_turn_s_final_sent_again_reads_the_account_the_turn_was_
     async def attach(rt: SessionRuntime, acknowledged: Acknowledged) -> EngineState:
         return "idle"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
     await until_commands_done(world, session_id, "engine_turn")
     assert set(read) == {("reply", "usr-carol")}

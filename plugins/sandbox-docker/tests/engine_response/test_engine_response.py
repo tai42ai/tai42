@@ -14,14 +14,14 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
-import aiohttp  # pyright: ignore[reportMissingImports]
+import aiohttp
 import anyio
 import pytest
-from aiodocker import Docker  # pyright: ignore[reportMissingImports]
+from aiodocker import Docker
 
 from tai42_sandbox_docker.engine_connection import engine_response
 
-from ..attach.engine_peer import (  # noqa: TID252 shared with the exec-attachment tests
+from ..attach.engine_peer import (
     EnginePeer,
     PeerConnection,
     engine_certs,
@@ -136,15 +136,16 @@ async def test_a_block_its_caller_s_anyio_scope_cancels_ends_once_its_connection
     # An anyio scope delivers its cancellation again at every wake-up, the wait for the close among them.
     with _engine(_stream_then_reset_late) as (engine, client_context):
         async with _client(engine.port, client_context) as docker:
+            socks: list[socket.socket] = []
             with caplog.at_level(logging.DEBUG, logger="tai42_sandbox_docker.engine_connection"):
                 with anyio.CancelScope() as scope:
                     async with engine_response(docker, "events") as response:
-                        sock = response.connection.transport.get_extra_info("socket")
+                        socks.append(response.connection.transport.get_extra_info("socket"))
                         assert await response.content.readany() == b"{}\n"
                         scope.cancel()
                         await anyio.sleep_forever()
             assert scope.cancelled_caught
-            assert sock.fileno() == -1
+            assert [sock.fileno() for sock in socks] == [-1]
     [record] = caplog.records
     assert record.getMessage().startswith(_ABORTIVE_END_MESSAGE)
 

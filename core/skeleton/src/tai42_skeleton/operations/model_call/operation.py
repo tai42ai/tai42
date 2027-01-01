@@ -198,7 +198,7 @@ async def model_call(
     system_content_kwargs: dict[str, Any] | None = None,
     user_content_kwargs: dict[str, Any] | None = None,
 ) -> Any:
-    """Call a model with a prompt, optional tools, an optional answer schema and an optional thread it remembers; returns the answer."""  # noqa: E501 - the tool's description, one line
+    """Call a model with a prompt, optional tools, an optional answer schema and an optional thread it remembers; returns the answer."""  # noqa: E501 - the description a model reads is one line, and a break would be part of it
     given = {
         "input": input,
         "instructions": instructions,

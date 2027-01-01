@@ -25,20 +25,20 @@ The `ARQ_` env group. `ARQ_REDIS_URL` and `ARQ_REDIS_MAX_CONNECTIONS` fall back
 to the shared `TAI_DEFAULT_REDIS_URL` / `TAI_DEFAULT_REDIS_MAX_CONNECTIONS`
 namespace when unset; a set `ARQ_` value always wins.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `ARQ_REDIS_URL` | `redis://localhost:6379/0` | Queue, results, and the schedule hashes. |
-| `ARQ_REDIS_MAX_CONNECTIONS` | unset | Caps the arq connection pool; uncapped when unset. |
-| `ARQ_QUEUE_NAME` | `arq:queue` | The arq queue key the host enqueues to and a worker started without `--queue` consumes; a `--queue <label>` worker consumes `<ARQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one Redis DB set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
-| `ARQ_RETRY_ATTEMPTS` | `0` | Times a failed Redis connect or command is retried, each retry logged as a warning; `0` makes one attempt. A refused password is raised at once, never retried. |
-| `ARQ_RETRY_ON_TIMEOUT` | `false` | With `ARQ_RETRY_ATTEMPTS` at `0`, retries a timed-out command once at once. |
-| `ARQ_SOCKET_TIMEOUT` | unset | Seconds a Redis command may wait on its socket; redis-py's default when unset. |
-| `ARQ_SOCKET_CONNECT_TIMEOUT` | `1` | Seconds a Redis connect may take. |
-| `ARQ_CALLBACK_TIMEOUT` | `5` | Seconds a callback job waits for its predecessor to complete. |
-| `ARQ_JOB_COMPLETION_WAIT` | `300` | Seconds a graceful SIGTERM lets in-flight jobs finish before the worker exits (the warm drain). |
-| `ARQ_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the longest a job may run on the worker (the `--job-timeout` default), and how long a synchronous dispatch waits for a job result. The run is cut shortly before it, to [handle its own failure](/concepts/backends#the-job-budget). |
-| `ARQ_MANIFEST_KEY` | `MANIFEST_KEY` | Env var the host exports the live manifest JSON under. |
-| `ARQ_TOOL_NAME_ARG` | `backend_tool_name` | Kwargs key carrying the target tool name into a queued job. |
+| Variable                     | Default                    | Effect                                                                                                                                                                                                                                                                                                                         |
+| ---------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ARQ_REDIS_URL`              | `redis://localhost:6379/0` | Queue, results, and the schedule hashes.                                                                                                                                                                                                                                                                                       |
+| `ARQ_REDIS_MAX_CONNECTIONS`  | unset                      | Caps the arq connection pool; uncapped when unset.                                                                                                                                                                                                                                                                             |
+| `ARQ_QUEUE_NAME`             | `arq:queue`                | The arq queue key the host enqueues to and a worker started without `--queue` consumes; a `--queue <label>` worker consumes `<ARQ_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one Redis DB set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
+| `ARQ_RETRY_ATTEMPTS`         | `0`                        | Times a failed Redis connect or command is retried, each retry logged as a warning; `0` makes one attempt. A refused password is raised at once, never retried.                                                                                                                                                                |
+| `ARQ_RETRY_ON_TIMEOUT`       | `false`                    | With `ARQ_RETRY_ATTEMPTS` at `0`, retries a timed-out command once at once.                                                                                                                                                                                                                                                    |
+| `ARQ_SOCKET_TIMEOUT`         | unset                      | Seconds a Redis command may wait on its socket; redis-py's default when unset.                                                                                                                                                                                                                                                 |
+| `ARQ_SOCKET_CONNECT_TIMEOUT` | `1`                        | Seconds a Redis connect may take.                                                                                                                                                                                                                                                                                              |
+| `ARQ_CALLBACK_TIMEOUT`       | `5`                        | Seconds a callback job waits for its predecessor to complete.                                                                                                                                                                                                                                                                  |
+| `ARQ_JOB_COMPLETION_WAIT`    | `300`                      | Seconds a graceful SIGTERM lets in-flight jobs finish before the worker exits (the warm drain).                                                                                                                                                                                                                                |
+| `ARQ_TASK_TIMEOUT`           | `300`                      | The dispatch job budget in seconds: the longest a job may run on the worker (the `--job-timeout` default), and how long a synchronous dispatch waits for a job result. The run is cut shortly before it, to [handle its own failure](/concepts/backends#the-job-budget).                                                       |
+| `ARQ_MANIFEST_KEY`           | `MANIFEST_KEY`             | Env var the host exports the live manifest JSON under.                                                                                                                                                                                                                                                                         |
+| `ARQ_TOOL_NAME_ARG`          | `backend_tool_name`        | Kwargs key carrying the target tool name into a queued job.                                                                                                                                                                                                                                                                    |
 
 ## Run the worker
 
@@ -71,7 +71,7 @@ otherwise, so it serves as the container's exec liveness probe:
 services:
   backend:
     healthcheck:
-      test: ["CMD", "tai42-backend-probe"]
+      test: ['CMD', 'tai42-backend-probe']
 ```
 
 Jobs run as tasks on the same loop, so the passes go on while jobs run; a job
@@ -122,7 +122,7 @@ services:
   backend-gpu:
     extends:
       service: backend
-    command: ["backend", "worker", "--queue", "gpu"]
+    command: ['backend', 'worker', '--queue', 'gpu']
 ```
 
 A job on a queue no worker consumes waits: a `sync_task` raises `TimeoutError`

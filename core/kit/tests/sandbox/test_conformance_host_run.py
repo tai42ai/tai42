@@ -52,7 +52,7 @@ from tai42_kit.sandbox.conformance_output_holder import (
 )
 from tai42_kit.time_testing import poll_until
 
-from ..stream_drain import drain  # noqa: TID252 shared across the suite's packages
+from ..stream_drain import drain
 from .fakes import FAKE_CONFORMANCE_CONFIG, FakeSandbox, FakeSandboxSession, session_spec
 from .host_exec_session import HostExecSession
 

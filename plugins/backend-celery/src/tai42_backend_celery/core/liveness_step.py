@@ -42,7 +42,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, override
 
 from celery import Celery, bootsteps
 from celery.worker.consumer.connection import Connection
@@ -143,6 +143,7 @@ class ProgressStep(bootsteps.StartStopStep):
         self.tref: Any = None
         super().__init__(parent, **kwargs)
 
+    @override
     def start(self, parent: Any) -> None:
         """Watch the pool's jobs, then register the repeating tick.
 
@@ -172,6 +173,7 @@ class ProgressStep(bootsteps.StartStopStep):
         )
         self.tref = parent.timer.call_repeatedly(job_slots.PROGRESS_TICK_SECONDS, app_tick)
 
+    @override
     def stop(self, parent: Any) -> None:
         """Cancel the tick, so a restarted consumer registers exactly one."""
         if self.tref is not None:

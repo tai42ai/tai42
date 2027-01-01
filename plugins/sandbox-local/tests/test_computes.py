@@ -15,6 +15,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tai42_contract.sandbox import SandboxError
@@ -430,10 +431,10 @@ async def test_a_record_that_cannot_be_looked_for_fails_the_reading_and_removes_
     directory = await computes.make(_session())
     real_stat = os.stat
 
-    def refuse(path: object, *args: object, **kwargs: object) -> os.stat_result:
+    def refuse(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
         if path == directory / RECORD_NAME:
             raise PermissionError("refused")
-        return real_stat(path, *args, **kwargs)  # pyright: ignore[reportArgumentType, reportCallIssue]
+        return real_stat(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "stat", refuse)

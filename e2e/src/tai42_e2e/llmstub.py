@@ -90,17 +90,8 @@ class LlmStub:
         self._requests: list[dict[str, Any]] = []
         # The Messages calls that took a turn of the queue, in their order.
         self._message_turns: list[dict[str, Any]] = []
-        # When set, a completion carrying a FORCED ``tool_choice`` is answered with the
-        # vendor's 400 instead of a scripted turn — the refusing-model leg that proves the
-        # native structured-output plan sends no forced choice.
-        self._refuse_forced_tool_choice = False
         # When set, every Messages call is answered with the service's authentication error and takes no turn.
         self._refuse_authentication = False
-        # Per-completion delay and in-flight high-water mark for observing turn concurrency.
-        # Mutated only on the stub's single-threaded serving loop, so no lock is needed.
-        self._response_delay_seconds = 0.0
-        self._in_flight_completions = 0
-        self._max_in_flight_completions = 0
         # Vendor answers that replace the hashed answer of the named classification
         # question, until reset.
         self._classifier_overrides: dict[str, dict[str, Any]] = {}
@@ -143,10 +134,6 @@ class LlmStub:
         self._agent_queues.clear()
         self._requests.clear()
         self._message_turns.clear()
-        self._response_delay_seconds = 0.0
-        self._in_flight_completions = 0
-        self._max_in_flight_completions = 0
-        self._refuse_forced_tool_choice = False
         self._refuse_authentication = False
         self._classifier_overrides.clear()
 
@@ -170,14 +157,6 @@ class LlmStub:
         body) instead of its hashed answer, on every ``/v1/systemone`` call until reset."""
         self._classifier_overrides[name] = answer
 
-    def refuse_forced_tool_choice(self) -> None:
-        """Answer the vendor's 400 to any completion that binds a forced ``tool_choice``.
-
-        A structured-output run that still succeeds with this on proves no forced choice
-        reached the wire (the native plan), reproducing a refusing model's behaviour.
-        """
-        self._refuse_forced_tool_choice = True
-
     def refuse_authentication(self) -> None:
         """Answer every Messages call, a retry and the session's naming among them, with the service's ``401``
         ``authentication_error``, as for a credential it does not accept; no call takes a turn."""
@@ -192,17 +171,6 @@ class LlmStub:
     def message_turns(self) -> list[dict[str, Any]]:
         """The bodies of the Messages calls that took a turn of the queue, in their order."""
         return list(self._message_turns)
-
-    def set_response_delay(self, seconds: float) -> None:
-        """Hold every chat completion open for ``seconds`` before answering, so concurrent
-        turns overlap long enough for :attr:`max_in_flight_completions` to see the peak."""
-        self._response_delay_seconds = seconds
-
-    @property
-    def max_in_flight_completions(self) -> int:
-        """The most chat completions ever in flight at once since the last reset — the peak
-        concurrent turns, as the turn engine's global ceiling bounds it."""
-        return self._max_in_flight_completions
 
     def _next_turn(self, queue: deque[dict[str, Any]] | None = None) -> dict[str, Any]:
         queue = self._queue if queue is None else queue
@@ -221,42 +189,25 @@ class LlmStub:
         return self._queue
 
     async def _serve_completion(self, body: dict[str, Any]) -> Any:
-        """Serve one scripted chat-completion turn (streaming or whole), tracking
-        in-flight concurrency and refusing loudly when the script queue is empty."""
-        self._in_flight_completions += 1
-        self._max_in_flight_completions = max(self._max_in_flight_completions, self._in_flight_completions)
+        """Serve one scripted chat-completion turn (streaming or whole), refusing loudly when the script
+        queue is empty."""
+        self._requests.append(body)
         try:
-            self._requests.append(body)
-            choice = body.get("tool_choice")
-            if self._refuse_forced_tool_choice and choice not in (None, "auto", "none"):
-                return JSONResponse(
-                    status_code=400,
-                    content={
-                        "error": {"message": 'tool_choice: type "tool" and "any" are not supported for this model.'}
-                    },
-                )
-            try:
-                turn = self._next_turn()
-            except _UnscriptedError:
-                return JSONResponse(
-                    status_code=500,
-                    content={"error": {"message": "llmstub: no scripted turn for this call"}},
-                )
-            if "refusal" in turn:
-                refusal = turn["refusal"]
-                return JSONResponse(
-                    status_code=refusal["status"],
-                    content={"error": {"type": refusal["type"], "message": refusal["message"], "code": None}},
-                )
-            if self._response_delay_seconds > 0:
-                # Server-side response latency, not a client poll — holds the completion
-                # open so concurrent turns overlap.
-                await asyncio.sleep(self._response_delay_seconds)  # noqa: TID251
-            if body.get("stream"):
-                return StreamingResponse(_stream(turn, body), media_type="text/event-stream")
-            return JSONResponse(content=_completion(turn, body))
-        finally:
-            self._in_flight_completions -= 1
+            turn = self._next_turn()
+        except _UnscriptedError:
+            return JSONResponse(
+                status_code=500,
+                content={"error": {"message": "llmstub: no scripted turn for this call"}},
+            )
+        if "refusal" in turn:
+            refusal = turn["refusal"]
+            return JSONResponse(
+                status_code=refusal["status"],
+                content={"error": {"type": refusal["type"], "message": refusal["message"], "code": None}},
+            )
+        if body.get("stream"):
+            return StreamingResponse(_stream(turn, body), media_type="text/event-stream")
+        return JSONResponse(content=_completion(turn, body))
 
     async def _serve_messages(self, body: dict[str, Any]) -> Any:
         """Serve one scripted turn on the Messages wire; a scripted reply waits for a held stub's release."""

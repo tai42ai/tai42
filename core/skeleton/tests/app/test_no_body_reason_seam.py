@@ -12,12 +12,15 @@ bare ``None`` under it is refused). The enforcement lives at the one chokepoint
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tests._route_door import TEST_ROUTES_DOOR
 
+from tai42_skeleton.app import http as app_http
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.route_registry.registry import RouteRegistry
 from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
@@ -44,8 +47,8 @@ class _FakeApp:
         self._fast_mcp = _FakeFastMCP()
 
 
-def _record(registry: RouteRegistry, **overrides: object) -> None:
-    kwargs: dict[str, object] = {
+def _record(registry: RouteRegistry, **overrides: Any) -> None:
+    kwargs: dict[str, Any] = {
         "path": "/api/thing",
         "methods": ["POST"],
         "name": "thing",
@@ -59,7 +62,7 @@ def _record(registry: RouteRegistry, **overrides: object) -> None:
         "door": TEST_ROUTES_DOOR.name,
     }
     kwargs.update(overrides)
-    registry.record(**kwargs)  # type: ignore[arg-type]
+    registry.record(**kwargs)
 
 
 # -- Door 1: RouteRegistry.record (the chokepoint) ----------------------------
@@ -117,9 +120,7 @@ def test_record_unwrapped_typed_body_passes() -> None:
 def _surface(monkeypatch: pytest.MonkeyPatch) -> HttpSurface:
     registry = RouteRegistry()
     monkeypatch.setattr("tai42_skeleton.app.http.route_registry", registry)
-    surface = HttpSurface(_FakeApp())  # type: ignore[arg-type]
-    surface._registry = registry  # type: ignore[attr-defined]
-    return surface
+    return HttpSurface(_FakeApp())
 
 
 def test_custom_route_bare_none_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,7 +164,7 @@ def test_custom_route_reasoned_no_body_passes(monkeypatch: pytest.MonkeyPatch) -
         action="write",
         door=TEST_ROUTES_DOOR.name,
     )(_handler)
-    meta = surface._registry.match("/api/thing", "POST")  # type: ignore[attr-defined]
+    meta = app_http.route_registry.match("/api/thing", "POST")
     assert meta is not None
     assert meta.no_body_reason == "serves a redirect"
 
@@ -195,7 +196,7 @@ def test_custom_route_unwrapped_typed_body_passes(monkeypatch: pytest.MonkeyPatc
         action="write",
         door=TEST_ROUTES_DOOR.name,
     )(_handler)
-    meta = surface._registry.match("/api/thing", "POST")  # type: ignore[attr-defined]
+    meta = app_http.route_registry.match("/api/thing", "POST")
     assert meta is not None
     assert meta.response_model is _Model
     assert meta.enveloped is False
@@ -204,12 +205,12 @@ def test_custom_route_unwrapped_typed_body_passes(monkeypatch: pytest.MonkeyPatc
 # -- Door 3: the @operation adapter -------------------------------------------
 
 
-def _register_op(monkeypatch: pytest.MonkeyPatch, **op_kwargs: object):
+def _register_op(monkeypatch: pytest.MonkeyPatch, **op_kwargs: Any):
     registry = RouteRegistry()
     monkeypatch.setattr("tai42_skeleton.app.http.route_registry", registry)
     reg = OperationRegistry()
 
-    @operation(summary="Op", tags=["t"], registry=reg, **op_kwargs)  # type: ignore[arg-type]
+    @operation(summary="Op", tags=["t"], registry=reg, **op_kwargs)
     async def op(value: int) -> dict:
         """An op."""
         return {"value": value}

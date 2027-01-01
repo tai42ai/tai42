@@ -167,7 +167,7 @@ class _Reader:
     def read(self, line: _Line) -> None:
         """Take in the page's next line."""
         if line.blank:
-            self._read_blank(line)
+            self._read_blank()
             return
         depth, restarted = self._continue_containers(line)
         inside = depth == len(self.stack)
@@ -196,7 +196,7 @@ class _Reader:
 
     # -- containers ----------------------------------------------------------------------
 
-    def _read_blank(self, line: _Line) -> None:
+    def _read_blank(self) -> None:
         if self.quotes:
             self._end_flow()
             self._leave(self.quotes[0])

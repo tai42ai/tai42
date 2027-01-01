@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from importlib import import_module
 from typing import Any
 
 import fakeredis
@@ -387,7 +388,7 @@ async def test_a_combined_env_and_manifest_write_during_an_outage_persists_and_r
 async def test_a_recycle_class_write_during_an_outage_reports_the_stopped_roll(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    import tai42_skeleton.backend.settings  # noqa: F401  — registers the recycle-class BACKEND_MANIFEST_KEY
+    import_module("tai42_skeleton.backend.settings")  # registers the recycle-class BACKEND_MANIFEST_KEY
 
     enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})

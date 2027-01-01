@@ -29,10 +29,9 @@ def partition(pins: Iterable[PluginPin]) -> Partition:
     included: list[PluginPin] = []
     excluded: list[Excluded] = []
     for pin in pins:
-        verdict = declared_compat(pin.input.package, pin.contract)
-        if verdict.status == "incompatible":
-            assert verdict.reason is not None  # noqa: S101 (an incompatible CompatVerdict always carries its reason)
-            excluded.append(Excluded(input=pin.input, modules=pin.modules, reason=verdict.reason))
-        else:
+        refusal = declared_compat(pin.input.package, pin.contract).refusal
+        if refusal is None:
             included.append(pin)
+        else:
+            excluded.append(Excluded(input=pin.input, modules=pin.modules, reason=refusal))
     return Partition(included=tuple(included), excluded=tuple(excluded))

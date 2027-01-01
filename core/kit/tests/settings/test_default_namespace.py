@@ -20,7 +20,7 @@ from tai42_kit.clients.settings import RedisConnectionSettings
 from tai42_kit.settings import DefaultNamespaceMixin, TaiBaseSettings
 from tai42_kit.settings.testing import registered_only
 
-from ..registered_groups import registered_fields, registered_group  # noqa: TID252 shared across the suite's packages
+from ..registered_groups import registered_fields, registered_group
 
 _LOGGER_NAME = "tai42_kit.settings.default_namespace"
 
@@ -259,7 +259,7 @@ def test_registry_populates_default_namespace_var():
     class RegisteredStoreSettings(StoreSettings):
         model_config = SettingsConfigDict(env_prefix="STORE_")
 
-    fields = registered_fields("RegisteredStoreSettings")
+    fields = registered_fields(RegisteredStoreSettings.__name__)
     # Mapped fields carry their TAI_DEFAULT_* var.
     assert fields["host"].default_namespace_var == "TAI_DEFAULT_HOST"
     assert fields["secret"].default_namespace_var == "TAI_DEFAULT_SECRET"
@@ -272,6 +272,6 @@ def test_registry_none_for_class_without_mapping():
         model_config = SettingsConfigDict(env_prefix="WIDGET_")
         host: str = "localhost"
 
-    group = registered_group("WidgetSettings")
+    group = registered_group(WidgetSettings.__name__)
     field = next(f for f in group.fields if f.name == "host")
     assert field.default_namespace_var is None

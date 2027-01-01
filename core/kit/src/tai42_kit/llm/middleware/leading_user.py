@@ -1,11 +1,10 @@
 """Middleware ensuring an outgoing request opens with a user message for a provider that needs it."""
 
-from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import override
 
-from langchain.agents.middleware import AgentMiddleware
-from langchain.agents.middleware.types import ModelCallResult, ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
+
+from tai42_kit.llm.middleware.outgoing_messages import OutgoingMessagesMiddleware
 
 #: Inert first user turn added to the outgoing request when its first non-system message is
 #: an assistant message (an operator-initiated thread can legitimately open with one). The
@@ -26,31 +25,14 @@ def lead_with_user(messages: list[AnyMessage]) -> list[AnyMessage] | None:
     return [*messages[:first], HumanMessage(content=_CONVERSATION_START_MARKER), *messages[first:]]
 
 
-class LeadingUserMiddleware(AgentMiddleware):
+class LeadingUserMiddleware(OutgoingMessagesMiddleware):
     """Ensure the outgoing request's first non-system message is a user message.
 
     Request-scoped: the marker is added to the outgoing request only and never written to the
     thread. It runs at the model call, so a trim that dropped the first user turn is covered.
     """
 
-    def wrap_model_call(
-        self,
-        request: ModelRequest[Any],
-        handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
-    ) -> ModelCallResult[Any]:
-        """Lead ``request.messages`` with a user turn before the synchronous model call."""
-        led = lead_with_user(request.messages)
-        if led is not None:
-            request = request.override(messages=led)
-        return handler(request)
-
-    async def awrap_model_call(
-        self,
-        request: ModelRequest[Any],
-        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
-    ) -> ModelCallResult[Any]:
-        """Lead ``request.messages`` with a user turn before the async model call."""
-        led = lead_with_user(request.messages)
-        if led is not None:
-            request = request.override(messages=led)
-        return await handler(request)
+    @override
+    def outgoing(self, messages: list[AnyMessage]) -> list[AnyMessage] | None:
+        """The messages led with a user turn, or ``None`` where they open with one."""
+        return lead_with_user(messages)

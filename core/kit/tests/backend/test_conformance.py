@@ -242,7 +242,7 @@ def test_a_mode_that_only_looks_like_one_is_reported() -> None:
     # of the three modes and its body would never be driven — an equality-based
     # check would certify it.
     class _StringModeRuntime(FakeOnLoopWorker):
-        mode = "on_loop"  # pyright: ignore[reportAssignmentType]
+        mode = "on_loop"
 
     assert _StringModeRuntime.mode == ExecutionMode.on_loop
     problems = check_runtime_declarations(_StringModeRuntime)
@@ -254,7 +254,7 @@ def test_a_mode_that_only_looks_like_one_is_reported() -> None:
 
 def test_a_liveness_that_is_not_a_liveness_kind_is_reported() -> None:
     class _StringLivenessRuntime(FakeSchedulerRuntime):
-        liveness = "/healthcheck"  # pyright: ignore[reportAssignmentType]
+        liveness = "/healthcheck"
 
     problems = check_runtime_declarations(_StringLivenessRuntime)
     assert problems == [
@@ -285,14 +285,12 @@ def test_a_consuming_runtime_with_http_liveness_is_reported() -> None:
     ]
 
 
-@pytest.mark.parametrize("liveness", [ProgressLiveness(), HttpLiveness("/healthcheck")])
-def test_a_non_consuming_runtime_may_declare_either_liveness_kind(
-    liveness: ProgressLiveness | HttpLiveness,
-) -> None:
-    runtime = FakeSchedulerRuntime.from_args([])
-    runtime.liveness = liveness  # pyright: ignore[reportAttributeAccessIssue]
+@pytest.mark.parametrize("kind", [ProgressLiveness(), HttpLiveness("/healthcheck")])
+def test_a_non_consuming_runtime_may_declare_either_liveness_kind(kind: ProgressLiveness | HttpLiveness) -> None:
+    class _EitherKindRuntime(FakeSchedulerRuntime):
+        liveness = kind
 
-    assert check_runtime_declarations(runtime) == []
+    assert check_runtime_declarations(_EitherKindRuntime.from_args([])) == []
 
 
 def test_the_full_surface_tagged_backend_is_certified() -> None:

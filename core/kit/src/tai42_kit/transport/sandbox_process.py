@@ -14,7 +14,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import AsyncGenerator, Mapping, Sequence
-from typing import Any
+from typing import Any, override
 
 import anyio
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
@@ -55,6 +55,7 @@ class SandboxProcessTransport(ClientTransport):
         self._cwd = cwd
         self._session_class = session_class
 
+    @override
     @contextlib.asynccontextmanager
     async def connect_session(self, **session_kwargs: Any) -> AsyncGenerator[ClientSession]:
         """Start the server and yield the client session over it, not yet initialized; the exit kills the server.

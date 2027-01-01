@@ -47,6 +47,12 @@ from tai42_skeleton.operations._broadcast import (
     apply_response,
     fleet_reload_response,
 )
+from tai42_skeleton.operations.reload_notes import (
+    CALLING_SESSION_ENDS,
+    CALLING_SESSION_ENDS_WHERE_TARGETED,
+    RELOADED_WORKERS_ARE_RESTARTED,
+    UNPICKING_A_USED_TOOL_IS_REFUSED,
+)
 from tai42_skeleton.operations.response_models.config import (
     ConfigModeView,
     EnvView,
@@ -215,6 +221,7 @@ async def read_settings_schema() -> dict:
 
 @operation(
     summary="Merge env changes into the stored env and reload the fleet",
+    notes=(UNPICKING_A_USED_TOOL_IS_REFUSED, CALLING_SESSION_ENDS),
     tags=["config"],
     destructive=True,
     reload_gated=True,
@@ -250,15 +257,6 @@ async def write_env(env: dict[str, SecretText], secret_keys: list[str] | None = 
 
     ``secret_keys`` (when not ``None``) replaces the operator's secret marks in the same write;
     the marks variable itself is never accepted as an ``env`` key.
-    An ``mcp`` selection list whose ``!ENV`` marker would resolve so that a tool something still
-    uses stops being picked is refused with a 409 naming the holders, a 503 with ``code``
-    ``mcp-server-starting`` while the server's start is in progress or ``mcp-server-not-loaded``
-    while this worker has not loaded the server, or a 502 with the recorded cause when this worker
-    holds no listing for the server and its last start or bind failed, before anything is written.
-
-    Called over MCP, the reload answers on the session that called it and then retires that session with
-    the generation it ran on: a later call on the same session fails (streamable HTTP answers it 404,
-    and an SSE session's stream closes), so the client starts a new session to go on.
     """
     if SECRET_MARKS_ENV_VAR in env:
         raise BadRequestError("set secret marks through the 'secret_keys' field, not as an env key")
@@ -279,6 +277,7 @@ async def write_env(env: dict[str, SecretText], secret_keys: list[str] | None = 
 
 @operation(
     summary="Soft-restart the fleet from its manifest, restarting the drifted workers whose reload built",
+    notes=(RELOADED_WORKERS_ARE_RESTARTED, CALLING_SESSION_ENDS_WHERE_TARGETED),
     tags=["config"],
     destructive=True,
     reload_gated=True,
@@ -296,39 +295,6 @@ async def reload_config(targets: list[str] | None = None) -> Any:
     Heavy (a full re-init); meant for env/config saves, not tool edits. A convergence
     op: its whole purpose is aligning siblings to persisted state, so a failed local
     reload still broadcasts and then re-raises with the fleet report attached.
-
-    Called over MCP on a worker the reload applies to (no ``targets``, or ``targets`` naming that
-    worker), the reload answers on the session that called it and then retires that session with the
-    generation it ran on: a later call on the same session fails (streamable HTTP answers it 404, and an
-    SSE session's stream closes), so the client starts a new session to go on. When ``targets`` leave
-    that worker out, nothing reloads there and the session keeps working.
-
-    An applied worker's payload is ``{status: "ok", env_keys, awaiting_respawn}``; a worker whose
-    reload was refused at its epoch build (the build discarded before its swap) replies ``failed``
-    with ``{status: "discarded", awaiting_respawn}``, serving its previous epoch with that drift
-    standing; any other failed reload, a failed discard among them, carries no payload.
-    ``awaiting_respawn`` names the recycle-class keys whose value now differs from the one that
-    worker bound (at boot, or when the plugin that declares them was loaded) — the soft restart
-    carries every hot key in place, and those keys take effect only on a restart. Once the reports
-    are in, every worker the reload addressed that names such a key is restarted one at a time
-    through the deployment's supervisor, except a worker whose reload was refused at its epoch
-    build: the stored config did not build on it and a restart may fail the same way, so it keeps
-    serving its current config and is named in ``awaiting_respawn``. Any worker other than this one
-    whose state is unknown (its reload failed otherwise or did not finish, it has no row, its reply
-    carries no ``awaiting_respawn`` list, or the bus was unreachable) is asked once it is ready and
-    restarted unless its reply confirms it clean or states a refused build (its restart then
-    withheld); the workers that confirmed none are left running. This worker is never asked: when
-    its own state is unknown, it needs its own restart. ``recycle`` reports that roll (``null`` when
-    the roll had no worker to visit: every addressed worker confirmed no recycle-class key, or the
-    only ones naming one were refused at their epoch build) and ``awaiting_respawn`` the workers
-    still awaiting a respawn after it. When this worker needs its own restart and the roll
-    converged, it exits gracefully once the reply is answered and its supervisor starts it again. A
-    soft restart run under a bound the roll's waits can outlast (a dispatched job's budget, an armed
-    turn budget) runs no roll itself: it hands the roll to the bus member it acts for, which carries
-    it out after the reply and departs itself last, once the roll converged, when it needs its own
-    restart; ``roll_deferred`` is then ``true``, ``roll_deferred_to`` names that member, ``recycle`` is ``null`` and
-    ``awaiting_respawn`` empty, the roll not judged in this reply. Otherwise ``roll_deferred`` is
-    ``false`` and ``roll_deferred_to`` ``null``.
     """
     outcome = await ConfigService.from_app().reload_fleet(targets, change="the fleet soft restart")
     return fleet_reload_response(outcome)

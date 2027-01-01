@@ -399,7 +399,7 @@ _CAPS_LOCK = RLock()
 _CAPS_STALE = False
 
 
-@cached(_CAPS_CACHE, key=lambda *args, **kwargs: _CAPS_KEY, lock=_CAPS_LOCK)
+@cached(_CAPS_CACHE, key=lambda *_args, **_kwargs: _CAPS_KEY, lock=_CAPS_LOCK)
 def _build_turn_caps() -> TurnCaps:
     return TurnCaps(conversations_settings)
 

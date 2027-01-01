@@ -141,7 +141,7 @@ def test_disabled_api_tools_still_fires_the_completion_continuation_via_run_tool
     async def run():
         async with app.app_context(Manifest.model_validate({"api_tools": {"enabled": False}})):
             manager = RedisConversationsManager(ConversationsSettings())
-            manager.records = _AlreadyCommittedStore()  # type: ignore[assignment]  # the accessor serves the double
+            monkeypatch.setitem(vars(manager), "records", _AlreadyCommittedStore())
             monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
             token = set_execution_identity(INTERNAL_PRINCIPAL)
             # The resume driver fires the address tool inside the platform's delivery-fire context;

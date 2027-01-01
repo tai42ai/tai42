@@ -16,6 +16,7 @@ import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from tai42_kit.db import MigrationDiscoveryError
@@ -51,8 +52,8 @@ class _ManifestLoadingThePlugin:
         return {"default_routers": "none", "tools": [{"title": "Probe", "module": _chain_plugin.TOOLS_MODULE}]}
 
 
-def _lay_out_on_path(monkeypatch: pytest.MonkeyPatch, site: Path, **lay_out: object) -> Path:
-    package = _chain_plugin.lay_out(site, **lay_out)  # type: ignore[arg-type]
+def _lay_out_on_path(monkeypatch: pytest.MonkeyPatch, site: Path, **lay_out: Any) -> Path:
+    package = _chain_plugin.lay_out(site, **lay_out)
     monkeypatch.syspath_prepend(str(site))
     importlib.invalidate_caches()
     return package
@@ -78,10 +79,10 @@ def test_one_metadata_read_serves_the_installed_scan_and_the_manifest_route(
     real_distributions = importlib.metadata.distributions
     full_scans: list[object] = []
 
-    def counting(**kwargs: object) -> Iterator[importlib.metadata.Distribution]:
+    def counting(**kwargs: Any) -> Iterator[importlib.metadata.Distribution]:
         if "name" not in kwargs:
             full_scans.append(kwargs.get("path"))
-        return iter(real_distributions(**kwargs))  # type: ignore[arg-type]
+        return iter(real_distributions(**kwargs))
 
     monkeypatch.setattr(importlib.metadata, "distributions", counting)
 

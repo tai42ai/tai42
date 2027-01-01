@@ -20,7 +20,7 @@ from tai42_e2e.fresh_digits import fresh_digits
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_PHONE_ID
 from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.tool_calls import call_as, refusal_text
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._bridge_support import (
     BridgeHarness,

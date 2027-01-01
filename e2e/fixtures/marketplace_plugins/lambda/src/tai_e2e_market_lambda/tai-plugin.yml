@@ -3,10 +3,10 @@ namespace: tai42
 name: e2e-lambda
 package: tai-e2e-market-lambda
 version: 0.0.0
-description: "Installable marketplace fixture plugin: a probe tool over a recycle-class settings group."
+description: 'Installable marketplace fixture plugin: a probe tool over a recycle-class settings group.'
 license: Apache-2.0
 repository: https://github.com/tai42ai/tai-e2e
-contract: ">=0.3,<0.4"
+contract: '>=0.3,<0.4'
 categories: [execution]
 tags: [probe, lambda]
 permissions:

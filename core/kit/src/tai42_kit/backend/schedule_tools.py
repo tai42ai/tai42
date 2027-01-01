@@ -78,30 +78,20 @@ def paused_import_refusal(name: str, label: str) -> str:
     )
 
 
-def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
-    store: ScheduleStore,
-    settings: Callable[[], BackendDispatchSettings],
-    label: str,
-    module: str,
-) -> None:
-    """Register the twelve schedule tools of one backend over ``store``, and the schedule kind over it.
+def _status(state: str, name: str) -> dict[str, Any]:
+    return {"status": state, "name": name}
 
-    ``settings`` is the backend's settings accessor, read at each call for the tool-name argument
-    the stored job kwargs carry the fired tool under. ``label`` is the backend's name, as a
-    refusal names it. ``module`` is the backend package the tools are registered as tools of
-    (:func:`~tai42_kit.backend.tool_surface.backend_tool`). ``store`` is also registered as the
-    generation's schedule store (:func:`~tai42_kit.backend.stored_schedules.register_schedule_store`), where the
-    worker records a schedule's failed fire, so the listing reads the row error the fire writes.
-    """
-    register_schedule_store(store, settings)
-    tai42_app.ownership.register(schedule_registration(store, settings))
-    tool = backend_tool(module)
 
-    def status(state: str, name: str) -> dict[str, Any]:
-        return {"status": state, "name": name}
+class _ScheduleActs:
+    """What each schedule tool does over one backend's ``store``, for the principal who calls it."""
 
-    def listing_row(stored: StoredSchedule) -> ScheduleListRow:
-        target_kind, target_name, _ = split_fired_target(stored.name, stored.kwargs, settings().tool_name_arg)
+    def __init__(self, store: ScheduleStore, settings: Callable[[], BackendDispatchSettings], label: str) -> None:
+        self._store = store
+        self._settings = settings
+        self._label = label
+
+    def _listing_row(self, stored: StoredSchedule) -> ScheduleListRow:
+        target_kind, target_name, _ = split_fired_target(stored.name, stored.kwargs, self._settings().tool_name_arg)
         ownership = stored.ownership
         return ScheduleListRow(
             name=stored.name,
@@ -121,9 +111,9 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             error=stored.error,
         )
 
-    async def reached(name: str, act: OwnershipAct) -> StoredSchedule | None:
+    async def _reached(self, name: str, act: OwnershipAct) -> StoredSchedule | None:
         """The schedule ``name`` where the acting principal may do ``act`` on it, ``None`` where it is not reached."""
-        stored = await store.read(name)
+        stored = await self._store.read(name)
         if stored is None:
             return None
         try:
@@ -132,11 +122,9 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             return None
         return stored
 
-    async def stored_by_name() -> list[StoredSchedule]:
-        """Every stored schedule by name: a store promises no order."""
-        return sorted(await store.read_all(), key=lambda stored: stored.name)
-
-    async def owner_wrote[T](name: str, act: OwnershipAct, write: Callable[[StoredSchedule], Awaitable[T]]) -> T | None:
+    async def _owner_wrote[T](
+        self, name: str, act: OwnershipAct, write: Callable[[StoredSchedule], Awaitable[T]]
+    ) -> T | None:
         """``write`` made as the owner's ``act`` on the schedule ``name`` under its lock; ``None`` where not reached.
 
         ``write`` is handed the schedule as read under the lock.
@@ -144,7 +132,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         locked: list[StoredSchedule] = []
 
         async def read() -> OwnedSchedule:
-            stored = await store.read(name)
+            stored = await self._store.read(name)
             if stored is None:
                 raise RecordOutOfReachError(SCHEDULE_KIND, name)
             locked.append(stored)
@@ -156,6 +144,187 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         except RecordOutOfReachError:
             return None
 
+    async def listed(self) -> list[dict[str, Any]]:
+        """Every schedule in the caller's reach, by name."""
+        # A store promises no order.
+        keyed = [
+            (stored, owned_schedule(stored))
+            for stored in sorted(await self._store.read_all(), key=lambda stored: stored.name)
+        ]
+        reached = await tai42_app.ownership.in_reach(keyed)
+        return [self._listing_row(stored).model_dump(mode="json") for stored, _ in reached]
+
+    async def detail(self, name: str) -> dict[str, Any]:
+        """The listing row of ``name`` with its arguments."""
+        stored = await self._reached(name, OwnershipAct.READ)
+        if stored is None:
+            return _status("not_found", name)
+        row = self._listing_row(stored)
+        _, _, kwargs = split_fired_target(stored.name, stored.kwargs, self._settings().tool_name_arg)
+        detail = ScheduleDetail(**row.model_dump(exclude={"next_run_at_iso"}), args=stored.args, kwargs=kwargs)
+        return detail.model_dump(mode="json")
+
+    async def update(
+        self,
+        name: str,
+        new_schedule: int | float | str | dict[str, Any] | None,
+        next_run_in_ms: int | None,
+        next_run_at_ts: float | None,
+    ) -> dict[str, Any]:
+        """Change the cadence, the next run, or both, of ``name``."""
+        previous = await self._reached(name, OwnershipAct.EDIT)
+        if previous is None:
+            return _status("not_found", name)
+        if new_schedule is None and next_run_in_ms is None and next_run_at_ts is None:
+            return {**_status("skipped", name), "message": NO_CHANGES}
+        cadence = None
+        if new_schedule is not None:
+            cadence = normalize_schedule(new_schedule)
+            check_cadence_supported(self._store, cadence, self._label)
+        if next_run_in_ms is not None:
+            next_run_at_ts = datetime.now(UTC).timestamp() + next_run_in_ms / 1000.0
+        if next_run_at_ts is not None:
+            check_next_run_supported(next_run_at_ts)
+        updated = await self._owner_wrote(
+            name, OwnershipAct.EDIT, lambda _: self._store.update(name, cadence=cadence, next_run_at_ts=next_run_at_ts)
+        )
+        if not updated:
+            return _status("not_found", name)
+        current = await self._store.read(name)
+        if current is None:
+            return _status("not_found", name)
+        row = self._listing_row(current)
+        return {
+            **_status("updated", name),
+            "previous_schedule": previous.cadence.model_dump(mode="json"),
+            "new_schedule": row.cadence.model_dump(mode="json"),
+            "next_run_at_ts": row.next_run_at_ts,
+            "next_run_at_iso": row.next_run_at_iso,
+        }
+
+    async def resume(self, name: str) -> dict[str, Any]:
+        """Resume ``name`` where it is paused."""
+        stored = await self._reached(name, OwnershipAct.EDIT)
+        if stored is None:
+            return _status("not_found", name)
+        if not self._store.holds_paused:
+            return _status("resumed", name)
+        resumed = await self._owner_wrote(name, OwnershipAct.EDIT, lambda _: self._store.set_paused(name, False))
+        return _status("resumed" if resumed else "not_found", name)
+
+    async def pause(self, name: str) -> dict[str, Any]:
+        """Pause ``name``, refused on a store that holds no paused schedule."""
+        if not self._store.holds_paused:
+            raise UnsupportedBackendTool(self._label, "backend_pause_schedule")
+        paused = await self._owner_wrote(name, OwnershipAct.EDIT, lambda _: self._store.set_paused(name, True))
+        return _status("paused" if paused else "not_found", name)
+
+    async def run_now(self, name: str) -> dict[str, Any]:
+        """Run ``name`` once at once."""
+        if await self._reached(name, OwnershipAct.USE) is None:
+            return _status("not_found", name)
+        return _status("queued" if await self._store.run_now(name) else "not_found", name)
+
+    async def exists(self, name: str) -> bool:
+        """Whether ``name`` is in the caller's reach, disabled or not."""
+        try:
+            return await self._reached(name, OwnershipAct.READ) is not None
+        except RecordDisabledError:
+            return True
+
+    async def delete(self, name: str) -> dict[str, Any]:
+        """Delete ``name`` and the media its stored input held."""
+        deleted = await self._owner_wrote(
+            name, OwnershipAct.DELETE, lambda stored: removed_schedule(self._store, stored)
+        )
+        return _status("deleted" if deleted else "not_found", name)
+
+    async def reshare(self, name: str, share_with: list[str] | Literal["*"] | None) -> dict[str, Any]:
+        """Share ``name`` with ``share_with``, or return it to private with ``None``."""
+
+        async def reshare(stored: StoredSchedule) -> OwnedSchedule | None:
+            updated = owned_schedule(stored).reshared(share_with)
+            await tai42_app.ownership.check_share_with(share_with)
+            return updated if await self._store.set_ownership(name, updated) else None
+
+        updated = await self._owner_wrote(name, sharing_act(share_with), reshare)
+        if updated is None:
+            return _status("not_found", name)
+        return {
+            **_status("shared" if updated.visibility == "shared" else "private", name),
+            "shared_with": updated.shared_with,
+        }
+
+    async def write_input(
+        self,
+        name: str,
+        target_kind: Literal["session", "agent"],
+        target_name: str,
+        cadence: dict[str, Any],
+        kwargs: dict[str, Any],
+    ) -> None:
+        """Write the schedule ``name`` whose fires hand an input to a session or an agent."""
+        assert_platform_schedule_write()
+        check_name_supported(self._store, name, self._label)
+        record_cadence = SCHEDULE_CADENCE_ADAPTER.validate_python(cadence)
+        check_cadence_supported(self._store, record_cadence, self._label)
+        async with written_ownership(self._store, name) as ownership:
+            await self._store.write(
+                ScheduleRecord(
+                    name=name,
+                    target_kind=target_kind,
+                    target_name=target_name,
+                    kwargs=kwargs,
+                    cadence=record_cadence,
+                    paused=False,
+                    ownership=ownership,
+                )
+            )
+
+    async def import_records(self, schedules: list[dict[str, Any]], mode: ScheduleImportMode) -> dict[str, Any]:
+        """Write ``schedules`` as given, each refused or failed one an error row."""
+        assert_platform_schedule_write()
+        created = updated = skipped = 0
+        skipped_existing: list[int] = []
+        errors: list[ScheduleImportError] = []
+        for index, entry in enumerate(schedules):
+            raw_name = entry.get("name") if isinstance(entry, dict) else None
+            entry_name = raw_name if isinstance(raw_name, str) else None
+            try:
+                record = ScheduleRecord.model_validate(entry)
+                owned_schedule(record)
+                job_args, job_kwargs = job_arguments(record.args, record.kwargs)
+                record = record.model_copy(update={"args": job_args, "kwargs": job_kwargs})
+                check_name_supported(self._store, record.name, self._label)
+                check_cadence_supported(self._store, record.cadence, self._label)
+                if record.paused and not self._store.holds_paused:
+                    skipped += 1
+                    errors.append(
+                        ScheduleImportError(
+                            index=index, name=record.name, error=paused_import_refusal(record.name, self._label)
+                        )
+                    )
+                    continue
+                exists = await self._store.exists(record.name)
+                if exists and mode == "skip":
+                    skipped_existing.append(index)
+                    continue
+                await self._store.write(record)
+                if exists:
+                    updated += 1
+                else:
+                    created += 1
+            except Exception as exc:
+                errors.append(ScheduleImportError(index=index, name=entry_name, error=repr(exc)))
+        return ScheduleImportReport(
+            created=created, updated=updated, skipped=skipped, skipped_existing=skipped_existing, errors=errors
+        ).model_dump()
+
+
+def _register_schedule_calls(acts: _ScheduleActs, module: str) -> None:
+    """Register the tools that read, change, run and delete a schedule."""
+    tool = backend_tool(module)
+
     @tool
     async def backend_list_schedules() -> list[dict[str, Any]]:
         """List every schedule in the caller's reach, paused or not, by name.
@@ -166,9 +335,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         it has none) and its last scheduling ``error`` — never its arguments. A paused schedule's next
         run is the one it makes if resumed before then.
         """
-        keyed = [(stored, owned_schedule(stored)) for stored in await stored_by_name()]
-        reached = await tai42_app.ownership.in_reach(keyed)
-        return [listing_row(stored).model_dump(mode="json") for stored, _ in reached]
+        return await acts.listed()
 
     @tool
     async def backend_get_schedule(name: str) -> dict[str, Any]:
@@ -177,13 +344,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         Replies ``{"status": "not_found", "name": name}`` when no schedule of that name is in the
         caller's reach; a disabled schedule the caller reads as a sharee is refused.
         """
-        stored = await reached(name, OwnershipAct.READ)
-        if stored is None:
-            return status("not_found", name)
-        row = listing_row(stored)
-        _, _, kwargs = split_fired_target(stored.name, stored.kwargs, settings().tool_name_arg)
-        detail = ScheduleDetail(**row.model_dump(exclude={"next_run_at_iso"}), args=stored.args, kwargs=kwargs)
-        return detail.model_dump(mode="json")
+        return await acts.detail(name)
 
     @tool
     async def backend_update_schedule(
@@ -208,35 +369,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         nothing is given; ``{"status": "not_found", "name"}`` when no schedule of that name is the
         caller's own.
         """
-        previous = await reached(name, OwnershipAct.EDIT)
-        if previous is None:
-            return status("not_found", name)
-        if new_schedule is None and next_run_in_ms is None and next_run_at_ts is None:
-            return {**status("skipped", name), "message": NO_CHANGES}
-        cadence = None
-        if new_schedule is not None:
-            cadence = normalize_schedule(new_schedule)
-            check_cadence_supported(store, cadence, label)
-        if next_run_in_ms is not None:
-            next_run_at_ts = datetime.now(UTC).timestamp() + next_run_in_ms / 1000.0
-        if next_run_at_ts is not None:
-            check_next_run_supported(next_run_at_ts)
-        updated = await owner_wrote(
-            name, OwnershipAct.EDIT, lambda _: store.update(name, cadence=cadence, next_run_at_ts=next_run_at_ts)
-        )
-        if not updated:
-            return status("not_found", name)
-        current = await store.read(name)
-        if current is None:
-            return status("not_found", name)
-        row = listing_row(current)
-        return {
-            **status("updated", name),
-            "previous_schedule": previous.cadence.model_dump(mode="json"),
-            "new_schedule": row.cadence.model_dump(mode="json"),
-            "next_run_at_ts": row.next_run_at_ts,
-            "next_run_at_iso": row.next_run_at_iso,
-        }
+        return await acts.update(name, new_schedule, next_run_in_ms, next_run_at_ts)
 
     @tool
     async def backend_resume_schedule(name: str) -> dict[str, Any]:
@@ -246,13 +379,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         is the caller's own. On a backend that holds no paused schedule, no stored schedule is
         paused, and nothing is written.
         """
-        stored = await reached(name, OwnershipAct.EDIT)
-        if stored is None:
-            return status("not_found", name)
-        if not store.holds_paused:
-            return status("resumed", name)
-        resumed = await owner_wrote(name, OwnershipAct.EDIT, lambda _: store.set_paused(name, False))
-        return status("resumed" if resumed else "not_found", name)
+        return await acts.resume(name)
 
     @tool
     async def backend_pause_schedule(name: str) -> dict[str, Any]:
@@ -262,10 +389,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         is the caller's own. A backend that holds no paused schedule refuses the call with
         ``UnsupportedBackendTool`` and leaves the schedule as it is.
         """
-        if not store.holds_paused:
-            raise UnsupportedBackendTool(label, "backend_pause_schedule")
-        paused = await owner_wrote(name, OwnershipAct.EDIT, lambda _: store.set_paused(name, True))
-        return status("paused" if paused else "not_found", name)
+        return await acts.pause(name)
 
     @tool
     async def backend_run_schedule_now(name: str) -> dict[str, Any]:
@@ -275,17 +399,12 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         Replies ``{"status": "queued", "name"}``, or ``not_found`` when no schedule of that name is
         in the caller's reach; a disabled schedule is refused ``schedule <name> is disabled``.
         """
-        if await reached(name, OwnershipAct.USE) is None:
-            return status("not_found", name)
-        return status("queued" if await store.run_now(name) else "not_found", name)
+        return await acts.run_now(name)
 
     @tool
     async def backend_schedule_exists(name: str) -> bool:
         """Whether a schedule with the given name is in the caller's reach."""
-        try:
-            return await reached(name, OwnershipAct.READ) is not None
-        except RecordDisabledError:
-            return True
+        return await acts.exists(name)
 
     @tool
     async def backend_delete_schedule(name: str) -> dict[str, Any]:
@@ -294,22 +413,12 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         Replies ``{"status": "deleted", "name"}``, or ``not_found`` when no schedule of that name is
         the caller's own.
         """
-        deleted = await owner_wrote(name, OwnershipAct.DELETE, lambda stored: removed_schedule(store, stored))
-        return status("deleted" if deleted else "not_found", name)
+        return await acts.delete(name)
 
-    async def reshare_schedule(name: str, share_with: list[str] | Literal["*"] | None) -> dict[str, Any]:
-        async def reshare(stored: StoredSchedule) -> OwnedSchedule | None:
-            updated = owned_schedule(stored).reshared(share_with)
-            await tai42_app.ownership.check_share_with(share_with)
-            return updated if await store.set_ownership(name, updated) else None
 
-        updated = await owner_wrote(name, sharing_act(share_with), reshare)
-        if updated is None:
-            return status("not_found", name)
-        return {
-            **status("shared" if updated.visibility == "shared" else "private", name),
-            "shared_with": updated.shared_with,
-        }
+def _register_sharing(acts: _ScheduleActs, module: str) -> None:
+    """Register the tools that share a schedule and return it to private."""
+    tool = backend_tool(module)
 
     @tool
     async def backend_share_schedule(name: str, share_with: list[str] | Literal["*"]) -> dict[str, Any]:
@@ -320,7 +429,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         Replies ``{"status": "shared", "name", "shared_with"}``, or ``not_found`` when no schedule
         of that name is the caller's own.
         """
-        return await reshare_schedule(name, share_with)
+        return await acts.reshare(name, share_with)
 
     @tool
     async def backend_unshare_schedule(name: str) -> dict[str, Any]:
@@ -329,7 +438,12 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         Replies ``{"status": "private", "name", "shared_with": null}``, or ``not_found`` when no
         schedule of that name is the caller's own.
         """
-        return await reshare_schedule(name, None)
+        return await acts.reshare(name, None)
+
+
+def _register_platform_writes(acts: _ScheduleActs, module: str) -> None:
+    """Register the writes only a platform door makes."""
+    tool = backend_tool(module)
 
     @tool
     async def backend_write_input_schedule(
@@ -347,22 +461,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         ``ReservedScheduleKeyError`` before anything is written. A new name is owned by the owner the write decided;
         a name already stored is its owner's edit, its ownership kept.
         """
-        assert_platform_schedule_write()
-        check_name_supported(store, name, label)
-        record_cadence = SCHEDULE_CADENCE_ADAPTER.validate_python(cadence)
-        check_cadence_supported(store, record_cadence, label)
-        async with written_ownership(store, name) as ownership:
-            await store.write(
-                ScheduleRecord(
-                    name=name,
-                    target_kind=target_kind,
-                    target_name=target_name,
-                    kwargs=kwargs,
-                    cadence=record_cadence,
-                    paused=False,
-                    ownership=ownership,
-                )
-            )
+        await acts.write_input(name, target_kind, target_name, cadence, kwargs)
 
     @tool
     async def backend_import_schedules(
@@ -390,42 +489,30 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         Replies a ``ScheduleImportReport`` dump: ``created``, ``updated``, ``skipped``,
         ``skipped_existing`` and ``errors`` (each ``{"index", "name", "error"}``).
         """
-        assert_platform_schedule_write()
-        created = updated = skipped = 0
-        skipped_existing: list[int] = []
-        errors: list[ScheduleImportError] = []
-        for index, entry in enumerate(schedules):
-            raw_name = entry.get("name") if isinstance(entry, dict) else None
-            entry_name = raw_name if isinstance(raw_name, str) else None
-            try:
-                record = ScheduleRecord.model_validate(entry)
-                owned_schedule(record)
-                job_args, job_kwargs = job_arguments(record.args, record.kwargs)
-                record = record.model_copy(update={"args": job_args, "kwargs": job_kwargs})
-                check_name_supported(store, record.name, label)
-                check_cadence_supported(store, record.cadence, label)
-                if record.paused and not store.holds_paused:
-                    skipped += 1
-                    errors.append(
-                        ScheduleImportError(
-                            index=index, name=record.name, error=paused_import_refusal(record.name, label)
-                        )
-                    )
-                    continue
-                exists = await store.exists(record.name)
-                if exists and mode == "skip":
-                    skipped_existing.append(index)
-                    continue
-                await store.write(record)
-                if exists:
-                    updated += 1
-                else:
-                    created += 1
-            except Exception as exc:
-                errors.append(ScheduleImportError(index=index, name=entry_name, error=repr(exc)))
-        return ScheduleImportReport(
-            created=created, updated=updated, skipped=skipped, skipped_existing=skipped_existing, errors=errors
-        ).model_dump()
+        return await acts.import_records(schedules, mode)
+
+
+def register_schedule_tools(
+    store: ScheduleStore,
+    settings: Callable[[], BackendDispatchSettings],
+    label: str,
+    module: str,
+) -> None:
+    """Register the twelve schedule tools of one backend over ``store``, and the schedule kind over it.
+
+    ``settings`` is the backend's settings accessor, read at each call for the tool-name argument
+    the stored job kwargs carry the fired tool under. ``label`` is the backend's name, as a
+    refusal names it. ``module`` is the backend package the tools are registered as tools of
+    (:func:`~tai42_kit.backend.tool_surface.backend_tool`). ``store`` is also registered as the
+    generation's schedule store (:func:`~tai42_kit.backend.stored_schedules.register_schedule_store`), where the
+    worker records a schedule's failed fire, so the listing reads the row error the fire writes.
+    """
+    register_schedule_store(store, settings)
+    tai42_app.ownership.register(schedule_registration(store, settings))
+    acts = _ScheduleActs(store, settings, label)
+    _register_schedule_calls(acts, module)
+    _register_sharing(acts, module)
+    _register_platform_writes(acts, module)
 
 
 async def removed_schedule(store: ScheduleStore, stored: StoredSchedule) -> bool:

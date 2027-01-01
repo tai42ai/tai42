@@ -84,7 +84,7 @@ def test_allowed_recipients_list_passes_through(no_twilio_env):
 
 def test_allowed_recipients_other_type_raises(no_twilio_env):
     with pytest.raises(ValidationError, match="comma-separated string or a list"):
-        TwilioSettings(allowed_recipients=123)  # type: ignore[arg-type]
+        TwilioSettings.model_validate({"allowed_recipients": 123})
 
 
 def test_require_delivery_setting_raises_delivery_error_naming_env_var():

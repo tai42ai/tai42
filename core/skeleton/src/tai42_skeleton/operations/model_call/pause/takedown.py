@@ -68,7 +68,7 @@ def aborted_outcome(cause: str) -> RunFailed:
     return RunFailed(outcome={"status": "aborted", "reason": cause})
 
 
-def _writes_nothing(state: MessagesState) -> dict[str, Any]:
+def _writes_nothing(state: MessagesState) -> dict[str, Any]:  # noqa: ARG001 - langgraph's node protocol names the parameter
     return {}
 
 

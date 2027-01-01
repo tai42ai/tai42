@@ -21,8 +21,9 @@ from tai42_contract.conversations import (
 
 from tai42_skeleton.conversations import cache, pairing
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
-from tai42_skeleton.conversations.pair_codes import MintingConversation
+from tai42_skeleton.conversations.pair_codes import ConversationPairCodeStore, MintingConversation
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 from tai42_skeleton.conversations.turn import routing
 from tai42_skeleton.tools.builtin import get_pairing_code as builtin_get_pairing_code
 
@@ -44,7 +45,7 @@ def _route(**own: Any) -> ConversationRoute:
     )
 
 
-class _StubConfigStore:
+class _StubConfigStore(ConversationTargetConfigStore):
     """Stub the manager's ``target_configs`` accessor serves: its ``get`` yields the configured row."""
 
     def __init__(self, config: TargetConversationConfig | None) -> None:
@@ -56,7 +57,7 @@ class _StubConfigStore:
         return self.config
 
 
-class _StubCodeStore:
+class _StubCodeStore(ConversationPairCodeStore):
     """Stub the manager's ``pair_codes`` accessor serves: records every minting conversation and lifetime and
     returns a fixed ``(code, expires_at)``."""
 
@@ -87,8 +88,8 @@ def wired(monkeypatch: pytest.MonkeyPatch):
         code_store = _StubCodeStore()
         monkeypatch.setattr(routing, "_resolve_channel_route", fake_resolve)
         manager = RedisConversationsManager(ConversationsSettings())
-        manager.target_configs = config_store  # type: ignore[assignment]  # the accessor serves the stub
-        manager.pair_codes = code_store  # type: ignore[assignment]  # the accessor serves the stub
+        manager.target_configs = config_store
+        manager.pair_codes = code_store
         monkeypatch.setattr(cache, "get_conversations_manager", lambda: manager)
         return resolve_calls, config_store, code_store
 
@@ -193,7 +194,7 @@ async def test_blank_or_missing_argument_refuses(wired, channel, our_identity, s
     )
 
     with pytest.raises(ValueError, match=f"non-blank {field}"):
-        await pairing.mint_pairing_code(channel, our_identity, sender)  # type: ignore[arg-type]
+        await pairing.mint_pairing_code(channel, our_identity, sender)
     assert resolve_calls == []
     assert code_store.minted == []
 

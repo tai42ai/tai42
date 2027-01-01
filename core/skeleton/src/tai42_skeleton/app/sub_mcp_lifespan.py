@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from concurrent.futures import Future
-from contextlib import suppress
-from typing import TYPE_CHECKING, Any
+from contextlib import AbstractAsyncContextManager, suppress
+from typing import TYPE_CHECKING, Any, Protocol, override
 
 from fastmcp.server.middleware import Middleware
 
@@ -21,6 +21,20 @@ from tai42_skeleton.app.transport_stream import transport_session_ender
 if TYPE_CHECKING:
     from fastmcp.server.middleware import CallNext, MiddlewareContext
     from starlette.types import ASGIApp, Receive, Scope, Send
+
+
+class LifespanApp(Protocol):
+    """An app with a lifespan to enter, called with the app itself."""
+
+    @property
+    def lifespan(self) -> Callable[[Any], AbstractAsyncContextManager[Any]]:
+        """Open the app's lifespan."""
+        ...
+
+
+def app_whose_lifespan_runs(app: ASGIApp) -> Any:
+    """The app whose lifespan runs ``app``: the one a wrapper around it names, else ``app`` itself."""
+    return getattr(app, "mcp_lifespan_app", app)
 
 
 class SubAppLifespan:
@@ -47,7 +61,7 @@ class SubAppLifespan:
     that one loop.
     """
 
-    def __init__(self, sub_app: ASGIApp) -> None:
+    def __init__(self, sub_app: LifespanApp) -> None:
         """Hold ``sub_app`` and the events/state its dedicated lifespan task coordinates on."""
         self._sub_app = sub_app
         # How ``sub_app``'s transport ends the sessions it serves outside its lifespan (an
@@ -154,6 +168,7 @@ class RunningCallsMiddleware(Middleware):
         """Bind the sub-app's running calls."""
         self._calls = calls
 
+    @override
     async def on_request(self, context: MiddlewareContext[Any], call_next: CallNext[Any, Any]) -> Any:
         """Count the call when it runs on a stream, then run it."""
         admitted = current_admission()

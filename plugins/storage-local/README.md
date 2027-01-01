@@ -10,7 +10,7 @@ provider when its package is imported.
 ## The TAI ecosystem
 
 TAI is an open-source runtime for MCP tools, agents, and workflows. A `Storage`
-backend answers the question of *where content physically lives* — a template, a
+backend answers the question of _where content physically lives_ — a template, a
 document, or a media file loaded by `id`. This package is the local-filesystem
 implementation; siblings back the same contract with S3 (`tai42-storage-s3`) and
 GitHub (`tai42-storage-github`). The ecosystem is open-ended: any package can back
@@ -50,7 +50,7 @@ register `LocalStorage` as the active provider:
 storage_module: tai42_storage_local
 ```
 
-There is no auto-discovery — importing the package *is* the registration.
+There is no auto-discovery — importing the package _is_ the registration.
 
 ## Configuration
 

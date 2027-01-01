@@ -35,7 +35,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import Any, Literal, override
 from uuid import UUID
 
 from langchain_core.callbacks import BaseCallbackHandler
@@ -112,9 +112,9 @@ def _shallow_members(obj: Any) -> tuple[Any, ...]:
         members.extend((obj.model_extra or {}).items())
         return tuple(members)
     if isinstance(obj, dict):
-        return tuple(obj.items())  # pyright: ignore[reportUnknownArgumentType]
+        return tuple(obj.items())
     if isinstance(obj, (list, tuple)):
-        return tuple(obj)  # pyright: ignore[reportUnknownArgumentType]
+        return tuple(obj)
     return ()
 
 
@@ -185,7 +185,7 @@ def _run_name(serialized: Mapping[str, Any] | None, kwargs: Mapping[str, Any], d
             return str(serialized["name"])
         ids = serialized.get("id")
         if isinstance(ids, list) and ids:
-            return str(ids[-1])  # pyright: ignore[reportUnknownArgumentType]
+            return str(ids[-1])
     return default
 
 
@@ -199,7 +199,7 @@ def _content_parts(content: Any) -> list[dict[str, Any]]:
     for block in content or []:
         if isinstance(block, str):
             parts.append({"type": "text", "content": block})
-        elif isinstance(block, dict) and block.get("type") == "text" and "text" in block:  # pyright: ignore[reportUnknownMemberType]
+        elif isinstance(block, dict) and block.get("type") == "text" and "text" in block:
             parts.append({"type": "text", "content": block["text"]})
         else:
             parts.append(block)
@@ -381,9 +381,9 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
         if dataclasses.is_dataclass(value) and not isinstance(value, type):
             return {f.name: child(getattr(value, f.name), f.name) for f in dataclasses.fields(value)}
         if isinstance(value, dict):
-            return {k: child(v, str(k)) for k, v in value.items()}  # pyright: ignore[reportUnknownVariableType]
+            return {k: child(v, str(k)) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
-            return [child(v, str(i)) for i, v in enumerate(value)]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+            return [child(v, str(i)) for i, v in enumerate(value)]
         return _NOT_WALKED
 
     def _member_wise(
@@ -426,6 +426,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
 
     # --- chain runs ---------------------------------------------------------------
 
+    @override
     def on_chain_start(
         self,
         serialized: dict[str, Any] | None,
@@ -459,6 +460,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
 
         self._guard_start("on_chain_start", run_id, parent_run_id, body)
 
+    @override
     def on_chain_end(self, outputs: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any) -> None:
         """Record the chain run's output payload and end its span."""
 
@@ -472,6 +474,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
 
         self._guard("on_chain_end", run_id, body)
 
+    @override
     def on_chain_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -533,6 +536,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             metadata=metadata or None,
         )
 
+    @override
     def on_chat_model_start(
         self,
         serialized: dict[str, Any] | None,
@@ -556,6 +560,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             ),
         )
 
+    @override
     def on_llm_start(
         self,
         serialized: dict[str, Any] | None,
@@ -575,6 +580,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             lambda: self._open_model(run_id, parent_run_id, serialized, messages, kwargs),
         )
 
+    @override
     def on_llm_end(
         self, response: LLMResult, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -620,6 +626,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
                             call, run.span.id, "metadata", f"/{GENERATION_MESSAGE_METADATA_KEY}/tool_calls/{j}"
                         )
 
+    @override
     def on_llm_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -641,6 +648,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
 
     # --- tool and retriever runs ----------------------------------------------------
 
+    @override
     def on_tool_start(
         self,
         serialized: dict[str, Any] | None,
@@ -664,6 +672,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
 
         self._guard_start("on_tool_start", run_id, parent_run_id, body)
 
+    @override
     def on_tool_end(self, output: Any, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any) -> None:
         """Record the tool's result in full and end its span."""
 
@@ -677,12 +686,14 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
 
         self._guard("on_tool_end", run_id, body)
 
+    @override
     def on_tool_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
         """End the tool run's span at ERROR."""
         self._guard("on_tool_error", run_id, lambda: self._fail(run_id, parent_run_id, error))
 
+    @override
     def on_retriever_start(
         self,
         serialized: dict[str, Any] | None,
@@ -702,6 +713,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             ),
         )
 
+    @override
     def on_retriever_end(
         self, documents: Sequence[Any], *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:
@@ -715,6 +727,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
 
         self._guard("on_retriever_end", run_id, body)
 
+    @override
     def on_retriever_error(
         self, error: BaseException, *, run_id: UUID, parent_run_id: UUID | None = None, **kwargs: Any
     ) -> None:

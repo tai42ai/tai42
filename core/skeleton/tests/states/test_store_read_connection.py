@@ -1,6 +1,6 @@
 """Each states-store read named here runs alone on the kit's ``read_connection``; a template write does not.
 
-A counting wrapper replaces ``read_connection`` in each store module that opens one, so every case counts the
+A counting wrapper replaces the ``read_connection`` the store opens its reads on, so every case counts the
 autocommit read connections one call opens. Driven against the in-memory fake Postgres.
 """
 
@@ -15,9 +15,6 @@ from tai42_contract.states.models import StateSubject
 
 from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.states.store import connection as connection_module
-from tai42_skeleton.states.store import declarations as declarations_module
-from tai42_skeleton.states.store import queries as queries_module
-from tai42_skeleton.states.store import records as records_module
 
 from .conftest import FakeStatesPg
 from .owned_rows import TEMPLATE_OWNERSHIP
@@ -37,8 +34,7 @@ def opened(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
             seen.append(conn.autocommit)
             yield conn
 
-    for module in (connection_module, declarations_module, queries_module, records_module):
-        monkeypatch.setattr(module, "read_connection", counting)
+    monkeypatch.setattr(connection_module, "read_connection", counting)
     return seen
 
 

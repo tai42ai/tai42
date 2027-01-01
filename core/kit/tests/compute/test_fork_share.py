@@ -23,6 +23,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any, override
 
 import pytest
 
@@ -43,8 +44,8 @@ from tai42_kit.compute.wire_sockets import wire_sockets
 from tai42_kit.process_existence import process_exists
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
-from ..descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
-from ..fifo_release import hold_the_reader  # noqa: TID252 shared across the suite's packages
+from ..descriptor_limit import at_descriptor_limit
+from ..fifo_release import hold_the_reader
 from .forked import fork_child, fork_daemonic_child, in_forked_process, report_and_exit
 from .held_job import a_job_holding_its_worker
 
@@ -80,13 +81,13 @@ def _gone_at_last(pid: int) -> bool:
     return True
 
 
-def _sharing(body: object) -> object:
+def _sharing(body: Callable[[], object]) -> Any:
     """Share this process's pool, run ``body`` and stop the pool, in a forked helper process."""
 
     def helper() -> object:
         share_compute_pool()
         try:
-            return body()  # type: ignore[operator]
+            return body()
         finally:
             stop_compute_pool()
 
@@ -110,8 +111,8 @@ def test_a_daemonic_multiprocessing_child_of_a_sharing_process_runs_its_job_in_t
     seen = _sharing(body)
 
     assert seen == {
-        "parent_worker": seen["parent_worker"],  # type: ignore[index]
-        "child": {"daemon": True, "reaches_the_parent": True, "worker": seen["parent_worker"], "sum": 42},  # type: ignore[index]
+        "parent_worker": seen["parent_worker"],
+        "child": {"daemon": True, "reaches_the_parent": True, "worker": seen["parent_worker"], "sum": 42},
     }
 
 
@@ -131,7 +132,7 @@ def test_a_forked_child_of_a_sharing_process_starts_no_workers_of_its_own() -> N
 
     seen = _sharing(body)
 
-    assert seen["child"] == {"worker": seen["parent_worker"], "own_pool": False, "children": []}  # type: ignore[index]
+    assert seen["child"] == {"worker": seen["parent_worker"], "own_pool": False, "children": []}
 
 
 def test_a_job_past_its_timeout_in_a_child_raises_timeout_error_and_the_parents_pool_replaces_the_worker() -> None:
@@ -148,17 +149,17 @@ def test_a_job_past_its_timeout_in_a_child_raises_timeout_error_and_the_parents_
             return {"raised": raised, "next": _worker_pid()}
 
         seen = fork_child(child).result()
-        return {"first_worker": first_worker, "first_worker_gone": _gone_at_last(first_worker), **seen}  # type: ignore[dict-item]
+        return {"first_worker": first_worker, "first_worker_gone": _gone_at_last(first_worker), **seen}
 
     seen = _sharing(body)
 
     assert seen == {
-        "first_worker": seen["first_worker"],  # type: ignore[index]
+        "first_worker": seen["first_worker"],
         "first_worker_gone": True,
         "raised": "compute job time.sleep exceeded its 0.3s timeout; its worker was terminated",
-        "next": seen["next"],  # type: ignore[index]
+        "next": seen["next"],
     }
-    assert seen["next"] != seen["first_worker"]  # type: ignore[index]
+    assert seen["next"] != seen["first_worker"]
 
 
 def test_cancelling_a_childs_job_terminates_its_worker_in_the_parent() -> None:
@@ -183,13 +184,13 @@ def test_cancelling_a_childs_job_terminates_its_worker_in_the_parent() -> None:
             return {**asyncio.run(cancelled()), "next": _worker_pid()}
 
         seen = fork_child(child).result()
-        return {"first_worker": first_worker, **seen}  # type: ignore[dict-item]
+        return {"first_worker": first_worker, **seen}
 
     seen = _sharing(body)
 
-    assert seen["cancelled"] is True  # type: ignore[index]
-    assert seen["first_worker_gone"] is True  # type: ignore[index]
-    assert seen["next"] != seen["first_worker"]  # type: ignore[index]
+    assert seen["cancelled"] is True
+    assert seen["first_worker_gone"] is True
+    assert seen["next"] != seen["first_worker"]
 
 
 def test_cancelling_a_childs_job_terminates_its_worker_while_a_grandchild_forked_during_the_job_lives() -> None:
@@ -336,7 +337,7 @@ def test_a_childs_job_starts_the_parents_pool_when_the_parent_never_ran_one() ->
 
     seen = _sharing(body)
 
-    assert seen == {"before": False, "child_worker": seen["parent_worker"], "parent_worker": seen["parent_worker"]}  # type: ignore[index]
+    assert seen == {"before": False, "child_worker": seen["parent_worker"], "parent_worker": seen["parent_worker"]}
 
 
 def test_a_childs_job_after_the_parents_stop_compute_pool_starts_a_fresh_pool() -> None:
@@ -371,11 +372,11 @@ def _loops_whose_run_forever_is(
         if threading.current_thread().name != "compute pool share":
             return loop
         own = loop.run_forever
-        loop.run_forever = lambda: run_forever(loop, own)  # type: ignore[method-assign]
+        loop.run_forever = lambda: run_forever(loop, own)
         made.append(loop)
         return loop
 
-    asyncio.events.new_event_loop = new_event_loop  # type: ignore[assignment]
+    asyncio.events.new_event_loop = new_event_loop
     return made
 
 
@@ -384,12 +385,12 @@ def _socket_pairs_made() -> list[tuple[socket.socket, socket.socket]]:
     made: list[tuple[socket.socket, socket.socket]] = []
     real_socketpair = socket.socketpair
 
-    def socketpair(*args: object) -> tuple[socket.socket, socket.socket]:
-        pair = real_socketpair(*args)  # type: ignore[arg-type]
+    def socketpair(*args: Any) -> tuple[socket.socket, socket.socket]:
+        pair = real_socketpair(*args)
         made.append(pair)
         return pair
 
-    socket.socketpair = socketpair  # type: ignore[assignment]
+    socket.socketpair = socketpair
     return made
 
 
@@ -479,7 +480,7 @@ def test_a_share_whose_loop_cannot_be_made_raises_at_its_start_and_leaves_nothin
         raise OSError(errno.EMFILE, "Too many open files")
 
     def body() -> object:
-        asyncio.events.new_event_loop = cannot_make  # type: ignore[assignment]
+        asyncio.events.new_event_loop = cannot_make
         return _failed_share()
 
     assert in_forked_process(body, timeout=WAIT_TIMEOUT_S) == {
@@ -496,7 +497,7 @@ def test_a_share_whose_thread_cannot_start_raises_at_its_start_and_leaves_nothin
             raise RuntimeError("can't start new thread")
 
     def body() -> object:
-        fork_share_module.threading.Thread = CannotStart  # type: ignore[misc]
+        fork_share_module.threading.Thread = CannotStart
         return _failed_share()
 
     assert in_forked_process(body, timeout=WAIT_TIMEOUT_S) == {
@@ -563,9 +564,13 @@ def test_a_serving_loop_that_ends_logs_the_error_and_a_childs_next_job_finds_the
     def body() -> object:
         _loops_whose_run_forever_is(ends_after_serving)
         logged: list[logging.LogRecord] = []
-        handler = logging.Handler()
-        handler.emit = logged.append  # type: ignore[method-assign]
-        logging.getLogger(fork_share_module.__name__).addHandler(handler)
+
+        class Recording(logging.Handler):
+            @override
+            def emit(self, record: logging.LogRecord) -> None:
+                logged.append(record)
+
+        logging.getLogger(fork_share_module.__name__).addHandler(Recording())
         share_compute_pool()
         try:
             share = process_pool_module._share
@@ -648,13 +653,13 @@ def _fork_a_paused_child_once_a_job_is_received(pid_to: int) -> None:
     forks: list[int] = []
     receive = socket.socket.recvmsg
 
-    def receive_then_fork(end: socket.socket, *args: object) -> tuple[bytes, list[tuple[int, int, bytes]], int, object]:
-        received = receive(end, *args)  # type: ignore[arg-type]
+    def receive_then_fork(end: socket.socket, *args: Any) -> tuple[bytes, list[tuple[int, int, bytes]], int, object]:
+        received = receive(end, *args)
         if received[1]:
             _fork_from_another_thread(forks, pid_to)
         return received
 
-    socket.socket.recvmsg = receive_then_fork  # type: ignore[method-assign,assignment]
+    socket.socket.recvmsg = receive_then_fork
 
 
 def _a_child_ends_its_sharing_parent(arm: Callable[[int], None], child: Callable[[int], object]) -> object:
@@ -735,11 +740,11 @@ def test_a_grandchild_forked_by_another_thread_while_a_job_is_sent_leaves_a_kill
         forks: list[int] = []
         send = socket.send_fds
 
-        def send_after_a_fork(*args: object, **kwargs: object) -> int:
+        def send_after_a_fork(*args: Any, **kwargs: Any) -> int:
             _ended(_fork_from_another_thread(forks))
-            return send(*args, **kwargs)  # type: ignore[arg-type]
+            return send(*args, **kwargs)
 
-        socket.send_fds = send_after_a_fork  # type: ignore[assignment]
+        socket.send_fds = send_after_a_fork
         try:
             return _a_job_as_the_sharing_parent_is_killed(before_the_kill=lambda: None)
         finally:
@@ -773,12 +778,12 @@ def test_a_child_forked_while_the_share_starts_leaves_a_later_childs_job_failing
         forks: list[int] = []
         start = threading.Thread.start
 
-        def start_after_a_fork(thread: threading.Thread) -> None:
-            if thread.name == "compute pool share":
+        def start_after_a_fork(self: threading.Thread) -> None:
+            if self.name == "compute pool share":
                 _fork_a_paused_child(forks, pid_to)
-            start(thread)
+            start(self)
 
-        threading.Thread.start = start_after_a_fork  # type: ignore[method-assign]
+        threading.Thread.start = start_after_a_fork
 
     def child(pids: int) -> object:
         async def job() -> str:

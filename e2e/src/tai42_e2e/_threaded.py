@@ -12,7 +12,7 @@ from typing import Any, Literal
 import uvicorn
 
 from tai42_e2e.spawning import KEEP_ALIVE_SECONDS
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 
 class ThreadedServer:

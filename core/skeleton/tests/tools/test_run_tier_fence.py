@@ -91,7 +91,7 @@ def _binding(
     binding = ToolBinding(app_mock)
     app_mock._tool_binding = binding
     tai42_app.bind(app_mock)
-    binding.get_tool = async_returning(function_tool_running(_echo))  # type: ignore[method-assign]
+    binding.get_tool = async_returning(function_tool_running(_echo))
     return binding
 
 

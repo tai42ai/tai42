@@ -76,7 +76,7 @@ def _template(reads: str = "free") -> StateTemplateDocument:
 def svc(monkeypatch: pytest.MonkeyPatch):
     set_states_service_gate(monkeypatch, configured=True)
     with tai42_app.bound(_App()):
-        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+        yield StatesService(store=FakeStatesStore())
 
 
 async def _attached(svc: StatesService, *, reads: str = "free") -> None:

@@ -7,8 +7,6 @@ from __future__ import annotations
 import pytest
 from starlette.responses import StreamingResponse
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
-
 from .conftest import (
     _ANSWER,
     _CHAT,

@@ -11,7 +11,6 @@ Importing this registers nothing: the item's module registers :data:`CONNECTION_
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Final, Literal
@@ -23,6 +22,7 @@ from tai42_contract.connectors.steps import Account, ConnectionSteps, ExternalCr
 
 from tai42_e2e_fixtures.probe_record import push_probe_record, read_probe_records
 from tai42_e2e_kinds.names import EXTERNAL_CONNECTOR, EXTERNAL_FORM_FIELD
+from tai42_e2e_waiting import wait_for_async
 
 #: The account the ``verify`` step refuses, and what the person reads after the service's name.
 VERIFY_REFUSED_ACCOUNT: Final = "refused-at-verify"
@@ -110,9 +110,13 @@ async def _after_connect(connection: ConnectionRecord) -> None:
     key = after_connect_key(account)
     await push_probe_record(key, {"connection_id": connection.connection_id})
     if account.startswith(RACING_ACCOUNT):
-        async with asyncio.timeout(_RACE_SECONDS_MAX):
-            while len(await read_probe_records(key)) < 2:
-                await asyncio.sleep(0.05)  # noqa: TID251 — the held connect under test, bounded above
+
+        async def both_came() -> bool:
+            return len(await read_probe_records(key)) >= 2
+
+        await wait_for_async(
+            both_came, deadline=_RACE_SECONDS_MAX, interval=0.05, message=f"one connect alone of {account} came"
+        )
 
 
 async def _revoke(connection: ConnectionRecord) -> Literal["skipped"] | None:

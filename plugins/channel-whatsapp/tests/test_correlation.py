@@ -50,12 +50,11 @@ def _corr(callback_url: str = _CALLBACK, interaction_id: str = "int-1") -> Corre
     return Correlation(callback_url=callback_url, interaction_id=interaction_id, ttl_deadline=_deadline())
 
 
-# -- the contract port: set (NX) / get (peek, port fields) / release -------------
+# -- the contract port: get (peek, port fields) / release ------------------------
 
 
-async def test_port_set_get_round_trips_port_fields(fake_redis: FakeRedis):
-    stored = await whatsapp_correlation_store.set_correlation(_OKEY, _corr(interaction_id="int-9"), ttl_seconds=300)
-    assert stored is True
+async def test_port_get_reads_the_reserved_port_fields(fake_redis: FakeRedis):
+    await reserve_pending(_PNID, _WA, _CALLBACK, _deadline(), interaction_id="int-9")
     got = await whatsapp_correlation_store.get_correlation(_OKEY)
     assert got is not None
     assert got.callback_url == _CALLBACK
@@ -68,53 +67,16 @@ async def test_port_get_unknown_returns_none(fake_redis: FakeRedis):
     assert await whatsapp_correlation_store.get_correlation(_OKEY) is None
 
 
-@pytest.mark.parametrize("ttl", [0, -5])
-async def test_port_non_positive_ttl_raises(fake_redis: FakeRedis, ttl: int):
-    with pytest.raises(ValueError, match="TTL must be positive"):
-        await whatsapp_correlation_store.set_correlation(_OKEY, _corr(), ttl_seconds=ttl)
-    assert fake_redis.store == {}
-
-
-async def test_port_set_is_nx_one_pending_per_pair(fake_redis: FakeRedis):
-    first = await whatsapp_correlation_store.set_correlation(_OKEY, _corr(interaction_id="first"), ttl_seconds=300)
-    assert first is True
-    second = await whatsapp_correlation_store.set_correlation(_OKEY, _corr(interaction_id="second"), ttl_seconds=300)
-    assert second is False
-    held = await whatsapp_correlation_store.get_correlation(_OKEY)
-    assert held is not None
-    assert held.interaction_id == "first"
-
-
 async def test_port_release_is_idempotent(fake_redis: FakeRedis):
-    await whatsapp_correlation_store.set_correlation(_OKEY, _corr(), ttl_seconds=300)
+    await reserve_pending(_PNID, _WA, _CALLBACK, _deadline(), interaction_id="int-1")
     await whatsapp_correlation_store.release_correlation(_OKEY)
     assert not fake_redis.store
     await whatsapp_correlation_store.release_correlation(_OKEY)  # no-op, never an error
 
 
-async def test_set_correlation_carries_on_mismatch_and_wording(fake_redis: FakeRedis):
-    # The conformance set_correlation copies the digression policy and per-send wording from the
-    # Correlation it is handed, and get_correlation reads them back onto the Correlation.
-    entry = Correlation(
-        callback_url=_CALLBACK,
-        interaction_id="int-9",
-        ttl_deadline=_deadline(),
-        on_mismatch=AnswerMismatchPolicy.BRIDGE,
-        wording=Wording(form=FormWording(open="Begin")),
-    )
-    await whatsapp_correlation_store.set_correlation(_OKEY, entry, ttl_seconds=300)
-
-    got = await whatsapp_correlation_store.get_correlation(_OKEY)
-    assert got is not None
-    assert got.on_mismatch is AnswerMismatchPolicy.BRIDGE
-    assert got.wording is not None
-    assert got.wording.form is not None
-    assert got.wording.form.open == "Begin"
-
-
-async def test_set_correlation_defaults_retry_and_no_wording(fake_redis: FakeRedis):
-    # A port caller that set neither keeps the safe default policy and carries no wording.
-    await whatsapp_correlation_store.set_correlation(_OKEY, _corr(), ttl_seconds=300)
+async def test_reserve_defaults_retry_and_no_wording(fake_redis: FakeRedis):
+    # A question that sets neither keeps the safe default policy and carries no wording.
+    await reserve_pending(_PNID, _WA, _CALLBACK, _deadline(), interaction_id="int-1")
 
     got = await whatsapp_correlation_store.get_correlation(_OKEY)
     assert got is not None
@@ -192,6 +154,9 @@ async def test_double_reserve_rejected(fake_redis: FakeRedis):
 
     with pytest.raises(PendingReplyExistsError, match="already pending"):
         await reserve_pending(_PNID, _WA, "https://app.example/other", _deadline(), interaction_id="int-2")
+    held = await whatsapp_correlation_store.get_correlation(_OKEY)
+    assert held is not None
+    assert held.interaction_id == "int-1"
 
 
 async def test_reserve_past_deadline_raises_and_stores_nothing(fake_redis: FakeRedis):
@@ -441,7 +406,6 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(
 
     question = PendingQuestion(correlation=_corr())
     for call in (
-        whatsapp_correlation_store.set_correlation(_OKEY, _corr(), ttl_seconds=300),
         whatsapp_correlation_store.get_correlation(_OKEY),
         whatsapp_correlation_store.release_correlation(_OKEY),
         reserve_pending(_PNID, _WA, _CALLBACK, _deadline(), interaction_id="int-1"),

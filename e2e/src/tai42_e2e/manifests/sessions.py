@@ -39,6 +39,9 @@ MANAGED_MCP_SERVER_MODULE = "tai42_e2e_fixtures.managed_mcp_server"
 #: The fixture route that writes a session's input under a door the registry does not hold.
 UNDECLARED_DOOR_INPUT_MODULE = "tai42_e2e_fixtures.undeclared_door_input"
 
+#: The fixture route that tells whether the worker answering it holds a session.
+SESSION_HOLDER_MODULE = "tai42_e2e_fixtures.session_holder"
+
 #: The channels that record what they are handed, each with a door a test posts a participant's message to.
 RECORDING_CHANNEL_MODULE = "tai42_e2e_fixtures.recording_channel"
 
@@ -105,8 +108,9 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
     """The template family's stack with the sessions family mounted over the fake sandbox provider.
 
     It loads the declaring kinds, and the transient kind where the deployment's setting turns it on. Beside the
-    sessions and media routers it mounts the fixture route entering the input seam under an
-    undeclared door, and the managed MCP server over stdio as the outside entry ``SESSIONS_MOUNTED_MCP_TITLE``.
+    sessions and media routers it mounts the fixture route entering the input seam under an undeclared door, the one
+    telling whether its worker holds a session, and the managed MCP server over stdio as the outside entry
+    ``SESSIONS_MOUNTED_MCP_TITLE``.
     Access control is on, so a session is its opener's; the network ceiling is ``egress``, a work's result is
     bounded at ``SESSIONS_EVENT_RESULT_MAX_BYTES``, a file transfer at ``SESSIONS_PUT_FILE_MAX_BYTES`` and a
     document through the media door at ``SESSIONS_MEDIA_DOCUMENT_MAX_BYTES``, and a run's read of its input's turn
@@ -141,6 +145,7 @@ def build_sessions_stack(res: StackResources, variants: Variants) -> StackConfig
             "tai42_skeleton.routers.ownership",
             "tai42_skeleton.routers.system_kinds",
             UNDECLARED_DOOR_INPUT_MODULE,
+            SESSION_HOLDER_MODULE,
         ],
         "agents": [
             *base.manifest["agents"],
@@ -297,6 +302,7 @@ __all__ = [
     "SESSIONS_SHORT_LEASE_SECONDS",
     "SESSIONS_SHORT_RETENTION_SECONDS",
     "SESSIONS_SHORT_STOP_SECONDS",
+    "SESSION_HOLDER_MODULE",
     "SESSION_ROUTES_THREAD_LEASE_REFRESH_SECONDS",
     "SESSION_ROUTES_THREAD_LEASE_SECONDS",
     "UNDECLARED_DOOR_INPUT_MODULE",

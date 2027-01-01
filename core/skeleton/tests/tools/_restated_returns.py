@@ -29,5 +29,5 @@ def counted(func: Callable[..., Any]) -> Callable[..., Any]:
     def count(*args: Any, **kwargs: Any) -> Any:
         return Row(count=len(func(*args, **kwargs).items))
 
-    count.__signature__ = inspect.signature(func).replace(return_annotation=Row)  # pyright: ignore[reportAttributeAccessIssue]
+    count.__signature__ = inspect.signature(func).replace(return_annotation=Row)  # pyright: ignore[reportAttributeAccessIssue] - a decorator restates a signature so; a wrapper's type declares none
     return count

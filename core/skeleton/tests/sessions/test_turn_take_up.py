@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from tai42_contract.agent_kinds import ResolvedInput
 from tai42_contract.interactions import MediaKind, MediaNotFoundError
+from tests.operations.sessions._kinds import kind_events
 
 from tai42_skeleton.interactions.served_media import ServedMediaRecord
 from tai42_skeleton.sessions.actor import inbox, turns
@@ -34,11 +35,7 @@ class _Kind:
 
     def turn(self, rt: Any, turn_input: ResolvedInput) -> AsyncIterator[Any]:
         self.handed.append(turn_input)
-        return self._nothing()
-
-    async def _nothing(self) -> AsyncIterator[Any]:
-        return
-        yield  # pragma: no cover - makes this a generator
+        return kind_events()
 
 
 class _Sandbox:

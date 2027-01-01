@@ -58,10 +58,10 @@ from tai42_contract.interactions.models import (
     FormOption,
     FormPage,
     FormPageElement,
-    FormReactions,
     LocationElement,
     MediaItem,
     Wording,
+    reaction_triggers,
 )
 
 from tai42_channel_web.reply_texts import WEB_REPLY_TEXTS
@@ -236,22 +236,6 @@ def _form_pages_frame(pages: list[FormPage]) -> list[dict[str, object]]:
             frame["button_label"] = page.button_label
         frames.append(frame)
     return frames
-
-
-def _form_reactions_frame(reactions: FormReactions) -> dict[str, object]:
-    """A form's reaction triggers as its transcript-frame shape.
-
-    ``{"field_changed", "page_advanced", "submitted", "choices"}`` — the fields whose change
-    fires a reaction, the pages whose advance fires one, whether submission is checked by one,
-    and the fields whose choice list a reaction may replace. The widget reads these to know
-    which on-change/advance/submit events to round-trip to the reaction door.
-    """
-    return {
-        "field_changed": list(reactions.field_changed),
-        "page_advanced": list(reactions.page_advanced),
-        "submitted": reactions.submitted,
-        "choices": list(reactions.choices),
-    }
 
 
 def _location_frame_item(location: LocationElement) -> dict[str, object]:
@@ -462,7 +446,7 @@ class WebChannel:
                     # A reacting form's triggers ride the same frame so the widget knows which
                     # on-change/advance/submit events to round-trip to the reaction door;
                     # present only when the ask declared reactions (a static form carries none).
-                    reactions=(_form_reactions_frame(delivery.reactions) if delivery.reactions is not None else None),
+                    reactions=reaction_triggers(delivery.reactions),
                     # Display media rides the question frame in order, in the same
                     # shape the media-card renders — an ``image`` inline, a ``link``
                     # as a safe anchor; display-only, never part of the answer.
@@ -665,7 +649,7 @@ class WebChannel:
         *,
         recipient: str,
         sender_identity: str | None = None,
-        medium_message_id: str | None = None,
+        medium_message_id: str | None = None,  # noqa: ARG002 - passed by keyword; the page's indicator names no message
         active: bool = True,
     ) -> None:
         """Write one ``chat.working`` frame (start on ``active=True``, stop on ``False``) to the pair's page.

@@ -107,9 +107,7 @@ def test_notify_protocol_default_raises_not_implemented():
         async def deliver(self, delivery: ChannelDelivery) -> Any:
             return _outcome()
 
-    # Pyright treats the ``raise NotImplementedError`` protocol body as abstract;
-    # the contract supplies it as a real, loud default, so instantiating is intended.
-    channel = _DeliverCapableOnly()  # pyright: ignore[reportAbstractUsage]
+    channel = _DeliverCapableOnly()  # pyright: ignore[reportAbstractUsage] - the inherited `notify` raises at the call, never at the build
     with pytest.raises(NotImplementedError):
         asyncio.run(channel.notify(ChannelNotification(message="ping")))
 

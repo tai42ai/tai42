@@ -26,6 +26,7 @@ class StorageRegistry:
         """Start with no active storage provider."""
         self._provider: Storage | None = None
 
+    # jscpd:ignore-start — the contract's two forms, which its implementer has to state again
     @overload
     def register_storage(self, cls: type[_StorageT]) -> type[_StorageT]: ...
 
@@ -35,6 +36,7 @@ class StorageRegistry:
     def register_storage(
         self, cls: type[Storage] | None = None
     ) -> Callable[[type[Storage]], type[Storage]] | type[Storage]:
+        # jscpd:ignore-end — the two forms are stated
         """Register a :class:`Storage` subclass as the active provider.
 
         Usable bare (``@register_storage``) or called (``@register_storage()``).

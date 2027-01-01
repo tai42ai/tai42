@@ -11,26 +11,22 @@ from __future__ import annotations
 from datetime import UTC
 from typing import Any
 
-from pydantic import ValidationError
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_kit.doors import register_door
 
 from tai42_channel_web.routes.dtos import (
-    _IDENTITY_REQUIREMENT,
     CodeRevokedResponse,
     GateStateResponse,
     GateToggleBody,
     GateToggledResponse,
     MintCodeBody,
     MintedCodeResponse,
-    _clean_identity,
 )
-from tai42_channel_web.routes.envelope import _body_refusal, _error, _json_body, _ok
+from tai42_channel_web.routes.envelope import _error, _model_body, _ok
+from tai42_channel_web.routes.managed_route import managed_route
 from tai42_channel_web.routes.plugin_door import PLUGIN_DOOR
-from tai42_channel_web.routes.session_access import _store_off
-from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.entry_gate import (
     EntryCode,
     is_gate_enabled,
@@ -41,14 +37,6 @@ from tai42_channel_web.store.entry_gate import (
 )
 
 register_door(PLUGIN_DOOR)
-
-
-def _managed_identity(request: Request) -> str | None:
-    """The canonical identity a management door acts on, or ``None`` when the path segment is unusable.
-
-    The door answers a 422 for the ``None`` case.
-    """
-    return _clean_identity(request.path_params["identity"])
 
 
 def _code_view(code: EntryCode) -> dict[str, Any]:
@@ -74,12 +62,9 @@ async def web_gate_read(request: Request) -> Response:
 
     Never the raw codes — only their ids and metadata.
     """
-    identity = _managed_identity(request)
-    if identity is None:
-        return _error(_IDENTITY_REQUIREMENT, 422)
-    off = _store_off()
-    if off is not None:
-        return off
+    identity = managed_route(request)
+    if isinstance(identity, JSONResponse):
+        return identity
     enabled = await is_gate_enabled(identity)
     codes = await list_entry_codes(identity)
     return _ok({"enabled": enabled, "codes": [_code_view(code) for code in codes]})
@@ -101,20 +86,12 @@ async def web_gate_toggle(request: Request) -> Response:
     Turning it off does not touch the codes; turning it on with no live code makes the
     route unreachable until one is minted.
     """
-    identity = _managed_identity(request)
-    if identity is None:
-        return _error(_IDENTITY_REQUIREMENT, 422)
-    off = _store_off()
-    if off is not None:
-        return off
-    settings = web_settings()
-    raw, refusal = await _json_body(request, settings)
-    if refusal is not None:
-        return refusal
-    try:
-        body = GateToggleBody.model_validate(raw)
-    except ValidationError as exc:
-        return _error(_body_refusal(GateToggleBody, exc), 422)
+    identity = managed_route(request)
+    if isinstance(identity, JSONResponse):
+        return identity
+    body = await _model_body(request, GateToggleBody)
+    if isinstance(body, JSONResponse):
+        return body
     await set_gate(identity, body.enabled)
     return _ok({"enabled": body.enabled})
 
@@ -135,20 +112,12 @@ async def web_gate_mint_code(request: Request) -> Response:
     The raw code is returned ONCE, here — only its hash is stored, so it can never be
     read back.
     """
-    identity = _managed_identity(request)
-    if identity is None:
-        return _error(_IDENTITY_REQUIREMENT, 422)
-    off = _store_off()
-    if off is not None:
-        return off
-    settings = web_settings()
-    raw, refusal = await _json_body(request, settings)
-    if refusal is not None:
-        return refusal
-    try:
-        body = MintCodeBody.model_validate(raw)
-    except ValidationError as exc:
-        return _error(_body_refusal(MintCodeBody, exc), 422)
+    identity = managed_route(request)
+    if isinstance(identity, JSONResponse):
+        return identity
+    body = await _model_body(request, MintCodeBody)
+    if isinstance(body, JSONResponse):
+        return body
     raw_code, code_id = await mint_entry_code(identity, body.label, body.expires_at)
     expires_at = body.expires_at.astimezone(UTC).isoformat() if body.expires_at is not None else None
     return _ok({"code": raw_code, "code_id": code_id, "expires_at": expires_at})
@@ -165,12 +134,9 @@ async def web_gate_mint_code(request: Request) -> Response:
 )
 async def web_gate_revoke_code(request: Request) -> Response:
     """Revoke one code by its id; an unknown id is a 404 envelope error."""
-    identity = _managed_identity(request)
-    if identity is None:
-        return _error(_IDENTITY_REQUIREMENT, 422)
-    off = _store_off()
-    if off is not None:
-        return off
+    identity = managed_route(request)
+    if isinstance(identity, JSONResponse):
+        return identity
     code_id = request.path_params["code_id"]
     if not await revoke_entry_code(identity, code_id):
         return _error("entry code not found", 404)

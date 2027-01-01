@@ -23,9 +23,6 @@ from mcp.client.streamable_http import streamable_http_client
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_contract.settings_profiles import SettingsProfileBody
 
-# ``bus_settings`` is imported for its registration side effect — the apply's recycle
-# classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
-import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app.bus import WorkerKind, WorkerRow
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.recycle import (

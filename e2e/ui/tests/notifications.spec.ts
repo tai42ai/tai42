@@ -17,8 +17,11 @@
  * the sink feed has no delete door, so state is NOT restored — a `uniq()` message
  * keeps the recorded row from colliding with any sibling spec on the shared stack.
  */
-import { expect, test, type APIRequestContext } from '@playwright/test';
+import assert from 'node:assert/strict';
+
+import { type APIRequestContext, expect, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   apiHeaders,
   memberOf,
@@ -97,7 +100,8 @@ test.describe('', { tag: declared }, () => {
         },
       });
       expect(started.status(), await started.text()).toBe(200);
-      const { connection_id: id } = ((await started.json()) as { data: { connection_id: string } }).data;
+      const { connection_id: id } = ((await started.json()) as { data: { connection_id: string } })
+        .data;
       const shared = await request.post(`/api/connections/${id}/share`, {
         headers: apiHeaders(key),
         data: { with: '*' },
@@ -117,12 +121,15 @@ test.describe('', { tag: declared }, () => {
         }
       ).data;
       const removals = actions.filter(
-        (action) => offered.includes(action.key) && action.scope === 'member_row' && action.destructive,
+        (action) =>
+          offered.includes(action.key) && action.scope === 'member_row' && action.destructive,
       );
       expect(removals).toHaveLength(1);
+      const [removal] = removals;
+      assert(removal);
       const removed = await request.post('/api/auth/member-actions/invoke', {
         headers: apiHeaders(),
-        data: { action_key: removals[0].key, target_handle: handle, input: { owned: 'delete' } },
+        data: { action_key: removal.key, target_handle: handle, input: { owned: 'delete' } },
       });
       expect(removed.status(), await removed.text()).toBe(200);
     }
@@ -178,12 +185,16 @@ test.describe('', { tag: declared }, () => {
           await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
           await expect(card).toHaveCount(1);
           await expect(card.getByText(message)).toBeVisible();
-          await expect(card.getByTestId('notification-meta')).toContainText(`About: routes ${route}`);
+          await expect(card.getByTestId('notification-meta')).toContainText(
+            `About: routes ${route}`,
+          );
           inks.push(await card.evaluate((drawn) => getComputedStyle(drawn).color));
         }
         expect(inks[1]).not.toBe(inks[0]);
       } finally {
-        const deleted = await request.delete(`/api/conversations/${route}`, { headers: apiHeaders() });
+        const deleted = await request.delete(`/api/conversations/${route}`, {
+          headers: apiHeaders(),
+        });
         expect(deleted.status(), await deleted.text()).toBe(200);
         await revokeKey(request, runsAs);
       }

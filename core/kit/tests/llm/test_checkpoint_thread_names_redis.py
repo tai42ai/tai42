@@ -44,7 +44,7 @@ def _id(config: dict[str, Any]) -> str:
     return config["configurable"]["checkpoint_id"]
 
 
-@pytest.mark.parametrize(("template", "beside"), NAMED_BESIDE)
+@pytest.mark.parametrize(("template", "beside"), NAMED_BESIDE.values(), ids=NAMED_BESIDE)
 async def test_a_thread_is_listed_kept_and_deleted_by_its_name_alone(
     store: LiveRedisStore, token: str, template: str, beside: list[str]
 ) -> None:
@@ -74,7 +74,7 @@ async def test_a_thread_is_listed_kept_and_deleted_by_its_name_alone(
         await delete_checkpoint_thread(store.saver, other, provider="redis")
 
 
-@pytest.mark.parametrize(("template", "beside"), NAMED_BESIDE)
+@pytest.mark.parametrize(("template", "beside"), NAMED_BESIDE.values(), ids=NAMED_BESIDE)
 async def test_a_prune_leaves_the_neighbours_whole(
     store: LiveRedisStore, token: str, template: str, beside: list[str]
 ) -> None:
@@ -95,7 +95,7 @@ async def test_a_prune_leaves_the_neighbours_whole(
 async def test_the_listing_of_the_whole_store_names_each_thread_as_its_caller_did(
     store: LiveRedisStore, token: str
 ) -> None:
-    names = {named(parameters.values[0], token) for parameters in NAMED_BESIDE}  # pyright: ignore[reportArgumentType]
+    names = {named(template, token) for template, _beside in NAMED_BESIDE.values()}
     for name in names:
         await store.write(name)
     async with aclosing(store.saver.alist(None)) as tuples:

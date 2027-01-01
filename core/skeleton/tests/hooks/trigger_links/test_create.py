@@ -77,7 +77,7 @@ async def test_create_non_dict_tool_kwargs_400(store) -> None:
             topic="t",
             name="x",
             ttl_seconds=None,
-            tool_kwargs=[1, 2],  # type: ignore[arg-type]
+            tool_kwargs=[1, 2],  # pyright: ignore[reportArgumentType] - the arguments a caller sent are no object here, and are refused
             runs_as="k-fire",
             runs_as_fingerprint="fp-fire",
             require_api_key=False,

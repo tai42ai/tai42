@@ -18,7 +18,7 @@ import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 from fastmcp import Client, FastMCP
@@ -42,6 +42,7 @@ from tai42_skeleton.sub_mcp import store as store_mod
 from tai42_skeleton.sub_mcp.store import InMemorySubMcpStore
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.refused_entry import RefusedEntry
 
 _NO_APP = cast("Starlette", None)
 
@@ -112,14 +113,13 @@ class _FakeSub:
 class _Builds:
     """The fake build of a router: every sub-app it made, and a gate a build parks on when set."""
 
-    def __init__(self, router: SubMcpAppRouter) -> None:
+    def __init__(self) -> None:
         self.made: list[_FakeSub] = []
         self.gate: asyncio.Event | None = None
         self.parked = asyncio.Event()
         self.close_error: Exception | None = None
-        router._build_sub_app = self._build  # type: ignore[method-assign]
 
-    async def _build(self, _slug: str, config: RouteConfig) -> OpenSubApp:
+    async def build(self, config: RouteConfig) -> OpenSubApp:
         sub = _FakeSub(config.tools, self.close_error)
         self.made.append(sub)
         if self.gate is not None:
@@ -128,9 +128,21 @@ class _Builds:
         return OpenSubApp(sub, sub.lifespan, RunningCalls())
 
 
+class _FakeBuildRouter(SubMcpAppRouter):
+    """A router whose sub-apps ``builds`` makes."""
+
+    def __init__(self, builds: _Builds) -> None:
+        super().__init__(app=cast("Any", _FakeApp()))
+        self._builds = builds
+
+    @override
+    async def _build_sub_app(self, slug: str, config: RouteConfig) -> OpenSubApp:
+        return await self._builds.build(config)
+
+
 def _router() -> tuple[SubMcpAppRouter, _Builds]:
-    router = SubMcpAppRouter(app=cast("Any", _FakeApp()))
-    return router, _Builds(router)
+    builds = _Builds()
+    return _FakeBuildRouter(builds), builds
 
 
 def _mounted_scope(path: str, *, host_prefix: str = "", method: str = "POST") -> dict[str, Any]:
@@ -790,12 +802,9 @@ async def test_sub_app_carries_the_body_size_cap_inside_its_own_error_handler():
 
 
 async def test_build_propagates_a_lifespan_enter_failure(monkeypatch: pytest.MonkeyPatch):
-    @asynccontextmanager
-    async def _boom(_server: FastMCP) -> AsyncIterator[None]:
-        raise RuntimeError("lifespan boom")
-        yield  # pragma: no cover
-
-    monkeypatch.setattr(FastMCP, "_lifespan_manager", _boom)
+    monkeypatch.setattr(
+        FastMCP, "_lifespan_manager", lambda _server: RefusedEntry(lambda: RuntimeError("lifespan boom"))
+    )
     router = SubMcpAppRouter(app=cast("Any", _FakeApp()))
     await router.register_sub_mcp_app("svc", [])
     with pytest.raises(RuntimeError, match="lifespan boom"):

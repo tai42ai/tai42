@@ -98,7 +98,7 @@ async def dispatch_schedule_creation(dispatch_name: str, coro_factory: Callable[
             raise BadRequestError(reference_refusal([RegistryReference("scheduled tool", dispatch_name)])) from exc
         answer = typed_answer(exc)
         if answer is not None:
-            raise answer  # noqa: B904
+            raise answer  # noqa: B904 - ``from`` would overwrite the cause the tool's own error carries
         if isinstance(exc, UnknownToolError):
             logger.exception("create-schedule %r raised unknown-tool %r during execution", dispatch_name, exc.tool_name)
             raise OperationFailedError(f"schedule creation failed (unknown tool {exc.tool_name})") from exc

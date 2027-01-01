@@ -91,7 +91,7 @@ class _StatusJob:
                     value = value.pop(0) if len(value) > 1 else value[0]
                 return value
 
-            async def result(self, timeout: float | None = None, *, poll_delay: float = 0.5) -> Any:
+            async def result(self, timeout: float | None = None) -> Any:
                 outer.waits.append(timeout)
                 value = outer._statuses.get(f"verdict:{job_id}", asyncio.CancelledError())
                 if isinstance(value, BaseException):
@@ -223,7 +223,8 @@ def capped_connections(redis_url, settings_queue, monkeypatch) -> None:
     reset_all_settings()
 
 
-async def test_a_queue_longer_than_the_connection_cap_is_listed(capped_connections) -> None:
+@pytest.mark.usefixtures("capped_connections")
+async def test_a_queue_longer_than_the_connection_cap_is_listed() -> None:
     waiting = {(await submit_job()).job_id for _ in range(30)}
     deferred = {(await submit_job(countdown=60)).job_id for _ in range(30)}
 
@@ -231,7 +232,8 @@ async def test_a_queue_longer_than_the_connection_cap_is_listed(capped_connectio
     assert set(await backend_tools().backend_scheduled_tasks()) == deferred
 
 
-async def test_more_failed_tasks_than_the_connection_cap_are_listed(capped_connections) -> None:
+@pytest.mark.usefixtures("capped_connections")
+async def test_more_failed_tasks_than_the_connection_cap_are_listed() -> None:
     async with pool.arq_connection() as redis:
         for n in range(30):
             await _keep_result(redis, f"bad-{n}")
@@ -894,7 +896,7 @@ class _OkJob:
     async def status(self) -> JobStatus:
         return JobStatus.deferred
 
-    async def abort(self, *, timeout: float | None = None, poll_delay: float = 0.5) -> bool:
+    async def abort(self, *, timeout: float | None = None) -> bool:
         return True
 
 
@@ -1026,7 +1028,7 @@ async def test_delete_schedule_aborts_and_deletes(fake_redis, monkeypatch, bind_
 
 async def test_delete_schedule_failed_abort_propagates(fake_redis, monkeypatch, bind_pool) -> None:
     class _BadAbort(_OkJob):
-        async def abort(self, *, timeout: float | None = None, poll_delay: float = 0.5) -> bool:
+        async def abort(self, *, timeout: float | None = None) -> bool:
             raise RuntimeError("abort failed")
 
     bind_pool(fake_redis)

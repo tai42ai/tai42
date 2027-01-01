@@ -57,8 +57,8 @@ _drains: set[asyncio.Task[None]] = set()
 _LISTENERS_POLL_S = 0.1
 
 
-def _uvicorn_handler(sig: signal.Signals) -> Callable[[int, FrameType | None], Any]:
-    """The handler a uvicorn server's signal capture installed for ``sig``; raises when another one is installed.
+def _uvicorn_handler(sig: signal.Signals) -> tuple[uvicorn.Server, Callable[[int, FrameType | None], Any]]:
+    """The server whose signal capture handles ``sig``, and its handler; raises when another one is installed.
 
     The capture installs the server's bound ``handle_exit``: the response library's replacement
     when the library was imported first, uvicorn's own function when the capture ran before the
@@ -67,17 +67,18 @@ def _uvicorn_handler(sig: signal.Signals) -> Callable[[int, FrameType | None], A
     replacement only calls uvicorn's function, so chaining behind either is the same stop.
     """
     handler = signal.getsignal(sig)
+    server = handler.__self__ if isinstance(handler, MethodType) else None
     if (
         not isinstance(handler, MethodType)
-        or not isinstance(handler.__self__, uvicorn.Server)
-        or handler.__func__ not in (type(handler.__self__).handle_exit, AppStatus.original_handler)
+        or not isinstance(server, uvicorn.Server)
+        or handler.__func__ not in (type(server).handle_exit, AppStatus.original_handler)
     ):
         raise RuntimeError(
             f"the serve exit cannot be armed: {sig.name} is handled by {handler!r}, not by a uvicorn "
             "server's signal capture; it is armed from the uvicorn worker factory, which uvicorn runs "
             "in the main thread inside its signal capture"
         )
-    return handler
+    return server, handler
 
 
 def _drain_done(server: uvicorn.Server, task: asyncio.Task[None]) -> None:
@@ -120,7 +121,7 @@ def arm_serve_exit(exit_drain: ExitDrain, stop_began: Callable[[str], object]) -
     """
     previous = {sig: _uvicorn_handler(sig) for sig in HANDLED_SIGNALS}
     # The server a stop signal stops.
-    server: uvicorn.Server = previous[signal.SIGTERM].__self__
+    server, _ = previous[signal.SIGTERM]
     exit_drain.declare(lambda: server.config.timeout_graceful_shutdown)
     loop = asyncio.get_running_loop()
     started = False
@@ -136,12 +137,12 @@ def arm_serve_exit(exit_drain: ExitDrain, stop_began: Callable[[str], object]) -
 
     def handle(signum: int, frame: FrameType | None) -> None:
         nonlocal started
-        handler = previous[signal.Signals(signum)]
+        signalled, handler = previous[signal.Signals(signum)]
         handler(signum, frame)
         if not started:
             started = True
             loop.call_soon_threadsafe(stop_began, f"{signal.Signals(signum).name} received")
-            loop.call_soon_threadsafe(_start_drain, handler.__self__)
+            loop.call_soon_threadsafe(_start_drain, signalled)
 
     AppStatus.disable_automatic_graceful_drain()
     server.shutdown = shutdown

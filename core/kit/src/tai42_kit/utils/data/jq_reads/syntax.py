@@ -397,7 +397,7 @@ class JqParser:
             raise UnboundedProgramError(_describe_unexpected(tok, "an expression"))
         return parse(self, tok)
 
-    def _parse_dot_term(self, tok: Token) -> SyntaxNode:
+    def _parse_dot_term(self, _tok: Token) -> SyntaxNode:
         if self._at("str"):
             return self._string_step(SyntaxNode("identity"), self._next())
         if self._at_op("["):

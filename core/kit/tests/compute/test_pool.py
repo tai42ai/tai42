@@ -36,7 +36,7 @@ from tai42_kit.process_existence import process_exists
 from tai42_kit.process_testing import loop_serves_while_a_descendant_computes
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
-from ..fifo_release import hold_the_reader  # noqa: TID252 shared across the suite's packages
+from ..fifo_release import hold_the_reader
 from .forked import fork_child
 from .gil_holding import BRIEF_SUBJECT, ENDLESS_SUBJECT, GIL_HOLDING_PATTERN
 from .held_job import a_job_holding_its_worker

@@ -492,8 +492,7 @@ async def test_data_shaped_as_a_stored_marker_reads_back_as_that_data(redis_save
 
 @pytest.mark.parametrize("name", list(_SHAPED_AS_MARKERS))
 async def test_data_shaped_as_a_stored_marker_inside_an_error_reads_back(redis_saver: Any, name: str) -> None:
-    error = NodeFailureError("failed", "n1")
-    error.details = _SHAPED_AS_MARKERS[name]  # pyright: ignore[reportAttributeAccessIssue]
+    error = NodeFailureError("failed", "n1", details=_SHAPED_AS_MARKERS[name])
     for got in await _round_trip(redis_saver, error):
         assert got.record["kwargs"]["details"] == _SHAPED_AS_MARKERS[name]
 

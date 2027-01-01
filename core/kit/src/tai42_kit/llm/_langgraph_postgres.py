@@ -9,9 +9,8 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, LiteralString, Protocol
 
-from psycopg import AsyncConnection
 from psycopg.rows import dict_row
 
 LANGGRAPH_CONNECTION_KWARGS: Final[MappingProxyType[str, Any]] = MappingProxyType(
@@ -21,8 +20,20 @@ LANGGRAPH_CONNECTION_KWARGS: Final[MappingProxyType[str, Any]] = MappingProxyTyp
 _SETUP_LOCK_POLL_SECONDS: Final = 0.05
 
 
+class _LockCursor(Protocol):
+    async def fetchone(self) -> Any: ...
+
+
+class _LockConnection(Protocol):
+    """What the setup lock asks of a connection."""
+
+    async def execute(self, query: LiteralString, params: tuple[Any, ...], /) -> _LockCursor: ...
+
+    async def close(self) -> None: ...
+
+
 @asynccontextmanager
-async def serialised_setup(conn: AsyncConnection[Any], name: str) -> AsyncIterator[None]:
+async def serialised_setup(conn: _LockConnection, name: str) -> AsyncIterator[None]:
     """Hold the session-scoped advisory lock ``hashtext(name)`` on ``conn`` for the body.
 
     A LangGraph ``setup()`` creates its tables and records its migrations without a lock of its
@@ -52,7 +63,7 @@ async def serialised_setup(conn: AsyncConnection[Any], name: str) -> AsyncIterat
             raise
 
 
-def _locked(row: object) -> bool:
+def _locked(row: dict[str, Any] | tuple[Any, ...]) -> bool:
     if isinstance(row, dict):
         return bool(row["locked"])
-    return bool(row[0])  # type: ignore[index]
+    return bool(row[0])

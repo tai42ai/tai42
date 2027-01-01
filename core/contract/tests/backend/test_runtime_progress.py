@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Sequence
 from typing import Self
 
 import pytest
 
 from tai42_contract.backend import BackendRuntime, ExecutionMode, HttpLiveness, ProgressLiveness
+
+from .._refusals import assert_frozen
 
 
 class _Reports:
@@ -85,5 +86,4 @@ def test_the_liveness_values_are_frozen_and_comparable() -> None:
     assert HttpLiveness("/a") == HttpLiveness("/a")
     assert HttpLiveness("/a") != HttpLiveness("/b")
     assert ProgressLiveness() != HttpLiveness("/a")
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        HttpLiveness("/a").path = "/b"  # type: ignore[misc]
+    assert_frozen(HttpLiveness("/a"))

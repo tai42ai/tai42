@@ -12,7 +12,7 @@ from tai42_skeleton.config.config_mode import ConfigMode, ConfigModeSettings, co
 
 def test_non_string_mode_raises() -> None:
     with pytest.raises(ValueError, match="Invalid TAI_CONFIG_MODE"):
-        ConfigModeSettings(config_mode=123)  # type: ignore[arg-type]
+        ConfigModeSettings(config_mode=123)  # pyright: ignore[reportArgumentType] - the number is what the settings refuse as a mode
 
 
 def test_open_mode_is_accepted_verbatim() -> None:
@@ -27,7 +27,7 @@ def test_out_of_shape_mode_raises_not_normalized() -> None:
     # lowered or stripped — the value must already be a usable module segment.
     for bad in ("  external ", "Vault", "has-hyphen", ""):
         with pytest.raises(ValueError, match="Invalid TAI_CONFIG_MODE"):
-            ConfigModeSettings(config_mode=bad)  # pyright: ignore[reportArgumentType]
+            ConfigModeSettings(config_mode=bad)
 
 
 def test_config_mode_accessor_returns_the_mode_string(monkeypatch: pytest.MonkeyPatch) -> None:

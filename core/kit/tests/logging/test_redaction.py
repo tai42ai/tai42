@@ -11,6 +11,7 @@ import re
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import httpcore
 import httpcore2
@@ -122,7 +123,7 @@ def test_a_handler_that_formats_the_exception_itself_prints_it_masked():
         exc_info = sys.exc_info()
     record = logging.getLogRecordFactory()("tai42_x", logging.ERROR, __file__, 1, "failed", None, exc_info)
     assert record.exc_info is not None
-    printed = logging.Formatter().formatException(record.exc_info)  # type: ignore[arg-type]
+    printed = logging.Formatter().formatException(record.exc_info)
     assert "SYNTH-in-exception" not in printed
     assert "ValueError: SYNTH-<masked>" in printed
 
@@ -177,7 +178,7 @@ def test_a_later_tai_install_never_narrows_the_process_scope():
 
 def test_an_unknown_scope_is_refused():
     with pytest.raises(ValueError, match="scope must be one of"):
-        install_record_redaction("everything")  # type: ignore[arg-type]
+        install_record_redaction("everything")  # pyright: ignore[reportArgumentType] - no scope has the name
 
 
 def test_installing_twice_stacks_nothing():
@@ -199,8 +200,8 @@ def test_installing_twice_stacks_nothing():
 def test_install_chains_the_prior_factory():
     seen: list[str] = []
 
-    def prior(*args: object, **kwargs: object) -> logging.LogRecord:
-        record = logging.LogRecord(*args, **kwargs)  # type: ignore[arg-type]
+    def prior(*args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = logging.LogRecord(*args, **kwargs)
         seen.append(record.name)
         return record
 
@@ -290,7 +291,11 @@ def test_a_raising_repr_during_detection_fails_closed():
 def test_a_marker_that_is_not_a_non_empty_string_is_refused(marker: object):
     expected = f"record redactor 'bad': every marker must be a non-empty string, got {marker!r}"
     with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
-        register_record_redactor("bad", markers=("SYNTH-", marker), redact=_mask_synth)  # type: ignore[arg-type]
+        register_record_redactor(
+            "bad",
+            markers=("SYNTH-", marker),  # pyright: ignore[reportArgumentType] - ``None`` is one of the refused markers
+            redact=_mask_synth,
+        )
 
 
 def test_a_record_redactor_without_markers_is_refused():

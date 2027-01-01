@@ -19,12 +19,14 @@
  * every emitted file. The skeleton re-hashes each served file at startup and rejects a
  * mismatch, so the hashes must be real.
  */
-import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import react from '@vitejs/plugin-react';
 import { build, esmExternalRequirePlugin } from 'vite';
+
+import { integrityOf, PACKAGE_NAME, readPluginVersion } from './bundle-manifest.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, '..');
@@ -41,9 +43,7 @@ const sdkVersionFile = resolve(
   'version.ts',
 );
 
-/** MUST equal the Python package name — the skeleton registry rejects a mismatch at
- * startup, and the bundle URL is built from it. */
-const PACKAGE_NAME = 'tai42_channel_web';
+const MANIFEST_FILENAME = 'studio-manifest.json';
 
 /** The shared modules the host provides through the import map. */
 const EXTERNAL = [
@@ -63,25 +63,11 @@ function readApiVersion() {
     );
   }
   const source = readFileSync(sdkVersionFile, 'utf8');
-  const match = /export const STUDIO_PLUGIN_API_VERSION\s*=\s*(\d+)\s*;/.exec(source);
-  if (match === null) {
+  const version = /export const STUDIO_PLUGIN_API_VERSION\s*=\s*(\d+)\s*;/.exec(source)?.[1];
+  if (version === undefined) {
     throw new Error(`could not read STUDIO_PLUGIN_API_VERSION from ${sdkVersionFile}`);
   }
-  return Number.parseInt(match[1], 10);
-}
-
-/** Read the plugin's own version from its pyproject. */
-function readPluginVersion() {
-  const source = readFileSync(resolve(repoRoot, 'pyproject.toml'), 'utf8');
-  const match = /^version\s*=\s*"([^"]+)"/m.exec(source);
-  if (match === null) {
-    throw new Error('could not read version from pyproject.toml');
-  }
-  return match[1];
-}
-
-function sha384(bytes) {
-  return 'sha384-' + createHash('sha384').update(bytes).digest('base64');
+  return Number.parseInt(version, 10);
 }
 
 async function main() {
@@ -106,6 +92,8 @@ async function main() {
         // `require()` of one is rewritten to an ESM import (the browser has no `require`).
         plugins: [esmExternalRequirePlugin({ external: EXTERNAL })],
         output: {
+          // `build.minify` keeps a library's line breaks for a bundler to read after it; none reads this one.
+          minify: true,
           entryFileNames: 'tai42-channel-web-[hash].js',
           chunkFileNames: 'tai42-channel-web-chunk-[hash].js',
           assetFileNames: 'tai42-channel-web-[hash][extname]',
@@ -120,18 +108,14 @@ async function main() {
     throw new Error(`the studio bundle must emit no stylesheet, got: ${stylesheets.join(', ')}`);
   }
   const entries = emitted.filter((name) => name.endsWith('.js') && !name.includes('-chunk-'));
-  if (entries.length !== 1) {
+  const [entry] = entries;
+  if (entry === undefined || entries.length !== 1) {
     throw new Error(
       `expected exactly one emitted JS entry, got ${entries.length}: ${emitted.join(', ')}`,
     );
   }
-  const entry = entries[0];
 
-  const integrity = {};
-  for (const name of emitted) {
-    if (name === 'studio-manifest.json') continue;
-    integrity[name] = sha384(readFileSync(resolve(outDir, name)));
-  }
+  const integrity = integrityOf(outDir, MANIFEST_FILENAME);
 
   const manifest = {
     name: PACKAGE_NAME,
@@ -151,7 +135,7 @@ async function main() {
   };
 
   writeFileSync(
-    resolve(outDir, 'studio-manifest.json'),
+    resolve(outDir, MANIFEST_FILENAME),
     JSON.stringify(manifest, null, 2) + '\n',
     'utf8',
   );

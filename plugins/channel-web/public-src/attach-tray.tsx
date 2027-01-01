@@ -121,7 +121,9 @@ function AttachState({
         type="button"
         variant="ghost"
         className="tcw-attach-error"
-        onClick={() => onRetry(item.id)}
+        onClick={() => {
+          onRetry(item.id);
+        }}
         onKeyDown={onEscape}
         disabled={disabled}
         // The reason is the button's visible text, which an aria-label would override,
@@ -157,7 +159,9 @@ function AttachControls({
       type="button"
       variant="ghost"
       className="tcw-attach-remove"
-      onClick={() => onRemove(item.id)}
+      onClick={() => {
+        onRemove(item.id);
+      }}
       onKeyDown={onEscape}
       disabled={disabled}
       aria-label={uploading ? 'Cancel upload' : `Remove ${item.filename}`}

@@ -8,7 +8,6 @@ size) and the pieces a store's registration builds on (the shared-value chunker 
 and ledger protocols, the msgpack value encoding) are exported here.
 """
 
-from tai42_kit.llm.checkpoint import stores  # noqa: F401 -- the built-in stores register at import
 from tai42_kit.llm.checkpoint.checkpoint import (
     REFERENCING_TYPE_SUFFIX,
     CheckpointResource,

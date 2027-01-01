@@ -115,7 +115,7 @@ async def _copy_rows(
     memory = InMemorySessionStore()
     project_key = project_key_for_directory(workspace)
     await memory.append(
-        {"project_key": project_key, "session_id": conversation_id}, cast("list[SessionStoreEntry]", list(rows))
+        {"project_key": project_key, "session_id": conversation_id}, cast(list[SessionStoreEntry], list(rows))
     )
     try:
         forked = await fork_session_via_store(

@@ -8,6 +8,7 @@ run the real script text on ``fakeredis[lua]``.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission, TargetConversationConfig
@@ -116,8 +117,8 @@ async def _left_for_another_route(world) -> str:
 _BECAME = pytest.mark.parametrize("became", [_linked, _absorbed, _unlinked])
 
 
-def _event(**named: str) -> ConversationEventSubmission:
-    return ConversationEventSubmission(event=ConversationEvent(event_id="evt-1", kind="ping"), **named)  # type: ignore[arg-type]
+def _event(**named: Any) -> ConversationEventSubmission:
+    return ConversationEventSubmission(event=ConversationEvent(event_id="evt-1", kind="ping"), **named)
 
 
 # -- the hold ----------------------------------------------------------------------------------------

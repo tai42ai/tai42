@@ -1,6 +1,6 @@
 ---
-title: "Postgres accounts"
-description: "Wire the Postgres accounts provider, bind its database, run migrations, and manage members."
+title: 'Postgres accounts'
+description: 'Wire the Postgres accounts provider, bind its database, run migrations, and manage members.'
 ---
 
 Provides human logins on Postgres — an email and password, a session, and a role.
@@ -75,19 +75,19 @@ naming `tai db migrate`.
 
 ### Tune sessions and login limits
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `TAI_ACCOUNTS_SESSION_IDLE_SECONDS` | `86400` | Sliding idle timeout. |
-| `TAI_ACCOUNTS_SESSION_ABSOLUTE_SECONDS` | `2592000` | Hard lifetime from mint. |
-| `TAI_ACCOUNTS_INVITE_TTL_SECONDS` | `259200` | Invite validity. |
-| `TAI_ACCOUNTS_LOGIN_BACKOFF_THRESHOLD` | `5` | Consecutive failures on one account after which each further failed sign-in is answered with a growing wait. |
-| `TAI_ACCOUNTS_LOGIN_BACKOFF_CAP_SECONDS` | `900` | Longest wait a failed sign-in to one account is answered with. |
-| `TAI_ACCOUNTS_LOGIN_IP_MAX_ATTEMPTS` | `30` | Failures per IP per window; past it each further failed sign-in is answered with a wait to the window's end. |
-| `TAI_ACCOUNTS_LOGIN_IP_WINDOW_SECONDS` | `900` | Length of that window. |
-| `TAI_ACCOUNTS_LOGIN_HASH_CONCURRENCY` | twice the CPU count, floor 2 | Concurrent password hashes before login sheds load. |
-| `TAI_ACCOUNTS_LOGIN_HASH_WAIT_SECONDS` | `2.0` | Wait before shedding. |
-| `TAI_ACCOUNTS_REDIS_URL` | unset | Redis holding the login-throttle counters. Falls back to `TAI_DEFAULT_REDIS_URL`; with the provider on, one must be set. |
-| `TAI_ACCOUNTS_REDIS_KEY_PREFIX` | the database name | Redis namespace for the login-throttle counters. |
+| Variable                                 | Default                      | Effect                                                                                                                   |
+| ---------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `TAI_ACCOUNTS_SESSION_IDLE_SECONDS`      | `86400`                      | Sliding idle timeout.                                                                                                    |
+| `TAI_ACCOUNTS_SESSION_ABSOLUTE_SECONDS`  | `2592000`                    | Hard lifetime from mint.                                                                                                 |
+| `TAI_ACCOUNTS_INVITE_TTL_SECONDS`        | `259200`                     | Invite validity.                                                                                                         |
+| `TAI_ACCOUNTS_LOGIN_BACKOFF_THRESHOLD`   | `5`                          | Consecutive failures on one account after which each further failed sign-in is answered with a growing wait.             |
+| `TAI_ACCOUNTS_LOGIN_BACKOFF_CAP_SECONDS` | `900`                        | Longest wait a failed sign-in to one account is answered with.                                                           |
+| `TAI_ACCOUNTS_LOGIN_IP_MAX_ATTEMPTS`     | `30`                         | Failures per IP per window; past it each further failed sign-in is answered with a wait to the window's end.             |
+| `TAI_ACCOUNTS_LOGIN_IP_WINDOW_SECONDS`   | `900`                        | Length of that window.                                                                                                   |
+| `TAI_ACCOUNTS_LOGIN_HASH_CONCURRENCY`    | twice the CPU count, floor 2 | Concurrent password hashes before login sheds load.                                                                      |
+| `TAI_ACCOUNTS_LOGIN_HASH_WAIT_SECONDS`   | `2.0`                        | Wait before shedding.                                                                                                    |
+| `TAI_ACCOUNTS_REDIS_URL`                 | unset                        | Redis holding the login-throttle counters. Falls back to `TAI_DEFAULT_REDIS_URL`; with the provider on, one must be set. |
+| `TAI_ACCOUNTS_REDIS_KEY_PREFIX`          | the database name            | Redis namespace for the login-throttle counters.                                                                         |
 
 The two failure limits answer failed sign-ins only: neither refuses a correct password,
 during a wait too, so nobody can lock an owner out by failing on their account. A sign-in

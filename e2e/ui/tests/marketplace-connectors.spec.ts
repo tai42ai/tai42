@@ -7,8 +7,9 @@
  * the connection is made before it, and leaving at a step keeps what was done. An uninstall says
  * whose connections it ends before it ends them.
  */
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import {
   accountCell,
   API_KEY,

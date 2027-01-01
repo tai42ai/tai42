@@ -268,7 +268,7 @@ def test_expire_percent_encodes_the_session_id_path_segment(
         captured["url"] = url
         return 200, {}, '{"id": "cs_x", "status": "expired", "livemode": false}'
 
-    monkeypatch.setattr(stripe_client, "_http_request", fake_request)
+    monkeypatch.setattr(stripe_client, "request_once", fake_request)
     asyncio.run(expire_checkout_session(call_connection(), "cs_x/expire?y=1"))
     # The '/' , '?' and '#' bearing id is encoded whole, so the POST cannot escape to another path.
     assert captured["url"] == "https://api.stripe.test/v1/checkout/sessions/cs_x%2Fexpire%3Fy%3D1/expire"
@@ -312,7 +312,7 @@ def test_delete_percent_encodes_the_endpoint_id_path_segment(
         captured["url"] = url
         return 200, {}, '{"id": "we_x", "deleted": true}'
 
-    monkeypatch.setattr(stripe_client, "_http_request", fake_request)
+    monkeypatch.setattr(stripe_client, "request_once", fake_request)
     asyncio.run(delete_webhook_endpoint(call_connection(), "we_x/../secrets?y=1"))
     assert captured["method"] == "DELETE"
     # The id is encoded whole, so the DELETE cannot escape to another API path.

@@ -151,10 +151,6 @@ async def _no_previous(_stored: dict[str, str]) -> None:
     pytest.fail("a refused profile is not snapshotted")
 
 
-async def _no_swap(_env: dict[str, str], *, ownership: DeploymentOwnership, **_: Any) -> Epoch:
-    pytest.fail("a refused profile is not built")
-
-
 async def _profile_apply(service: ConfigService, changes: dict[str, str]) -> object:
     return await service.apply_replace_env(changes, save_previous=_no_previous)
 

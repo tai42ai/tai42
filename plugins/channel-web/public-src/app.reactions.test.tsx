@@ -22,7 +22,7 @@ vi.mock('@/api', async (importOriginal) => ({
   ...api,
 }));
 
-const stream = vi.hoisted(() => ({ state: null as unknown }));
+const stream = vi.hoisted((): { state: unknown } => ({ state: null }));
 
 vi.mock('@/use-chat-stream', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/use-chat-stream')>()),
@@ -105,7 +105,7 @@ describe('reactions on the page', () => {
 
   it('keeps a refusal from the old conversation from killing the fresh one', async () => {
     const user = userEvent.setup();
-    let refuse = (_error: Error): void => {};
+    let refuse = (_error: Error): void => undefined;
     api.reactToMessage.mockReturnValue(
       new Promise<void>((_resolve, reject) => {
         refuse = reject;
@@ -120,7 +120,9 @@ describe('reactions on the page', () => {
     await user.click(screen.getByRole('button', { name: 'New conversation' }));
     await user.click(screen.getByRole('button', { name: 'Start new' }));
     expect(await screen.findByText('Start the conversation')).toBeInTheDocument();
-    await act(async () => refuse(ENDED));
+    await act(async () => {
+      refuse(ENDED);
+    });
 
     expect(screen.queryByText('That session is over.')).not.toBeInTheDocument();
     expect(screen.getByLabelText('Message')).toBeEnabled();

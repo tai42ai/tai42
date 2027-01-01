@@ -20,6 +20,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from importlib import import_module
 from typing import Any, cast
 
 import pytest
@@ -29,7 +30,6 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 from tai42_kit.utils.run_bound import bounded_run
 
-import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app import instance
 
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
@@ -53,6 +53,8 @@ from tai42_skeleton.tools.turn_budget import turn_budget
 from .._fakes.bus import FakeBus
 from .._fakes.restarted_worker import APPLY_TIMEOUT_S, FIRST_LIFE_READ_S, restarted_worker
 from .._fakes.undeclared_tool import declares_no_turn_timeout
+
+import_module("tai42_skeleton.app.bus_settings")
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
 
@@ -111,8 +113,9 @@ class _ChildBus(FakeBus):
         local: LocalApplyResult | None,
         *,
         expected_at_start: dict[str, int] | None = None,
+        sent: asyncio.Future[None] | None = None,
     ) -> FleetResult:
-        await super().publish(op, targets, local, expected_at_start=expected_at_start)
+        await super().publish(op, targets, local, expected_at_start=expected_at_start, sent=sent)
         if isinstance(op, ReleaseRoll):
             if self._release is None:
                 await asyncio.Event().wait()

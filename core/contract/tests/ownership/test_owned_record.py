@@ -65,7 +65,7 @@ def test_a_record_is_private_enabled_and_untransferred_at_write():
 @pytest.mark.parametrize("owner", [None, ""])
 def test_a_record_with_no_owner_is_refused_naming_its_kind(owner: str | None):
     with _refused("a record of kind widget has no owner: the acting principal is unbound"):
-        Widget(owner=owner, name="w")  # pyright: ignore[reportArgumentType]
+        Widget.model_validate({"owner": owner, "name": "w"})
 
 
 def test_a_record_missing_the_owner_field_is_refused_naming_its_kind():
@@ -109,7 +109,7 @@ def test_shared_with_naming_no_principal_is_refused():
 @pytest.mark.parametrize("shared_with", [["bob"], "*"])
 def test_a_personal_record_cannot_be_shared(shared_with: list[str] | str):
     with _refused("locker is personal and cannot be shared"):
-        Locker(owner="alice", visibility="shared", shared_with=shared_with)  # pyright: ignore[reportArgumentType]
+        Locker.model_validate({"owner": "alice", "visibility": "shared", "shared_with": shared_with})
 
 
 def test_a_connection_is_shared_with_the_whole_deployment():

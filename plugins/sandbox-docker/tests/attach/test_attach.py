@@ -21,7 +21,7 @@ from typing import cast
 
 import pytest
 import trustme
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
 from tai42_kit.unix_socket_testing import unix_socket_dir_at
 

@@ -15,7 +15,7 @@ class _Handle:
         self.id = handle_id
 
 
-def _ledger(states: dict[str, str | None]):  # type: ignore[no-untyped-def]
+def _ledger(states: dict[str, str | None]):
     async def state(sandbox_session_id: str) -> str | None:
         return states.get(sandbox_session_id)
 

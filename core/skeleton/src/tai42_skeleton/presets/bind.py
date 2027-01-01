@@ -159,7 +159,8 @@ async def preset_bind(
 
     authored: tuple[dict[str, Any], AuthoredArguments] | None = None
     if input_map_text is not None:
-        assert input_schema is not None  # noqa: S101 resolve_preset_maps refuses an input map without one
+        if input_schema is None:
+            raise AssertionError("resolve_preset_maps refuses an input map without an input schema")
         authored = input_schema, _mapped_arguments(fixed_kwargs, stored_fixed, name, input_schema, input_map_text)
     elif input_schema is not None:
         support = app.presets.input_schema_support(base_tool)

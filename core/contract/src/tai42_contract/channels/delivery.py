@@ -8,12 +8,12 @@
 from __future__ import annotations
 
 import warnings
-from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
-from tai42_contract.channels.notification import NOTIFICATION_ADDRESS_MAX_CHARS
+from tai42_contract.channels.addresses import address_within_cap
+from tai42_contract.channels.delivered_question import DeliveredQuestion, QuestionDeadline
 from tai42_contract.interactions.models import (
     AnswerFormat,
     AnswerMismatchPolicy,
@@ -35,7 +35,7 @@ with warnings.catch_warnings():
     # of its own warnings config — narrowly matched, never a blanket ignore.
     warnings.filterwarnings("ignore", message='Field name "schema"', category=UserWarning)
 
-    class ChannelDelivery(BaseModel):
+    class ChannelDelivery(DeliveredQuestion):
         """One question handed to a channel for out-of-band delivery.
 
         For every format but ``external``, ``callback_url`` is the question's
@@ -44,17 +44,10 @@ with warnings.catch_warnings():
         For ``external`` it is the page the human visits: the ask's own link,
         the callback URL itself for an ask with no link of its own, or the page
         of a session's question cards for a session's ask sent as a link.
-        ``recipient`` is the OPTIONAL caller-requested address (chat id, phone
-        number, ...): the channel plugin validates it against its operator-set
-        allowlist and refuses to send to an unlisted address; when omitted the
-        plugin sends to its operator-configured default recipient. It is an
-        address only, never a secret or credential.
-
-        ``sender_identity`` is the OPTIONAL address to send FROM when the channel fronts
-        several operator identities, resolved with ``recipient`` exactly as a
-        :class:`ChannelNotification`'s is: the identity of the conversation the question is
-        asked in, set by the platform, never caller-supplied, and an address only — never a
-        secret. ``None`` -> the channel's own default identity.
+        ``recipient`` and ``sender_identity`` are resolved exactly as a
+        :class:`~tai42_contract.channels.notification.ChannelNotification`'s are; the
+        ``sender_identity`` is that of the conversation the question is asked in, set by
+        the platform.
 
         ``media`` is OPTIONAL display media the channel renders alongside the
         question (reusing :class:`MediaItem`, the same shape and list-level caps the
@@ -66,17 +59,12 @@ with warnings.catch_warnings():
         submits its own text as the free-text answer; every other format carries none.
         """
 
-        model_config = ConfigDict(frozen=True)
-
-        interaction_id: str
-        recipient: str | None = None  # caller-requested address; None -> plugin default
-        sender_identity: str | None = None  # the conversation's sending identity; None -> plugin default
         question: str
         answer_format: str  # channel-delivered set: "text" | "confirm" | "select" | "form" | "external"
         # The form's JSON answer schema; present exactly when answer_format == "form".
         # Intentionally named ``schema`` (matches the payload it carries); shadows the
         # deprecated ``BaseModel.schema()`` alias, which this model never uses.
-        schema: dict[str, Any] | None = None  # pyright: ignore[reportIncompatibleMethodOverride]
+        schema: dict[str, Any] | None = None  # pyright: ignore[reportIncompatibleMethodOverride] - the published field is named for the payload it carries
         options: list[str] | None = None  # required for select; optional suggested replies for text
         # Per-send form enrichment, present only for ``form``: known ``values`` shown filled
         # in and per-send ``options`` (a choice list REPLACING a property's enum for this
@@ -111,17 +99,10 @@ with warnings.catch_warnings():
         # ``Correlation`` it parks so the shared answer ladder reads it when the ask refuses a reply.
         on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY
         callback_url: str  # the question's own page, or for ``external`` the page the human visits
-        timeout_at: datetime  # tz-aware; the plugin may surface a deadline to the human
+        timeout_at: QuestionDeadline  # tz-aware; the plugin may surface a deadline to the human
         # True when the answer body must not be persisted. A channel that stores what passed
         # through it keeps that an answer was given, never the answer.
         sensitive: bool
-
-        @field_validator("recipient")
-        @classmethod
-        def _recipient_non_empty(cls, value: str | None) -> str | None:
-            if value is not None and not value.strip():
-                raise ValueError("recipient must be a non-empty address when present")
-            return value
 
         @field_validator("sender_identity")
         @classmethod
@@ -142,16 +123,6 @@ with warnings.catch_warnings():
             if value not in AnswerFormat:
                 raise ValueError(f"answer_format must be one of {sorted(f.value for f in AnswerFormat)}, got {value!r}")
             return value
-
-        @field_validator("timeout_at")
-        @classmethod
-        def _ensure_tz_aware(cls, value: datetime) -> datetime:
-            # A naive timeout_at compared against an aware ``now()`` raises TypeError
-            # at use time; reject it here and normalize to UTC (same strictness as
-            # InteractionRequest).
-            if value.tzinfo is None:
-                raise ValueError("timeout_at must be timezone-aware (UTC)")
-            return value.astimezone(UTC)
 
         @field_validator("media")
         @classmethod
@@ -223,9 +194,7 @@ with warnings.catch_warnings():
 def _check_address(value: str) -> str:
     if not value.strip():
         raise ValueError("must be a non-empty address")
-    if len(value) > NOTIFICATION_ADDRESS_MAX_CHARS:
-        raise ValueError(f"address must be at most {NOTIFICATION_ADDRESS_MAX_CHARS} characters, got {len(value)}")
-    return value
+    return address_within_cap(value)
 
 
 class ChannelAddress(BaseModel):

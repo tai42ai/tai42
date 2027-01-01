@@ -5,7 +5,7 @@ the core-route passthrough and the refusal of a plugin module's route."""
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from starlette.requests import Request
@@ -14,6 +14,7 @@ from starlette.routing import Route
 from tai42_contract.plugins import RouteDecl
 from tests._route_door import TEST_ROUTES_DOOR
 
+from tai42_skeleton.app import http as app_http
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.mount_map import MountBinding, MountRegistrationError, bind_module
 from tai42_skeleton.app.route_registry.metadata import RouteOwner
@@ -53,13 +54,10 @@ class _FakeApp:
 def surface(monkeypatch: pytest.MonkeyPatch) -> HttpSurface:
     registry = RouteRegistry()
     monkeypatch.setattr("tai42_skeleton.app.http.route_registry", registry)
-    app = _FakeApp()
-    bound = HttpSurface(app)  # type: ignore[arg-type]
-    bound._registry = registry  # type: ignore[attr-defined]  # test-only handle
-    return bound
+    return HttpSurface(_FakeApp())
 
 
-def _register(surface: HttpSurface, path: str, methods: list[str], *, handler=_handler, **extra: object):
+def _register(surface: HttpSurface, path: str, methods: list[str], *, handler=_handler, **extra: Any):
     return surface.custom_route(
         path,
         methods,
@@ -68,7 +66,7 @@ def _register(surface: HttpSurface, path: str, methods: list[str], *, handler=_h
         response_model=None,
         no_body_reason="test fixture: response body not under test",
         door=TEST_ROUTES_DOOR.name,
-        **extra,  # type: ignore[arg-type]
+        **extra,
     )(handler)
 
 
@@ -78,9 +76,9 @@ def _binding(base: str = "acme/one", *, path: str = "/ping", public: bool = True
 
 def test_core_route_off_binding_keeps_absolute_path_and_defaults_authed_true(surface: HttpSurface) -> None:
     _register(surface, "/api/thing", ["POST"], action="write")
-    fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)  # type: ignore[attr-defined]
+    fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)
     assert fast_mcp.calls[0][0] == "/api/thing"
-    meta = surface._registry.match("/api/thing", "POST")  # type: ignore[attr-defined]
+    meta = app_http.route_registry.match("/api/thing", "POST")
     assert meta is not None
     assert meta.authed is True
     assert meta.owner.kind == "core"
@@ -89,9 +87,9 @@ def test_core_route_off_binding_keeps_absolute_path_and_defaults_authed_true(sur
 def test_declared_public_plugin_route_resolves_to_absolute_public(surface: HttpSurface) -> None:
     with bind_module(_binding()):
         _register(surface, "/ping", ["GET"])
-    fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)  # type: ignore[attr-defined]
+    fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)
     assert fast_mcp.calls[0][0] == "/api/acme/one/ping"
-    meta = surface._registry.match("/api/acme/one/ping", "GET")  # type: ignore[attr-defined]
+    meta = app_http.route_registry.match("/api/acme/one/ping", "GET")
     assert meta is not None
     assert meta.public is True
     assert meta.authed is False
@@ -101,7 +99,7 @@ def test_declared_public_plugin_route_resolves_to_absolute_public(surface: HttpS
 def test_declared_authed_plugin_route_resolves_to_absolute_authed(surface: HttpSurface) -> None:
     with bind_module(_binding(path="/gate", public=False)):
         _register(surface, "/gate", ["GET"], action="read")
-    meta = surface._registry.match("/api/acme/one/gate", "GET")  # type: ignore[attr-defined]
+    meta = app_http.route_registry.match("/api/acme/one/gate", "GET")
     assert meta is not None
     assert meta.public is False
     assert meta.authed is True
@@ -133,9 +131,9 @@ def test_a_plugin_modules_route_off_a_binding_is_rejected(
     with pytest.raises(MountRegistrationError, match="outside the import"):
         _register(surface, "/whatever", ["GET"], handler=opened, action="read")
 
-    fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)  # type: ignore[attr-defined]
+    fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)
     assert fast_mcp._additional_http_routes == []
-    assert surface._registry.match("/whatever", "GET") is None  # type: ignore[attr-defined]
+    assert app_http.route_registry.match("/whatever", "GET") is None
 
 
 def test_mount_base_returns_resolved_base_under_binding(surface: HttpSurface) -> None:
@@ -182,7 +180,7 @@ def test_declared_route_resolves_through_the_full_facade(monkeypatch: pytest.Mon
 
 
 def _fastmcp_paths(surface: HttpSurface) -> list[str]:
-    fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)  # type: ignore[attr-defined]
+    fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)
     return [route.path for route in fast_mcp._additional_http_routes]
 
 
@@ -265,7 +263,7 @@ def test_self_service_defaults_false_through_the_facade(monkeypatch: pytest.Monk
 def test_core_route_records_its_declared_reach(surface: HttpSurface) -> None:
     _register(surface, "/api/entry/exchange", ["POST"], authed=False, pre_auth=True)
     _register(surface, "/api/whoami", ["GET"], action="read", any_authenticated=True)
-    registry = cast(RouteRegistry, surface._registry)  # type: ignore[attr-defined]
+    registry = app_http.route_registry
     entry = registry.match("/api/entry/exchange", "POST")
     whoami = registry.match("/api/whoami", "GET")
     assert entry is not None
@@ -277,7 +275,7 @@ def test_core_route_records_its_declared_reach(surface: HttpSurface) -> None:
 def test_pre_auth_on_an_authenticated_core_route_is_a_registration_error(surface: HttpSurface) -> None:
     with pytest.raises(ValueError, match=r"^route '/api/entry/exchange' declares pre_auth=True but is authenticated$"):
         _register(surface, "/api/entry/exchange", ["POST"], action="write", pre_auth=True)
-    registry = cast(RouteRegistry, surface._registry)  # type: ignore[attr-defined]
+    registry = app_http.route_registry
     assert registry.routes() == []
     assert _fastmcp_paths(surface) == []
 
@@ -291,7 +289,7 @@ def test_any_authenticated_on_a_public_core_route_is_a_registration_error(surfac
 def test_declared_public_plugin_route_may_declare_pre_auth(surface: HttpSurface) -> None:
     with bind_module(_binding()):
         _register(surface, "/ping", ["GET"], pre_auth=True)
-    meta = surface._registry.match("/api/acme/one/ping", "GET")  # type: ignore[attr-defined]
+    meta = app_http.route_registry.match("/api/acme/one/ping", "GET")
     assert meta is not None
     assert meta.pre_auth is True
     assert meta.public is True
@@ -360,7 +358,7 @@ def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface)
         self_service=True,
         door=TEST_ROUTES_DOOR.name,
     )
-    registry = cast(RouteRegistry, surface._registry)  # type: ignore[attr-defined]
+    registry = app_http.route_registry
     entry = registry.match("/api/entry/exchange", "POST")
     whoami = registry.match("/api/whoami", "GET")
     rotate = registry.match("/api/auth/own/rotate", "POST")

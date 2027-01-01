@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import logging
 import secrets
-from typing import cast
+from typing import cast, override
 
+from redis.asyncio.client import Pipeline
 from redis.exceptions import WatchError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import (
@@ -79,9 +80,16 @@ def _require_owner_claim(record: dict[str, str], user_id: str) -> None:
         )
 
 
+async def _watched_hash(pipe: Pipeline, reverse_key: str) -> str | None:
+    """Watch ``reverse_key`` on ``pipe`` and read the key hash it holds, ``None`` where it holds none."""
+    await pipe.watch(reverse_key)
+    return cast("str | None", await pipe.get(reverse_key))
+
+
 class RedisApiKeyProvider(ApiKeyIdentityProvider):
     """Validate and provision api keys against plain Redis hashes."""
 
+    @override
     def __init__(self, settings: IdentityProviderSettings) -> None:
         """Bind the provider's OWN configuration.
 
@@ -166,8 +174,7 @@ class RedisApiKeyProvider(ApiKeyIdentityProvider):
         async with client_ctx(RedisClient, self._redis_settings()) as r, r.pipeline() as pipe:
             while True:
                 try:
-                    await pipe.watch(reverse_key)
-                    stored = await pipe.get(reverse_key)
+                    stored = await _watched_hash(pipe, reverse_key)
                     if stored == hashed:
                         break
                     if stored:
@@ -200,8 +207,7 @@ class RedisApiKeyProvider(ApiKeyIdentityProvider):
         async with client_ctx(RedisClient, self._redis_settings()) as r, r.pipeline() as pipe:
             while True:
                 try:
-                    await pipe.watch(reverse_key)
-                    hashed = cast("str | None", await pipe.get(reverse_key))
+                    hashed = await _watched_hash(pipe, reverse_key)
                     if revoked is None:
                         if not hashed:
                             return False
@@ -224,8 +230,7 @@ class RedisApiKeyProvider(ApiKeyIdentityProvider):
         async with client_ctx(RedisClient, self._redis_settings()) as r, r.pipeline() as pipe:
             while True:
                 try:
-                    await pipe.watch(reverse_key)
-                    hashed = cast("str | None", await pipe.get(reverse_key))
+                    hashed = await _watched_hash(pipe, reverse_key)
                     if not hashed:
                         return False
                     identity_key = self.settings.record_key(hashed)

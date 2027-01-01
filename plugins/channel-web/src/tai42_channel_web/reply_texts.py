@@ -122,7 +122,7 @@ _ATTACHMENTS: Final = (
             }
         ),
         tokens=("max",),
-        plural_token="max",  # noqa: S106
+        plural_token="max",  # noqa: S106 - the name of a text's placeholder, no secret
     ),
 )
 

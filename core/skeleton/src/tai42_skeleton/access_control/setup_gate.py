@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.redis_text import redis_text
 
 from tai42_skeleton.access_control.management import provider_capabilities
 from tai42_skeleton.access_control.settings import (
@@ -176,8 +177,7 @@ async def resolve_setup_token() -> str:
             "(it may have been flushed). Set TAI_SETUP_TOKEN and give that value, or restart the deployment, which "
             "generates a token and logs it"
         )
-    # decode_responses yields a str; decode defensively against redis-py's ResponseT.
-    return stored.decode() if isinstance(stored, bytes) else stored
+    return redis_text(stored)
 
 
 async def verify_setup_token(presented: str) -> bool:
@@ -216,8 +216,7 @@ async def setup_lock() -> AsyncIterator[None]:
         finally:
             try:
                 stored = await awaited(r.get(settings.setup_lock_key))
-                held = stored.decode() if isinstance(stored, bytes) else stored
-                if held == owner:
+                if stored is not None and redis_text(stored) == owner:
                     await awaited(r.delete(settings.setup_lock_key))
             except Exception:
                 # The lock ends at its TTL, so what the block did stands without the release.

@@ -25,7 +25,7 @@ import ssl
 from collections import deque
 from collections.abc import Awaitable, Callable
 
-from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
+from aiodocker.exceptions import DockerError
 from tai42_contract.byte_text import byte_count_text
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
 
@@ -264,12 +264,14 @@ class ExecAttachment:
             _, carrier = await loop.create_unix_connection(lambda: self._keep(PlainCarrier(self)), endpoint.path)
         else:
             host, port = endpoint.address()
-            if endpoint.tls:
-                context = ssl_context if ssl_context is not None else ssl.create_default_context()
-                factory = lambda: self._keep(TlsCarrier(self, context=context, server_hostname=host))  # noqa: E731
-            else:
-                factory = lambda: self._keep(PlainCarrier(self))  # noqa: E731
-            transport, carrier = await loop.create_connection(factory, host, port)
+            context = (ssl_context or ssl.create_default_context()) if endpoint.tls else None
+
+            def make_carrier() -> AttachCarrier:
+                if context is None:
+                    return self._keep(PlainCarrier(self))
+                return self._keep(TlsCarrier(self, context=context, server_hostname=host))
+
+            transport, carrier = await loop.create_connection(make_carrier, host, port)
             sock = transport.get_extra_info("socket")
             if sock is not None:
                 # A long-lived stream: the keepalive notices an engine that went away unseen.

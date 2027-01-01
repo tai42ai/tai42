@@ -26,7 +26,7 @@ from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.session_route_targets import operator_sends, route_owner, served_attachment
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "probe-tools",

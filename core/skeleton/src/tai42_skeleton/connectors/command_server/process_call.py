@@ -44,7 +44,8 @@ async def use_server_process[T](
 async def _use_here[T](start: ServerStart, use: Callable[[ServerProcess], Awaitable[T]], *, wait: float | None) -> T:
     await _in_flight(functools.partial(_pooled, start), start, act="start", wait=wait)
     async with client_ctx(ServerProcessClient, start=start) as process:
-        assert isinstance(process, ServerProcess)  # noqa: S101 this pool creates no other client
+        if not isinstance(process, ServerProcess):
+            raise TypeError("the pool of server processes creates no other client")
         await process.sandbox_session.touch()
         return await use(process)
 

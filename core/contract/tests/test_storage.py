@@ -31,6 +31,8 @@ from tai42_contract.storage import (
     is_name_segment,
 )
 
+from ._refusals import assert_frozen
+
 
 class _MemoryTextStorage(Storage):
     """A minimal text-only backend over an in-memory dict, inheriting the binary defaults."""
@@ -89,7 +91,7 @@ def test_object_stat_accepts_none_content_type():
 
 def test_object_stat_requires_size():
     with pytest.raises(pydantic.ValidationError):
-        ObjectStat(content_type="text/plain")  # pyright: ignore[reportCallIssue]
+        ObjectStat.model_validate({"content_type": "text/plain"})
 
 
 def test_object_stat_refuses_a_negative_size():
@@ -99,8 +101,7 @@ def test_object_stat_refuses_a_negative_size():
 
 def test_object_stat_is_frozen():
     stat = ObjectStat(content_type="text/plain", size=1)
-    with pytest.raises(pydantic.ValidationError):
-        stat.content_type = "image/png"  # pyright: ignore[reportAttributeAccessIssue]
+    assert_frozen(stat)
 
 
 # -- Abstract stat / load_range -------------------------------------------------
@@ -210,8 +211,7 @@ def test_load_object_missing_raises_file_not_found():
 
 def test_stored_object_is_frozen():
     stored = StoredObject(data=b"x", content_type=None)
-    with pytest.raises(pydantic.ValidationError):
-        stored.data = b"y"  # pyright: ignore[reportAttributeAccessIssue]
+    assert_frozen(stored)
 
 
 @pytest.mark.parametrize(

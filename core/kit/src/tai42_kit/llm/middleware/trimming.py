@@ -4,7 +4,7 @@ import logging
 import uuid
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import Any, cast
+from typing import Any, cast, override
 
 from langchain.agents.middleware import AgentMiddleware, AgentState
 from langchain_core.messages import (
@@ -109,6 +109,7 @@ class TrimmingMiddleware(AgentMiddleware):
         self.token_counter = token_counter
         self.trim_kwargs = settings.model_dump(exclude_none=True)
 
+    @override
     def before_model(self, state: AgentState, runtime: Runtime) -> dict[str, Any] | None:
         """Trim the history to the budget before the model call, or return ``None`` to leave it.
 

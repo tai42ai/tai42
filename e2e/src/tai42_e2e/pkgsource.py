@@ -360,16 +360,6 @@ class FixturePackageIndex:
     def url(self) -> str:
         return f"http://{self.host}:{self.port}"
 
-    @property
-    def simple_url(self) -> str:
-        """The PEP 503 root pip resolves against (the ``PIP_INDEX_URL`` value)."""
-        return f"{self.url}/simple/"
-
-    @property
-    def github_api_base(self) -> str:
-        """The base ``MP_GITHUB_API_BASE`` points at."""
-        return f"{self.url}/gh-api"
-
     def start(self) -> None:
         self._server.start()
 

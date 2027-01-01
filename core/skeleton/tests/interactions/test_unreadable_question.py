@@ -94,7 +94,7 @@ async def test_a_caller_is_told_only_of_the_asks_it_reads(beside_good) -> None:
     def _none(_address: AskAddress) -> bool:
         return False
 
-    listed = await beside_good.store.list_pending(beside_good.fake, now=datetime.now(UTC), readable=_none)
+    listed = await beside_good.store.list_pending(beside_good.fake, readable=_none)
     assert listed == ([], [])
 
 

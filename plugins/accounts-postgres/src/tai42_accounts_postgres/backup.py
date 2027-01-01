@@ -181,7 +181,6 @@ async def import_accounts(payload: dict[str, Any]) -> BackupSectionReport:
     return await _BackupUserStore(component_store_settings(COMPONENT)).restore_users(users)
 
 
-@tai42_app.lifecycle.on_startup
 def register_accounts_backup_section() -> None:
     """Register the ``accounts`` section once per boot.
 

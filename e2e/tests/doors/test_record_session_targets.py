@@ -23,7 +23,7 @@ from tai42_e2e.session_rows import record_opened_rows, state
 from tai42_e2e.session_setup import close, opened, person_key, template
 from tai42_e2e.session_store import stored_events_named
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 pytestmark = pytest.mark.needs("kind:versioning", "setting:agent-kind:e2e-fake-kind")
 

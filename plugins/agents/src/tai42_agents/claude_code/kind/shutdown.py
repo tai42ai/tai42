@@ -94,7 +94,8 @@ async def _end_engine(rt: SessionRuntime, delivery: Delivery, home: str) -> list
             if not delivery.is_open:
                 await join_engine(rt, delivery, home)
             reply = await delivery.request(ShutdownFrame(id=uuid4().hex))
-            assert isinstance(reply, ShutdownResultFrame)  # noqa: S101 - the one reply to a shutdown on a relay
+            if not isinstance(reply, ShutdownResultFrame):
+                raise TypeError(f"a shutdown was answered by {type(reply).__name__}")
             unknown = ""
             failures += [] if reply.errors is ABSENT else [_step_failure(error) for error in reply.errors]
             end = await delivery.wait_end()

@@ -21,7 +21,7 @@ from tai42_kit.llm.settings import (
 )
 from tai42_kit.settings import TaiBaseSettings, own_model_of, own_over, reset_all_settings
 
-from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
+from ..registered_groups import registered_group
 
 
 class TestContextOverflowMethodsValidator:
@@ -53,7 +53,7 @@ class TestContextOverflowMethodsValidator:
 
     def test_unknown_method_rejected(self):
         with pytest.raises(ValidationError):
-            ContextOverflowSettings(methods=["bogus"])  # type: ignore[list-item]  # intentionally invalid
+            ContextOverflowSettings.model_validate({"methods": ["bogus"]})
 
 
 def _own_over[S: TaiBaseSettings](installation: S, **own: Any) -> S:

@@ -36,7 +36,7 @@ describe('propertyOrder', () => {
 describe('resolvePages', () => {
   it('returns the per-send pages when set', () => {
     const pages = [page(fieldsOf(['a']))];
-    expect(resolvePages({} as unknown as JsonSchema, pages)).toEqual(pages);
+    expect(resolvePages({}, pages)).toEqual(pages);
   });
 
   const timed = {

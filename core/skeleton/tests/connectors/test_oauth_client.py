@@ -7,7 +7,7 @@ import hashlib
 import logging
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import cast
+from typing import Any, cast, override
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -16,6 +16,7 @@ import pytest
 import tai42_skeleton.connectors.oauth.client as client_mod
 from tai42_skeleton.connectors.oauth import authorization, client
 from tai42_skeleton.connectors.oauth.client import (
+    ClientAuthMethod,
     CodeExchangeFailedError,
     RedirectUriNotAllowedError,
     RefreshTokenMissingError,
@@ -607,8 +608,10 @@ def _guarded(token_endpoint: str = "https://as.example.com/token", **overrides) 
     return authorization.ResolvedAuthorization(**base)
 
 
-def _client(method: str, *, source: str = "manual", secret: str | None = "s3cret") -> authorization.ResolvedClient:
-    return authorization.ResolvedClient(client_id="c id", client_secret=secret, auth_method=method, source=source)  # type: ignore[arg-type]
+def _client(
+    method: ClientAuthMethod, *, source: authorization.ClientSource = "manual", secret: str | None = "s3cret"
+) -> authorization.ResolvedClient:
+    return authorization.ResolvedClient(client_id="c id", client_secret=secret, auth_method=method, source=source)
 
 
 def test_authorize_url_carries_resource_and_omits_an_empty_scope():
@@ -664,7 +667,7 @@ def test_an_authorization_endpoint_keeps_its_own_query():
     ],
 )
 async def test_the_three_client_authentication_shapes_on_exchange_and_refresh(
-    install_http, method: str, form_secret: str | None, basic: str | None
+    install_http, method: ClientAuthMethod, form_secret: str | None, basic: str | None
 ):
     fake_http = install_http(
         [
@@ -741,7 +744,7 @@ def test_a_token_type_of_user_is_accepted():
     ("source", "reason"),
     [("dynamic", "invalid_client"), ("env", "transient"), ("manual", "transient"), ("document", "transient")],
 )
-async def test_invalid_client_is_terminal_only_for_a_dynamic_client(install_http, source: str, reason: str):
+async def test_invalid_client_is_terminal_only_for_a_dynamic_client(install_http, source: Any, reason: str):
     install_http([FakeHttpResponse(status_code=401, json_body={"error": "invalid_client"})])
     desc = make_oauth_descriptor()
     with pytest.raises(TokenRefreshFailedError) as info:
@@ -787,7 +790,8 @@ def _drip_server():
                 except OSError:
                     return
 
-        def log_message(self, *args):
+        @override
+        def log_message(self, format: str, *args: Any) -> None:
             pass
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Drip)

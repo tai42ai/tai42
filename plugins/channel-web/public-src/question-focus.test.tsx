@@ -11,7 +11,7 @@ afterEach(() => {
 
 /** An answer door a case refuses by hand. */
 function refusableAnswer() {
-  let reject = (_error: Error): void => {};
+  let reject = (_error: Error): void => undefined;
   const onAnswer = vi.fn(
     () =>
       new Promise<void>((_resolve, refuse) => {

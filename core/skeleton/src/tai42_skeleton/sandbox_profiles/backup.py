@@ -30,7 +30,7 @@ async def import_sandbox_profiles(payload: dict[str, Any], mode: ScheduleImportM
     """
     rows = payload.get("profiles")
     if not isinstance(rows, list):
-        raise ValueError("the sandbox_profiles section must hold 'profiles' as a list")  # noqa: TRY004 a refused document
+        raise ValueError("the sandbox_profiles section must hold 'profiles' as a list")  # noqa: TRY004 - a restore reports a section it cannot read by its ValueError
     report = section_report(BackupSectionReport(details={"skipped_existing": 0}))
     for given in rows:
         try:

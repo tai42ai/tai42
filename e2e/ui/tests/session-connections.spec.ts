@@ -8,8 +8,11 @@
  * the page says whether the session goes on, still waits, waits for the person's word, or has let
  * the question go. A call of a connector's tool with no connection says what to connect.
  */
-import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import assert from 'node:assert/strict';
+
+import { type APIRequestContext, expect, type Locator, type Page, test } from '@playwright/test';
 import { needs } from '@tai42/e2e-playwright-target';
+
 import { FETCH_STREAMS_TAG } from './engine-tags';
 import {
   accountCell,
@@ -278,9 +281,12 @@ test.describe('', { tag: [...declared, FETCH_STREAMS_TAG] }, () => {
       await word.getByRole('button', { name: 'Confirm', exact: true }).click();
       await expect(page.getByText(`${connected}. Your session continues.`)).toBeVisible();
       await expect(word).toBeHidden();
-      const [{ connection_id: connection }] = await ownConnections(request, API_KEY);
+      const [connection] = await ownConnections(request, API_KEY);
+      assert(connection, 'the account is connected');
       await page.goto(`/agents?tab=sessions&session=${first.session}`);
-      await expect(page.getByText(connection).first()).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByText(connection.connection_id).first()).toBeVisible({
+        timeout: 30_000,
+      });
       await expect(page.getByTestId('external-link')).toHaveCount(0);
 
       const second = await asked();

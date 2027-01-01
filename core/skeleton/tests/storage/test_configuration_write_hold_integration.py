@@ -325,10 +325,6 @@ async def _no_variants(_template_ids: frozenset[str]) -> dict[str, str]:
     return {}
 
 
-async def _refusing_no_write() -> list[ReferenceHolder]:
-    return []
-
-
 def _store_writes(objects: InMemoryBytesStorage, held_templates) -> StoreWrites:
     """The store writes over ``objects``, every delete's holders read from ``held_templates``."""
     return StoreWrites(

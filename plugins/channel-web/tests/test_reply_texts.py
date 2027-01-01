@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 from tai42_contract.conversations import PluralForms
 
-import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web import page
 from tai42_channel_web.channel import WebChannel
 from tai42_channel_web.reply_texts import PAGE_REPLY_CODES

@@ -23,7 +23,6 @@ from tai42_contract.interactions.models import LocationElement, MediaItem, Media
 from tai42_kit.clients.testing import queued_response
 from tai42_kit.settings import reset_all_settings
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 from tai42_channel_whatsapp.client import SentMessage, send_outcome
 from tai42_channel_whatsapp.connection import SendingNumber

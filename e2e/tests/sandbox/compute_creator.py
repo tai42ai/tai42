@@ -35,7 +35,7 @@ def _wait_to_be_killed() -> None:
         signal.pause()
 
 
-def _stopped_before_keep(_started: StartedHolder) -> None:
+def _stopped_before_keep(self: StartedHolder) -> None:
     print(KEEPING, flush=True)
     _wait_to_be_killed()
 
@@ -46,7 +46,7 @@ async def _create(root: str, stop: str) -> None:
     with sandbox_registration_taken():
         from tai42_e2e_fixtures.sandbox_provider import FakeSandbox
     if stop == BEFORE_KEEP:
-        StartedHolder.keep = _stopped_before_keep  # type: ignore[method-assign]
+        StartedHolder.keep = _stopped_before_keep
     sandbox = FakeSandbox(root=root)
     with open_reach_in_force():
         ref = await sandbox._create_compute(row, spec, (), None, no_claim_to_lose)

@@ -9,7 +9,6 @@ next call waits for. A route's thread deleted while a kill waits for a drive is 
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 from collections.abc import Callable, Iterator
 from urllib.parse import urlencode
@@ -26,7 +25,7 @@ from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.session_setup import person, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tcprelay import TcpRelay
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_for_async
 
 from ._model_call_pause_support import (
     ASK,
@@ -84,17 +83,18 @@ async def _event_of(stack: TaiStack, key: str, interaction_id: str) -> None:
     await wait_for_async(recorded, deadline=_BOUND_DEADLINE, message=f"no event of {interaction_id}")
 
 
-async def _logged(stack: TaiStack, line: str) -> None:
-    """Return once a process of ``stack`` logged ``line``."""
+async def _logged(stack: TaiStack, line: str, *, times: int = 1) -> None:
+    """Return once the processes of ``stack`` logged ``line`` ``times`` times."""
 
     async def logged() -> bool:
-        return any(
-            line in handle.log_path.read_text(encoding="utf-8", errors="replace")
+        seen = sum(
+            handle.log_path.read_text(encoding="utf-8", errors="replace").count(line)
             for handle in stack.procs.values()
             if handle.log_path.exists()
         )
+        return seen >= times
 
-    await wait_for_async(logged, deadline=_BOUND_DEADLINE, message=f"no process logged {line!r}")
+    await wait_for_async(logged, deadline=_BOUND_DEADLINE, message=f"{line!r} was not logged {times} times")
 
 
 @pytest.mark.timeout(240)
@@ -198,7 +198,8 @@ async def test_a_route_s_thread_deleted_while_a_kill_waits_for_a_drive_is_writte
     async with held_drive(stack, interaction_id):
         await api.post(f"/api/interactions/{interaction_id}/cancel")
         await api.delete(f"/api/conversations/{route}/thread?{urlencode({'thread_id': thread_id})}")
-        await asyncio.sleep(1)  # noqa: TID251 — the kill's first redelivery meets the held drive
+        # The kill's own attempt, then its first redelivery.
+        await _logged(stack, f"kill of {interaction_id}: a live drive holds it", times=2)
     await step_ended(stack, thread_key("redis", stored))
 
     async with opened_checkpoint_store("redis", store) as (saver, _ledger, _resource):

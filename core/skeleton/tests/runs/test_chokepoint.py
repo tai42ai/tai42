@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, contextmanager
 from functools import partial
@@ -168,7 +169,7 @@ async def test_a_resume_with_no_end_records_parked_with_no_interaction_id(wire, 
 )
 async def test_exception_records_error_with_its_text_and_propagates(wire, raised, text):
     store = wire(store=RecordingRunIndexStore())
-    with pytest.raises(ValueError) as caught:  # noqa: PT011 the raised instance itself is asserted
+    with pytest.raises(ValueError) as caught:  # noqa: PT011 - one case raises with no text; the raised instance is compared below
         async with _record("wx", 1, arguments={}):
             raise raised
     assert caught.value is raised
@@ -178,7 +179,7 @@ async def test_exception_records_error_with_its_text_and_propagates(wire, raised
 @refused_characters
 async def test_an_error_text_the_row_refuses_is_recorded_with_those_characters_replaced(wire, text, held):
     store = wire(store=RecordingRunIndexStore())
-    with pytest.raises(ValueError) as caught:  # noqa: PT011 the text itself is asserted
+    with pytest.raises(ValueError, match=re.escape(text)) as caught:
         async with _record("wx", 1, arguments={}):
             raise ValueError(text)
     assert str(caught.value) == text

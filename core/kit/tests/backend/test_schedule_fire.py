@@ -142,7 +142,7 @@ async def test_fire_schedule_door_binds_parked_with_no_null_keys(app: _FakeApp) 
     async def _parked(context: Any) -> list[Any]:
         return [ParkedEntry(id="i-1", status="asking")]
 
-    app.interactions.list_parked_for = _parked  # type: ignore[method-assign]
+    app.interactions.list_parked_for = _parked
     subject = StateSubject.model_validate(_SUBJECT)
     contract = ParkableDoorMixin(
         start_expr=TemplatedText(content="{nulls: [$parked[0] | to_entries[] | select(.value == null) | .key]}")

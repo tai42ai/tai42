@@ -17,6 +17,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError, ConnectorEncryptionConfigError
+from tai42_skeleton.connectors.service.connection_service.letting_go import LettingGo, let_go
 from tai42_skeleton.connectors.store import persistence
 from tai42_skeleton.connectors.store.persistence import (
     ConnectionNotFoundError,
@@ -167,6 +168,20 @@ async def test_an_unreadable_connection_raises_and_is_logged_by_its_id_and_cause
     assert CID in said
     assert cause.__name__ in said
     assert TOKEN not in said
+
+
+@unreadable
+async def test_an_unreadable_connection_is_not_let_go_of_and_is_logged_by_its_id_and_cause(
+    caplog: pytest.LogCaptureFixture, make: Any, cause: type[Exception]
+) -> None:
+    outcome = await let_go(make(), LettingGo(descriptor=None, revoke=None))
+    assert outcome is not None
+    assert outcome.outcome == "failed"
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    said = logging.Formatter().format(record)
+    assert CID in said
+    assert cause.__name__ in said
+    assert TOKEN not in caplog.text
 
 
 @unreadable

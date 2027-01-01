@@ -15,6 +15,7 @@ import logging
 from datetime import UTC, datetime
 from time import monotonic
 
+from tai42_skeleton.app.epoch import start_periodic_loop
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.utils.tasks import cancel_and_wait
@@ -106,25 +107,10 @@ def start_state_outbox_sweep() -> None:
         return
     _stopping = False
     interval = states_settings().outbox_sweep_seconds
-    previous = _sweep_task
-    if previous is not None and not previous.done():
-        previous.cancel()
     logger.info("states outbox: sweeping pending saves every %ss", interval)
-    task = asyncio.create_task(_sweep_loop(interval), name="tai-states-outbox-sweep")
-    task.add_done_callback(_on_sweep_done)
-    _sweep_task = task
-    from tai42_skeleton.app.epoch import current_epoch_or_none
-
-    epoch = current_epoch_or_none()
-    if epoch is None:
-        return
-
-    async def _cancel() -> None:
-        if task.done():
-            return
-        await cancel_and_wait(task)
-
-    epoch.register_periodic_loop(_cancel)
+    _sweep_task = start_periodic_loop(
+        _sweep_loop(interval), name="tai-states-outbox-sweep", on_done=_on_sweep_done, replacing=_sweep_task
+    )
 
 
 def shutdown_drain_seconds() -> float:

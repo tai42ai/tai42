@@ -12,7 +12,8 @@ over stdin/stdout, answering ``initialize``, ``ping``, ``tools/list``,
 ``tools/call`` and the empty resource and prompt listings, and ignoring
 notifications. Its one tool (``ping``) is implemented by the
 ``tai-e2e-market-etalib`` dependency, the only distribution its environment needs
-beside the package itself."""
+beside the package itself.
+"""
 
 from __future__ import annotations
 

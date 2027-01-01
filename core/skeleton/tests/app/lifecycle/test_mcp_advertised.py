@@ -260,7 +260,7 @@ def test_a_bound_server_whose_reload_failed_reads_the_rows_of_its_last_bind_and_
         _listing(monkeypatch, tools)
         async with instance.app.app_context(_manifest(_cfg())):
             failing = AsyncMock(side_effect=TimeoutError("down"))
-            instance.app._probe_mcp = failing  # type: ignore[method-assign]
+            instance.app._probe_mcp = failing
             assert (await _reload("acme"))["status"] == "unavailable"
             assert "acme" in instance.app._failed_mcps
             assert instance.app.tools.mcp_bound_names("acme") == {"acme__delete", "acme__send"}

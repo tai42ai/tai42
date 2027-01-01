@@ -125,7 +125,7 @@ describe('EntryGatePanel — toggle', () => {
 
   it('keeps the focus on the checkbox while the flip runs and after a refusal', async () => {
     const user = userEvent.setup();
-    let refuse = (_error: Error): void => {};
+    let refuse = (_error: Error): void => undefined;
     const setGate = vi.fn(
       () =>
         new Promise((_resolve, reject) => {
@@ -138,7 +138,9 @@ describe('EntryGatePanel — toggle', () => {
     const box = await screen.findByRole('checkbox', { name: 'Require an entry code' });
     box.focus();
     await user.keyboard(' ');
-    await waitFor(() => expect(box).toHaveAttribute('aria-disabled', 'true'));
+    await waitFor(() => {
+      expect(box).toHaveAttribute('aria-disabled', 'true');
+    });
     expect(box).toHaveFocus();
     expect(box).not.toBeDisabled();
     await user.keyboard(' ');
@@ -180,7 +182,9 @@ describe('EntryGatePanel — toggle', () => {
     await screen.findByText(/nobody can enter/);
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
-    await waitFor(() => expect(screen.queryByText(/nobody can enter/)).not.toBeInTheDocument());
+    await waitFor(() => {
+      expect(screen.queryByText(/nobody can enter/)).not.toBeInTheDocument();
+    });
     expect(setGate).not.toHaveBeenCalled();
   });
 
@@ -223,9 +227,9 @@ describe('EntryGatePanel — mint + revoke', () => {
 
     // Closing the dialog dismisses it from the section.
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Mint code' })).not.toBeInTheDocument(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Mint code' })).not.toBeInTheDocument();
+    });
   });
 
   it('revokes a code by its id through the confirm dialog', async () => {
@@ -273,9 +277,9 @@ describe('EntryGatePanel — mint + revoke', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Revoke entry code newsletter' }));
     await user.click(await screen.findByRole('button', { name: 'Cancel' }));
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Revoke code' })).not.toBeInTheDocument(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Revoke code' })).not.toBeInTheDocument();
+    });
     expect(revokeCode).not.toHaveBeenCalled();
   });
 
@@ -288,9 +292,9 @@ describe('EntryGatePanel — mint + revoke', () => {
     await user.click(await screen.findByRole('button', { name: 'Revoke entry code newsletter' }));
     await screen.findByRole('button', { name: 'Revoke code' });
     await user.keyboard('{Escape}');
-    await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Revoke code' })).not.toBeInTheDocument(),
-    );
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Revoke code' })).not.toBeInTheDocument();
+    });
     expect(revokeCode).not.toHaveBeenCalled();
   });
 

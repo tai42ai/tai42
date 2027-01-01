@@ -15,7 +15,6 @@ from tai42_contract.interactions.models import FormWording, Wording
 from tai42_kit.clients.testing import queued_response
 from tai42_kit.interactions import form_with_times_written
 
-import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 from tai42_channel_whatsapp.channel.forms import FLOW_BODY_MAX_CHARS
 from tai42_channel_whatsapp.correlation import reserve_pending

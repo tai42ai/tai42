@@ -50,7 +50,6 @@ from tai42_kit.interactions.park_index import (
 )
 from tai42_kit.time_testing import in_virtual_time
 
-from ._park_support import stored
 from .conftest import REDELIVERY_HORIZON_SECONDS
 
 THREAD = "thread-1"
@@ -468,7 +467,7 @@ async def test_finalize_refuses_an_unknown_resolution_and_an_unstorable_value(ma
     step = await _park(index, ["a"])
     async with index.claim(THREAD, step) as lease:
         with pytest.raises(ParkIndexCorruptError):
-            await index.finalize(lease, member_ids=["a"], resolution="maybe", value=1)  # type: ignore[arg-type]
+            await index.finalize(lease, member_ids=["a"], resolution="maybe", value=1)
         for unstorable in (object(), RunEnd(run_delivery_id="rd-1", result=object())):
             with pytest.raises(ParkValueCodecError):
                 await index.finalize(lease, member_ids=["a"], resolution="terminal", value=unstorable)
@@ -490,7 +489,7 @@ async def test_a_finalize_under_a_handed_lease_consumes_it(
             released.append("released")
             await real_release()
 
-        lease.release = spy_release  # type: ignore[method-assign]
+        lease.release = spy_release
 
         async def callee(handed: Any) -> None:
             await index.finalize(handed, member_ids=["a"], resolution="suspended", value={"parked": True})
@@ -724,47 +723,6 @@ async def test_extend_horizon_only_grows_a_live_park(make_index: Any, fake_redis
     async with index.claim(THREAD, step) as lease:
         await index.finalize(lease, member_ids=["a"], resolution="terminal", value=None)
     assert await index.extend_horizon("a", far) is False
-
-
-async def test_extend_step_grows_the_steps_barrier_and_its_threads_live_set(make_index: Any, fake_redis: Any) -> None:
-    index = make_index("probe:park")
-    step = await _park(index, ["a"])
-    sibling = await _park(index, ["b"])
-
-    assert await index.extend_step(THREAD, step, 5000) is True
-
-    for key in (index.barrier_key(THREAD, step), index.live_set_key(THREAD)):
-        assert 4990 <= await fake_redis.ttl(key) <= 5000
-    assert await fake_redis.ttl(index.barrier_key(THREAD, sibling)) <= 2000
-    assert await fake_redis.ttl(index.entry_key("a")) <= 1000
-
-
-@pytest.mark.parametrize("ttl_seconds", [1500, 0, -5])
-async def test_extend_step_never_shrinks_a_life(make_index: Any, fake_redis: Any, ttl_seconds: int) -> None:
-    index = make_index("probe:park")
-    step = await _park(index, ["a"])
-    before = await stored(fake_redis)
-    assert await index.extend_step(THREAD, step, ttl_seconds) is True
-    assert await stored(fake_redis) == before
-
-
-async def test_extend_step_grows_a_barrier_that_lapses_before_its_threads_live_set(
-    make_index: Any, fake_redis: Any
-) -> None:
-    index = make_index("probe:park")
-    step = await _park(index, ["a"], barrier_ttl=1000)
-    await _park(index, ["b"], barrier_ttl=5000)
-    assert await index.extend_step(THREAD, step, 3000) is True
-    assert 2990 <= await fake_redis.ttl(index.barrier_key(THREAD, step)) <= 3000
-    assert 4990 <= await fake_redis.ttl(index.live_set_key(THREAD)) <= 5000
-
-
-async def test_extend_step_answers_false_for_a_gone_step_and_writes_nothing(make_index: Any, fake_redis: Any) -> None:
-    index = make_index("probe:park")
-    await _park(index, ["b"])
-    before = await stored(fake_redis)
-    assert await index.extend_step(THREAD, "never", 5000) is False
-    assert await stored(fake_redis) == before
 
 
 async def test_extend_horizon_refuses_an_entry_without_coordinates(make_index: Any, fake_redis: Any) -> None:

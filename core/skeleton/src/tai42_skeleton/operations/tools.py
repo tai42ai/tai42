@@ -91,6 +91,7 @@ from tai42_skeleton.operations.response_models.tools import (
     ToolsSchemaMap,
     ToolTagListResponse,
 )
+from tai42_skeleton.operations.tool_call_fields import ToolCallFields
 from tai42_skeleton.states import api_context
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
@@ -113,7 +114,7 @@ API_TOOLS_DOOR = DoorDeclaration(
 logger = logging.getLogger(__name__)
 
 
-class RunToolRequest(BaseModel):
+class RunToolRequest(ToolCallFields):
     """A synchronous tool-run request: the ``tool_name``, its ``arguments``, an optional subject and a retry choice.
 
     Mirrors the shape ``read_tool_call`` enforces at runtime.
@@ -122,8 +123,6 @@ class RunToolRequest(BaseModel):
     deposits it as the run's ``StateContext``); a run whose tool never parks ignores it.
     """
 
-    tool_name: str = Field(min_length=1, description="Registered tool name.")
-    arguments: dict[str, object] = Field(default_factory=dict, description="Tool keyword arguments.")
     subject: StateSubject | None = Field(
         default=None, description="The addressed subject an async park of this run indexes under."
     )
@@ -342,7 +341,7 @@ async def run_tool(
             # raise keeps that error's own cause and traceback.
             answer = typed_answer(exc)
             if answer is not None:
-                raise answer  # noqa: B904
+                raise answer  # noqa: B904 - ``from`` would overwrite the cause the tool's own error carries to the run's recorder
             raise _dispatch_failure(tool_name, exc) from exc
 
 

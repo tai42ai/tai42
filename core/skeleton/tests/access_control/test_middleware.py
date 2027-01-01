@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import re
+from importlib import import_module
 
 import pytest
 from fastmcp.server.auth import AccessToken
@@ -92,7 +93,7 @@ def _ws_scope(path="/x", user=None, auth=None) -> dict:
     return scope
 
 
-async def _drive(mw: ASGIApp, scope, app_probe=None):
+async def _drive(mw: ASGIApp, scope):
     sent: list[dict] = []
 
     async def receive():
@@ -283,7 +284,7 @@ async def test_gate_off_middleware_binds_the_deployment_principal_mid_request_an
     """With access control disabled no ResourceGuard runs, so the gate-off entry binds the
     deployment principal — its caller id and its execution identity, which opens the
     secret-read capability — for a request on a ``caller`` route, and restores the defaults once it unwinds."""
-    import tai42_skeleton.routers.tools  # noqa: F401 — registers the ``api:tools`` routes
+    import_module("tai42_skeleton.routers.tools")  # registers the ``api:tools`` routes
 
     captured: dict = {}
     mw = DeploymentPrincipalMiddleware(_make_app(captured))
@@ -300,7 +301,7 @@ async def test_gate_off_middleware_binds_the_deployment_principal_mid_request_an
 @pytest.mark.usefixtures("access_control_off")
 async def test_gate_off_middleware_binds_nothing_on_a_public_door_route():
     """A ``public`` door binds no identity: with access control off its route runs with nothing bound."""
-    import tai42_skeleton.routers.health  # noqa: F401 — registers the public ``health`` door's routes
+    import_module("tai42_skeleton.routers.health")  # registers the public ``health`` door's routes
 
     captured: dict = {}
     mw = DeploymentPrincipalMiddleware(_make_app(captured))
@@ -323,7 +324,7 @@ async def test_gate_off_middleware_binds_the_deployment_principal_where_no_serve
 
 @pytest.mark.usefixtures("access_control_off")
 async def test_gate_off_middleware_resets_its_binds_when_downstream_raises():
-    import tai42_skeleton.routers.tools  # noqa: F401 — registers the ``api:tools`` routes
+    import_module("tai42_skeleton.routers.tools")  # registers the ``api:tools`` routes
 
     async def raising_app(scope, receive, send):
         raise RuntimeError("downstream boom")

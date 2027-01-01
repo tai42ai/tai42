@@ -228,7 +228,14 @@ function useReactionRunner(
       if (mine === seq.current) setReacting(null);
     }
   };
-  return { reacting, reactionError, clearError: () => setReactionError(null), fireReaction };
+  return {
+    reacting,
+    reactionError,
+    clearError: () => {
+      setReactionError(null);
+    },
+    fireReaction,
+  };
 }
 
 interface HandlerContext {

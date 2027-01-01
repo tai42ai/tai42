@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 from tai42_contract.conversations import ChannelConversationRoute, Person, PersonAddress
 
-from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations.route_settings import (
     RouteOwnSettings,
     named_route_settings,
@@ -60,10 +59,9 @@ def _person(*route_names: str) -> Person:
     )
 
 
-def _serve(monkeypatch: pytest.MonkeyPatch, *routes: Any, person: Person | None = None) -> FakeManager:
+def _serve(*routes: Any, person: Person | None = None) -> FakeManager:
     manager = FakeManager(*routes)
     serve_stores(manager, persons=_Persons(person))
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
     return manager
 
 
@@ -91,14 +89,14 @@ def test_the_route_row_holds_each_value_to_the_setting_s_constraints() -> None:
     assert {name: row[name]["anyOf"] for name in own} == {name: own[name]["anyOf"] for name in own}
 
 
-async def test_settings_by_name_are_the_standing_route_s(monkeypatch: pytest.MonkeyPatch) -> None:
-    manager = _serve(monkeypatch, _channel_route("line", pair_code_ttl_seconds=7))
+async def test_settings_by_name_are_the_standing_route_s() -> None:
+    manager = _serve(_channel_route("line", pair_code_ttl_seconds=7))
     assert (await named_route_settings(manager, "line", _INSTALLATION)).pair_code_ttl_seconds == 7
     assert await named_route_settings(manager, "gone", _INSTALLATION) == _INSTALLATION
 
 
-async def test_a_route_keyed_thread_is_kept_by_its_route_s_retention(monkeypatch: pytest.MonkeyPatch) -> None:
-    manager = _serve(monkeypatch, _channel_route("line", answer_retention_ttl_seconds=7), _api_route("chat"))
+async def test_a_route_keyed_thread_is_kept_by_its_route_s_retention() -> None:
+    manager = _serve(_channel_route("line", answer_retention_ttl_seconds=7), _api_route("chat"))
     assert await thread_retention_ttl_seconds(manager, "bridge:line:+1", _INSTALLATION) == 7
     assert await thread_retention_ttl_seconds(manager, "bridge:chat:+1", _INSTALLATION) == 1000
     assert await thread_retention_ttl_seconds(manager, "bridge:gone:+1", _INSTALLATION) == 1000
@@ -110,10 +108,9 @@ async def test_a_route_keyed_thread_is_kept_by_its_route_s_retention(monkeypatch
 )
 @pytest.mark.parametrize("person_id", ["p1", "p-absorbed"])
 async def test_a_person_s_thread_is_kept_by_the_longest_retention_of_the_routes_it_spans(
-    monkeypatch: pytest.MonkeyPatch, person_id: str, line: int | None, chat: int | None, kept: int
+    person_id: str, line: int | None, chat: int | None, kept: int
 ) -> None:
     manager = _serve(
-        monkeypatch,
         _channel_route("line", answer_retention_ttl_seconds=line),
         _api_route("chat", answer_retention_ttl_seconds=chat),
         _api_route("unspanned", answer_retention_ttl_seconds=5000),
@@ -122,15 +119,13 @@ async def test_a_person_s_thread_is_kept_by_the_longest_retention_of_the_routes_
     assert await thread_retention_ttl_seconds(manager, f"bridge:@person:{person_id}", _INSTALLATION) == kept
 
 
-async def test_a_gone_route_adds_nothing_to_a_person_s_retention(monkeypatch: pytest.MonkeyPatch) -> None:
-    manager = _serve(
-        monkeypatch, _channel_route("line", answer_retention_ttl_seconds=7), person=_person("line", "gone")
-    )
+async def test_a_gone_route_adds_nothing_to_a_person_s_retention() -> None:
+    manager = _serve(_channel_route("line", answer_retention_ttl_seconds=7), person=_person("line", "gone"))
     assert await thread_retention_ttl_seconds(manager, "bridge:@person:p1", _INSTALLATION) == 7
 
 
 async def test_a_route_whose_row_does_not_parse_takes_the_installation_s_and_says_so(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     class _OneBrokenRow(FakeManager):
         async def get_route(self, route_name: str) -> Any:
@@ -140,17 +135,14 @@ async def test_a_route_whose_row_does_not_parse_takes_the_installation_s_and_say
 
     manager = _OneBrokenRow(_channel_route("line", answer_retention_ttl_seconds=7))
     serve_stores(manager, persons=_Persons(_person("line", "broken")))
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
 
     assert await named_route_settings(manager, "broken", _INSTALLATION) == _INSTALLATION
     assert await thread_retention_ttl_seconds(manager, "bridge:@person:p1", _INSTALLATION) == 7
     assert caplog.text.count("the row of route 'broken' does not parse") == 2
 
 
-async def test_a_person_thread_with_no_person_or_no_standing_route_takes_the_installation_s(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    manager = _serve(monkeypatch, person=_person("gone", "gone-too"))
+async def test_a_person_thread_with_no_person_or_no_standing_route_takes_the_installation_s() -> None:
+    manager = _serve(person=_person("gone", "gone-too"))
     assert await thread_retention_ttl_seconds(manager, "bridge:@person:p1", _INSTALLATION) == 1000
     assert await thread_retention_ttl_seconds(manager, "bridge:@person:p-unknown", _INSTALLATION) == 1000
 

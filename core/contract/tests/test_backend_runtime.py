@@ -28,6 +28,8 @@ from tai42_contract.backend import (
     ProcessPreludeRequired,
 )
 
+from ._refusals import assert_frozen
+
 
 class _BareRuntime(BackendRuntime):
     """Declares nothing beyond the required ``from_args``, so every default body
@@ -83,13 +85,12 @@ def test_an_applied_op_carries_its_effects_and_budget_and_is_frozen():
 
     assert applied.effects == {FleetOpEffect.templates}
     assert FleetOpApplied.model_validate_json(applied.model_dump_json()) == applied
-    with pytest.raises(ValidationError):
-        applied.op = "other"  # type: ignore[misc]
+    assert_frozen(applied)
 
 
 def test_an_applied_op_refuses_an_effect_outside_the_vocabulary():
     with pytest.raises(ValidationError):
-        FleetOpApplied(op="probe_op", effects=frozenset({"cache"}), budget=1.0)  # type: ignore[arg-type]
+        FleetOpApplied.model_validate({"op": "probe_op", "effects": frozenset({"cache"}), "budget": 1.0})
 
 
 def test_build_and_aclose_default_to_nothing():

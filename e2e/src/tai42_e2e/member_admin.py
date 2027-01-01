@@ -30,27 +30,6 @@ MEMBERS_PATH = "/api/auth/members"
 _INVITE_TOKEN = "invite_token"
 
 
-async def resolve_action_key(admin: ApiClient, *, scope: str, destructive: bool | None = None) -> str:
-    """The opaque catalog key of the one declared action with ``scope`` (and ``destructive``).
-
-    Reads the catalog as the admin caller and selects by generic scope alone, or by scope
-    plus the ``destructive`` flag where a scope holds more than one action. Exactly one match
-    is required — zero or many is a loud failure, never a silent pick.
-    """
-    catalog = await admin.get(CATALOG_PATH)
-    matches = [
-        action
-        for action in catalog["actions"]
-        if action["scope"] == scope and (destructive is None or action["destructive"] == destructive)
-    ]
-    if len(matches) != 1:
-        raise AssertionError(
-            f"expected exactly one member action for scope={scope!r} destructive={destructive!r}, "
-            f"got {[a['key'] for a in matches]} from {catalog}"
-        )
-    return matches[0]["key"]
-
-
 async def resolve_invite_action_key(admin: ApiClient) -> str:
     """The opaque catalog key of the one page action whose result carries an ``invite_token``.
 

@@ -15,7 +15,7 @@ import httpx
 import pytest
 
 from tai42_e2e.llmstub import AUTHENTICATION_REFUSAL, LlmStub
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_waiting import wait_for
 
 pytestmark = pytest.mark.needs("no-stack")
 

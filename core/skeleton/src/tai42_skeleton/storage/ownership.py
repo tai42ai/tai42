@@ -19,7 +19,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import ClassVar, Final, LiteralString, Protocol
 
-from psycopg import AsyncCursor
+from psycopg import AsyncCursor, sql
 from psycopg.rows import TupleRow
 from tai42_contract.ownership import (
     EVERYONE,
@@ -179,28 +179,17 @@ class PostgresStoredFileOwnership:
 
     async def get(self, resource_id: str) -> StoredFileOwnership | None:
         """The record of ``resource_id``, or ``None`` when it is no stored file."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
-            await cur.execute("SELECT ownership FROM stored_file_ownership WHERE resource_id = %s", (resource_id,))
-            row = await cur.fetchone()
-        return None if row is None else StoredFileOwnership.model_validate(row[0])
+        rows = await self._rows("SELECT ownership FROM stored_file_ownership WHERE resource_id = %s", (resource_id,))
+        return StoredFileOwnership.model_validate(rows[0][0]) if rows else None
 
     async def get_many(self, resource_ids: Collection[str]) -> dict[str, StoredFileOwnership]:
         """The records of those of ``resource_ids`` that are stored files, by ``resource_id``, in one query."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
-            await cur.execute(
+        return dict(
+            await self._listed(
                 "SELECT resource_id, ownership FROM stored_file_ownership WHERE resource_id = ANY(%s)",
                 (list(resource_ids),),
             )
-            rows = await cur.fetchall()
-        return {resource_id: StoredFileOwnership.model_validate(raw) for resource_id, raw in rows}
+        )
 
     async def read_all(self) -> list[tuple[str, StoredFileOwnership]]:
         """Every stored file's ``resource_id`` and record, in ``resource_id`` order."""
@@ -223,22 +212,22 @@ class PostgresStoredFileOwnership:
 
         One ``LIKE`` per prefix, so the primary key's index serves each as it serves :meth:`read_under`.
         """
-        starts_with: LiteralString = "resource_id LIKE %s ESCAPE '\\'"
-        starts_with_one: LiteralString = " OR ".join(starts_with for _ in prefixes)
+        starts_with = sql.SQL("resource_id LIKE %s ESCAPE '\\'")
         rows = await self._rows(
-            f"SELECT resource_id FROM stored_file_ownership WHERE {starts_with_one} "  # noqa: S608 -- constant fragment
-            "ORDER BY resource_id",
+            sql.SQL(
+                "SELECT resource_id FROM stored_file_ownership WHERE {starts_with_one} ORDER BY resource_id"
+            ).format(starts_with_one=sql.SQL(" OR ").join(starts_with for _ in prefixes)),
             tuple(_like_prefix(prefix) for prefix in prefixes),
         )
         return [resource_id for (resource_id,) in rows]
 
     async def _listed(
-        self, query: LiteralString, params: tuple[str, ...] = ()
+        self, query: LiteralString, params: tuple[str | list[str], ...] = ()
     ) -> list[tuple[str, StoredFileOwnership]]:
         rows = await self._rows(query, params)
         return [(resource_id, StoredFileOwnership.model_validate(raw)) for resource_id, raw in rows]
 
-    async def _rows(self, query: LiteralString, params: tuple[str, ...]) -> list[TupleRow]:
+    async def _rows(self, query: LiteralString | sql.Composed, params: tuple[str | list[str], ...]) -> list[TupleRow]:
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             read_connection(pool) as conn,

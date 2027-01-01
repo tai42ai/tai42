@@ -19,7 +19,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from types import SimpleNamespace
-from typing import Annotated, Any, ForwardRef, Literal, TypeAliasType, Union, get_args, get_origin, get_type_hints
+from typing import Annotated, Any, ForwardRef, Literal, TypeAliasType, get_args, get_origin, get_type_hints
 
 from pydantic import MISSING, BaseModel, ConfigDict, Field, TypeAdapter, create_model
 from pydantic.fields import FieldInfo
@@ -32,6 +32,8 @@ from tai42_kit.utils.data.json_schema_util.constraints import (
     _literal,
     _map_json_type,
     _pattern_constraint,
+    _some_subschemas,
+    _union_of,
 )
 from tai42_kit.utils.data.json_schema_util.object_shape import (
     _keeps_own_properties,
@@ -114,8 +116,8 @@ class _Conversion:
 
     def _recursive_type(self, title: str, converted: Any) -> TypeAliasType:
         # Only a ``type`` statement is read late, when every name has its type, and only the call takes a title.
-        type Written = self.resolved(converted)  # pyright: ignore[reportGeneralTypeIssues, reportInvalidTypeForm]
-        return TypeAliasType(title, Written)  # pyright: ignore[reportGeneralTypeIssues]
+        type Written = self.resolved(converted)  # pyright: ignore[reportGeneralTypeIssues, reportInvalidTypeForm] - a type made at run time, read late
+        return TypeAliasType(title, Written)  # pyright: ignore[reportGeneralTypeIssues] - the title is the schema's, no name of this code
 
     def resolved(self, converted: Any) -> Any:
         holder = SimpleNamespace(__annotations__={"converted": converted})
@@ -231,14 +233,10 @@ def _convert_referenced_places(conversion: _Conversion) -> None:
 def _handle_union_schema(
     keyword: str, schema: dict[str, Any], model_name: str, conversion: _Conversion, depth: int
 ) -> Any:
-    subschemas = schema[keyword]
-    if not subschemas:
-        raise ValueError(f"JSON schema {keyword!r} must contain at least one subschema (at {model_name!r})")
-    # Dynamic runtime Union over a tuple of types; PEP-604 `|` has no
-    # dynamic-tuple form, so the typing.Union subscript is required here.
-    return Union[  # noqa: UP007
-        tuple(_convert(s, f"{model_name}_{keyword[:3]}{i}", conversion, depth + 1) for i, s in enumerate(subschemas))
-    ]
+    subschemas = _some_subschemas(schema[keyword], repr(keyword), model_name)
+    return _union_of(
+        _convert(s, f"{model_name}_{keyword[:3]}{i}", conversion, depth + 1) for i, s in enumerate(subschemas)
+    )
 
 
 def _base_type(schema: Any, model_name: str, conversion: _Conversion, depth: int) -> Any:
@@ -361,12 +359,10 @@ def _undeclared_keys(schema: dict[str, Any], model_name: str, conversion: _Conve
         return dict[str, conversion.standing_for(value, patterns.values())]
     if not patterns:
         return None
-    # Dynamic runtime Unions over a tuple of types; PEP-604 `|` has no
-    # dynamic-tuple form, so the typing.Union subscript is required here.
-    key_type = Union[tuple(Annotated[str, _pattern_constraint(pattern)] for pattern in patterns)]  # noqa: UP007
-    value_type = Union[  # noqa: UP007
-        tuple(_convert(s, f"{model_name}_Value{i}", conversion, depth + 1) for i, s in enumerate(patterns.values()))
-    ]
+    key_type = _union_of(Annotated[str, _pattern_constraint(pattern)] for pattern in patterns)
+    value_type = _union_of(
+        _convert(s, f"{model_name}_Value{i}", conversion, depth + 1) for i, s in enumerate(patterns.values())
+    )
     return dict[key_type, value_type]
 
 
@@ -494,14 +490,12 @@ def _handle_array_schema(schema: dict[str, Any], model_name: str, conversion: _C
         by_place = item_schema if isinstance(item_schema, list) else []
         return list[conversion.standing_for(Any, (*places, *by_place))]
     # A signature cannot say which type stands at which place, so an element may be of the type of any.
-    # Dynamic runtime Union over a tuple of types; PEP-604 `|` has no
-    # dynamic-tuple form, so the typing.Union subscript is required here.
-    element = Union[
+    element = _union_of(
         (
             *(_convert(s, f"{model_name}_Item{i}", conversion, depth + 1) for i, s in enumerate(places)),
             _convert(item_schema, f"{model_name}_Item", conversion, depth + 1),
         )
-    ]
+    )
     return list[element]
 
 
@@ -513,11 +507,7 @@ def _pydantic_from_type(
     Each type of a list is converted as it would be alone.
     """
     if isinstance(json_type, list):
-        # Dynamic runtime Union over a tuple of types; PEP-604 `|` has no
-        # dynamic-tuple form, so the typing.Union subscript is required here.
-        return Union[  # noqa: UP007
-            tuple(_pydantic_from_type(schema, member, model_name, conversion, depth) for member in json_type)
-        ]
+        return _union_of(_pydantic_from_type(schema, member, model_name, conversion, depth) for member in json_type)
     if json_type == "object":
         return _handle_object_schema(schema, model_name, conversion, depth)
     if json_type == "array":

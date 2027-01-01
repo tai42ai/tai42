@@ -8,15 +8,16 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
-from typing import Any, Final, Literal
+from datetime import datetime
+from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tai42_contract.entry_params import validate_entry_params
 from tai42_contract.interactions.models.request import InteractionRequest
 from tai42_contract.interactions.reply_text import ReplyText
 from tai42_contract.reply_to import ReplyTo
+from tai42_contract.utc_instant import utc_instant
 
 #: The MCP ``_meta`` key under which the platform's elicitation bridge hands an elicitation asker
 #: the message the answering reply quoted: ``ReplyTo.model_dump(mode="json")``, or ``null`` when the
@@ -54,16 +55,9 @@ class InteractionResponse(BaseModel):
     answer: Any
     answered_by: str
     answered_at: datetime
-    params: dict[str, str] | None = None
+    params: Annotated[dict[str, str], AfterValidator(validate_entry_params)] | None = None
     medium_message_id: str | None = None
     reply_to_medium_message_id: str | None = None
-
-    @field_validator("params")
-    @classmethod
-    def _check_params(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        if value is None:
-            return None
-        return validate_entry_params(value)
 
 
 class AskAnswer(BaseModel):
@@ -88,14 +82,7 @@ class AskAnswer(BaseModel):
 
     answer: Any
     reply_to: ReplyTo | None
-    params: dict[str, str] | None
-
-    @field_validator("params")
-    @classmethod
-    def _check_params(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        if value is None:
-            return None
-        return validate_entry_params(value)
+    params: Annotated[dict[str, str], AfterValidator(validate_entry_params)] | None
 
 
 class InteractionState(BaseModel):
@@ -111,9 +98,7 @@ def _utc_deadline(value: datetime | None) -> datetime | None:
     """A park's deadline in UTC; a naive one, which no aware ``now()`` can be compared with, is refused."""
     if value is None:
         return None
-    if value.tzinfo is None:
-        raise ValueError("datetime must be timezone-aware (UTC)")
-    return value.astimezone(UTC)
+    return utc_instant(value, "datetime")
 
 
 class SuspendedInteraction(BaseModel):

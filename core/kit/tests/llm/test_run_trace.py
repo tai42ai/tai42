@@ -23,7 +23,7 @@ from tai42_kit.llm.model_call_usage import DispatchUsageCallbackHandler
 from tai42_kit.llm.monitoring_callbacks import MonitoringCallbackHandler
 from tai42_kit.llm.run_trace import bind_run_trace
 
-from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
+from ..bound_monitoring import bound_monitoring_writer
 
 T1 = "1" * 32
 PARENT = "c" * 16
@@ -129,7 +129,7 @@ class _LevelState(TypedDict):
 async def test_a_request_of_a_nested_loop_reports_its_usage_once(writer: _RecordingWriter, levels: int) -> None:
     writer.recording = False
     usage = {"input_tokens": 900, "output_tokens": 100, "total_tokens": 1000}
-    model = GenericFakeChatModel(messages=iter([AIMessage(content="ok", usage_metadata=usage)]))  # type: ignore[arg-type]
+    model = GenericFakeChatModel(messages=iter([AIMessage(content="ok", usage_metadata=usage)]))
 
     async def ask(state: _LevelState) -> dict[str, Any]:
         await model.ainvoke("hi")

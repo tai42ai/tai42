@@ -233,7 +233,7 @@ def test_a_referee_answering_anything_but_holders_fails_the_delete_naming_it(ver
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("p")
-            instance.app.tools.register_delete_referee(_strings)  # type: ignore[arg-type]
+            instance.app.tools.register_delete_referee(_strings)  # pyright: ignore[reportArgumentType] - a referee answering no holders is what the delete refuses
             with pytest.raises(TypeError, match="_strings"):
                 await preset_ops.delete_preset("p")
             assert instance.app.preset_manager.is_registered("p")

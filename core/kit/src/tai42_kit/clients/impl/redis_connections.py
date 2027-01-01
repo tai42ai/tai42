@@ -36,8 +36,6 @@ from redis.asyncio.retry import Retry as AsyncRetry
 from redis.connection import AbstractConnection as SyncAbstractConnection
 from redis.connection import Connection as SyncConnection
 from redis.connection import ConnectionPool as SyncConnectionPool
-from redis.connection import SSLConnection as SyncSSLConnection
-from redis.connection import UnixDomainSocketConnection as SyncUnixDomainSocketConnection
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import MaxConnectionsError
 from redis.retry import Retry as SyncRetry
@@ -62,7 +60,18 @@ class _UnretriedError(Exception):
         self.error = error
 
 
-class _SyncConnectionRetry(SyncRetry):
+class _MirrorsTheGivenRetry:
+    """A retry that mirrors the one it was given, forwarding a change of the supported errors to it."""
+
+    _given: SyncRetry | AsyncRetry
+    _supported_errors: tuple[type[Exception], ...]
+
+    def update_supported_errors(self, specified_errors: Any) -> None:
+        self._given.update_supported_errors(specified_errors)
+        self._supported_errors = self._given._supported_errors
+
+
+class _SyncConnectionRetry(_MirrorsTheGivenRetry, SyncRetry):
     """A sync connection's view of the retry it was given.
 
     The outermost operation retried on the connection runs under the given retry: its
@@ -73,31 +82,15 @@ class _SyncConnectionRetry(SyncRetry):
     the full budget. An error raised through :meth:`run_unretried` inside the outermost
     operation is raised to its caller as it is, never retried.
 
-    The view mirrors the given retry's backoff, budget and supported errors, and
-    forwards a change of the budget or the supported errors to it.
+    The view mirrors the given retry's backoff, budget and supported errors.
     """
-
-    __slots__ = ("_depth", "_given")
 
     def __init__(self, given: SyncRetry) -> None:
         super().__init__(given._backoff, given._retries, given._supported_errors)
         self._given = given
         self._depth = 0
 
-    def update_supported_errors(self, specified_errors: Any) -> None:
-        self._given.update_supported_errors(specified_errors)
-        self._supported_errors = self._given._supported_errors
-
-    def get_retries(self) -> int:
-        return self._retries
-
-    def update_retries(self, value: int) -> None:
-        self._given._retries = value
-        self._retries = value
-
-    def call_with_retry(  # pyright: ignore[reportIncompatibleMethodOverride]
-        self, do: Callable[[], Any], fail: Callable[..., Any], *args: Any, **kwargs: Any
-    ) -> Any:
+    def call_with_retry(self, do: Callable[[], Any], fail: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         if self._depth:
             return do()
 
@@ -116,28 +109,15 @@ class _SyncConnectionRetry(SyncRetry):
         raise error
 
 
-class _AsyncConnectionRetry(AsyncRetry):
+class _AsyncConnectionRetry(_MirrorsTheGivenRetry, AsyncRetry):
     """An async connection's view of the retry it was given: the async twin of :class:`_SyncConnectionRetry`."""
-
-    __slots__ = ("_depth", "_given")
 
     def __init__(self, given: AsyncRetry) -> None:
         super().__init__(given._backoff, given._retries, given._supported_errors)
         self._given = given
         self._depth = 0
 
-    def update_supported_errors(self, specified_errors: Any) -> None:
-        self._given.update_supported_errors(specified_errors)
-        self._supported_errors = self._given._supported_errors
-
-    def get_retries(self) -> int:
-        return self._retries
-
-    def update_retries(self, value: int) -> None:
-        self._given._retries = value
-        self._retries = value
-
-    async def call_with_retry(  # pyright: ignore[reportIncompatibleMethodOverride]
+    async def call_with_retry(
         self, do: Callable[[], Awaitable[Any]], fail: Callable[..., Any], *args: Any, **kwargs: Any
     ) -> Any:
         if self._depth:
@@ -192,7 +172,6 @@ class _AsyncConnectsUnderTheRetry(AbstractConnection):
     """
 
     _in_attempt: bool = False
-    _given_retry: AsyncRetry
     _view: _AsyncConnectionRetry
 
     @property
@@ -202,7 +181,6 @@ class _AsyncConnectsUnderTheRetry(AbstractConnection):
 
     @retry.setter
     def retry(self, value: AsyncRetry) -> None:
-        self._given_retry = value
         self._view = _AsyncConnectionRetry(value)
 
     def run_unretried(self, action: Callable[[], object]) -> None:
@@ -272,31 +250,10 @@ class _ConnectsFromAnEmptyContext(AbstractConnection):
             raise
 
 
-class _TcpConnection(_AsyncConnectsUnderTheRetry, _ConnectsFromAnEmptyContext, Connection):
-    pass
-
-
-class _SslConnection(_AsyncConnectsUnderTheRetry, _ConnectsFromAnEmptyContext, SSLConnection):
-    pass
-
-
-class _UnixConnection(_AsyncConnectsUnderTheRetry, _ConnectsFromAnEmptyContext, UnixDomainSocketConnection):
-    pass
-
-
-# The connection class a Redis URL selects (``redis://``, ``rediss://``, ``unix://``) and
-# the one that connects from an empty context, under the connection's retry, in its place.
-_EMPTY_CONTEXT_CONNECTIONS: dict[type[AbstractConnection], type[AbstractConnection]] = {
-    Connection: _TcpConnection,
-    SSLConnection: _SslConnection,
-    UnixDomainSocketConnection: _UnixConnection,
-}
-
-# The kit async connection class over each base. The classes over redis-py's own three
-# connection classes are module-level and live as long as the module; a class over any
-# other base lives only as long as something holds it, and its entry goes with it.
+# The kit async connection class over each base. A class lives as long as something holds it,
+# and its entry goes with it.
 _KIT_ASYNC_CONNECTIONS: weakref.WeakValueDictionary[type[AbstractConnection], type[AbstractConnection]] = (
-    weakref.WeakValueDictionary(_EMPTY_CONTEXT_CONNECTIONS)
+    weakref.WeakValueDictionary()
 )
 _KIT_ASYNC_CONNECTIONS_LOCK = threading.Lock()
 
@@ -323,6 +280,13 @@ def kit_async_connection_class(base: type[AbstractConnection]) -> type[AbstractC
             _KIT_ASYNC_CONNECTIONS[base] = kit_class
         return kit_class
 
+
+# The connection class a Redis URL selects (``redis://``, ``rediss://``, ``unix://``) and
+# the one that connects from an empty context, under the connection's retry, in its place,
+# held for the module's life.
+_EMPTY_CONTEXT_CONNECTIONS: dict[type[AbstractConnection], type[AbstractConnection]] = {
+    base: kit_async_connection_class(base) for base in (Connection, SSLConnection, UnixDomainSocketConnection)
+}
 
 # redis-py's own cap of a pool given none.
 _UNLIMITED = 2**31
@@ -381,7 +345,6 @@ class _SyncConnectsUnderTheRetry(SyncAbstractConnection):
     """
 
     _in_attempt: bool = False
-    _given_retry: SyncRetry
     _view: _SyncConnectionRetry
     # redis-py's sync connection stores the errors it retries on as a list.
     retry_on_error: list[type[Exception]]
@@ -393,7 +356,6 @@ class _SyncConnectsUnderTheRetry(SyncAbstractConnection):
 
     @retry.setter
     def retry(self, value: SyncRetry) -> None:
-        self._given_retry = value
         self._view = _SyncConnectionRetry(value)
 
     def run_unretried(self, action: Callable[[], object]) -> None:
@@ -439,30 +401,10 @@ class _SyncConnectsFromAnEmptyContext(SyncAbstractConnection):
         return contextvars.Context().run(super()._connect)
 
 
-class _SyncTcpConnection(_SyncConnectsUnderTheRetry, _SyncConnectsFromAnEmptyContext, SyncConnection):
-    pass
-
-
-class _SyncSslConnection(_SyncConnectsUnderTheRetry, _SyncConnectsFromAnEmptyContext, SyncSSLConnection):
-    pass
-
-
-class _SyncUnixConnection(_SyncConnectsUnderTheRetry, _SyncConnectsFromAnEmptyContext, SyncUnixDomainSocketConnection):
-    pass
-
-
-# The kit sync connection class over each base. The classes over redis-py's own three
-# connection classes are module-level and live as long as the module; a class over any
-# other base (a connection class a pool's owner defines per pool) lives only as long as
-# something holds it, and its entry goes with it.
+# The kit sync connection class over each base (redis-py's own, or one a pool's owner defines
+# per pool). A class lives as long as something holds it, and its entry goes with it.
 _KIT_SYNC_CONNECTIONS: weakref.WeakValueDictionary[type[SyncAbstractConnection], type[SyncAbstractConnection]] = (
-    weakref.WeakValueDictionary(
-        {
-            SyncConnection: _SyncTcpConnection,
-            SyncSSLConnection: _SyncSslConnection,
-            SyncUnixDomainSocketConnection: _SyncUnixConnection,
-        }
-    )
+    weakref.WeakValueDictionary()
 )
 _KIT_SYNC_CONNECTIONS_LOCK = threading.Lock()
 
@@ -507,7 +449,7 @@ class KitSyncConnectionPool(SyncConnectionPool):
         # ``Connection`` default; the pool takes any connection class (its ``from_url``
         # gives it ``UnixDomainSocketConnection``, which is no ``Connection``).
         super().__init__(
-            connection_class=kit_sync_connection_class(connection_class),  # pyright: ignore[reportArgumentType]
+            connection_class=kit_sync_connection_class(connection_class),  # pyright: ignore[reportArgumentType] - redis-py leaves its pool's class unannotated
             **connection_kwargs,
         )
 

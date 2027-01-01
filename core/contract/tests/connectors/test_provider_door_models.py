@@ -13,7 +13,7 @@ from tai42_contract.connectors.models import (
 
 
 def test_the_vendor_app_secret_is_never_shown():
-    body = VendorAppRequest(client_id="c", client_secret="s")  # type: ignore[arg-type]
+    body = VendorAppRequest.model_validate({"client_id": "c", "client_secret": "s"})
     assert "s" not in repr(body.client_secret)
     assert "secret_set" in VendorAppView.model_fields
     assert "client_secret" not in VendorAppView.model_fields

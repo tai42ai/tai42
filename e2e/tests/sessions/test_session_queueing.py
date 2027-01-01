@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.holding_worker import holding_process, port_beside
 from tai42_e2e.seeding import seed_editor_principal
 from tai42_e2e.session_log import event, events, events_named
 from tai42_e2e.session_rows import state
@@ -57,12 +58,13 @@ async def test_a_command_sent_through_another_worker_waits_for_the_holder_and_ru
 ) -> None:
     owner = uniq("session-owner").replace("_", "-")
     key = seed_editor_principal(sessions_stack.infra, sessions_stack.resources, owner_id=owner, key_id=f"{owner}-key")
-    holding = key.api(sessions_stack.base_url(sessions_stack.port_a))
-    other = key.api(sessions_stack.base_url(sessions_stack.port_b))
-    session_id = await opened(holding, await template(holding, uniq, kind_settings={"hold": True}))
+    api = key.api(sessions_stack.base_url())
+    session_id = await opened(api, await template(api, uniq, kind_settings={"hold": True}))
     await hold_released(sessions_stack, session_id)
-    assert (await holding.post(f"/api/sessions/{session_id}/input", json={"text": "one"}))["turn"] == 1
-    await event(holding, session_id, "turn.started")
+    assert (await api.post(f"/api/sessions/{session_id}/input", json={"text": "one"}))["turn"] == 1
+    await event(api, session_id, "turn.started")
+    holder = await holding_process(sessions_stack, session_id)
+    other = key.api(sessions_stack.base_url(port_beside(sessions_stack, holder)))
 
     waiting = await other.post(f"/api/sessions/{session_id}/input", json={"text": "two"})
     assert waiting["turn"] is None

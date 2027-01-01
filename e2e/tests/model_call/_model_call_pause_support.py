@@ -26,7 +26,7 @@ from tai42_e2e.runs_index import listed
 from tai42_e2e.session_deadline import SESSION_DEADLINE
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import run_result
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e_waiting import wait_absent_async, wait_for_async
 
 from ._model_call_support import called
 
@@ -70,10 +70,13 @@ def paused_on(body: dict[str, Any]) -> str:
 
 
 async def waiting_call(api: ApiClient, body: dict[str, Any]) -> asyncio.Task[dict[str, Any]]:
-    """A call of ``body`` under way, still waiting after two reads of its paused thread."""
+    """A call of ``body`` under way, still waiting after two reads of its held thread, one each second."""
     call = asyncio.create_task(called(api, body))
-    await asyncio.sleep(2)  # noqa: TID251 — the call reads the paused thread each second; it waits past two reads
-    assert not call.done()
+
+    async def returned() -> bool:
+        return call.done()
+
+    await wait_absent_async(returned, window=2, message="the call returned while its thread was held")
     return call
 
 
@@ -82,15 +85,15 @@ async def ended_rows(api: ApiClient, interaction_id: str, door: str) -> list[dic
     return [row for row in await listed(api, interaction=interaction_id) if row["door"] == door and row.get("endedAt")]
 
 
-async def rows_once_succeeded(api: ApiClient, interaction_id: str, door: str) -> list[dict[str, Any]]:
-    """The ended rows of the park lifecycle ``interaction_id`` on ``door``, once one of them is a ``success``."""
+async def rows_once(api: ApiClient, interaction_id: str, door: str, outcome: str) -> list[dict[str, Any]]:
+    """The ended rows of the park lifecycle ``interaction_id`` on ``door``, once one of them has ``outcome``."""
 
-    async def succeeded() -> list[dict[str, Any]] | None:
+    async def ended() -> list[dict[str, Any]] | None:
         rows = await ended_rows(api, interaction_id, door)
-        return rows if any(row["outcome"] == "success" for row in rows) else None
+        return rows if any(row["outcome"] == outcome for row in rows) else None
 
     return await wait_for_async(
-        succeeded, deadline=SESSION_DEADLINE, message=f"no success row of {interaction_id} on {door}"
+        ended, deadline=SESSION_DEADLINE, message=f"no {outcome} row of {interaction_id} on {door}"
     )
 
 
@@ -205,7 +208,7 @@ __all__ = [
     "pending_with",
     "ran_on",
     "row_with",
-    "rows_once_succeeded",
+    "rows_once",
     "run_subject",
     "stack_pause_index",
     "step_ended",

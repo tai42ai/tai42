@@ -80,7 +80,7 @@ def _openai_class() -> type[Any]:
 
 
 def _mistral_class() -> type[Any]:
-    from langchain_mistralai import MistralAIEmbeddings  # pyright: ignore[reportMissingImports]
+    from langchain_mistralai import MistralAIEmbeddings
 
     return MistralAIEmbeddings
 
@@ -102,7 +102,7 @@ def _mistral_connection(cls: type[Any]) -> Connection:
 
 
 def _google_class() -> type[Any]:
-    from langchain_google_genai import GoogleGenerativeAIEmbeddings  # pyright: ignore[reportMissingImports]
+    from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
     return GoogleGenerativeAIEmbeddings
 
@@ -117,7 +117,7 @@ def _build_google_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embedding
 
 
 def _ollama_class() -> type[Any]:
-    from langchain_ollama import OllamaEmbeddings  # pyright: ignore[reportMissingImports]
+    from langchain_ollama import OllamaEmbeddings
 
     return OllamaEmbeddings
 
@@ -133,7 +133,7 @@ def _build_ollama_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embedding
 
 
 def _huggingface_class() -> type[Any]:
-    from langchain_huggingface import HuggingFaceEmbeddings  # pyright: ignore[reportMissingImports]
+    from langchain_huggingface import HuggingFaceEmbeddings
 
     return HuggingFaceEmbeddings
 
@@ -245,7 +245,7 @@ def _build_huggingface_embedding(cls: type[Any], kwargs: dict[str, Any]) -> Embe
 
 def _sentence_transformer_parameters(*_: Any) -> frozenset[str]:
     """What ``sentence_transformers.SentenceTransformer`` takes beside the model name and cache folder."""
-    from sentence_transformers import SentenceTransformer  # pyright: ignore[reportMissingImports]
+    from sentence_transformers import SentenceTransformer
 
     return parameters(SentenceTransformer.__init__) - {"model_name_or_path", "cache_folder"}
 

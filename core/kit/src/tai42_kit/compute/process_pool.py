@@ -182,7 +182,7 @@ def _settle_in_forked_child() -> None:
     global _lock, _pool, _share, _reached, _host
     _lock = threading.Lock()
     _pool = None
-    multiprocessing.process._children.clear()  # pyright: ignore[reportAttributeAccessIssue]
+    multiprocessing.process._children.clear()  # pyright: ignore[reportAttributeAccessIssue] - no public call empties it
     _share = None
     _host = None
     kept = wire_sockets.kept_in_children

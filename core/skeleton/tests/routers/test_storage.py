@@ -603,7 +603,7 @@ def _states_on(monkeypatch: pytest.MonkeyPatch) -> None:
     set_states_service_gate(monkeypatch, configured=True)
     store = FakeStatesStore()
     store.templates["tee"] = {"name": "tee", "body": _STATES_TEMPLATE, "shipped_hash": None, "updated_at": 1}
-    monkeypatch.setattr(instance.app._serving_core, "_states_service", StatesService(store=store))  # type: ignore[arg-type]
+    monkeypatch.setattr(instance.app._serving_core, "_states_service", StatesService(store=store))
 
 
 @pytest.mark.parametrize(

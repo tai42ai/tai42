@@ -15,6 +15,7 @@ import traceback
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import create_autospec
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -39,7 +40,7 @@ from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import schedules_section
-from tai42_skeleton.conversations.target_config import write_target_config
+from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, write_target_config
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.states.service import StatesService
@@ -60,7 +61,7 @@ from tai42_skeleton.versioning.restore_checks import restore_check_opener
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
-from ..states.fake_service_store import _subject
+from ..states.fake_service_store import _subject, fake_store_of
 from ._binding_save_fixtures import (
     STATE,
     TEMPLATE,
@@ -68,7 +69,6 @@ from ._binding_save_fixtures import (
     Stored,
     binding,
     door_app,
-    fake_store,
     guarded_service,
     owned_by,
 )
@@ -119,7 +119,7 @@ async def _door_save(
     async with saved_binding(door_app(svc), saving, holder=preset_holder("p")):
         if during is not None:
             await during()
-        fake_store(svc).events.append(("write",))
+        fake_store_of(svc).events.append(("write",))
         if write_fails is not None:
             raise write_fails
 
@@ -252,7 +252,7 @@ async def test_a_detach_that_fails_raises_the_undo_error_from_the_write_failure(
         raise ConnectionError("database down")
 
     async def _break_detach() -> None:
-        monkeypatch.setattr(fake_store(svc), "delete_attachment", _refuse_delete)
+        monkeypatch.setattr(fake_store_of(svc), "delete_attachment", _refuse_delete)
 
     write_failed = _write_failed()
     with pytest.raises(BindingSaveUndoError) as caught:
@@ -316,7 +316,7 @@ async def test_the_lock_is_held_from_before_the_attach_until_after_the_door_writ
 ) -> None:
     Stored(monkeypatch, [])
     await _declared(svc, (TEMPLATE, "free"))
-    events = fake_store(svc).events
+    events = fake_store_of(svc).events
     events.clear()
     if fails:
         with pytest.raises(_WriteFailedError):
@@ -336,7 +336,7 @@ async def test_an_attach_inside_the_region_re_enters_the_lock_and_another_task_w
     # it (taking it twice from one session would wait forever), any other task waits for the region.
     Stored(monkeypatch, [])
     await _declared(svc, (TEMPLATE, "free"), (_OTHER, "free"))
-    events = fake_store(svc).events
+    events = fake_store_of(svc).events
     events.clear()
     outside: asyncio.Task[None] | None = None
 
@@ -520,15 +520,14 @@ async def test_a_conversation_config_whose_store_fails_leaves_no_attachment(
     Stored(monkeypatch, [])
     await _declared(svc, (TEMPLATE, "free"))
 
-    class _Store:
-        async def upsert(self, config: TargetConversationConfig) -> bool:
-            raise _WriteFailedError("the config store failed")
+    store = create_autospec(ConversationTargetConfigStore, instance=True)
+    store.upsert.side_effect = _WriteFailedError("the config store failed")
 
     config = TargetConversationConfig(
         target_kind="tool", target_name="lookup", state_binding=binding(templates=[TEMPLATE])
     )
     with pytest.raises(_WriteFailedError):
-        await write_target_config(config, store=_Store())  # type: ignore[arg-type]  # the store's upsert alone
+        await write_target_config(config, store=store)
     assert await _attached(svc) == []
     assert conversation_config_holder("tool", "lookup").label() == "conversation config 'tool/lookup'"
 
@@ -548,7 +547,7 @@ class _ImportTool:
         self.calls: list[list[str]] = []
 
     async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
-        fake_store(self._svc).events.append(("write",))
+        fake_store_of(self._svc).events.append(("write",))
         self.calls.append([row["name"] for row in arguments["schedules"]])
         return {
             "created": len(arguments["schedules"]),
@@ -566,7 +565,7 @@ async def test_a_schedules_restore_judges_and_writes_its_rows_in_one_region_and_
     Stored(monkeypatch, [])
     await _declared(svc, (TEMPLATE, "programs"), (_OTHER, "free"))
     await svc.attach(STATE.name, TEMPLATE, AttachBody(path=[TEMPLATE]))
-    events = fake_store(svc).events
+    events = fake_store_of(svc).events
     events.clear()
     tool = _ImportTool(svc)
     rows = [
@@ -603,7 +602,7 @@ async def test_the_preset_restore_checker_holds_the_lock_until_the_import_ends_a
     Stored(monkeypatch, [])
     await _declared(svc, (TEMPLATE, "free"))
     await svc.attach(STATE.name, TEMPLATE, AttachBody(path=[TEMPLATE]))
-    events = fake_store(svc).events
+    events = fake_store_of(svc).events
     events.clear()
     opener = restore_check_opener("preset")
     assert opener is not None

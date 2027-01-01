@@ -20,7 +20,7 @@ class BackendLivenessSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="TAI_BACKEND_LIVENESS_")
 
     path: Path = Field(
-        default=Path("/tmp/tai-backend-liveness"),  # noqa: S108 a fixed, well-known path the probe agrees on
+        default=Path("/tmp/tai-backend-liveness"),  # noqa: S108 - the published path the worker and its probe share
         description=(
             "Where this backend process writes its liveness file. One file per process: give each backend "
             "process that shares a filesystem its own path."

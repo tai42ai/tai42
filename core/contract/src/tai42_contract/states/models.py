@@ -419,7 +419,23 @@ _RECONCILE_CLOSE_ANNOTATION = expression_annotation(
 )
 
 
-class StateTemplateDeclarations(BaseModel):
+_DeclarationsCheck = Annotated[
+    TemplatedText | None, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: _DECLARATIONS_CHECK_ANNOTATION})
+]
+_ReconcileInputCheck = Annotated[
+    TemplatedText | None, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: _RECONCILE_INPUT_CHECK_ANNOTATION})
+]
+
+
+class _JsonSchemaSection(BaseModel):
+    """A section of a state-template document that carries a JSON Schema."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
+
+    schema_: dict[str, Any] = Field(alias="schema")
+
+
+class StateTemplateDeclarations(_JsonSchemaSection):
     """The ``declarations`` section of a state-template document.
 
     The JSON ``schema`` (wire key ``schema``, attribute ``schema_``) of the static values an
@@ -431,12 +447,7 @@ class StateTemplateDeclarations(BaseModel):
     would shadow ``BaseModel.schema``.
     """
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
-
-    schema_: dict[str, Any] = Field(alias="schema")
-    check: Annotated[
-        TemplatedText | None, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: _DECLARATIONS_CHECK_ANNOTATION})
-    ] = None
+    check: _DeclarationsCheck = None
 
 
 class StateTemplateJq(BaseModel):
@@ -482,19 +493,14 @@ class StateTemplateJq(BaseModel):
         return data
 
 
-class StateTemplateReconcileInput(BaseModel):
+class StateTemplateReconcileInput(_JsonSchemaSection):
     """What a reconcile close takes from the caller: the JSON Schema of the input object, and an optional jq check.
 
     The wire key ``schema`` is the attribute ``schema_`` (alias) because a ``schema`` field
     would shadow ``BaseModel.schema``.
     """
 
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
-
-    schema_: dict[str, Any] = Field(alias="schema")
-    check: Annotated[
-        TemplatedText | None, Field(json_schema_extra={EXPRESSION_ANNOTATION_KEY: _RECONCILE_INPUT_CHECK_ANNOTATION})
-    ] = None
+    check: _ReconcileInputCheck = None
 
 
 class StateTemplateReconcile(BaseModel):

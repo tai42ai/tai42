@@ -123,7 +123,7 @@ class _UnreadableRawBuffer(io.BufferedWriter):
     """A buffered writer whose ``raw`` raises when read."""
 
     @property
-    def raw(self) -> io.RawIOBase:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def raw(self) -> io.RawIOBase:  # pyright: ignore[reportIncompatibleVariableOverride] - the writer's raw layer has no value to give
         raise RuntimeError("the raw cannot be read")
 
 
@@ -131,7 +131,7 @@ class _UnreadableRawRandom(io.BufferedRandom):
     """A buffered reader and writer whose ``raw`` raises when read."""
 
     @property
-    def raw(self) -> io.RawIOBase:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def raw(self) -> io.RawIOBase:  # pyright: ignore[reportIncompatibleVariableOverride] - a read of the raw layer must raise
         raise RuntimeError("the raw cannot be read")
 
 
@@ -139,7 +139,7 @@ class _UnreadableClassRandom(io.BufferedRandom):
     """A buffered reader and writer whose ``__class__`` raises when read."""
 
     @property
-    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride]
+    def __class__(self) -> type:  # pyright: ignore[reportIncompatibleMethodOverride] - nothing sets the class of a buffer
         raise RuntimeError("the class cannot be read")
 
 

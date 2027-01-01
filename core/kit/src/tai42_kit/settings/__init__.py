@@ -87,6 +87,7 @@ from tai42_kit.settings.respawn_class_env import (
     restore_respawn_class_bindings,
     unbind_respawn_class_env,
 )
+from tai42_kit.settings.string_list import read_string_list
 from tai42_kit.settings.value_refusals import SettingValueRefusal, settings_value_refusals
 
 __all__ = [
@@ -133,6 +134,7 @@ __all__ = [
     "own_over",
     "owned_env_prefixes",
     "present_env_value",
+    "read_string_list",
     "refuse_unknown_owned_env",
     "register_settings_again",
     "register_settings_reset",

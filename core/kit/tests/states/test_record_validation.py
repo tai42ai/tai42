@@ -184,7 +184,7 @@ def test_document_reasons_lists_every_failure_sorted_by_json_path() -> None:
 
 def test_document_reasons_reports_a_root_non_object() -> None:
     validator = Draft202012Validator(_RECORD_SCHEMA)
-    reasons = document_reasons(validator, ["not", "an", "object"])  # type: ignore[arg-type]
+    reasons = document_reasons(validator, ["not", "an", "object"])  # pyright: ignore[reportArgumentType] - the wrong shape is the input
     assert reasons
     assert all(r.path == "$" for r in reasons)
 

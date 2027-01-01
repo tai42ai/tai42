@@ -12,13 +12,14 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from tai42_contract.agent_kinds import (
     Acknowledged,
     EngineState,
     FinalMessage,
+    KindEvent,
     MessageDeltaEvent,
     MessageFinalEvent,
     MessageText,
@@ -29,6 +30,7 @@ from tai42_contract.agent_kinds import (
 from tai42_contract.sessions import SessionInput, SessionOrigin, SessionOriginRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tai42_kit.utils.state_context import state_context
+from tests.operations.sessions._kinds import kind_events
 
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.sessions import close_session, stop_session
@@ -87,14 +89,14 @@ def _final(
     )
 
 
-def _line(session_id: str, input_id: str, line: str) -> SessionReply:
+def _line(session_id: str, input_id: str, line: Literal["unavailable", "error"]) -> SessionReply:
     return SessionReply(
         reply_id=f"session-{session_id}-input-{input_id}",
         route_name="line",
         address="alice",
         text=None,
         inbound_kind="message",
-        line=line,  # type: ignore[arg-type]
+        line=line,
         turn_message_id=_MESSAGE,
     )
 
@@ -159,11 +161,10 @@ async def test_an_input_dropped_by_a_close_is_answered_unavailable_after_its_dro
 async def test_a_route_delivered_turn_that_ends_with_no_final_is_answered_error(
     world: SessionWorld, replies: SentReplies
 ) -> None:
-    async def failing_turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
-        raise RuntimeError("engine broke")
-        yield  # pragma: no cover - makes this a generator
+    def failing_turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
+        return kind_events(then=RuntimeError("engine broke"))
 
-    world.kind.turn = failing_turn  # type: ignore[method-assign]
+    world.kind.turn = failing_turn
     session_id = await world.opened()
     replies.session_id = session_id
     sent = await _delivered(session_id, "hi")
@@ -183,7 +184,7 @@ async def test_a_message_is_unanswered_until_the_line_its_force_stopped_turn_owe
         yield MessageDeltaEvent(frame_id="fd", data=MessageText(text="echo"))
         await park_until(world.kind.hold_turn)
 
-    world.kind.turn = stopped_before_its_final  # type: ignore[method-assign]
+    world.kind.turn = stopped_before_its_final
     session_id = await world.opened()
     replies.session_id = session_id
     world.kind.hold_turn.clear()
@@ -273,7 +274,7 @@ async def test_a_final_whose_send_failed_is_sent_by_the_holder_that_takes_its_tu
             yield MessageFinalEvent(frame_id="ff1", data=FinalMessage(text="first"))
         yield MessageFinalEvent(frame_id="ff2", data=FinalMessage(text="second"))
 
-    world.kind.turn = turn  # type: ignore[method-assign]
+    world.kind.turn = turn
     session_id = await world.opened()
     replies.session_id = session_id
     replies.fail_next = ConnectionError("worker lost")
@@ -282,7 +283,7 @@ async def test_a_final_whose_send_failed_is_sent_by_the_holder_that_takes_its_tu
     assert await commands_taken_and_done(session_id, "input") == [(True, False)]
     await holder_lost(session_id)
 
-    world.kind.attach = _attached_mid_turn  # type: ignore[method-assign]
+    world.kind.attach = _attached_mid_turn
     await taken_by_the_next_holder(session_id)
     await until_commands_done(world, session_id, "input")
 
@@ -310,7 +311,7 @@ async def _input_turn_left_by_a_lost_holder(
         async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[Any]:
             yield MessageFinalEvent(frame_id="ff1", data=FinalMessage(text="first"))
 
-        world.kind.turn = turn  # type: ignore[method-assign]
+        world.kind.turn = turn
     session_id = await world.opened()
     replies.session_id = session_id
     if final_written:
@@ -332,9 +333,9 @@ async def _input_turn_left_by_a_lost_holder(
 async def _ended_worker_lost_at_the_take_over(world: SessionWorld, session_id: str, end: str) -> None:
     """The next holder takes the session over and ends its open turn ``worker lost`` by ``end``."""
     if end == "attach answers idle":
-        world.kind.attach = _attached_idle  # type: ignore[method-assign]
+        world.kind.attach = _attached_idle
     elif end == "attach answers gone":
-        world.kind.attach = _attached_gone  # type: ignore[method-assign]
+        world.kind.attach = _attached_gone
     else:
         record = await read_record(session_id)
         assert record is not None
@@ -397,7 +398,7 @@ async def test_an_engine_turn_s_final_whose_send_failed_is_sent_by_the_holder_th
         taken_up.set_result(await rt.open_turn(ENGINE_ORIGIN, "fe1"))
         return "mid_turn"
 
-    world.kind.attach = attach  # type: ignore[method-assign]
+    world.kind.attach = attach
     await taken_by_the_next_holder(session_id)
     resumed = await asyncio.wait_for(taken_up, timeout=WAIT_TIMEOUT_S)
     await resumed.emit(MessageFinalEvent(frame_id="fe3", data=FinalMessage(text="second")))
@@ -415,7 +416,7 @@ async def test_an_engine_turn_a_take_over_ends_worker_lost_reaches_its_origin_wi
     world: SessionWorld, replies: SentReplies, caplog: pytest.LogCaptureFixture
 ) -> None:
     session_id = await _engine_turn_whose_final_send_failed(world, replies, caplog)
-    world.kind.attach = _attached_idle  # type: ignore[method-assign]
+    world.kind.attach = _attached_idle
     await taken_by_the_next_holder(session_id)
     await until_commands_done(world, session_id, "engine_turn")
 
@@ -454,7 +455,7 @@ async def test_an_engine_turn_s_final_is_owed_its_origin_until_its_command_is_do
     async def interrupt(rt: SessionRuntime) -> None:
         await turn.end()
 
-    world.kind.interrupt = interrupt  # type: ignore[method-assign]
+    world.kind.interrupt = interrupt
     await turn.emit(MessageFinalEvent(frame_id="fe2", data=FinalMessage(text="woke up")))
     assert await commands_taken_and_done(session_id, "engine_turn") == [(True, False)]
 

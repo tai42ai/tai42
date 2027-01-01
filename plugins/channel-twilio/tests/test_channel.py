@@ -12,7 +12,9 @@ from tai42_contract.channels import (
     ChannelDeliveryError,
     ChannelInputError,
     ChannelNotification,
+    ChannelSettlement,
     Correlation,
+    SettlementEnd,
 )
 from tai42_contract.interactions.models import (
     AnswerMismatchPolicy,
@@ -996,10 +998,8 @@ def _pair_holder(fake_redis: FakeRedis, human: str) -> str | None:
 
 @pytest.mark.parametrize("end", ["answered", "withdrawn"])
 async def test_settle_frees_the_pair_so_a_second_ask_is_accepted(
-    fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: str
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: SettlementEnd
 ):
-    from tai42_contract.channels import ChannelSettlement
-
     channel = make_channel()
     fake_httpx.responses.append(_accepted())
     await channel.deliver(make_delivery(interaction_id="int-A", recipient="+15550000003"))
@@ -1011,7 +1011,7 @@ async def test_settle_frees_the_pair_so_a_second_ask_is_accepted(
             interaction_id="int-A",
             recipient="+15550000003",
             timeout_at=_DEADLINE,
-            end=end,  # type: ignore[arg-type]
+            end=end,
         )
     )
 
@@ -1021,8 +1021,6 @@ async def test_settle_frees_the_pair_so_a_second_ask_is_accepted(
 
 
 async def test_settle_never_drops_another_asks_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    from tai42_contract.channels import ChannelSettlement
-
     fake_httpx.responses.append(_accepted())
     await make_channel().deliver(make_delivery(interaction_id="int-A", recipient="+15550000003"))
 
@@ -1034,8 +1032,6 @@ async def test_settle_never_drops_another_asks_reservation(fake_redis: FakeRedis
 
 
 async def test_settle_is_a_no_op_when_nothing_is_pending(fake_redis: FakeRedis):
-    from tai42_contract.channels import ChannelSettlement
-
     await make_channel().settle(
         ChannelSettlement(interaction_id="int-A", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
     )
@@ -1049,8 +1045,6 @@ async def test_settle_is_a_no_op_when_nothing_is_pending(fake_redis: FakeRedis):
 async def test_settle_with_no_recipient_releases_the_default_recipients_hold(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    from tai42_contract.channels import ChannelSettlement
-
     # An ask with no recipient is delivered to (and held for) the operator's default recipient.
     fake_httpx.responses.append(_accepted())
     await make_channel().deliver(make_delivery(interaction_id="int-A"))
@@ -1083,8 +1077,6 @@ async def test_settle_of_a_recipient_no_longer_allowlisted_still_releases(
 async def test_settle_on_a_refused_default_connection_releases_with_no_credential_read(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx, connectors: StubConnectors
 ):
-    from tai42_contract.channels import ChannelSettlement
-
     fake_httpx.responses.append(_accepted())
     await make_channel().deliver(make_delivery(interaction_id="int-A"))
     connectors.refuse(DEFAULT_CONNECTION_ID, "The connection must be reconnected.")
@@ -1100,8 +1092,6 @@ async def test_settle_on_a_refused_default_connection_releases_with_no_credentia
 async def test_settle_of_a_named_sender_reads_no_connection(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx, connectors: StubConnectors
 ):
-    from tai42_contract.channels import ChannelSettlement
-
     fake_httpx.responses.append(_accepted())
     await make_channel().deliver(make_delivery(interaction_id="int-A", sender_identity=DEFAULT_NUMBER))
     connectors.remove(DEFAULT_CONNECTION_ID)
@@ -1117,7 +1107,6 @@ async def test_settle_store_fault_raises_a_retryable_delivery_error(
     fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):
     from redis.exceptions import ConnectionError as RedisConnectionError
-    from tai42_contract.channels import ChannelSettlement
 
     async def _down(*_args: object, **_kwargs: object) -> int:
         raise RedisConnectionError("connection refused")

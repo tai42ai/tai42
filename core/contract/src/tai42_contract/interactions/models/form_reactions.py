@@ -9,7 +9,7 @@ the published form of one event.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
@@ -55,6 +55,18 @@ class FormReactions(BaseModel):
     def has_trigger(self) -> bool:
         """Whether this declares at least one reaction trigger (a field change, a page advance, or submit)."""
         return bool(self.field_changed or self.page_advanced or self.submitted)
+
+
+def reaction_triggers(reactions: FormReactions | None) -> dict[str, Any] | None:
+    """The triggers of ``reactions`` as plain JSON, or ``None`` for a static form: no block, or one with no trigger."""
+    if reactions is None or not reactions.has_trigger():
+        return None
+    return {
+        "field_changed": list(reactions.field_changed),
+        "page_advanced": list(reactions.page_advanced),
+        "submitted": reactions.submitted,
+        "choices": list(reactions.choices),
+    }
 
 
 class FormReactionEventKind(StrEnum):

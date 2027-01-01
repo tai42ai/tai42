@@ -203,7 +203,7 @@ async def import_connectors(payload: dict[str, Any], mode: ScheduleImportMode = 
     """
     for key in _LISTS:
         if not isinstance(payload.get(key), list):
-            raise ValueError(f"the connectors section must hold {key!r} as a list")  # noqa: TRY004 a refused document
+            raise ValueError(f"the connectors section must hold {key!r} as a list")  # noqa: TRY004 - a malformed backup section is a bad value to its caller
     seal = await ConfigService.from_app().mounted_settings_seal("restore_connectors")
     async with (
         client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
