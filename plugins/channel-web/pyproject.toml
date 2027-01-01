@@ -26,9 +26,9 @@ dependencies = [
     # The pure interface contract — Channel/ChannelDelivery/ChannelDeliveryError,
     # the caller-identity context, and the tai42_app handle the plugin registers through.
     # The release rewrites the contract floor.
-    "tai42-contract>=45.0,<46",
+    "tai42-contract>=46.0,<47",
     # RedisClient (store), TaiBaseSettings + the settings cache registry. [redis] pulls redis-py.
-    "tai42-kit[redis]>=43.0,<44",
+    "tai42-kit[redis]>=44.0,<45",
     # Imported directly: the routes, the stream and the visitor session use its request, response,
     # upload and error types.
     "starlette>=0.40",
@@ -59,7 +59,7 @@ dev = [
     "httpx>=0.28",
     # Test-only, never a runtime dependency (the banned-api guard below keeps it out of the
     # package): the served-chat tests drive the chat through the skeleton's published surface.
-    "tai42-skeleton>=69.0,<70",
+    "tai42-skeleton>=70.0,<71",
 ]
 
 [tool.setuptools]
