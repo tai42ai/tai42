@@ -1,7 +1,8 @@
 """Harness self-test: the session sets' worker helpers act on the worker that holds the session, whichever it is.
 
 Each stack is rendered with no server started: a process that sleeps stands for each one that boots the app, so a kill
-is a real one, and the session-holder route is served on each replica's port with the token a case gives it.
+is a real one. On the take-over stack a case can have the session-holder route served on each replica's port, with the
+token it gives.
 The token the session's record names is the case's own.
 """
 
