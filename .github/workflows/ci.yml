@@ -1361,6 +1361,7 @@ jobs:
           echo "resolved latest consumer release: $tag"
           gh release download "$tag" -R "$CONSUMER_REPO" --pattern '*.whl' --dir consumer-wheels
           args=""
+          shopt -s nullglob
           for whl in consumer-wheels/*.whl; do
             args="$args --consumer-wheel $whl"
           done
