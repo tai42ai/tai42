@@ -10,9 +10,8 @@ Two stand-ins, no real backends:
   prefix, snapshots/restores the tables on a transaction rollback, enforces the
   ``UNIQUE`` constraints, and takes an injectable ``fault``. It answers the statements that settle
   an owned record's cut transfers from the rows :meth:`FakeAccessControlPg.add_cut_transfer` seeds,
-  no principal's end on record, and the delete of an owner's own media conversions. Installed as
-  both of the store's pools, and as the pool of the skeleton's own transactions, by
-  :func:`install_access_control_pg`.
+  no principal's end on record, and the delete of an owner's own media conversions. Where
+  it is installed: :func:`install_access_control_pg`.
 """
 
 from __future__ import annotations
@@ -21,8 +20,8 @@ import asyncio
 import copy
 import fnmatch
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -31,7 +30,7 @@ import pytest
 from psycopg.errors import UniqueViolation
 from redis.exceptions import WatchError
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
-from tai42_kit.clients.impl.postgres import Json, PostgresClient
+from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
 from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
@@ -878,17 +877,30 @@ class FakeAccessControlPg:
 
 
 def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
-    """Make ``fake`` the access-control store's Postgres, its skeleton pool and its principal guard's pool, and the
-    Postgres of the skeleton's own reads and transactions."""
+    """Make ``fake`` the access-control store's Postgres: its reads, its transactions, its skeleton pool and its
+    principal guard's pool, each replaced in the store's own module. Every other store that opens a transaction
+    through ``db.transactions`` gets ``fake`` too, until a test serves that module a Postgres of its own; the
+    access-control store keeps ``fake`` then. ``db.reads`` is left as it is for every other store."""
     import tai42_skeleton.access_control.store as store_module
-    import tai42_skeleton.db.reads as reads_module
     import tai42_skeleton.db.transactions as transactions_module
+
+    @asynccontextmanager
+    async def _reading(conn: None) -> AsyncIterator[Any]:
+        async with read_connection(cast("Any", fake)) as own:
+            yield own
+
+    @asynccontextmanager
+    async def _transaction() -> AsyncIterator[Any]:
+        async with fake.connection() as conn, conn.transaction():
+            yield conn
 
     async def _guard_pool(role: str) -> FakeAccessControlPg:
         assert role == store_module.PRINCIPAL_GUARD_ROLE
         return fake
 
-    for module in (store_module, reads_module, transactions_module):
+    monkeypatch.setattr(store_module, "skeleton_reading", _reading)
+    monkeypatch.setattr(store_module, "skeleton_transaction", _transaction)
+    for module in (store_module, transactions_module):
         monkeypatch.setattr(module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
     monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
     return fake
@@ -966,7 +978,7 @@ def operator_token(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def pg(monkeypatch) -> FakeAccessControlPg:
-    """A fake Postgres wired over the store module's ``client_ctx`` and ``dedicated_pool`` seams."""
+    """A fake Postgres installed by :func:`install_access_control_pg`."""
     return install_access_control_pg(monkeypatch, FakeAccessControlPg())
 
 
