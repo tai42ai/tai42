@@ -261,10 +261,12 @@ diff that carries only release bookkeeping (`needs_heavy`), but for a forced-ful
 dispatch, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane:
 
 - `e2e` — one matrix leg per triggered backend (`arq`, `rq`, `celery`), each split
-  into suite shards; with no e2e target set, the arq leg adds two entries of its
-  own, `variant-axes` (the fixture identity/storage axis and the s3 and github
-  storage axes) and `sandbox-engine` (the docker sandbox and the real Claude Code
-  legs). Every entry runs under
+  into suite shards; with no e2e target set, the arq leg adds entries of its
+  own: `variant-axes` (the fixture identity/storage axis and the s3 and github
+  storage axes), `sandbox-engine` (the docker sandbox and the real Claude Code
+  legs) and `monitoring` (the langfuse suite, on the compose `monitoring` profile),
+  the last only on a change under `plugins/monitoring-langfuse`, `core` or `e2e`, or a
+  manual `workflow_dispatch` of the `full` lane. Every entry runs under
   `TAI_E2E_FLEET=1` with `redis` identity and `local` storage, but for the
   `variant-axes` steps, which run under `fixture` identity and storage, then `s3`,
   then `github` storage. Services:
@@ -274,10 +276,7 @@ dispatch, or (for `ui-e2e`) a dispatch of the `ui-e2e` lane:
   the compose `celery` profile; non-arq legs deselect `-m "not backendless"`. The
   tests marked `claude_code_real` run turns on the real Claude Code engine: the suite
   deselects them, and the arq leg's `sandbox-engine` entry runs them through
-  `scripts/claude_code_real_legs.py` for the vendor credentials the run holds. The
-  langfuse monitoring profile runs on the arq leg's suite shards only when the
-  `run_monitoring` gate is on (a change under `plugins/monitoring-langfuse`, `core`,
-  or `e2e`, or a manual `workflow_dispatch` of the `full` lane). When the private-repo token is present it also runs
+  `scripts/claude_code_real_legs.py` for the vendor credentials the run holds. When the private-repo token is present it also runs
   the marketplace suite (`TAI_E2E_MARKETPLACE=1`), installing the git-sourced
   `tai42-marketplace` and booting it as harness processes.
 - `ui-e2e` — runs beside `e2e`; boots redis + postgres, clones `tai-studio`, builds the
