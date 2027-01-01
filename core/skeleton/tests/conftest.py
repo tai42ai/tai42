@@ -141,7 +141,7 @@ from ._fakes.schedule_store import FakeScheduleStore, register_fake_schedule_sto
 from ._identity_provider import DEFAULT_IDENTITY_PROVIDER, keep_identity_provider_registered
 from ._integration_loop_release import integration_test_releases_its_loop, loop_resources_released
 from ._interactions_store import configure_interactions_store
-from ._module_identity import restore_states_module_identity
+from ._module_identity import preserved_own_modules, restore_states_module_identity
 from ._probe_state import declare_probe_state
 from ._process_app import sole_active_auth_providers
 from ._route_door import TEST_ROUTES_DOOR
@@ -686,8 +686,9 @@ def _preserve_generation_globals() -> Iterator[None]:
     matching a declared-public route. Autouse fixtures of one conftest run in name order; the
     snapshot is taken on entry and the restore on exit of this fixture, so a registration
     another autouse fixture makes before it is part of the restored state and one made after
-    it is undone with the test."""
-    with preserved_staged_generations():
+    it is undone with the test. The platform's own modules a failed boot left dropped are cached
+    again beside them."""
+    with preserved_own_modules(), preserved_staged_generations():
         yield
 
 

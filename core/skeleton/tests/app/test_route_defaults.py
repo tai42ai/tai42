@@ -61,8 +61,6 @@ def _route_registering_modules() -> set[str]:
         for mod in [name, *(m for m in list(sys.modules) if m.startswith(name + "."))]:
             sys.modules.pop(mod, None)
 
-    imported = {name: module for name, module in sys.modules.items() if name.startswith(_routers_pkg.__name__ + ".")}
-    members = dict(_routers_pkg.__dict__)
     try:
         # The recording app is bound only for the probe, so the prior binding is back
         # as soon as it ends.
@@ -76,13 +74,10 @@ def _route_registering_modules() -> set[str]:
                     registering.add(name)
             return registering
     finally:
-        # The recording-bound router modules go, and the ones imported before the probe are back in
-        # ``sys.modules`` and on the package: a later test may import one with no app bound.
+        # The recording-bound router modules go, from the package too; the ones the test found are back at its end.
         for name in module_names:
             _drop(name)
             _routers_pkg.__dict__.pop(name.rpartition(".")[2], None)
-        sys.modules.update(imported)
-        _routers_pkg.__dict__.update(members)
 
 
 def test_default_api_routers_excludes_the_spa_catch_all() -> None:

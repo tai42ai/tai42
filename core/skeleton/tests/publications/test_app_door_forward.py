@@ -442,7 +442,9 @@ async def test_a_closed_port_has_the_app_started_and_the_same_request_goes_on(la
 
 async def test_a_sandbox_that_sleeps_has_the_app_started(lane: _Lane) -> None:
     await _Visit("/").answered()
+    [kept] = lane.connections
     await lane.sandbox.sleep_session(lane.session.id)
+    await poll_until(kept.has_expired)
 
     async def wake() -> None:
         await lane.sandbox.create_session(SPEC)
