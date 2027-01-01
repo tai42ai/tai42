@@ -312,12 +312,17 @@ async def test_a_form_sent_after_its_question_was_withdrawn_reads_the_route_s_te
             await bridge.api().put(f"/api/conversations/persons/{person['value']}/locale", json={"locale": stored})
 
         # An email's shape is one no control of Meta's checks, so the form's Send reaches the data endpoint.
+        # A published Flow is reused for the same schema, so the description gives each case a Flow of its own.
         form = {
             "question": question,
             "channel": "whatsapp",
             "recipient": wa_id,
             "answer_format": "form",
-            "schema": {"type": "object", "properties": {"email": {"type": "string", "format": "email"}}},
+            "schema": {
+                "type": "object",
+                "description": question,
+                "properties": {"email": {"type": "string", "format": "email"}},
+            },
         }
         ask_task = asyncio.create_task(
             withdrawn_ask_over(bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token), form)
