@@ -1697,8 +1697,8 @@ jobs:
           set -euo pipefail
           uv run --no-project --python 3.13 --with pyyaml --with-editable ./core/cli python scripts/consumer_boot_gate.py --consumer-req "$REQ"
 
-  # Single required check. Fails if any needed job failed or was cancelled;
-  # skipped members do not fail it.
+  # Single required check: green only when every other job of this workflow passed or was
+  # skipped by its own condition.
   ci-ok:
     needs:
       [
@@ -1724,11 +1724,16 @@ jobs:
       ]
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
-      - name: Verify no needed job failed
+      - name: Every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          # The jobs whose own condition may skip them.
+          MAY_SKIP: '["changes", "check", "process-namespace", "skeleton-unit", "skeleton-integration", "skeleton-coverage", "module-isolation", "plugin-frontend", "e2e-playwright-target", "fleet", "stable-resolution", "first-party-npm-majors", "e2e", "ui-e2e", "e2e-memory", "consumer-boot-gate", "consumer-boot-gate-plan", "consumer-boot-gate-first-party"]'
         run: |
-          results='${{ toJSON(needs) }}'
-          echo "$results"
-          echo "$results" | jq -e 'to_entries | all(.value.result == "success" or .value.result == "skipped")' >/dev/null \
-            || { echo "::error::a required job did not pass"; exit 1; }
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS"
+          jq -e --argjson may_skip "$MAY_SKIP" \
+            'all(to_entries[]; .value.result == "success"
+              or (.value.result == "skipped" and (.key | IN($may_skip[]))))' <<<"$NEEDS" >/dev/null \
+            || { echo "::error::a job failed, was cancelled, or was skipped without leave"; exit 1; }
