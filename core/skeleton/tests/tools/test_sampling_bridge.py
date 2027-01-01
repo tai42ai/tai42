@@ -325,6 +325,23 @@ def test_a_second_sample_built_on_the_first_ones_history_holds_it(monkeypatch: p
     ]
 
 
+def test_a_second_sample_built_on_a_first_that_said_nothing_leaves_it_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    model = _patch_model(monkeypatch, "")
+    ctx = context_bridge.PlatformBridgeContext(fastmcp=app.fastmcp)
+
+    async def go() -> None:
+        first = await ctx.sample("two and two?")
+        model.reply = "four"
+        await ctx.sample([*first.history, "two and two, please?"])
+
+    asyncio.run(go())
+
+    assert [(message.type, message.content) for message in model.invoked[1]] == [
+        ("human", "two and two?"),
+        ("human", "two and two, please?"),
+    ]
+
+
 def test_a_tool_that_logs_and_keeps_state_runs_in_process(caplog: pytest.LogCaptureFixture) -> None:
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):

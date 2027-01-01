@@ -2,8 +2,8 @@
 
 :func:`structured_output_rail` plans a ``response_format`` for the loop's model
 (:func:`~tai42_kit.llm.structured.plan_structured_output`) and returns the rail: a
-``wrap_model_call`` middleware, mounted innermost, whose :attr:`StructuredOutputRailMiddleware.strategy`
-is the ``response_format`` the loop hands ``create_agent``. Under the native plan the strategy
+``wrap_model_call`` middleware whose :attr:`StructuredOutputRailMiddleware.strategy` is the
+``response_format`` the loop hands ``create_agent``. Under the native plan the strategy
 binds the provider's own grammar; under the tool plan it binds the structured-output tools,
 with the library's own retry off so the rail is the one judge.
 

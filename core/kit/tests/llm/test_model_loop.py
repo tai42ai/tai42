@@ -487,6 +487,25 @@ async def test_a_structured_answer_not_told_as_cut_is_the_answer(told: dict[str,
     assert (await loop.run([HumanMessage("go")]))["structured_response"] == {"city": "Ro"}
 
 
+@pytest.mark.parametrize(
+    ("tier", "failure"),
+    [("native", "Native structured output expected valid JSON"), ("tool", "no structured answer was returned")],
+)
+async def test_an_answer_that_says_nothing_under_a_response_format_is_re_asked_without_it(
+    tier: str, failure: str
+) -> None:
+    model, loop = await _city_loop(tier, {})
+    model.script = [answer(), _city_answer(tier, {})]
+
+    state = await loop.run([HumanMessage("go")])
+
+    assert state["structured_response"] == {"city": "Ro"}
+    first, second = model.sent
+    assert second[:-1] == first
+    assert isinstance(second[-1], HumanMessage)
+    assert failure in second[-1].text
+
+
 @pytest.mark.parametrize("text", ["", "It is x."])
 async def test_a_broken_call_ends_the_run_and_the_next_message_tells_the_model(text: str) -> None:
     thread = LoopThread(InMemorySaver(), "t-1")
@@ -563,7 +582,7 @@ async def test_a_callers_middleware_that_raises_ends_the_run_with_its_error() ->
     assert model.sent == []
 
 
-async def test_the_context_overflow_runs_after_the_step_bound_and_the_history_shaping(
+async def test_the_history_shaping_runs_inside_the_context_overflow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("CONTEXT_OVERFLOW_METHODS", '["context_editing"]')
@@ -589,7 +608,7 @@ async def test_the_context_overflow_runs_after_the_step_bound_and_the_history_sh
         await loop.run([HumanMessage("loop")])
 
     assert caller.counts == [0, 1]
-    assert order == ["history", "overflow"]
+    assert order == ["overflow", "history"]
 
 
 async def test_the_loop_hands_the_context_overflow_its_own_model(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -689,23 +708,39 @@ async def test_a_loop_with_its_own_summarization_summarizes_at_its_trigger_with_
     assert "older answer" not in "".join(message.text for message in answered)
 
 
-async def test_the_stop_stands_after_the_callers_middlewares_and_before_the_step_bound(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    stacks: list[list[str]] = []
+@pytest.fixture
+def stacks(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """The middleware names of each loop built from now on, outermost first."""
+    built: list[list[str]] = []
     create_agent = loop_module.create_agent
 
     def noting(*arguments: Any, middleware: Any, **options: Any) -> Any:
-        stacks.append([type(one).__name__ for one in middleware])
+        built.append([type(one).__name__ for one in middleware])
         return create_agent(*arguments, middleware=middleware, **options)
 
     monkeypatch.setattr(loop_module, "create_agent", noting)
+    return built
+
+
+async def test_the_stop_stands_after_the_callers_middlewares_and_before_the_step_bound(stacks: list[list[str]]) -> None:
     await _loop(_model(), _RecordingCall(show="shown"), middlewares=[_OrderMiddleware()], stop_after=["show"])
     await _loop(_model(), _RecordingCall(show="shown"), middlewares=[_OrderMiddleware()])
 
     stopping, plain = stacks
     assert stopping[:3] == ["_OrderMiddleware", "StopAfterTools", "StepBound"]
     assert plain[:2] == ["_OrderMiddleware", "StepBound"]
+
+
+async def test_the_history_shaping_stands_inside_the_rail_and_outside_the_requests_watch(
+    stacks: list[list[str]],
+) -> None:
+    await _city_loop("tool", {})
+    await _loop(_model())
+
+    railed, plain = stacks
+    shaping_and_watch = ["RollingCacheMarkMiddleware", "EmptyAnswerMiddleware", "ModelRequestsMiddleware"]
+    assert railed[-4:] == ["StructuredOutputRailMiddleware", *shaping_and_watch]
+    assert plain[-4:] == ["ToolErrorMiddleware", *shaping_and_watch]
 
 
 async def test_instructions_and_a_newest_message_over_the_budget_together_raise() -> None:
@@ -803,6 +838,16 @@ async def test_a_second_run_of_one_thread_reads_the_first() -> None:
         ("AIMessage", "hello"),
         ("HumanMessage", "again"),
     ]
+
+
+async def test_an_answer_that_says_nothing_is_not_sent_with_the_threads_next_request() -> None:
+    saver = InMemorySaver()
+    await (await _loop(_model(answer()), thread=LoopThread(saver, "t-1"))).run([HumanMessage("first")])
+    model = _model(answer("two"))
+
+    await (await _loop(model, thread=LoopThread(saver, "t-1"))).run([HumanMessage("second")])
+
+    assert _contents(model.sent[0][1:]) == [("HumanMessage", "first"), ("HumanMessage", "second")]
 
 
 async def test_a_run_from_an_earlier_checkpoint_leaves_what_followed_it_out() -> None:

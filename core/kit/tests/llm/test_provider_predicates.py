@@ -21,6 +21,7 @@ from pydantic import PrivateAttr
 
 from tai42_kit.llm import models
 from tai42_kit.llm.middleware import history_middlewares
+from tai42_kit.llm.middleware.empty_answer import EmptyAnswerMiddleware
 from tai42_kit.llm.middleware.leading_user import _CONVERSATION_START_MARKER, LeadingUserMiddleware
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware
 from tai42_kit.llm.models import (
@@ -90,7 +91,7 @@ def test_system_prompt_cache_mark_uses_the_providers_key() -> None:
 def test_history_middlewares_follow_the_predicates(provider: str) -> None:
     stack = history_middlewares(provider)
     leading = [LeadingUserMiddleware] if _LEADING_USER[provider] else []
-    assert [type(m) for m in stack] == [*leading, RollingCacheMarkMiddleware]
+    assert [type(m) for m in stack] == [*leading, RollingCacheMarkMiddleware, EmptyAnswerMiddleware]
 
 
 @pytest.mark.parametrize("leading", [True, False])
@@ -99,7 +100,11 @@ def test_history_middlewares_for_each_answer_of_the_predicate(monkeypatch: pytes
 
     monkeypatch.setattr(middleware_pkg, "requires_leading_user_turn", lambda provider: leading)
     stack = history_middlewares("anthropic")
-    assert [type(m) for m in stack] == [*([LeadingUserMiddleware] if leading else []), RollingCacheMarkMiddleware]
+    assert [type(m) for m in stack] == [
+        *([LeadingUserMiddleware] if leading else []),
+        RollingCacheMarkMiddleware,
+        EmptyAnswerMiddleware,
+    ]
 
 
 class _RecordingChatModel(BaseChatModel):

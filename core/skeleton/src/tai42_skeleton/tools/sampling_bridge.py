@@ -10,7 +10,8 @@ silent substitution.
 Scope: a single-shot text completion (system prompt + messages -> text). Tool
 loops and structured ``result_type`` sampling are a caller-LLM capability the
 platform fallback does not reproduce, so they raise loudly rather than being
-silently degraded to a plain completion.
+silently degraded to a plain completion. An assistant message that says nothing
+is left out of the sample.
 """
 
 from __future__ import annotations
@@ -19,8 +20,9 @@ import logging
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, SystemMessage
 from mcp.types import SamplingMessage, TextContent
+from tai42_kit.llm.middleware.empty_answer import without_empty_answers
 from tai42_kit.llm.run_trace import bind_run_trace
 from tai42_kit.monitoring import resolve_trace_context
 
@@ -50,8 +52,8 @@ async def platform_llm(*, max_tokens: int, temperature: float | None) -> BaseCha
 def _to_langchain_messages(
     messages: str | Sequence[str | SamplingMessage],
     system_prompt: str | None,
-) -> list[BaseMessage]:
-    lc: list[BaseMessage] = []
+) -> list[AnyMessage]:
+    lc: list[AnyMessage] = []
     if system_prompt:
         lc.append(SystemMessage(content=system_prompt))
     items: Sequence[str | SamplingMessage] = [messages] if isinstance(messages, str) else messages
@@ -69,7 +71,7 @@ def _to_langchain_messages(
                 "in a SamplingMessage — the platform LLM fallback cannot forward it."
             )
         lc.append(AIMessage(content=content.text) if item.role == "assistant" else HumanMessage(content=content.text))
-    return lc
+    return without_empty_answers(lc) or lc
 
 
 def _answer_text(content: str | list[Any]) -> str:

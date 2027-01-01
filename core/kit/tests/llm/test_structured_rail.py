@@ -380,6 +380,16 @@ def test_a_rail_that_spent_its_re_prompts_raises_from_the_last_failure() -> None
     assert len(model.sent) == 3
 
 
+def test_answers_that_say_nothing_spend_the_re_prompts_like_any_other() -> None:
+    model = _model(_TOOL_TIER, answer(), answer(), answer())
+
+    with pytest.raises(StructuredOutputRetriesSpentError) as raised:
+        _run(model, _rail(model, _SCHEMA, retries=2))
+
+    assert raised.value.attempts == 3
+    assert len(model.sent) == 3
+
+
 @pytest.mark.parametrize("retries", [0, 5])
 def test_the_re_prompts_are_those_handed_in_whatever_the_installation_allows(retries: int) -> None:
     assert llm_loop_settings().structured_output_retries not in (0, 5)
