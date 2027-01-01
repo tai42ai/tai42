@@ -14,13 +14,14 @@ from .._module_identity import preserved_own_modules
 def test_a_dropped_module_of_the_platform_is_the_one_found_again() -> None:
     names = (interactions.__name__, f"{interactions.__name__}.callback")
     found = [sys.modules[name] for name in names]
-    member = routers.interactions
+    on_package = interactions.__name__.rpartition(".")[2]
+    member = getattr(routers, on_package)
     with preserved_own_modules():
         drop_package_modules(interactions.__name__)
-        del routers.interactions
+        delattr(routers, on_package)
         assert not sys.modules.keys() & set(names)
     assert [sys.modules[name] for name in names] == found
-    assert routers.interactions is member
+    assert getattr(routers, on_package) is member
 
 
 def test_a_module_outside_the_platform_stays_dropped(monkeypatch) -> None:
