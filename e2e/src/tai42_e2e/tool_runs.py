@@ -1,5 +1,6 @@
 """Tool runs as a caller drives them over HTTP: one run at ``api:tools`` to its whole answer, its result or its
-refusal, and a detached one submitted, its run view waited for to a status, to a terminal, or to its result."""
+refusal, and a detached one submitted, its run view waited for to a status, to a terminal, or to its result, or run
+to its result in one call."""
 
 from __future__ import annotations
 
@@ -97,12 +98,19 @@ async def await_result(api: Any, run_id: str, *, deadline: float = 20.0) -> Any:
     return view["result"]
 
 
+async def run_detached(api: Any, tool_name: str, arguments: dict[str, Any]) -> Any:
+    """Run ``tool_name`` as a detached run and return its result, failing at once on a failed run: a member's way to
+    run a tool, the one-shot run at ``POST /api/run-tool`` being administrators' alone."""
+    return (await await_succeeded(api, await submit(api, tool_name, arguments)))["result"]
+
+
 __all__ = [
     "await_result",
     "await_status",
     "await_succeeded",
     "await_terminal",
     "run_answer",
+    "run_detached",
     "run_refused",
     "run_result",
     "submit",

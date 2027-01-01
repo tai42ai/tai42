@@ -31,7 +31,7 @@ from tai42_e2e.session_route_targets import served_attachment
 from tai42_e2e.session_setup import person, person_key
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tai_cli import cli_text, run_tai, table_rows
-from tai42_e2e.tool_runs import run_result
+from tai42_e2e.tool_runs import run_detached
 
 from ..media_formats._media_formats_support import (  # noqa: TID252 the media formats' own helpers
     OWN,
@@ -71,6 +71,7 @@ _TAKES_A_DOCUMENT = {
             "x-tai42-attachment": True,
         }
     },
+    "additionalProperties": False,
 }
 
 _INSTRUCTIONS = "You summarise documents in five lines."
@@ -178,7 +179,7 @@ def _assert_the_model_read(llm_stub: LlmStub, text: str) -> None:
 # -- a preset over the model call ----------------------------------------------
 
 
-@pytest.mark.needs("helper:llm")
+@pytest.mark.needs("helper:llm", "kind:tool_runs")
 @pytest.mark.parametrize("given", ["media id", "served link", "fresh upload"])
 async def test_the_model_reads_the_text_of_a_pdf_the_caller_names(
     model_call_memory_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], given: str
@@ -194,7 +195,7 @@ async def test_the_model_reads_the_text_of_a_pdf_the_caller_names(
     llm_stub.reset()
     llm_stub.script([{"content": summary}])
 
-    assert await run_result(api, preset, {"document": document}) == summary
+    assert await run_detached(api, preset, {"document": document}) == summary
 
     _assert_the_model_read(llm_stub, words)
     assert await _served(api, media_id) == 200
@@ -226,7 +227,7 @@ async def test_a_route_to_the_preset_gives_the_model_the_text_of_the_message_s_p
     _assert_the_model_read(llm_stub, words)
 
 
-@pytest.mark.needs("helper:llm")
+@pytest.mark.needs("helper:llm", "kind:tool_runs")
 async def test_the_model_reads_why_a_locked_pdf_was_not_converted(
     model_call_memory_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
@@ -235,14 +236,14 @@ async def test_the_model_reads_why_a_locked_pdf_was_not_converted(
     llm_stub.reset()
     llm_stub.script([{"content": "it is locked"}])
 
-    assert await run_result(api, preset, {"document": media_id}) == "it is locked"
+    assert await run_detached(api, preset, {"document": media_id}) == "it is locked"
 
     _assert_the_model_read(llm_stub, "It could not be read: ")
     # The reader names the file by the address it was given, so the words after the name are compared.
     _assert_the_model_read(llm_stub, locked_pdf_message("").removeprefix("''"))
 
 
-@pytest.mark.needs("helper:llm")
+@pytest.mark.needs("helper:llm", "kind:tool_runs")
 async def test_the_model_reads_that_a_file_is_gone(
     model_call_memory_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
 ) -> None:
@@ -251,7 +252,7 @@ async def test_the_model_reads_that_a_file_is_gone(
     llm_stub.reset()
     llm_stub.script([{"content": "it is gone"}])
 
-    assert await run_result(api, preset, {"document": gone}) == "it is gone"
+    assert await run_detached(api, preset, {"document": gone}) == "it is gone"
 
     _assert_the_model_read(llm_stub, _refused(gone))
 
@@ -259,6 +260,7 @@ async def test_the_model_reads_that_a_file_is_gone(
 # -- a preset over a tool that marks no argument ---------------------------------
 
 
+@pytest.mark.needs("kind:tool_runs")
 async def test_a_tool_that_marks_no_argument_gets_the_text_through_its_preset(
     model_call_memory_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
@@ -268,7 +270,7 @@ async def test_a_tool_that_marks_no_argument_gets_the_text_through_its_preset(
         api, uniq("send_document"), "e2e_echo", input_map={"content": "{payload: $converted[.document].text}"}
     )
 
-    sent = await run_result(api, preset, {"document": await _uploaded_pdf(api, pdf_with_text(words))})
+    sent = await run_detached(api, preset, {"document": await _uploaded_pdf(api, pdf_with_text(words))})
 
     assert words in sent
 
@@ -409,7 +411,7 @@ async def test_the_lines_set_by_the_route_and_by_the_command_are_each_a_new_vers
     assert await api.get(path) == with_lines([], saves=3)
 
 
-@pytest.mark.needs("kind:accounts")
+@pytest.mark.needs("kind:accounts", "kind:tool_runs")
 async def test_a_shared_preset_converts_a_colleague_s_file_once_its_owner_s_tool_is_shared_with_them(
     model_call_memory_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
@@ -429,7 +431,7 @@ async def test_a_shared_preset_converts_a_colleague_s_file_once_its_owner_s_tool
     media_id = await _uploaded_pdf(colleague, pdf_with_text("Quarterly notes"))
 
     async def read() -> dict[str, Any]:
-        return json.loads(await run_result(colleague, preset, {"document": media_id}))
+        return json.loads(await run_detached(colleague, preset, {"document": media_id}))
 
     assert await read() == {"tool": converter, "text": None, "error": f"unknown tool: {converter}"}
 
