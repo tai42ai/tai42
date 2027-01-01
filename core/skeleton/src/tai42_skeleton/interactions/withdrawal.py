@@ -9,20 +9,22 @@ cancel provenance, so the session reads the withdrawal on the path an answer tak
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
-from tai42_contract.interactions import InteractionResponse
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
+from tai42_skeleton.access_control.deployment import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.channels.settle import complete_owed_settle
-from tai42_skeleton.interactions.continuation_dispatch import (
-    CANCEL_ANSWERED_BY,
-    continuation_due_timing,
-    dispatch_continuation,
+from tai42_skeleton.interactions.cancel_response import (
+    CANCELLED_CAUSE,
+    _withdrawal,
+    ask_withdrawn_text,
+    cancel_response,
 )
+from tai42_skeleton.interactions.continuation_dispatch import dispatch_continuation
+from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
 from tai42_skeleton.interactions.expiry import expired_refusal
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore, ttl
@@ -31,14 +33,6 @@ logger = logging.getLogger(__name__)
 
 #: The provenance a session records on the ask it withdraws itself: what the ask waited on ended.
 SESSION_WITHDRAWN_BY = f"{PLATFORM_PROVENANCE_PREFIX}session"
-
-#: Why a person's cancel withdrew an ask.
-CANCELLED_CAUSE = "cancelled"
-
-
-def ask_withdrawn_text(interaction_id: str, cause: str) -> str:
-    """The refusal of an act on a withdrawn ask."""
-    return f"ask {interaction_id} was withdrawn ({cause})"
 
 
 async def withdrawn_mark_refusal(r: Any, store: InteractionStore, interaction_id: str) -> str | None:
@@ -57,22 +51,6 @@ async def lost_claim_refusal(r: Any, store: InteractionStore, interaction_id: st
     if state is None:
         raise LookupError(f"interaction {interaction_id} is gone")
     return expired_refusal(interaction_id, state)
-
-
-def _withdrawal(interaction_id: str, withdrawn_by: str) -> InteractionResponse:
-    return InteractionResponse(
-        interaction_id=interaction_id, answer=None, answered_by=withdrawn_by, answered_at=datetime.now(UTC)
-    )
-
-
-def cancel_response(interaction_id: str) -> InteractionResponse:
-    """The reply that tells an ask's asker a person's cancel withdrew it."""
-    return _withdrawal(interaction_id, CANCEL_ANSWERED_BY)
-
-
-def is_cancel(response: InteractionResponse) -> bool:
-    """Whether ``response`` is the platform's own, written as a cancel withdrew the ask."""
-    return response.answered_by == CANCEL_ANSWERED_BY
 
 
 async def withdraw_session_ask(interaction_id: str, cause: str, *, expiry_at: datetime) -> bool:
@@ -137,12 +115,8 @@ async def cancel_session_ask(r: Any, store: InteractionStore, interaction_id: st
 
 
 __all__ = [
-    "CANCELLED_CAUSE",
     "SESSION_WITHDRAWN_BY",
-    "ask_withdrawn_text",
-    "cancel_response",
     "cancel_session_ask",
-    "is_cancel",
     "lost_claim_refusal",
     "withdraw_session_ask",
     "withdrawn_mark_refusal",

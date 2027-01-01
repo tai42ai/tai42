@@ -46,6 +46,7 @@ from tai42_skeleton.interactions import ask, giveup_delivery
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
+from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.interactions.store import ContinuationDue
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
@@ -553,7 +554,7 @@ async def _park_under(wired: SimpleNamespace, stage: PresetOutputStage) -> Suspe
 
 
 async def _answer(wired: SimpleNamespace, interaction_id: str, group_id: str) -> None:
-    due_horizon, first_attempt_ms = continuation_dispatch_module.continuation_due_timing(wired.settings)
+    due_horizon, first_attempt_ms = continuation_due_timing(wired.settings)
     claimed = await wired.store.record_answer(
         wired.fake,
         InteractionResponse(interaction_id=interaction_id, answer=1, answered_by="u-1", answered_at=datetime.now(UTC)),

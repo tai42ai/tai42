@@ -15,10 +15,11 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, OperationFailedError
 from tai42_skeleton.operations import caller_view as caller_view_module
 from tai42_skeleton.operations import presets as preset_ops
-from tai42_skeleton.operations import tool_runs as tool_runs_ops
 from tai42_skeleton.operations import tools as tool_ops
-from tai42_skeleton.operations.presets import ownership as preset_ownership
+from tai42_skeleton.operations.tool_runs.doors import list_tool_runs, submit_run
+from tai42_skeleton.operations.tool_runs.in_flight import _SUPERVISORS
 from tai42_skeleton.ownership import check as check_module
+from tai42_skeleton.presets.usable import assert_dispatch_usable
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.tools.binding.errors import UnreachedToolError
 
@@ -28,6 +29,7 @@ from ..._fakes.live_principals import every_owner_live
 from ..._fakes.ownership_check import set_ownership_gate
 from ..._fakes.preset_ownership import store_preset_body
 from ..._fakes.tool_runs_redis import FakeRedis
+from ..._fakes.tool_runs_wiring import wire_tool_runs
 from .conftest import _create, _manifest
 
 
@@ -220,20 +222,19 @@ def test_a_preset_out_of_the_caller_s_view_is_refused_a_background_run_and_nothi
     settings = ToolRunsSettings()
 
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
-    monkeypatch.setattr(tool_runs_ops, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(tool_runs_ops, "tool_runs_settings", lambda: settings)
+    wire_tool_runs(monkeypatch, client_ctx=client_ctx_yielding(fake), settings=settings)
 
     async def body() -> None:
         await _as("alice", lambda: _create("p"))
         with pytest.raises(NotFoundError, match=r"^unknown tool: p$"):
-            await _as("bob", lambda: tool_runs_ops.submit_run("p", {"city": "Oslo"}))
+            await _as("bob", lambda: submit_run("p", {"city": "Oslo"}))
         disabled = (await _ownership("p")).model_copy(update={"enabled": False})
         await instance.app.presets.store.set_preset_ownership("p", disabled)
         with pytest.raises(NotFoundError, match=r"^unknown tool: p$"):
-            await _as("alice", lambda: tool_runs_ops.submit_run("p", {"city": "Oslo"}))
+            await _as("alice", lambda: submit_run("p", {"city": "Oslo"}))
 
-        assert not tool_runs_ops._SUPERVISORS
-        assert await _as("alice", lambda: tool_runs_ops.list_tool_runs("p")) == []
+        assert not _SUPERVISORS
+        assert await _as("alice", lambda: list_tool_runs("p")) == []
 
     run_within(instance.app.app_context(_manifest()), body)
 
@@ -245,13 +246,13 @@ def test_a_dispatch_of_a_private_preset_is_out_of_another_principal_s_reach_and_
         await _as("alice", lambda: _create("s", "echo", extensions=[["exta"]]))
         with pytest.raises(UnreachedToolError, match=r"^unknown tool: p$"):
             await _as("bob", lambda: tool_ops.run_tool("p", {"city": "Oslo"}))
-        await _as("alice", lambda: preset_ownership.assert_dispatch_usable("p"))
+        await _as("alice", lambda: assert_dispatch_usable("p"))
         # A dispatch of a preset's extension branch is a use of the preset.
         with pytest.raises(UnreachedToolError, match=r"^unknown tool: s_exta$"):
-            await _as("bob", lambda: preset_ownership.assert_dispatch_usable("s_exta"))
-        await _as("alice", lambda: preset_ownership.assert_dispatch_usable("s_exta"))
+            await _as("bob", lambda: assert_dispatch_usable("s_exta"))
+        await _as("alice", lambda: assert_dispatch_usable("s_exta"))
         # A tool that is no preset is no owned record: its dispatch asks nothing of the check.
-        await _as("bob", lambda: preset_ownership.assert_dispatch_usable("weather"))
+        await _as("bob", lambda: assert_dispatch_usable("weather"))
 
     run_within(instance.app.app_context(_manifest()), body)
 

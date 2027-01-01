@@ -7,7 +7,7 @@ from tai42_contract.conversations import ConversationRoute
 
 from tai42_skeleton.conversations.ledger import ChannelSendLedger
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
-from tai42_skeleton.conversations.mode import ConversationModeStore
+from tai42_skeleton.conversations.mode_store import ConversationModeStore
 from tai42_skeleton.conversations.pair_codes import ConversationPairCodeStore
 from tai42_skeleton.conversations.persons import ConversationPersonStore
 from tai42_skeleton.conversations.records import ConversationRecordStore
@@ -62,7 +62,7 @@ class BaseConversationsManager(ABC):
     @cached_property
     def records(self) -> ConversationRecordStore:
         """The answer/record store."""
-        return ConversationRecordStore(self.settings)
+        return ConversationRecordStore(self.settings, self)
 
     @cached_property
     def persons(self) -> ConversationPersonStore:
@@ -72,7 +72,7 @@ class BaseConversationsManager(ABC):
     @cached_property
     def modes(self) -> ConversationModeStore:
         """The per-thread mode-override store."""
-        return ConversationModeStore(self.settings)
+        return ConversationModeStore(self.settings, self)
 
     @cached_property
     def pair_codes(self) -> ConversationPairCodeStore:

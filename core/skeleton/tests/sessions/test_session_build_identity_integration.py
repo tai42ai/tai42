@@ -16,7 +16,7 @@ from tai42_contract.sessions import AgentTemplate, AgentTemplateBody
 from tai42_kit.time_testing import poll_until
 from tests._store_sql import execute_store_sql
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations.sessions import fork_session, move_session_version, open_session
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.storage.stored_files import check_stored_file_use

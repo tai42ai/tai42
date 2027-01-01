@@ -11,9 +11,9 @@ from tai42_contract.states.models import AttachBody, WriteOrigin
 from tai42_kit.states.templates import validate_template
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
+from .._fakes.states_gate import set_states_service_gate
 from .._process_app import run_in_app_context
 from .conftest import serve_fake_states_pg
 from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject, _template_doc
@@ -277,7 +277,7 @@ def test_a_started_server_settles_open_records_at_a_declarations_update(monkeypa
     serve_fake_states_pg(monkeypatch)
 
     async def body() -> None:
-        monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+        set_states_service_gate(monkeypatch, configured=True)
         svc = instance.app._states_service
         subject = _subject(key="led1")
         await svc.put_declaration(_STATE)

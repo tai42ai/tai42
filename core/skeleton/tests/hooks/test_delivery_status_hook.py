@@ -19,7 +19,7 @@ from tai42_skeleton.conversations.delivery_events import (
 )
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.send_models import SentMessage
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 
@@ -47,7 +47,7 @@ def _landed(message_id: str, status: DeliveryStatus, **update) -> ConversationRe
 async def test_a_hook_on_the_topic_relays_the_accepted_message_and_not_the_failed_one(hook_runs, make_app, monkeypatch):
     app = make_app()
     manager = hook_runs.use(InMemoryHooksManager(HooksSettings()))
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: manager)
     await manager.register(
         HookParams(
             name="relay",

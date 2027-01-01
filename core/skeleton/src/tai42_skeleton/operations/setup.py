@@ -23,9 +23,11 @@ from tai42_contract.accounts.models import LoginAttachment, LoginCredential
 from tai42_contract.secrets import SecretText
 from tai42_contract.setup import SetupRequest, SetupResult
 
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version, roles
+from tai42_skeleton.access_control import api_key_lifecycle, policy_version
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.management import is_minted_policy
 from tai42_skeleton.access_control.policy_store import ac_policy_store
+from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.setup_gate import (
@@ -38,7 +40,7 @@ from tai42_skeleton.access_control.setup_gate import (
     verify_setup_token,
 )
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL, ReservedPrincipalIdError
+from tai42_skeleton.access_control.user import ReservedPrincipalIdError
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -163,7 +165,7 @@ async def setup_deployment(
                 raise ConflictError("Already initialized")
             try:
                 await _clear_first_key(key_id)
-                await roles.apply_role(owner_id, RESERVED_ADMIN_ROLE)
+                await apply_role(owner_id, RESERVED_ADMIN_ROLE)
                 raw_key, body, key_fingerprint = await api_key_lifecycle.add_user_api_key(
                     key_id, key_description, [UNIVERSAL_SCOPE], owner_user_id=owner_id
                 )

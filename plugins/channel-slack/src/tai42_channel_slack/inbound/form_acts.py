@@ -10,7 +10,7 @@ from typing import Any
 from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
-from tai42_contract.interactions import FieldChangedEvent, FormReactionError
+from tai42_contract.interactions import FieldChangedEvent, FormReactionError, FormReactionHandlerError
 
 from tai42_channel_slack.connection import SlackBot
 from tai42_channel_slack.correlation import QuestionRecord, ViewRecord, get_view, save_view
@@ -65,9 +65,11 @@ async def _change(bot: SlackBot, payload: Mapping[str, Any], turn: ViewTurn) -> 
                 update = await _reaction(question, view, name)
                 lines = [field_line(field, text) for field, text in (update.get("errors") or {}).items()]
             except Exception as exc:
-                logger.exception(
-                    "slack interactive: the reaction of form %s to field %r failed", question.interaction_id, name
-                )
+                # The reaction logged its handler's failure.
+                if not isinstance(exc, FormReactionHandlerError):
+                    logger.exception(
+                        "slack interactive: the reaction of form %s to field %r failed", question.interaction_id, name
+                    )
                 reason = exc.reason if isinstance(exc, FormReactionError) else ""
                 lines = [await update_failed_line(view, reason=reason, about=name)]
 

@@ -16,7 +16,8 @@ from starlette.responses import JSONResponse, Response
 from tai42_contract.doors import DoorDeclaration, DoorIdentity
 from tai42_kit import doors
 
-from tai42_skeleton.app.route_registry import RouteDoorError, RouteRegistry
+from tai42_skeleton.app.route_registry.metadata import RouteDoorError
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
 _PATH = "/door-probe/item"
 

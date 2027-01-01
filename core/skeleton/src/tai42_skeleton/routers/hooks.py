@@ -97,7 +97,7 @@ from tai42_kit.doors import register_door
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.hooks.cache import get_hooks_manager
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR, TopicFiresNoHookError
 from tai42_skeleton.hooks.payload_parser import parse_any_payload

@@ -1,32 +1,28 @@
-"""A session's ask: the asker a session deposits around its acts, and the persist and delivery of its asks.
+"""A session's ask: what it may not name, its draft and its delivery.
 
-Inside a session every ask of a person is the session's: the machinery's ``ask`` reads the asker the session
-deposited and hands it the question, so the kind's ask, a tool's ask, an elicitation and a nested run's ask take one
-path. The ask is addressed to the session's owner, stored toward the machinery with the platform's one
-``session_answer`` continuation, and delivered through the session's door; a ``form`` reaches its channel rendered
-or as a link to the session's question card.
+Inside a session every ask of a person is the session's: the machinery's ``ask`` hands the session's asker the
+question, so the kind's ask, a tool's ask, an elicitation and a nested run's ask take one path. The ask is addressed
+to the session's owner, stored toward the machinery with the platform's one ``session_answer`` continuation, and
+delivered through the session's door; a ``form`` reaches its channel rendered or as a link to the session's question
+card.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, NamedTuple, Protocol
+from typing import Any, Final, NamedTuple
 
 from pydantic import BaseModel
-from tai42_contract.conversations import ConversationRoute
-from tai42_contract.interactions import AskAnswer
 from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.interactions.ask import validate
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding
-from tai42_skeleton.interactions.ask.prepared import AskDraft, AskShape, PreparedAsk, draft_ask
+from tai42_skeleton.interactions.ask.prepared import AskDraft, PreparedAsk, draft_ask
 from tai42_skeleton.interactions.ask.session_frames import session_ask_frames
+from tai42_skeleton.interactions.ask.shape import AskShape
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.tools.stage_frames import current_record_frames
@@ -42,65 +38,6 @@ class AnsweredAddress(NamedTuple):
     recipient: str
     sender_identity: str | None
     route_name: str | None
-
-
-class AnsweredConversation(NamedTuple):
-    """The conversation a session's turn answers: the route it came through and the participant's address on it.
-
-    A linked person's address is the one the turn's message came from; for a turn no message started, the one they
-    last wrote from on the route.
-    """
-
-    route: ConversationRoute
-    address: str
-
-
-class SessionAsker(Protocol):
-    """What a session hands its acts: its id, its owner, what its turn answers, and the raise of its asks."""
-
-    @property
-    def session_id(self) -> str:
-        """The session the running act belongs to."""
-        ...
-
-    @property
-    def owner(self) -> str:
-        """The session owner's principal: every ask of the session is addressed to it."""
-        ...
-
-    async def answered_conversation(self) -> AnsweredConversation | None:
-        """The conversation the running turn answers; ``None`` for a turn no route opened."""
-        ...
-
-    async def ask(
-        self,
-        shape: AskShape,
-        *,
-        answer_format: str,
-        schema: type[BaseModel] | dict[str, Any] | None,
-        verifier: Any,
-        expiry_at: datetime | None,
-    ) -> AskAnswer:
-        """Raise the ask as the session's and return its answer once the session hands it."""
-        ...
-
-
-_SESSION_ASKER: ContextVar[SessionAsker | None] = ContextVar("tai42_session_asker", default=None)
-
-
-@contextmanager
-def session_asker(asker: SessionAsker) -> Iterator[None]:
-    """Deposit ``asker`` for every ask raised inside the block."""
-    token = _SESSION_ASKER.set(asker)
-    try:
-        yield
-    finally:
-        _SESSION_ASKER.reset(token)
-
-
-def current_session_asker() -> SessionAsker | None:
-    """The asker of the session the running act belongs to; ``None`` outside a session."""
-    return _SESSION_ASKER.get()
 
 
 def elsewhere_refusal(argument: str) -> str:
@@ -229,12 +166,9 @@ __all__ = [
     "SESSION_ANSWER_TOOL",
     "AnsweredAddress",
     "SessionAskPlace",
-    "SessionAsker",
-    "current_session_asker",
     "deliver_session_ask",
     "draft_session_ask",
     "elsewhere_refusal",
     "refuse_elsewhere",
     "session_ask_held",
-    "session_asker",
 ]

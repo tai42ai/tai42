@@ -23,7 +23,8 @@ from tai42_contract.plugins import RouteDecl
 
 from tai42_skeleton.app.importer import import_or_reload_package
 from tai42_skeleton.app.mount_map import MountBinding, MountRegistrationError, bind_module
-from tai42_skeleton.app.route_registry import RouteOwner, RouteRegistry
+from tai42_skeleton.app.route_registry.metadata import RouteOwner
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.marketplace.compat import CompatVerdict
 from tai42_skeleton.marketplace.installed_packages import InstalledPackages
@@ -96,7 +97,7 @@ def plugin_dist(monkeypatch: pytest.MonkeyPatch) -> Iterator[RouteRegistry]:
     FRESH registry (read indirectly by the probe), and forget the fixture modules and
     the probe before and after so each test imports them cleanly."""
     registry = RouteRegistry()
-    monkeypatch.setattr("tai42_skeleton.app.route_registry.route_registry", registry)
+    monkeypatch.setattr("tai42_skeleton.app.route_registry.registry.route_registry", registry)
     monkeypatch.syspath_prepend(str(_PLUGIN_DIST_ROOT))
     prefixes = ("route_sibling_plugin", "multi_router_plugin", "dual_route_plugin", "_regprobe")
     _forget(prefixes)
@@ -196,7 +197,7 @@ from _regprobe import register_route
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from tai42_skeleton.app.route_registry import RouteOwner
+from tai42_skeleton.app.route_registry.metadata import RouteOwner
 
 OWNER = RouteOwner(kind="plugin", owner_ref="fixture/eps", item_name="eps")
 
@@ -214,7 +215,7 @@ from _regprobe import register_route
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from tai42_skeleton.app.route_registry import RouteOwner
+from tai42_skeleton.app.route_registry.metadata import RouteOwner
 
 OWNER = RouteOwner(kind="plugin", owner_ref="fixture/eps", item_name="eps")
 
@@ -236,7 +237,7 @@ def test_update_that_deletes_the_sibling_reloads_cleanly(monkeypatch: pytest.Mon
     # so the leaf reimport re-fires v2's own registration: the route stays live, boot
     # is not aborted by a ModuleNotFoundError, and the audit sees no drop.
     registry = RouteRegistry()
-    monkeypatch.setattr("tai42_skeleton.app.route_registry.route_registry", registry)
+    monkeypatch.setattr("tai42_skeleton.app.route_registry.registry.route_registry", registry)
     monkeypatch.syspath_prepend(str(_PLUGIN_DIST_ROOT))  # for ``_regprobe``
     monkeypatch.syspath_prepend(str(tmp_path))
 

@@ -106,7 +106,7 @@ def tools(monkeypatch: pytest.MonkeyPatch) -> _Tools:
 @pytest.fixture
 def states(monkeypatch: pytest.MonkeyPatch) -> _AmbientStates:
     fake = _AmbientStates(record={})
-    monkeypatch.setattr(app_instance, "build_app", lambda: fake_app(fake))
+    monkeypatch.setattr(app_instance, "_app", fake_app(fake))
     return fake
 
 

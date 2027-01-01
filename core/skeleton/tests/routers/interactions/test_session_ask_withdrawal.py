@@ -9,7 +9,7 @@ import pytest
 from tai42_contract.interactions import InteractionRequest
 
 from tai42_skeleton.interactions import withdrawal as withdrawal_module
-from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY
+from tai42_skeleton.interactions.cancel_response import CANCEL_ANSWERED_BY
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.routers import interactions as router
 

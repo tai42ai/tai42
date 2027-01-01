@@ -25,7 +25,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission
 from tai42_contract.interactions import LocationElement, MediaItem
 
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.authz import check
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError

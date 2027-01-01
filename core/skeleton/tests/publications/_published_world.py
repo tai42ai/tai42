@@ -17,7 +17,7 @@ from tai42_contract.publications import (
     UploadSource,
 )
 
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.publications.bodies import content_body, empty_body
 from tai42_skeleton.publications.store import PublicationRecord, publication_store
 from tai42_skeleton.publications.surface import PublishedSurface

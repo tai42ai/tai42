@@ -8,12 +8,11 @@ from itertools import count
 import pytest
 from tai42_contract.conversations import Person
 
-from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.mode import ConversationModeStore
-from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.mode_store import ConversationModeStore
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
+from tai42_skeleton.conversations.turn import intake as intake_module
 
-from .conftest import FakeChannel, FakeManager, _settle, _store, person_address
+from .conftest import FakeChannel, FakeManager, _mode_store, _settle, _store, person_address
 from .pairing_harness import (
     ASSISTANT_TARGET,
     LINK_CODE_RE,
@@ -47,7 +46,7 @@ def heard(conversations_env, monkeypatch) -> list[str]:
 
 
 def _modes() -> ConversationModeStore:
-    return ConversationModeStore(ConversationsSettings())
+    return _mode_store()
 
 
 def _line(address: str, route: str = "line-a") -> str:
@@ -56,7 +55,7 @@ def _line(address: str, route: str = "line-a") -> str:
 
 async def _say(address: str, text: str, our_identity: str = _US) -> str:
     """The message id of ``text`` from ``address``, its turn over."""
-    mid = await turn_module.accept(
+    mid = await intake_module.accept(
         "twilio",
         our_identity,
         address,

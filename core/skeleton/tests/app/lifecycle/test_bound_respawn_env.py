@@ -16,7 +16,7 @@ import pytest
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.settings import ReloadClass, TaiBaseSettings, bind_respawn_class_env, reset_all_settings
-from tai42_kit.settings import registry as settings_registry
+from tai42_kit.settings.testing import registrations_kept
 
 # Imported for its registration side effect: the bus group is recycle-class.
 import tai42_skeleton.app.bus_settings  # noqa: F401
@@ -42,7 +42,7 @@ def _restore_process_env_and_registry() -> Iterator[None]:
     """Restore ``os.environ``, the epoch's loaded-key tracker and the settings registry around each test."""
     env = dict(os.environ)
     loaded = set(applied_env._loaded_env_keys)
-    with settings_registry.registrations_kept():
+    with registrations_kept():
         yield
     os.environ.clear()
     os.environ.update(env)

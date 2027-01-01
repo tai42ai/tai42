@@ -19,10 +19,12 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.utils import render as door_contract_module
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.execution_identity import capture_fire_identity, get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
@@ -58,7 +60,7 @@ async def _binding(runs_as: str, *, bound_fingerprint: str, door: str, owner: st
 
 @pytest.fixture
 def files(conversations_env, monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership]:
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         records = stage_gated_stored_files(monkeypatch)
         monkeypatch.setattr(route_identity_module, "bind_execution_identity", _binding)
         stage_stored_file(records, "svc/start", "{word: .message}", owner="svc")
@@ -147,8 +149,6 @@ async def test_the_late_delivery_maps_the_reply_in_the_continuation_s_re_bind_of
 ) -> None:
     from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
 
-    from tai42_skeleton.conversations import turn as turn_module
-
     route = _stored_exprs(_tool_channel_route())
     _outcome, tools = await _turn(route, monkeypatch)
     [(runs_as, fingerprint)] = tools.captured
@@ -160,7 +160,7 @@ async def test_the_late_delivery_maps_the_reply_in_the_continuation_s_re_bind_of
     monkeypatch.setattr(continuation_frame, "bind_execution_identity", _binding)
     async with continuation_frame.continuation_frame(runs_as, fingerprint, None, ()):
         with delivery_fire("late-1"):
-            await turn_module.deliver_tool_completion(
+            await completion_delivery_module.deliver_tool_completion(
                 thread_id=f"bridge:{route.route_name}:+15550002222",
                 route_name=route.route_name,
                 client_address="+15550002222",

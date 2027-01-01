@@ -12,7 +12,8 @@ import pytest
 from tai42_contract.sub_mcp import RouteConfig
 
 from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
-from tai42_skeleton.app.instance import app, rehydrate_sub_mcp_apps
+from tai42_skeleton.app.build import rehydrate_sub_mcp_apps
+from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 from tai42_skeleton.sub_mcp import store as store_mod
 from tai42_skeleton.sub_mcp.settings import sub_mcp_settings

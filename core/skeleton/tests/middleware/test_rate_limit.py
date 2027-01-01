@@ -24,7 +24,9 @@ from tai42_contract.app import RateLimitBudget
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.app.route_registry import GenerationView, RouteMatcherTable, RouteMetadata
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable
 from tai42_skeleton.app.route_registry.serving_order import in_serving_order
 from tai42_skeleton.middleware import rate_limit
 from tai42_skeleton.settings.audit_log import AuditLogSettings
@@ -131,7 +133,7 @@ def _mount_registry(monkeypatch):
     claiming those paths and turns the test red."""
     from tai42_skeleton.app import http as app_http
     from tai42_skeleton.app import serving_core
-    from tai42_skeleton.app.route_registry import RouteRegistry
+    from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
     registry = RouteRegistry()
     monkeypatch.setattr(serving_core, "route_registry", registry)

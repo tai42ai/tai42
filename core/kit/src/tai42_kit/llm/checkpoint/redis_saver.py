@@ -18,7 +18,7 @@ from redis.exceptions import WatchError
 from redisvl.query import CountQuery, FilterQuery
 from redisvl.query.filter import Tag
 
-from tai42_kit.llm.checkpoint.checkpoint import CheckpointDeleteError
+from tai42_kit.llm.checkpoint.errors import CheckpointDeleteError
 from tai42_kit.llm.checkpoint.redis_search import WholeAnswerIndex
 from tai42_kit.llm.checkpoint.redis_thread_name import (
     decode_thread_name,

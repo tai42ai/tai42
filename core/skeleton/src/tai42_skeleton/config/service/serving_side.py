@@ -1,6 +1,6 @@
 """The pipeline collaborator of a serving process: the live surface the validation reads through.
 
-:meth:`~tai42_skeleton.config.service.ConfigService.from_app` wires it. The served tools and the
+:meth:`~tai42_skeleton.config.service.service.ConfigService.from_app` wires it. The served tools and the
 extension combo dry run are the app's extensions facet's; the ``api_tools`` curation is checked
 against every operation face of the live generation, projected as a tool or not.
 """

@@ -20,7 +20,8 @@ for zeros in range(200, 340, 2):
 """
 
 _REDIS_WRITE = """
-from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer, RedisFaithfulCodec
+from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer
+from tai42_kit.llm.checkpoint.redis_codec import RedisFaithfulCodec
 codec, serializer = RedisFaithfulCodec(None), FaithfulRedisSerializer()
 def write(value):
     codec.dumps_typed(serializer, value)

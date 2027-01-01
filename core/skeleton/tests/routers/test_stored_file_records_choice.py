@@ -24,11 +24,11 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.routers import storage as router
 from tai42_skeleton.storage import ownership as ownership_module
+from tai42_skeleton.storage.kind_registration import stored_file_registration
 from tai42_skeleton.storage.ownership import (
     StoredFileOwnershipStore,
     choose_stored_file_store,
     stored_file_ownership,
-    stored_file_registration,
     stored_ids_starting_with,
 )
 from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
@@ -161,6 +161,16 @@ def test_a_store_chosen_once_is_the_process_s_whatever_a_later_choice_reads(unch
     unchosen(True)
     choose_stored_file_store(workers=1, execution_backend=True)
     assert stored_file_ownership()._store is chosen  # type: ignore[attr-defined]
+
+
+def test_the_provider_choice_before_the_app_is_built_fails_naming_the_slot_and_chooses_nothing(
+    monkeypatch: pytest.MonkeyPatch, unchosen: Callable[[bool], None]
+) -> None:
+    monkeypatch.setattr(ownership_module, "_provider_records", None)
+
+    with pytest.raises(RuntimeError, match=r"^the stored_file_records slot is not installed: "):
+        choose_stored_file_store(workers=1, execution_backend=False)
+    assert ownership_module._choice is None
 
 
 async def test_a_worker_stamp_that_is_no_worker_count_fails_the_choice_and_chooses_nothing(

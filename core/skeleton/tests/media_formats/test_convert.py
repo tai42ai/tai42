@@ -135,7 +135,7 @@ async def test_the_owner_s_private_tool_is_unknown_under_a_colleague_until_it_is
         if acting_principal() not in {"alice", *shared}:
             raise UnreachedToolError(name)
 
-    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.assert_dispatch_usable", usable)
+    monkeypatch.setattr("tai42_skeleton.presets.usable.assert_dispatch_usable", usable)
     rig.serve(lambda: "the text", name="private")
     owners, colleagues = await rig.upload("a"), await rig.upload("b")
     await rig.convert(owners)
@@ -450,7 +450,7 @@ async def test_a_tool_out_of_time_is_the_file_s_failure(rig: Rig, monkeypatch: p
 @pytest.mark.parametrize(
     ("asked", "refusal"),
     [
-        ("tai42_skeleton.operations.presets.ownership.assert_dispatch_usable", UnreachedToolError("reader")),
+        ("tai42_skeleton.presets.usable.assert_dispatch_usable", UnreachedToolError("reader")),
         (
             "tai42_skeleton.authz.execution.authorize_bound_dispatch",
             PermissionDeniedError("alice may not run reader"),

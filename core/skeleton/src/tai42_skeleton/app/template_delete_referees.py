@@ -209,7 +209,7 @@ async def _role_referee() -> _Held:
 
 
 async def _settings_referee() -> _Held:
-    from tai42_skeleton.config.service import ConfigService
+    from tai42_skeleton.config.service.service import ConfigService
     from tai42_skeleton.operations.reference_check import as_template_ref
     from tai42_skeleton.operations.reference_graph import deployment_settings_references
 

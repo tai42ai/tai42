@@ -33,6 +33,7 @@ from tai42_contract.access_control.models import AccessPolicy, PrincipalKind
 from tai42_contract.accounts.errors import LastAdminError
 from tai42_kit.clients.impl.postgres import Json, read_connection
 
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.policy_rows import (
     policy_body_from_row,
     refuse_empty_policy_edit,
@@ -41,9 +42,6 @@ from tai42_skeleton.access_control.policy_rows import (
     write_policy_body,
 )
 from tai42_skeleton.access_control.user import (
-    DEPLOYMENT_CREATED_BY,
-    DEPLOYMENT_KIND,
-    DEPLOYMENT_PRINCIPAL,
     DeploymentPrincipalAdminError,
     is_admin_policy,
     refuse_reserved_principal_identity,

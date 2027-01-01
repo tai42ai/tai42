@@ -20,6 +20,7 @@ from starlette.testclient import TestClient
 from tai42_contract.sessions import SessionRecord
 from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import ConversationPersonStore
@@ -29,7 +30,15 @@ from tai42_skeleton.operations import operation_metadata_of
 from tai42_skeleton.operations.conversations import get_conversation_thread_mode
 
 from .._fakes.access_control_gate import set_access_control
-from .conftest import RecordingSaver, ResolvedCaller, conversations_router, create_record, standing_person
+from .._fakes.conversation_operations import resolve_operations_caller, serve_operations_manager
+from .conftest import (
+    RecordingSaver,
+    ResolvedCaller,
+    conversations_router,
+    create_record,
+    serve_record_store_client,
+    standing_person,
+)
 from .fake_record_redis import FakeRecordRedis
 from .read_doors_harness import READ_ROUTE, RoutingRowsManager
 
@@ -41,21 +50,10 @@ _THREAD = f"bridge:chat:{quote(_PRINCIPAL, safe='')}/user-7"
 @pytest.fixture
 def client(monkeypatch) -> TestClient:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
-    # The doors read ``get_conversations_manager`` and ``resolve_caller`` through the
-    # ``operations.conversations`` package they were imported as part of (their module-level
-    # ``_pkg`` binding), so both are patched on THAT package object — the one the registered
-    # handler reads through. Reaching it via the handler's own ``__globals__`` keeps the patch
-    # on the handler's package generation even after an operation-leaf reload swaps the package
-    # in sys.modules. The records module is patched where sys.modules holds it (what the door
-    # body imports at call time).
     fake = FakeRecordRedis()
     # The create writes the thread indexes only while the route still routes.
     fake.seed_route("chat")
-    monkeypatch.setattr(
-        importlib.import_module("tai42_skeleton.conversations.records"),
-        "client_ctx",
-        client_ctx_yielding(fake),
-    )
+    serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
     router = conversations_router()
     # The deployment's own principal owns every route with access control off: the one check admits the
     # route reads.
@@ -64,9 +62,8 @@ def client(monkeypatch) -> TestClient:
     async def _resolve():
         return ResolvedCaller("root", is_admin=True)
 
-    seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager())
-    monkeypatch.setattr(seam_pkg, "resolve_caller", _resolve)
+    serve_operations_manager(monkeypatch, lambda: RoutingRowsManager())
+    resolve_operations_caller(monkeypatch, _resolve)
     routes = [
         Route("/api/conversations/{route_name}/threads", router.list_conversation_threads, methods=["GET"]),
         Route("/api/conversations/{route_name}/transcript", router.get_conversation_thread, methods=["GET"]),
@@ -85,7 +82,7 @@ async def _seed() -> None:
     store_cls = importlib.import_module("tai42_skeleton.conversations.records").ConversationRecordStore
     now = time.time()
     await create_record(
-        store_cls(ConversationsSettings()),
+        store_cls(ConversationsSettings(), cache_module.get_conversations_manager()),
         ConversationRecord(
             message_id="t0",
             route_name="chat",
@@ -264,15 +261,14 @@ def delete_client(monkeypatch, checkpoint_saver: RecordingSaver) -> tuple[TestCl
     fake = FakeRecordRedis()
     fake.seed_route("chat")
     ctx = client_ctx_yielding(fake)
-    monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.records"), "client_ctx", ctx)
+    serve_record_store_client(monkeypatch, ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.utils.redis_lease"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.persons"), "client_ctx", ctx)
     router = conversations_router()
 
-    seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
     # A tool route: its thread's forget deletes the thread's checkpoint.
     tool_route = READ_ROUTE.model_copy(update={"target_kind": "tool", "target_name": "echo-tool"})
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager(tool_route))
+    serve_operations_manager(monkeypatch, lambda: RoutingRowsManager(tool_route))
 
     routes = [
         Route(
@@ -291,7 +287,7 @@ async def _seed_channel_record(
     now = time.time()
     answered = status is DeliveryStatus.DELIVERED
     await create_record(
-        store_cls(ConversationsSettings()),
+        store_cls(ConversationsSettings(), cache_module.get_conversations_manager()),
         ConversationRecord(
             message_id=message_id,
             route_name="chat",
@@ -443,13 +439,12 @@ def person_delete_client(
     fake = FakeRecordRedis()
     fake.seed_route("chat")
     ctx = client_ctx_yielding(fake)
-    monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.records"), "client_ctx", ctx)
+    serve_record_store_client(monkeypatch, ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.persons"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.utils.redis_lease"), "client_ctx", ctx)
     router = conversations_router()
 
-    seam_pkg = router._delete_conversation_person_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager())
+    serve_operations_manager(monkeypatch, lambda: RoutingRowsManager())
 
     routes = [Route("/api/conversations/persons/{person_id}", router.delete_conversation_person, methods=["DELETE"])]
     return TestClient(Starlette(routes=routes), raise_server_exceptions=False), checkpoint_saver, fake
@@ -523,9 +518,7 @@ async def test_delete_person_door_answers_the_409_for_a_write_that_landed_while_
 @pytest.mark.parametrize(("query", "force"), [("", False), ("&force=true", True)])
 def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, monkeypatch, query, force):
     client, checkpoint_saver = delete_client
-    router = conversations_router()
-    seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager(READ_ROUTE))
+    serve_operations_manager(monkeypatch, lambda: RoutingRowsManager(READ_ROUTE))
     closed: list[tuple[str, bool]] = []
 
     async def map_entry(kind: str, name: str, key: str) -> str:

@@ -9,9 +9,9 @@ import pytest
 from tai42_contract.app.responses import ApplyResponse
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.lifecycle import component_import
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.connectors import mounted_servers
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
 from tai42_skeleton.operations import tool_extensions as ops
 from tai42_skeleton.operations.response_models.tool_extensions import ToolExtensionCombosModified
@@ -303,7 +303,7 @@ async def test_a_server_gone_before_the_write_is_refused(
 
     async with deployment.serving():
         with monkeypatch.context() as patched:
-            patched.setattr(component_import, "read_mounted_servers", none_left)
+            patched.setattr(mounted_servers, "read_mounted_servers", none_left)
             with pytest.raises(BadRequestError, match="is no longer mounted"):
                 await ops.set_tool_extensions("acme__send", [["plainwrap"]])
 

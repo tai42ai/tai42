@@ -23,6 +23,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.reply_to import resolve_api_reply_to, resolve_ask_reply_to, resolve_reply_to
 from tai42_skeleton.conversations.send_models import AskReply, AskSend, SentMessage
 from tai42_skeleton.conversations.thread_ids import route_thread_id
+from tai42_skeleton.interactions.callback_claim import _masks_reply
 
 from .conftest import LuaEnv, _api_route, _channel_route, create_record
 
@@ -100,7 +101,7 @@ async def _ask_reply(lua_env: LuaEnv, *, sensitive: bool, answer: object, intera
         answer="the question",
     )
     reply = AskReply(answer=answer, medium_message_id="r1", answered_at=datetime.now(UTC))
-    assert (await lua_env.store.record_ask_reply(interaction_id, reply))[0] == "recorded"
+    assert (await lua_env.store.record_ask_reply(interaction_id, reply, _masks_reply))[0] == "recorded"
 
 
 # -- a channel reply ----------------------------------------------------------------------------

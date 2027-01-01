@@ -98,7 +98,7 @@ _REGISTERED_AUTHED = {
 
 
 def test_registered_routes_match_declared_auth_stance():
-    from tai42_skeleton.app.route_registry import load_api_routes
+    from tai42_skeleton.app.route_registry.scan import load_api_routes
 
     actual = {
         (meta.path, meta.methods): meta.authed for meta in load_api_routes() if meta.path.startswith("/api/connections")
@@ -107,7 +107,7 @@ def test_registered_routes_match_declared_auth_stance():
 
 
 def test_the_vendor_app_doors_are_registered_authed():
-    from tai42_skeleton.app.route_registry import load_api_routes
+    from tai42_skeleton.app.route_registry.scan import load_api_routes
 
     doors = {(meta.path, meta.methods): meta.authed for meta in load_api_routes() if "/vendor-app" in meta.path}
     assert doors == {

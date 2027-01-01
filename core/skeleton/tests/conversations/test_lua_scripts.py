@@ -20,12 +20,20 @@ from tai42_contract.conversations import DeliveryReceipt
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import RETENTION, _channel_route, create_record, sent, sent_ids, serve_routes
+from .conftest import (
+    RETENTION,
+    _channel_route,
+    _store,
+    create_record,
+    sent,
+    sent_ids,
+    serve_record_store_client,
+    serve_routes,
+)
 from .delivery_harness import pass_delivery_lease
 
 _LEASE = 120.0
@@ -45,7 +53,7 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.F
     # the routing row every record here names stands from the start.
     await client.set(ConversationsSettings().keyspace.route_key("line"), "{}")
 
-    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(client))
+    serve_record_store_client(monkeypatch, client_ctx_yielding(client))
     serve_routes(monkeypatch, _channel_route())
     try:
         yield client
@@ -55,7 +63,7 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.F
 
 @pytest.fixture
 def store(lua_redis: aioredis.FakeRedis) -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
+    return _store()
 
 
 def _record(message_id: str, *, status: DeliveryStatus = DeliveryStatus.PENDING_DELIVERY) -> ConversationRecord:

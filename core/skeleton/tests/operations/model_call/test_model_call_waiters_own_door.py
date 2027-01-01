@@ -26,9 +26,9 @@ from tai42_kit.interactions.park_waited import open_questions_behind
 from tai42_kit.utils.state_context import current_state_context
 from tests.tools._answer_cases import nested_lists
 
-from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.execution_identity import capture_fire_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.interactions import waiter_frame as waiter_frame_module
 from tai42_skeleton.operations.model_call.pause.index import pause_index
 from tai42_skeleton.utils.finite_json import UnstorableJsonError

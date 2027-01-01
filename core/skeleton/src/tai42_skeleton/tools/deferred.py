@@ -24,6 +24,7 @@ from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
 from tai42_kit.monitoring import RunTraceRoot, open_lineage_span
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 
+from tai42_skeleton.app.instance import running_app
 from tai42_skeleton.authz.execution_identity import capture_fire_identity
 from tai42_skeleton.interactions.continuation_frame import continuation_frame
 from tai42_skeleton.interactions.deferred_run import deferred_run, parked_call_refusal
@@ -37,7 +38,7 @@ from tai42_skeleton.tools.stage_frames import current_record_frames
 if TYPE_CHECKING:
     from fastmcp.tools.base import Tool
 
-    from tai42_skeleton.app.instance import TaiMCP
+    from tai42_skeleton.app.server import TaiMCP
 
 
 class DeferredCallErrorResultError(FailedCallResultError):
@@ -115,9 +116,7 @@ class ToolCallKind:
 
         A failure before the tool's body began raises :class:`DeferredCallNotStartedError` around it.
         """
-        from tai42_skeleton.app.instance import build_app
-
-        app = build_app()
+        app = running_app()
         call = _DeferredToolCall(payload["tool"], app.fastmcp)
         try:
             await self._run(app, call, payload, idempotency_key)

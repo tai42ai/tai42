@@ -1,9 +1,9 @@
 """The running app's implementations of the serving-epoch build seams.
 
-:func:`~tai42_skeleton.app.epoch.build_and_swap_epoch` and
-:func:`~tai42_skeleton.app.epoch.build_and_discard_epoch` take each step as an injectable seam;
+:func:`~tai42_skeleton.app.epoch_build.build_and_swap_epoch` and
+:func:`~tai42_skeleton.app.epoch_build.build_and_discard_epoch` take each step as an injectable seam;
 these are the defaults they fall back to, each acting on the process's built app
-(``instance.app``). The epoch module resolves them on this module at call time.
+(``instance.app``). The epoch build resolves them on this module at call time.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ async def default_build_serving_app(epoch: Epoch) -> ASGIApp:
 
     if epoch.core is None:
         raise RuntimeError("the generation under construction has no serving core — rebuild() did not install one")
-    build_inner = serving_app_builder()
+    build_inner = serving_app_builder() or default_streamable_http_app
     inner = build_inner()
     lifespan_app = getattr(inner, "mcp_lifespan_app", inner)
     supervisor = SubAppLifespan(lifespan_app)

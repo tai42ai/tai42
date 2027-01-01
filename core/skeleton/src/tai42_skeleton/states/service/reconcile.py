@@ -28,7 +28,7 @@ from tai42_kit.states.templates import (
     validate_template,
 )
 from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_skeleton.states.service.base import _StatesServiceBase

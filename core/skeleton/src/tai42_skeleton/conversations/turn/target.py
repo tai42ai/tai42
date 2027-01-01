@@ -37,6 +37,7 @@ from tai42_skeleton.conversations.mode import effective_mode
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.pairing import Passthrough, classify
 from tai42_skeleton.conversations.persons import PersonErasingError
+from tai42_skeleton.conversations.session_taken import SessionTaken
 from tai42_skeleton.conversations.turn import pairing, session_turn, tool_turn
 from tai42_skeleton.conversations.turn.answer_media import write_answer
 from tai42_skeleton.conversations.turn.context import _conversation_attribution, _conversation_state_context
@@ -150,7 +151,7 @@ async def _target_outcome(
         if route.target_kind != "tool":
             with _target_running(route, intake, person, locales):
                 delivered = await session_turn._run_session_turn(route, text, record=intake, attachments=attachments)
-            if isinstance(delivered, session_turn.SessionTaken):
+            if isinstance(delivered, SessionTaken):
                 return _TargetTurn(delivered.outcome, "none", None, ("session", delivered.session_id))
             return _TargetTurn(delivered, "none", None, _route_target(route))
         try:

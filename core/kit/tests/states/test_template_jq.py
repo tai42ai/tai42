@@ -24,7 +24,8 @@ from tai42_kit.states.template_jq import (
     sibling_prelude,
 )
 from tai42_kit.utils.data.jq_errors import JqCompileError, JqProgramError
-from tai42_kit.utils.data.jq_library import build_library, pinned
+from tai42_kit.utils.data.jq_library import build_library
+from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.data.jq_util import compile_check
 
 pytestmark = pytest.mark.usefixtures("empty_jq_library")

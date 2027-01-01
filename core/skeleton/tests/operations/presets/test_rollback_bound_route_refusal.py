@@ -17,6 +17,7 @@ from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 
 from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.conversation_operations import serve_operations_manager
 from .conftest import _create, _manifest
 
 
@@ -33,11 +34,10 @@ class _RoutesManager:
 @pytest.fixture
 def routes(monkeypatch) -> _RoutesManager:
     import tai42_skeleton.conversations as conv_pkg
-    from tai42_skeleton.operations import conversations as conversation_ops
 
     manager = _RoutesManager()
     monkeypatch.setattr(conv_pkg, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(conversation_ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
     return manager
 
 

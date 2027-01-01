@@ -1,6 +1,6 @@
 """The refusal of an MCP selection change that would stop picking a tool something still uses.
 
-Every write of a server's selection passes :class:`~tai42_skeleton.config.service.ConfigService`: a
+Every write of a server's selection passes :class:`~tai42_skeleton.config.service.service.ConfigService`: a
 manifest write runs :func:`refuse_held_unpicks` on the stored document and the one it would persist, a
 write of a mounted server's settings :func:`refuse_unpicks` on the two selections. The check judges the
 write's candidate: the configuration it would persist and the env it would leave, with the stored
@@ -18,14 +18,10 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.manifest import selection_admits, union_tool_extensions
-from tai42_skeleton.operations.holders import (
-    JudgedConfig,
-    built_over_first,
-    rename_holders_by_tool,
-    used_by_refusal,
-)
+from tai42_skeleton.operations.holders import JudgedConfig, built_over_first, rename_holders_by_tool
 from tai42_skeleton.operations.listing_failure import listing_failure
 from tai42_skeleton.operations.reference_graph import StoredPresets
+from tai42_skeleton.ownership.holders import used_by_refusal
 from tai42_skeleton.tools.naming import is_served_under
 
 if TYPE_CHECKING:

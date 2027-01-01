@@ -11,13 +11,14 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
 from tai42_contract.conversations import ConversationRoute, door_channel
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import masked_value
 from tai42_skeleton.conversations.persons import thread_door
@@ -104,22 +105,6 @@ def _unique(ids: list[str]) -> list[str]:
     return list(dict.fromkeys(ids))
 
 
-async def _masks_reply(record: ConversationRecord) -> bool:
-    """Whether a pairing code in a reply to ``record``'s ask is masked: its route's target has multichannel on.
-
-    A route deleted since names no target, and the record's own statement of it holds.
-    """
-    # Deferred: both read this module.
-    from tai42_skeleton.conversations.cache import get_conversations_manager
-    from tai42_skeleton.conversations.turn.routing import _multichannel_context
-
-    route = await get_conversations_manager().get_route(record.route_name)
-    if route is None:
-        return record.multichannel
-    address = record.client_address
-    return await _multichannel_context(route, address=address, accountable=address) is not None
-
-
 class RecordSendMixin(RecordWriteMixin):
     """The send record's writes over the shared record layout."""
 
@@ -156,7 +141,7 @@ class RecordSendMixin(RecordWriteMixin):
         if record.ask is not None:
             keys.append(self.settings.keyspace.ask_send_key(record.ask.interaction_id))
             ask_ttl = str(route_settings(route, self.settings).answer_retention_ttl_seconds * 1000)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             written = int(
                 await eval_script(
                     r,
@@ -184,7 +169,7 @@ class RecordSendMixin(RecordWriteMixin):
         has left that index, so only a live send is moved.
         """
         key = self.settings.keyspace.status_index_key(DeliveryStatus.SENDING.value)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             return int(await awaited(r.zadd(key, {message_id: settle_deadline}, xx=True, ch=True))) == 1
 
     async def complete_send_record(self, record: ConversationRecord, *, route: ConversationRoute) -> SendPlacement:
@@ -210,7 +195,7 @@ class RecordSendMixin(RecordWriteMixin):
             self.settings.keyspace.message_ref_key(channel, our_identity, record.client_address, pid) for pid in ids
         )
         keys.extend(self.settings.keyspace.receipt_flag_key(channel, pid) for pid in ids)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -249,12 +234,14 @@ class RecordSendMixin(RecordWriteMixin):
         """
         if status not in (DeliveryStatus.FAILED, DeliveryStatus.OUTCOME_UNKNOWN):
             raise ValueError(f"a send record ends failed or outcome_unknown, got {status.value!r}")
-        retention = (await named_route_settings(record.route_name, self.settings)).answer_retention_ttl_seconds
+        retention = (
+            await named_route_settings(self.manager, record.route_name, self.settings)
+        ).answer_retention_ttl_seconds
         now = time.time()
         ended = record.model_copy(update={"delivery_status": status, "error": error, "updated_at": now})
         answered = record.model_copy(update={"delivery_status": DeliveryStatus.DELIVERED, "updated_at": now})
         keys, person = self._send_keys(record, status, sending_route=record.route_name)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,
@@ -290,7 +277,7 @@ class RecordSendMixin(RecordWriteMixin):
         due: list[ConversationRecord] = []
         unreadable: list[str] = []
         key = self.settings.keyspace.status_index_key(DeliveryStatus.SENDING.value)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             for member in await awaited(r.zrangebyscore(key, "-inf", now)):
                 message_id = _member(member)
                 hashed = await awaited(r.hgetall(self.settings.keyspace.record_key(message_id)))
@@ -322,7 +309,7 @@ class RecordSendMixin(RecordWriteMixin):
         ``None`` when the ask was sent outside any conversation, or its record expired. The row the
         id names may already be gone (its thread was forgotten); the caller reads it to know.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             raw = await awaited(r.get(self.settings.keyspace.ask_send_key(interaction_id)))
         return None if raw is None else _member(raw)
 
@@ -338,20 +325,22 @@ class RecordSendMixin(RecordWriteMixin):
             return None, None
         return message_id, await self.get_record(message_id)
 
-    async def record_ask_reply(self, interaction_id: str, reply: AskReply) -> tuple[AskReplyOutcome, str | None]:
+    async def record_ask_reply(
+        self, interaction_id: str, reply: AskReply, masks_reply: Callable[[ConversationRecord], Awaitable[bool]]
+    ) -> tuple[AskReplyOutcome, str | None]:
         """Record the participant's channel reply on the ask's send record.
 
         Answers ``("recorded", message_id)``, ``("gone", message_id)`` when the ask key names a row
         that no longer exists (its thread was forgotten), or ``("unknown", None)`` when no send
         record names the ask. A sensitive ask's reply is recorded without its body, and a pairing code
-        in any other is recorded masked where :func:`_masks_reply` holds. A reply moves a
+        in any other is recorded masked where ``masks_reply`` holds of the record. A reply moves a
         ``provisional``, ``failed`` or ``outcome_unknown`` record to ``delivered`` (it proves the
         question arrived), clearing a failed end's error.
         """
         message_id, record = await self.ask_send_record(interaction_id)
         if message_id is None:
             return "unknown", None
-        if reply.answer is not None and record is not None and await _masks_reply(record):
+        if reply.answer is not None and record is not None and await masks_reply(record):
             reply = reply.model_copy(update={"answer": masked_value(reply.answer)})
         for _attempt in range(_ASK_REPLY_ATTEMPTS):
             if record is None:
@@ -382,7 +371,9 @@ class RecordSendMixin(RecordWriteMixin):
             content = ""
         else:
             raise RuntimeError(f"send record {record.message_id} is in {status.value!r}, a state a send never takes")
-        retention = (await named_route_settings(record.route_name, self.settings)).answer_retention_ttl_seconds
+        retention = (
+            await named_route_settings(self.manager, record.route_name, self.settings)
+        ).answer_retention_ttl_seconds
         now = time.time()
         keys = self._record_keys(record.message_id, DeliveryStatus.DELIVERED)
         ref = ""
@@ -395,7 +386,7 @@ class RecordSendMixin(RecordWriteMixin):
                 keyspace.message_ref_key(channel, record.our_identity, record.client_address, reply.medium_message_id)
             )
             ref = "1"
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
                     r,

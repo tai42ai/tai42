@@ -33,8 +33,9 @@ from tai42_contract.agent_kinds import AskAnswered, AskExpired, AskOutcome, AskW
 from tai42_contract.interactions import AskAnswer
 
 from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
-from tai42_skeleton.interactions.withdrawal import CANCELLED_CAUSE, withdraw_session_ask
+from tai42_skeleton.interactions.cancel_response import CANCEL_ANSWERED_BY, CANCELLED_CAUSE
+from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
+from tai42_skeleton.interactions.withdrawal import withdraw_session_ask
 from tai42_skeleton.sessions.actor.held import HeldSession
 from tai42_skeleton.sessions.actor.turn_stop import stop_turn
 from tai42_skeleton.sessions.ask_end_events import ASK_ANSWERED_EVENT, ASK_EXPIRED_EVENT, ASK_WITHDRAWN_EVENT

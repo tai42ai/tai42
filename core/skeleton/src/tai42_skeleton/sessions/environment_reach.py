@@ -10,7 +10,7 @@ from __future__ import annotations
 from tai42_contract.sessions import TemplateEnvironment
 from tai42_kit.sandbox.settings import sandbox_settings
 
-from tai42_skeleton.operations.limits import EnvironmentReach
+from tai42_skeleton.operations.limits.defaults import EnvironmentReach
 from tai42_skeleton.sessions.kind_registry import kind_takes_custom_image
 
 _BASE_REACH_REFUSAL = "your environment reach is the base image only; packages or an image are not yours to set"

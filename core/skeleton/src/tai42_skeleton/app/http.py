@@ -26,7 +26,9 @@ from tai42_skeleton.app.mount_map import (
 )
 from tai42_skeleton.app.raw_path_route import RawPathRoute, SpaFallbackRoute
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.app.route_registry import CORE_OWNER, MOUNT_METHODS, RouteOwner, route_registry
+from tai42_skeleton.app.route_registry.metadata import CORE_OWNER, RouteOwner
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.route_action import MOUNT_METHODS
 from tai42_skeleton.app.sub_mcp_app import SUB_MCP_DOOR
 from tai42_skeleton.app.writer_exit import WorkerLeavingError, current_writer_exit_scope
 from tai42_skeleton.plugins.settings import hosted_ui_settings
@@ -35,7 +37,7 @@ from tai42_skeleton.settings.public_base_url import public_base_url_settings
 if TYPE_CHECKING:
     from tai42_contract.app import DeclaredRouteMetadata
 
-    from tai42_skeleton.app.route_registry import RouteAction
+    from tai42_skeleton.app.route_registry.route_action import RouteAction
     from tai42_skeleton.app.server import TaiMCP
 
 
@@ -321,7 +323,7 @@ class HttpSurface:
         path, so an unknown one falls to the router's native 404 and a known route keeps its 405;
         the route's ``custom_route`` registration and methods are unchanged — only its match narrows,
         and its route-registry row is marked the same way
-        (:meth:`~tai42_skeleton.app.route_registry.RouteRegistry.mark_control_plane_excluded`) so every
+        (:meth:`~tai42_skeleton.app.route_registry.registry.RouteRegistry.mark_control_plane_excluded`) so every
         table attributing a request to it excludes the control plane too. Called AFTER the route is
         registered and idempotent: a route
         already a :class:`SpaFallbackRoute` is left as it is.

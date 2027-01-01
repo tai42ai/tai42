@@ -9,7 +9,7 @@ from _regprobe import register_route
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from tai42_skeleton.app.route_registry import RouteOwner
+from tai42_skeleton.app.route_registry.metadata import RouteOwner
 
 OWNER = RouteOwner(kind="plugin", owner_ref="fixture/accounts", item_name="login")
 

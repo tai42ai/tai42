@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.team_things import out_of_reach

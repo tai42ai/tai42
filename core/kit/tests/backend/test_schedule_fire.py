@@ -25,7 +25,7 @@ from tai42_kit.backend.schedule_fire import ScheduleExpressionError
 from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.interactions.start_program import StartProgramError
 from tai42_kit.utils.data import JqEvaluationError
-from tai42_kit.utils.data.jq_library import current_library
+from tai42_kit.utils.data.jq_library_provider import current_library
 from tai42_kit.utils.data.jq_library_testing import BrokenLibrary, OwnerViews, provider_bound
 from tai42_kit.utils.state_context import current_state_context
 

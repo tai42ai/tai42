@@ -31,7 +31,7 @@ from tai42_kit.settings import (
     settings_cache,
     settings_registrations,
 )
-from tai42_kit.settings.registry import registered_only
+from tai42_kit.settings.testing import registered_only
 
 
 @pytest.fixture(autouse=True)

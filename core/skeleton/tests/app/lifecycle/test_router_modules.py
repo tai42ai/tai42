@@ -262,7 +262,7 @@ def test_load_all_routes_uses_the_effective_set_when_started_and_whole_package_o
     """The shared importer chooses its universe: a bound+STARTED app enumerates its
     manifest's effective router set and must NEVER fall back to the whole-package importer;
     an unbound (offline spec-harness) process MUST use it."""
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry import scan
 
     # Started case: the whole-package importer must not run — the effective set is the
     # universe. Patched inside the context so start()'s own router import is untouched.
@@ -273,17 +273,17 @@ def test_load_all_routes_uses_the_effective_set_when_started_and_whole_package_o
 
     async def run_started() -> None:
         async with app.app_context(manifest):
-            monkeypatch.setattr(rr, "_import_all_router_modules", _forbidden)
-            rr.load_all_routes()  # no raise: the effective set is enumerated directly
+            monkeypatch.setattr(scan, "_import_all_router_modules", _forbidden)
+            scan.load_all_routes()  # no raise: the effective set is enumerated directly
 
     asyncio.run(run_started())
 
     # Offline case: with no deployment bound, the whole-package importer MUST run.
     calls: list[int] = []
-    monkeypatch.setattr(rr, "_import_all_router_modules", lambda: calls.append(1))
+    monkeypatch.setattr(scan, "_import_all_router_modules", lambda: calls.append(1))
     # Unbound for the call: no started deployment answers effective_router_modules().
     with tai42_app.bound(None):
-        rr.load_all_routes()
+        scan.load_all_routes()
     assert calls == [1]
 
 
@@ -298,7 +298,7 @@ def test_load_all_routes_leaves_the_bound_app_exactly_as_it_found_it(monkeypatch
     """
     from types import SimpleNamespace
 
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry import scan
 
     imports: list[str] = []
 
@@ -307,15 +307,15 @@ def test_load_all_routes_leaves_the_bound_app_exactly_as_it_found_it(monkeypatch
         # bound while it runs.
         imports.append(type(tai42_app.http._app).__name__)  # pyright: ignore[reportAttributeAccessIssue]
 
-    monkeypatch.setattr(rr, "_import_all_router_modules", _record_universe_app)
+    monkeypatch.setattr(scan, "_import_all_router_modules", _record_universe_app)
 
     partial = SimpleNamespace(storage="fake-storage")
     with tai42_app.bound(partial):
-        rr.load_all_routes()
+        scan.load_all_routes()
         assert tai42_app.storage == "fake-storage"
 
     with tai42_app.bound(None):
-        rr.load_all_routes()
+        scan.load_all_routes()
         with pytest.raises(AttributeError, match="accessed before bind"):
             _ = tai42_app.storage
 

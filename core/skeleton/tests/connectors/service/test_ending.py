@@ -15,7 +15,6 @@ from tai42_kit.time_testing import park_until
 from tai42_skeleton.connectors import connection_steps
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.connectors.service.connection_service import start_connect
 from tai42_skeleton.connectors.service.connection_service.ending import (
     changed_text,
     deleted_text,
@@ -24,6 +23,7 @@ from tai42_skeleton.connectors.service.connection_service.ending import (
     read_ending,
     settle_ended,
 )
+from tai42_skeleton.connectors.service.connection_service.start import start_connect
 
 from ..conftest import CID, CID2, OWNER, make_form_record, make_oauth_descriptor, make_oauth_record
 from .conftest import ORIGIN, install_in_place, recording_order, two_way_descriptor
@@ -39,7 +39,7 @@ def _states(records) -> dict[str, tuple[str, str | None, str | None]]:
 
 
 async def test_every_connection_of_the_connector_is_ended_and_let_go_of(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record()
     records[CID2] = make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared")
     records[CID3] = make_form_record(connection_id=CID3, connector_id="acme", owner="user:carol")
@@ -66,7 +66,7 @@ async def test_every_connection_of_the_connector_is_ended_and_let_go_of(harness,
 
 @pytest.mark.parametrize("in_a_transaction", [False, True])
 async def test_an_ended_connection_stands_as_long_as_its_connector_declares(harness, in_a_transaction: bool):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hour = timedelta(hours=1)
     descriptor = make_oauth_descriptor().model_copy(update={"session_ttl": hour})
     install_in_place(descriptor)
@@ -86,7 +86,7 @@ async def test_an_ended_connection_stands_as_long_as_its_connector_declares(harn
 
 
 async def test_a_connection_already_revoked_is_not_ended_again(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     held = make_oauth_record(state="revoked").rewritten({"state_text": "before", "vendor_revocation": "failed"})
     records[CID] = held
     order = recording_order(monkeypatch, store)
@@ -96,7 +96,7 @@ async def test_a_connection_already_revoked_is_not_ended_again(harness, monkeypa
 
 
 async def test_the_connections_are_let_go_of_by_what_stood_before_the_act(harness):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     records[CID] = make_form_record(connector_id="acme")
     let_go: list[str] = []
 
@@ -115,7 +115,7 @@ async def test_the_connections_are_let_go_of_by_what_stood_before_the_act(harnes
 
 
 async def test_an_act_ends_them_in_its_own_transaction_and_waits_for_no_service(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record()
     await store.get(CID)
     order = recording_order(monkeypatch, store)
@@ -143,7 +143,7 @@ async def test_an_act_ends_them_in_its_own_transaction_and_waits_for_no_service(
 
 
 async def test_an_act_rolled_back_ends_nothing(harness):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     held = make_oauth_record()
     records[CID] = held
     ending = await read_ending(make_oauth_descriptor())
@@ -159,7 +159,7 @@ async def test_an_act_rolled_back_ends_nothing(harness):
 
 
 async def test_the_owner_connects_again_at_once_and_the_late_answer_touches_nothing_of_it(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(two_way_descriptor())
     records[CID] = make_oauth_record()
     recording_order(monkeypatch, store)
@@ -175,7 +175,7 @@ async def test_the_owner_connects_again_at_once_and_the_late_answer_touches_noth
 
 
 async def test_an_answer_that_comes_after_the_connection_was_remade_is_not_written(harness, monkeypatch):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     records[CID] = make_oauth_record()
 
     async def remade_meanwhile(*, descriptor, resolved, client, token):
@@ -188,7 +188,7 @@ async def test_an_answer_that_comes_after_the_connection_was_remade_is_not_writt
 
 
 async def test_one_that_fails_to_be_let_go_of_stops_no_other(harness, monkeypatch, caplog):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record()
     records[CID2] = make_oauth_record(connection_id=CID2, owner=BOB)
     store.blobs[CID] = b"sealed by a key that is gone"

@@ -7,8 +7,8 @@ from dataclasses import replace
 from typing import Any
 
 from tai42_contract.manifest import TaiMCPConfig
+from tai42_kit.clients.impl.mcp import FastMCPClient
 
-from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.lifecycle.component_import import take_up_connectors
 from tai42_skeleton.app.lifecycle.mcp_probe import skipped_rows
 from tai42_skeleton.app.lifecycle.state import LifecycleState
@@ -239,7 +239,7 @@ class McpReloadMixin(LifecycleState):
         # per event loop; this runs on the serving loop, whose pool dispatch uses. A command server's
         # processes end only at a bind that follows a listing: bound again from the same one, they serve on.
         if not self._bound_from_its_listing(title, config):
-            await evict_pooled_sessions(title, _lifecycle.FastMCPClient())
+            await evict_pooled_sessions(title, FastMCPClient())
 
         # Clean reload: drop any tools this MCP previously bound, then rebind.
         old_bound = set(self._mcp_bound_tools.get(title, set()))
@@ -359,5 +359,5 @@ class McpReloadMixin(LifecycleState):
             await self.preset_manager.reconcile_bases(set(bound))
             await self._session_registry.emit_list_changed("tool")
         # Last, so a close that fails leaves no tool bound.
-        await evict_pooled_sessions(title, _lifecycle.FastMCPClient())
+        await evict_pooled_sessions(title, FastMCPClient())
         return {"title": title, "status": "ok", "removed": bound}

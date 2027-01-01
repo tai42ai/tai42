@@ -11,7 +11,8 @@ from dataclasses import dataclass
 
 from tai42_contract.access_control.models import PrincipalKind
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL, bound_identity
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.user import bound_identity
 from tai42_skeleton.operations.accounts_members import member_claiming
 
 

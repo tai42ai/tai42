@@ -26,7 +26,8 @@ from tai42_kit.sandbox.port_stream import PortBackend
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until
 
-from tai42_skeleton.operations.limits import Person, effective
+from tai42_skeleton.operations.limits import effective
+from tai42_skeleton.operations.limits.person import Person
 from tai42_skeleton.ownership import check
 from tai42_skeleton.publications import app_runtime
 from tai42_skeleton.publications.app_lanes import workspace_key

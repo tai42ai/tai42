@@ -16,10 +16,11 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, 
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
@@ -88,7 +89,7 @@ async def test_the_turn_task_runs_in_a_fresh_root_context(conversations_env, mon
     try:
         with tool_call_frame(name="caller_run"):
             caller_run_id = get_run_delivery_id()
-            message_id = await turn_module.accept(
+            message_id = await intake_module.accept(
                 "twilio",
                 "+15550001111",
                 "+15550002222",
@@ -139,7 +140,7 @@ async def test_record_delivery_status_confirms_provisional(conversations_env, mo
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     _wire_tool(monkeypatch, echo)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -291,7 +292,7 @@ async def test_redrive_races_executor_delivers_once(conversations_env, monkeypat
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     posted: list = []
 
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
     now = time.time()
 
     record = ConversationRecord(
@@ -339,7 +340,7 @@ async def test_the_wait_paths_claim_locks_out_a_racing_callback_delivery(convers
     _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
     posted: list = []
 
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
     now = time.time()
 
     await create_record(
@@ -401,7 +402,7 @@ async def test_a_boot_redrive_leaves_a_live_peers_in_flight_turn_alone(conversat
     serve_tool(monkeypatch, agent)
     store = _store()
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -413,7 +414,7 @@ async def test_a_boot_redrive_leaves_a_live_peers_in_flight_turn_alone(conversat
     )
     await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await asyncio.sleep(0)
 
     # Still at intake, and nothing was sent: the live turn was left to the worker running it.
@@ -445,7 +446,7 @@ async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expir
     serve_tool(monkeypatch, agent)
     store = _store()
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -462,7 +463,7 @@ async def test_a_running_turn_refreshes_its_intake_lease_past_the_original_expir
     await asyncio.sleep(2.3)
     assert await _intake_lease_expiry(conversations_env, message_id) == pytest.approx(at_accept + 2, abs=0.001)
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await asyncio.sleep(0)
     mid_turn = await store.get_record(message_id)
     assert mid_turn is not None
@@ -491,7 +492,7 @@ async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(convers
     serve_tool(monkeypatch, agent)
     store = _store()
 
-    running = await turn_module.accept(
+    running = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -503,7 +504,7 @@ async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(convers
     )
     await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
     # Same address, so the second message queues behind the first on the thread's FIFO.
-    queued = await turn_module.accept(
+    queued = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -524,7 +525,7 @@ async def test_a_turn_queued_behind_the_caps_keeps_its_intake_lease_live(convers
         assert await _intake_lease_expiry(conversations_env, message_id) == pytest.approx(
             at_accept[message_id] + 2, abs=0.001
         )
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await asyncio.sleep(0)
 
     for message_id in (running, queued):

@@ -17,14 +17,11 @@ from tai42_contract.connectors.models import ConnectionRecord
 from tai42_contract.connectors.service import ConnectionConflictError, FlowOperation, StartConnectResult
 
 from tai42_skeleton.connectors.oauth import client as oauth_client
-from tai42_skeleton.connectors.service.connection_service import (
-    complete_connect,
-    patch_sub_services,
-    start_connect,
-    start_reconnect,
-    write_sharing,
-)
 from tai42_skeleton.connectors.service.connection_service import replacement as replacement_mod
+from tai42_skeleton.connectors.service.connection_service.complete import complete_connect
+from tai42_skeleton.connectors.service.connection_service.patch import patch_sub_services
+from tai42_skeleton.connectors.service.connection_service.share import write_sharing
+from tai42_skeleton.connectors.service.connection_service.start import start_connect, start_reconnect
 
 from ..conftest import CID, CID2, OWNER, make_form_record, make_oauth_record
 from .conftest import (
@@ -76,7 +73,7 @@ def _assert_replaced(record: ConnectionRecord, reasons: set[str], vendor_revocat
 
 @pytest.mark.parametrize("lapsed", [False, True], ids=["working", "lapsed"])
 async def test_a_share_replaces_another_administrators_shared_connection(harness, monkeypatch, lapsed):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_shared_slot(
         store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"), lapsed=lapsed
     )
@@ -94,7 +91,7 @@ async def test_a_share_replaces_another_administrators_shared_connection(harness
 
 
 async def test_a_form_holder_is_replaced_with_nothing_sent_and_no_vendor_revocation(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_shared_slot(store, records, make_form_record(connection_id=CID2, owner=BOB, visibility="shared"))
     order = recording_order(monkeypatch, store)
     before = datetime.now(UTC)
@@ -107,7 +104,7 @@ async def test_a_form_holder_is_replaced_with_nothing_sent_and_no_vendor_revocat
 async def test_a_revoke_the_vendor_refuses_stops_nothing_and_is_read_on_the_replaced_record(
     harness, monkeypatch, caplog
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
     order = recording_order(monkeypatch, store, outcome="failed")
     before = datetime.now(UTC)
@@ -119,7 +116,7 @@ async def test_a_revoke_the_vendor_refuses_stops_nothing_and_is_read_on_the_repl
 
 
 async def test_a_holder_whose_sign_in_the_connector_no_longer_offers_is_replaced(harness, monkeypatch, caplog):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(without_its_sign_in())
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
     order = recording_order(monkeypatch, store)
@@ -132,7 +129,7 @@ async def test_a_holder_whose_sign_in_the_connector_no_longer_offers_is_replaced
 
 
 async def test_the_owners_own_share_replaces_their_own_shared_connection(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, visibility="shared"))
     own = make_oauth_record(connection_id=CID)
     hold_the_private_slot(store, records, own)
@@ -148,7 +145,7 @@ async def test_the_owners_own_share_replaces_their_own_shared_connection(harness
 
 
 async def test_the_shared_one_shared_again_is_answered_unchanged(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     held = make_oauth_record(connection_id=CID, visibility="shared")
     hold_the_shared_slot(store, records, held)
     order = recording_order(monkeypatch, store)
@@ -159,7 +156,7 @@ async def test_the_shared_one_shared_again_is_answered_unchanged(harness, monkey
 
 
 async def test_a_share_that_loses_the_slot_to_another_share_replaces_that_one_too(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
     rival = make_form_record(connection_id=CID3, connector_id="acme", owner=BOB, visibility="shared")
     order = recording_order(monkeypatch, store)
@@ -191,7 +188,7 @@ async def test_a_share_that_loses_the_slot_to_another_share_replaces_that_one_to
 async def test_a_replaced_record_beside_its_owners_private_one_holds_no_slot_and_its_reconnect_meets_the_409(
     harness, monkeypatch
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID3, owner=BOB))
     recording_order(monkeypatch, store)
@@ -204,7 +201,7 @@ async def test_a_replaced_record_beside_its_owners_private_one_holds_no_slot_and
 
 
 async def test_a_replaced_record_its_owner_holds_alone_takes_the_private_slot_and_reconnects(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
     recording_order(monkeypatch, store)
     await _share(records, make_oauth_record(connection_id=CID))
@@ -214,7 +211,7 @@ async def test_a_replaced_record_its_owner_holds_alone_takes_the_private_slot_an
 
 
 async def test_a_name_that_cannot_be_read_leaves_the_holder_untouched_with_no_revoke_sent(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     holder = make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared")
     hold_the_shared_slot(store, records, holder)
     order = recording_order(monkeypatch, store)
@@ -233,7 +230,7 @@ async def test_a_name_that_cannot_be_read_leaves_the_holder_untouched_with_no_re
 async def test_a_replaced_records_consent_toggle_beside_its_owners_private_one_is_refused_at_its_start(
     harness, monkeypatch
 ):
-    _, records, store, flows, _, _ = harness
+    records, store, flows, _, _ = harness
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID3, owner=BOB))
     recording_order(monkeypatch, store)
@@ -249,7 +246,7 @@ async def test_a_replaced_records_consent_toggle_beside_its_owners_private_one_i
 async def test_a_replaced_records_completion_beside_its_owners_private_one_meets_the_409_and_revokes_its_fresh_grant(
     harness, monkeypatch, caplog, operation
 ):
-    _, records, store, flows, _, _ = harness
+    records, store, flows, _, _ = harness
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
     order = recording_order(monkeypatch, store)
     await _share(records, make_oauth_record(connection_id=CID))
@@ -302,7 +299,7 @@ async def _replaced_beside_a_holder_that_lapsed(
 async def test_a_replaced_record_whose_owners_lapsed_private_record_holds_the_slot_purges_it_and_takes_the_slot(
     harness, monkeypatch
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
     hold_the_private_slot(store, records, _lapsed_private(), lapsed=True)
     order = recording_order(monkeypatch, store)
@@ -323,7 +320,7 @@ async def test_a_replaced_record_whose_owners_lapsed_private_record_holds_the_sl
 async def test_a_refused_revoke_of_the_lapsed_holder_is_a_warning_and_the_replacement_goes_through(
     harness, monkeypatch, caplog
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_shared_slot(store, records, make_oauth_record(connection_id=CID2, owner=BOB, visibility="shared"))
     hold_the_private_slot(store, records, _lapsed_private(), lapsed=True)
     recording_order(monkeypatch, store, outcome="failed")
@@ -338,7 +335,7 @@ async def test_a_refused_revoke_of_the_lapsed_holder_is_a_warning_and_the_replac
 async def test_a_replaced_records_reconnect_beside_a_holder_that_lapsed_purges_it_and_claims_the_slot(
     harness, monkeypatch, caplog, outcome
 ):
-    _, records, store, flows, _, _ = harness
+    records, store, flows, _, _ = harness
     order = await _replaced_beside_a_holder_that_lapsed(records, store, monkeypatch, outcome)
     started = await start_reconnect(connection_id=CID2, way=None, fields={}, return_url=None, origin=ORIGIN)
     assert isinstance(started, StartConnectResult)
@@ -361,7 +358,7 @@ async def test_a_replaced_records_reconnect_beside_a_holder_that_lapsed_purges_i
 async def test_a_replaced_records_reconnect_under_a_form_way_beside_a_holder_that_lapsed_purges_it_at_the_rewrite(
     harness, monkeypatch, caplog, outcome
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(two_way_descriptor())
     order = await _replaced_beside_a_holder_that_lapsed(records, store, monkeypatch, outcome)
     with caplog.at_level(logging.WARNING, logger=PURGE_LOGGER):
@@ -380,7 +377,7 @@ async def test_a_replaced_records_reconnect_under_a_form_way_beside_a_holder_tha
 async def test_a_replaced_records_consent_toggle_beside_a_holder_that_lapsed_purges_it_at_the_completion(
     harness, monkeypatch, caplog, outcome
 ):
-    _, records, store, flows, _, _ = harness
+    records, store, flows, _, _ = harness
     order = await _replaced_beside_a_holder_that_lapsed(records, store, monkeypatch, outcome)
     started = await patch_sub_services(connection_id=CID2, desired=["mail", "cal"], return_url=None, origin=ORIGIN)
     assert started.consent_required
@@ -400,7 +397,7 @@ async def test_a_replaced_records_consent_toggle_beside_a_holder_that_lapsed_pur
 
 
 async def test_an_inline_toggle_of_a_record_holding_no_slot_claims_nothing(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     order = await _replaced_beside_a_holder_that_lapsed(records, store, monkeypatch)
     records[CID2] = records[CID2].rewritten({"enabled_sub_services": ["mail", "cal"]})
     result = await patch_sub_services(connection_id=CID2, desired=["mail"], return_url=None, origin=ORIGIN)
@@ -413,7 +410,7 @@ async def test_an_inline_toggle_of_a_record_holding_no_slot_claims_nothing(harne
 async def test_the_owners_connect_beside_a_replaced_record_and_a_holder_that_lapsed_purges_the_holder(
     harness, monkeypatch
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(two_way_descriptor())
     order = await _replaced_beside_a_holder_that_lapsed(records, store, monkeypatch)
     made = await start_connect(

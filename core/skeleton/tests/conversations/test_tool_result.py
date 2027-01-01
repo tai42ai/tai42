@@ -17,10 +17,13 @@ from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED, RunTerminalFa
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._fakes.reply_texts import reply_texts_in
 
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import tool_result as tool_result_module
 from tai42_skeleton.interactions import terminal_failure as terminal_failure_module
 from tai42_skeleton.states.context import current_state_context
@@ -57,7 +60,7 @@ async def test_a_raised_failure_is_an_error_turn(conversations_env, monkeypatch,
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, _raise({"status": status, "result": {"reply": "half-finished"}}))
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -102,7 +105,7 @@ async def test_a_raised_failures_payload_is_recorded_whole_and_opaque(conversati
         ),
     )
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -132,7 +135,7 @@ async def test_a_raised_failures_payload_is_capped_with_a_truncation_marker(conv
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, _raise({"status": "error", "error": "boom-" + "x" * 10_000}))
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -163,7 +166,7 @@ async def test_a_raised_failure_uses_the_route_reply_texts_error(conversations_e
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, _raise({"status": "aborted", "result": {"reply": "half-finished"}}))
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -191,7 +194,7 @@ async def test_a_returned_dict_with_a_status_key_is_delivered_as_a_success(conve
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: {"status": status, "result": {"reply": "the real answer"}})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -224,7 +227,7 @@ async def test_a_parked_typed_value_ends_the_turn_silently(conversations_env, mo
     _wire(monkeypatch, FakeManager(route), channel)
     _wire_tool(monkeypatch, lambda kw: _park())
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -267,7 +270,7 @@ async def test_a_mapping_failure_logs_the_value_free_result_shape(conversations_
     _wire_tool(monkeypatch, lambda kw: envelope)
 
     with caplog.at_level(logging.ERROR, logger=_TURN_LOGGER):
-        message_id = await turn_module.accept(
+        message_id = await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -318,7 +321,7 @@ async def test_a_result_that_maps_to_no_reply_leaves_none_of_its_content_in_the_
     _wire_tool(monkeypatch, lambda kw: [{"message": "hello", "note": secret}])
 
     with caplog.at_level(logging.DEBUG):
-        message_id = await turn_module.accept(
+        message_id = await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -407,7 +410,7 @@ async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(conv
 
     _wire_tool(monkeypatch, _pause)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -425,7 +428,7 @@ async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(conv
     assert channel.sends == []
     assert len(bound) == 1
     address, park_context = bound[0]
-    assert address.tool == turn_module.DELIVER_TOOL_COMPLETION_NAME
+    assert address.tool == DELIVER_TOOL_COMPLETION_NAME
     assert park_context is not None
     thread_id = park_context.thread
     assert thread_id == "bridge:tool-line:+15550002222"
@@ -435,7 +438,7 @@ async def test_a_parked_typed_value_binds_completion_and_delivers_on_resume(conv
     from tai42_skeleton.runs.chokepoint import delivery_fire
 
     with delivery_fire("c-resume"):
-        out = await turn_module.deliver_tool_completion(
+        out = await completion_delivery_module.deliver_tool_completion(
             thread_id=thread_id,
             route_name="tool-line",
             client_address="+15550002222",
@@ -464,9 +467,9 @@ async def test_a_parked_typed_value_over_the_api_door_delivers_a_silent_marker(c
     async def _post(url, body, signature, timeout_seconds):
         return 200
 
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _post)
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "tool-api", "user-7", "hi", "alice", wait_seconds=WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()

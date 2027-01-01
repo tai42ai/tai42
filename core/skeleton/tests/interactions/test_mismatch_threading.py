@@ -22,14 +22,13 @@ from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels.inbound import InboundAnswerOutcome, InboundBridge, handle_inbound_answer
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions import InteractionStore, ask, callback_claim
-from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.hooks_manager import RecordingHooksManager
-from .._interactions_store import configure_interactions_store
+from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings
 
 _PUBLIC_BASE = "https://host.example"
 
@@ -88,12 +87,12 @@ def _interactions_store_configured(monkeypatch):
 @pytest.fixture
 def wired(monkeypatch, fake_client_ctx, register_channel):
     """Bind the app + a capturing channel over a shared correlation store, and wire the
-    helper's settings/redis and the ladder's claim/accept/hooks/public-base seams."""
+    ask's settings/redis and the ladder's claim/accept/hooks/public-base seams."""
     # The helper mints and the ladder pins the callback host from the SAME public base.
     set_public_base_url(monkeypatch, _PUBLIC_BASE)
     settings = InteractionsSettings()
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
 
     monkeypatch.setattr(callback_claim, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(callback_claim, "interactions_settings", lambda: settings)
@@ -124,7 +123,7 @@ def wired(monkeypatch, fake_client_ctx, register_channel):
 
     monkeypatch.setattr(app, "_conversation_accept", _fake_accept)
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
 
     register_channel("cap", channel)
     return SimpleNamespace(

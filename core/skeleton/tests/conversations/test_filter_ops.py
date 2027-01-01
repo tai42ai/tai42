@@ -11,7 +11,7 @@ import time
 import pytest
 from tai42_contract.ownership import RecordOutOfReachError
 
-from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import record_query as record_query_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
@@ -100,7 +100,7 @@ async def test_thread_listing_filters_by_address(routed_record_store):
 
 @pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_the_thread_envelope_carries_the_truncated_field(routed_record_store, monkeypatch):
-    monkeypatch.setattr(records_module, "_FILTER_THREAD_SCAN", 1)
+    monkeypatch.setattr(record_query_module, "_FILTER_THREAD_SCAN", 1)
     now = time.time()
     for index in range(3):
         await create_record(

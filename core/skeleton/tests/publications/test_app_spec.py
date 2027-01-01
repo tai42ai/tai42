@@ -11,7 +11,9 @@ from tai42_contract.sandbox import SandboxRefusedError
 from tai42_contract.sandbox.models import PreparedEnvironment, SandboxNetwork
 from tai42_contract.versioning.models import ActiveVersion
 
-from tai42_skeleton.operations.limits import Person, PersonLimitsOverride, effective
+from tai42_skeleton.operations.limits import effective
+from tai42_skeleton.operations.limits.person import Person
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from tai42_skeleton.ownership import check
 from tai42_skeleton.publications.app_rows import Lane
 from tai42_skeleton.publications.app_spec import app_session_spec

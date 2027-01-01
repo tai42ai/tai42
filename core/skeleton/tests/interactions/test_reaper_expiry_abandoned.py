@@ -45,10 +45,10 @@ def captured(monkeypatch):
 
 @pytest.fixture
 def hooks(monkeypatch):
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     recording = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: recording)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: recording)
     return recording
 
 

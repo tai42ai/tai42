@@ -32,7 +32,7 @@ from typing import Any, NamedTuple
 from pydantic_settings import BaseSettings, EnvSettingsSource
 from pydantic_settings.sources.utils import parse_env_vars
 
-from tai42_kit.settings.base import fold_env_name, present_env_value
+from tai42_kit.settings.field_values import fold_env_name, present_env_value
 from tai42_kit.settings.reader_descriptions import EnvReader
 from tai42_kit.settings.registry import (
     _REGISTRY,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs.spawn import live_attempt_ids
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
 from .conftest import all_runs, hook
@@ -21,7 +21,7 @@ async def test_an_offloop_accept_keeps_due_jobs_the_sweep_runs(backend, world, h
     for run in kept:
         assert (run.status, run.attempts, run.claimed_by, run.lease_until) == ("pending", 0, None, None)
         assert run.next_attempt_at == clock.t
-    assert runtime.live_attempt_ids() == frozenset()
+    assert live_attempt_ids() == frozenset()
     assert world.tools.calls == []
 
     hook_runs.back_on_serving_loop()

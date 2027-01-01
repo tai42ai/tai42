@@ -70,13 +70,10 @@ from tai42_kit.utils.client_address import (
     warn_if_proxy_trust_undeclared,
 )
 
-from tai42_skeleton.app.route_registry import (
-    GenerationView,
-    RouteMatcher,
-    RouteMatcherTable,
-    RouteMetadata,
-    route_registry,
-)
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcher, RouteMatcherTable
 from tai42_skeleton.middleware.audit_log import UNAUTHENTICATED, UNMATCHED_ROUTE, emit_audit_line
 from tai42_skeleton.routers.paths import HEALTH_PATH, READY_PATH
 from tai42_skeleton.settings.audit_log import audit_log_settings

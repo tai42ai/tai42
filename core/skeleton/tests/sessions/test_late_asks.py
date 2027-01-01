@@ -20,7 +20,7 @@ from tai42_contract.tools import RetryLevel
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
-from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.interactions.ask.shape import AskShape
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import ask_ends, asks, turn_end, turns
 from tai42_skeleton.sessions.actor import held as held_module

@@ -21,13 +21,12 @@ from tai42_contract.access_control import (
 from tai42_contract.access_control.models import AccessPolicy
 
 from tai42_skeleton.access_control import management
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.standing import StandingDenied, resolve_standing
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.authz.execution import (
     RUNS_AS_NOT_HELD,
-    IdentityAuthorityError,
     RunsAsWriteError,
     assert_identity_carries_authority,
     held_key_policy,
@@ -35,6 +34,7 @@ from tai42_skeleton.authz.execution import (
 )
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
 from tai42_skeleton.authz.execution_identity import get_execution_identity
+from tai42_skeleton.authz.refusals import IdentityAuthorityError
 from tai42_skeleton.operations.errors import (
     ForbiddenError,
     NotFoundError,

@@ -28,6 +28,7 @@ from tai42_skeleton.operations.presets import rename as rename_door
 from tai42_skeleton.operations.presets.displace import displace_record
 from tai42_skeleton.operations.presets.ownership import preset_registration
 from tai42_skeleton.operations.reference_graph import StoredPresets
+from tai42_skeleton.ownership import principal_end
 from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.end_rows import (
     EndParty,
@@ -172,7 +173,7 @@ async def stored_preset(acts_world: ActsWorld, monkeypatch: pytest.MonkeyPatch) 
         return await JudgedConfig.build(await StoredPresets.read(), {}, {})
 
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
-    monkeypatch.setattr(JudgedConfig, "live", no_setting_names_one)
+    monkeypatch.setattr(principal_end, "live_judged_config", no_setting_names_one)
     instance.app.ownership.register(preset_registration())
     name = f"relay_{uuid.uuid4().hex[:8]}"
     await store_preset_body(name, "echo", ownership={**DEPLOYMENT_PRESET_FIELDS, "owner": acts_world.maker})

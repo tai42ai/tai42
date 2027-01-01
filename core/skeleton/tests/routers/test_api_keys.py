@@ -44,7 +44,7 @@ from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations import api_keys as operations_api_keys
+from tai42_skeleton.operations.api_keys import capabilities, keys, me, ownership, policy_history
 from tai42_skeleton.routers import api_keys
 
 from .._fakes.access_control_gate import set_access_control
@@ -324,7 +324,7 @@ async def test_create_claim_link_non_owner_is_403(store: _Fakes, monkeypatch: py
         # A non-admin caller who neither owns nor IS the resolved key.
         return Caller(caller_id="mallory", policy=AccessPolicy(scopes=["read"]), is_admin=False, owner_claim=None)
 
-    monkeypatch.setattr(operations_api_keys, "resolve_caller", _mallory)
+    monkeypatch.setattr(keys, "resolve_caller", _mallory)
     resp = await api_keys.create_claim_link(_req(body={"api_key": raw}))
     assert resp.status_code == 403
 
@@ -343,7 +343,7 @@ async def test_create_claim_link_for_a_sibling_key_acts_as_the_callers_principal
         # A non-admin key of the resolved key's owner, neither the resolved key nor its owner.
         return Caller(caller_id="sibling-key", policy=AccessPolicy(scopes=["read"]), is_admin=False, owner_claim=owner)
 
-    monkeypatch.setattr(operations_api_keys, "resolve_caller", _sibling_key)
+    monkeypatch.setattr(keys, "resolve_caller", _sibling_key)
     resp = await api_keys.create_claim_link(_req(body={"api_key": raw}))
     assert resp.status_code == 200
 
@@ -719,13 +719,14 @@ def _admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _admin() -> Caller:
         return Caller(caller_id="test-admin", policy=AccessPolicy(scopes=["*"]), is_admin=True, owner_claim=None)
 
-    monkeypatch.setattr(operations_api_keys, "resolve_caller", _admin)
+    for doors in (capabilities, keys, policy_history):
+        monkeypatch.setattr(doors, "resolve_caller", _admin)
 
 
 @pytest.fixture(autouse=True)
 def pg_store(monkeypatch: pytest.MonkeyPatch) -> MemoryVersionedStore:
     """A faithful in-memory generic store standing in for the durable PG version
-    history, injected into the router's ``ac_policy_store`` factory so the
+    history, injected as the doors' ``ac_policy_store`` factory so the
     store-first write-through orchestration is exercised end to end against it.
 
     Autouse so every key-create/edit route in this module records its policy version
@@ -733,7 +734,8 @@ def pg_store(monkeypatch: pytest.MonkeyPatch) -> MemoryVersionedStore:
     is reported CONFIGURED so the policy-history routes take their store-backed path
     rather than the store-less short-circuit."""
     mem = MemoryVersionedStore()
-    monkeypatch.setattr(operations_api_keys, "ac_policy_store", lambda: AcPolicyStore(mem))
+    for doors in (ownership, policy_history):
+        monkeypatch.setattr(doors, "ac_policy_store", lambda: AcPolicyStore(mem))
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
     return mem
 
@@ -920,9 +922,7 @@ async def test_the_operation_refuses_an_empty_description_with_nothing_written(
 ) -> None:
     await _seed_key(store, condition="a")
     with pytest.raises(BadRequestError, match=r"^invalid edit: description: "):
-        await operations_api_keys.edit_api_key(
-            "u1", {"description": description, "condition": TemplatedText(content="b")}
-        )
+        await keys.edit_api_key("u1", {"description": description, "condition": TemplatedText(content="b")})
     assert store.pg.policy_body("u1")["condition"] == _cond_doc("a")
     assert list(pg_store.docs[("ac_policy", "u1")]["versions"]) == [1]
     assert provider.description_calls == []
@@ -1643,7 +1643,7 @@ async def test_list_routes_joins_the_committed_generation_s_metadata(
 ) -> None:
     # A generation still being built re-records a served route with other tags: the catalogue
     # keeps describing the route as the committed generation serves it until that build commits.
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     async def _h(request: Request) -> Response:
         return Response()
@@ -1954,7 +1954,7 @@ async def test_get_me_gate_on_wraps_projection(store: _Fakes, monkeypatch: pytes
             access_control_enabled=True,
         )
 
-    monkeypatch.setattr(operations_api_keys, "build_projection", fake_build)
+    monkeypatch.setattr(me, "build_projection", fake_build)
     resp = await api_keys.get_me(_authed_me_request("u1", ["read"], {"sub": "u1"}))
     assert resp.status_code == 200
     data = response_data(resp)

@@ -31,6 +31,7 @@ from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations import cache
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.target_validators import caller_ask_landing_for_tool_route
 from tai42_skeleton.conversations.turn import accessors
@@ -108,10 +109,6 @@ async def _drive_visit(
     turn's one answer to whether the target runs a model call. ``on_act`` hears the visit's acts. The
     caller owns the denied/failed dispatch guards.
     """
-    # ``completion_delivery`` imports this module, so the constant is read lazily to keep
-    # the door↔turn package free of an import cycle.
-    from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
-
     # Bind the generic tool-route completion for the turn: a parking tool captures it, and its
     # resumer fires the deferred outcome back to this turn's participant out of band. A
     # non-parking tool never reads it. Pin the ORIGINATING route and the participant's address on it

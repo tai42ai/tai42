@@ -6,9 +6,9 @@ import pytest
 from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import persons as persons_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.persons import _address_key_of
+from tai42_skeleton.conversations.turn import intake as intake_module
 
 from .conftest import FakeChannel, FakeManager, _settle, _store
 from .pairing_harness import (
@@ -45,7 +45,7 @@ def _routes(**reply_texts):
 
 
 async def _send(text: str, provider: str, *, address: str = _REDEEMER, our_identity: str = "+15550009999") -> str:
-    mid = await turn_module.accept(
+    mid = await intake_module.accept(
         "twilio",
         our_identity,
         address,

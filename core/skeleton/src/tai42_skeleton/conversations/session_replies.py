@@ -26,7 +26,7 @@ from typing import Literal
 
 from tai42_contract.conversations import ConversationRoute
 
-from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
+from tai42_skeleton.access_control.deployment import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import deliver
 from tai42_skeleton.conversations.language import conversation_locales
@@ -110,7 +110,7 @@ async def _mint_reply_record(manager: BaseConversationsManager, route: Conversat
             reply.turn_message_id,
         )
         return False
-    address = await key_address(manager.records, route.route_name, reply.address)
+    address = await key_address(manager.records, manager.persons, route.route_name, reply.address)
     if address is None:
         logger.error(
             "conversations: session reply %s goes to %r on route %r, which holds no address of it; nothing is sent",

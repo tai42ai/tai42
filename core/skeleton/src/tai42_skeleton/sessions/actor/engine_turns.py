@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from tai42_contract.agent_kinds import EngineOrigin, KindEvent
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.sessions.act_refusals import ActRefusedError, LeftToNextHolderError
 from tai42_skeleton.sessions.actor.address_replies import origin_address, resend_resumed_finals
 from tai42_skeleton.sessions.actor.compute import compute_state

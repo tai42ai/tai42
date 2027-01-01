@@ -17,7 +17,8 @@ from tests._fakes.rebuild import empty_manifest
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app import retired_generations as retired_mod
-from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch
+from tai42_skeleton.app.epoch import Epoch
+from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.manifest import Manifest

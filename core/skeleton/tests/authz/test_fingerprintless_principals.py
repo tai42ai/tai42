@@ -8,11 +8,8 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.access_control.models import AccessPolicy
 
 from tai42_skeleton.authz import execution as authz_execution
-from tai42_skeleton.authz.execution import (
-    IdentityAuthorityError,
-    assert_policy_matches_fingerprint,
-    rebuild_execution_identity,
-)
+from tai42_skeleton.authz.execution import assert_policy_matches_fingerprint, rebuild_execution_identity
+from tai42_skeleton.authz.refusals import IdentityAuthorityError
 
 
 def _policy(*, fingerprint: str | None = None, scopes: list[str] | None = None) -> AccessPolicy:

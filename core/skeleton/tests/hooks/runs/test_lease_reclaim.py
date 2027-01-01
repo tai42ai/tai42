@@ -7,6 +7,9 @@ import asyncio
 from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
+from tai42_skeleton.hooks.runs import sweep as sweep_module
+from tai42_skeleton.hooks.runs.spawn import spawn_attempt
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
 from .conftest import all_runs, as_process, blocked, get_run, hook
@@ -15,13 +18,12 @@ from .conftest import all_runs, as_process, blocked, get_run, hook
 def dead_holder(monkeypatch) -> None:
     """Accept as a process that dies at once: its jobs are kept claimed, and no attempt ever runs."""
     as_process(monkeypatch, "dead-host:1:aaaa")
-    monkeypatch.setattr(runtime, "spawn_attempt", lambda job: None)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", lambda job: None)
 
 
 async def test_a_lapsed_lease_is_reclaimed_by_another_process(backend, world, hook_runs, clock, monkeypatch) -> None:
     manager = hook_runs.use(backend.manager())
     await manager.register(hook("a"))
-    spawn = runtime.spawn_attempt
     dead_holder(monkeypatch)
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
     kept = await get_run(manager, run_id)
@@ -30,7 +32,7 @@ async def test_a_lapsed_lease_is_reclaimed_by_another_process(backend, world, ho
 
     peer = hook_runs.use(backend.peer(manager))
     as_process(monkeypatch, "live-host:2:bbbb")
-    monkeypatch.setattr(runtime, "spawn_attempt", spawn)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", spawn_attempt)
     seen: list = []
     original_claim = peer._claim_due_runs
 
@@ -85,7 +87,7 @@ async def test_a_live_lease_is_never_claimed_by_another_process(backend, world, 
     peer = hook_runs.use(backend.peer(manager))
     holder = runtime.claimed_by()
     as_process(monkeypatch, "other-host:3:cccc")
-    monkeypatch.setattr(runtime, "live_attempt_ids", lambda: frozenset())
+    monkeypatch.setattr(sweep_module, "live_attempt_ids", lambda: frozenset())
     await sweep_tick()
 
     still = await get_run(peer, run_id)

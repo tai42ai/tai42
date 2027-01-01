@@ -5,8 +5,10 @@ from __future__ import annotations
 import pytest
 from tai42_contract.publications import PublicationSettings, PublicationVersionBody
 
-from tai42_skeleton.operations.limits import EffectiveLimits, Person, PersonLimitsOverride, PersonSettingsDefaults
-from tai42_skeleton.operations.limits.effective import values_in_effect
+from tai42_skeleton.operations.limits.defaults import PersonSettingsDefaults
+from tai42_skeleton.operations.limits.effective import EffectiveLimits, values_in_effect
+from tai42_skeleton.operations.limits.person import Person
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from tai42_skeleton.publications import previews, surface
 from tai42_skeleton.publications.host_match import PublishedVersion, published_at
 from tai42_skeleton.publications.settings_store import PublicationSettingsRow

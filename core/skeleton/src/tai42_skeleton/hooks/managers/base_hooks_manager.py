@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 import secrets
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
-from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
+from collections.abc import Awaitable, Callable, Collection, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from tai42_contract.doors import DoorDeclaration
@@ -23,17 +23,17 @@ from tai42_contract.hooks.models import HookParams, HookSubject, TopicVerifierBi
 from tai42_contract.interactions import ToolHandOver, VisitAct
 from tai42_contract.interactions.door_contract import PARKED_VARIABLE
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
-from tai42_contract.ownership import OwnershipAct, RecordDisabledError
+from tai42_contract.ownership import RecordDisabledError
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
 from tai42_kit.interactions import door_contract_view, evaluate_door_contract, parked_entries_for_jq
 from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data import run_jq_first
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
+from tai42_skeleton.authz.refusals import IdentityBindError
+from tai42_skeleton.hooks.firing import hook_fire_scope, recorded_start
 from tai42_skeleton.hooks.runs.models import (
     AcceptResult,
     ClaimIntent,
@@ -51,7 +51,6 @@ from tai42_skeleton.hooks.runs.models import (
 from tai42_skeleton.hooks.session_fire import fire_hook_input
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.monitoring import get_monitoring
-from tai42_skeleton.ownership import check_act
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
 from tai42_skeleton.template.expression_check import ExpressionRefusedError, assert_expression_compiles
@@ -68,21 +67,6 @@ HOOK_DOOR = DoorDeclaration(
 )
 
 logger = logging.getLogger(__name__)
-
-
-@asynccontextmanager
-async def hook_fire_scope(hook: HookParams, door: str) -> AsyncIterator[None]:
-    """Run the ``async with`` body — one fire of ``hook`` under ``door`` — as the hook's ``runs_as`` key.
-
-    The key must be one of the hook's owner's, and the fire is a use of the hook: a disabled
-    hook is refused ``hook <name> is disabled`` before the body. The body is the whole fire,
-    its condition first: everything it renders renders as the hook's key.
-    """
-    async with bind_execution_identity(
-        hook.runs_as, bound_fingerprint=hook.runs_as_fingerprint, door=door, owner=hook.owner
-    ):
-        await check_act(hook, OwnershipAct.USE, name=hook.name)
-        yield
 
 
 class TopicFiresNoHookError(OperationError):
@@ -192,7 +176,7 @@ class BaseHooksManager(ABC):
         # Imported at call time: the operation module runs a module-level app-lifecycle
         # decorator, so a top-level import would force it to load before the app is bound.
         from tai42_skeleton.app import instance
-        from tai42_skeleton.operations.tool_runs import run_recorded
+        from tai42_skeleton.operations.tool_runs.supervisor import run_recorded
 
         async def recorded(tool_kwargs: dict[str, Any] | None) -> dict[str, Any] | None:
             if not tool_kwargs or hook.target_kind != "tool":
@@ -542,6 +526,7 @@ class BaseHooksManager(ABC):
         """
         from tai42_skeleton.hooks.runs import runtime
         from tai42_skeleton.hooks.runs.metrics import hook_run_metrics
+        from tai42_skeleton.hooks.runs.spawn import spawn_attempt
 
         scope: AbstractContextManager[Any] = get_monitoring().writer.disable() if monitoring_disabled else nullcontext()
         with scope:
@@ -580,7 +565,7 @@ class BaseHooksManager(ABC):
                     hook_run_metrics().accepted.inc(len(jobs))
                 if spawn:
                     for job in jobs:
-                        runtime.spawn_attempt(job)
+                        spawn_attempt(job)
                 return AcceptResult(status="accepted", run_ids=tuple(job.id for job in jobs))
 
 
@@ -602,32 +587,6 @@ def _hook_tool_input(
     # (``DOOR_START_DEFAULT``) → the empty default the static ``tool_kwargs`` fill in.
     event_input = outcome.start if isinstance(outcome.start, dict) else {}
     return {**event_input, **(tool_kwargs_override or {}), **(hook.tool_kwargs or {})}
-
-
-def recorded_start(
-    tool: str,
-    tool_input: dict[str, Any],
-    run_recorded: Callable[..., Awaitable[None]],
-    idempotency_key: str,
-    *,
-    retry: RetryLevel,
-) -> Callable[[Mapping[str, Any]], Awaitable[None]]:
-    """The ``visit`` start callable of a hook run: run ``tool`` recorded, keyed by the run's idempotency key.
-
-    The ``extras`` ``visit`` hands the callable reach the started run through ``run_recorded``,
-    which threads them to the target's dispatch. The idempotency key is merged last, so a door's
-    ``extras_expr`` cannot overwrite it. ``retry`` is the hook's choice, which the tool's call is made at.
-    """
-
-    async def _start(extras: Mapping[str, Any]) -> None:
-        await run_recorded(
-            tool,
-            tool_input,
-            extras={**extras, TOOL_EXTRA_IDEMPOTENCY_KEY: idempotency_key},
-            retry=retry,
-        )
-
-    return _start
 
 
 async def _hook_state_context(hook: HookParams, payload: dict[str, Any], door: str) -> StateContext:

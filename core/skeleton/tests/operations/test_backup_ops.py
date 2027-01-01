@@ -323,7 +323,8 @@ async def test_the_env_section_restore_reports_the_recycle_roll_its_env_change_r
     from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
     from tai42_skeleton.backup import sections
-    from tai42_skeleton.config.service import ApplyResult, ConfigService
+    from tai42_skeleton.config.service.results import ApplyResult
+    from tai42_skeleton.config.service.service import ConfigService
 
     result = ApplyResult(
         fleet=FleetResult(op="reload_config", results=[]),
@@ -360,7 +361,8 @@ async def test_the_env_section_restore_reports_the_workers_still_awaiting_a_resp
     from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import TIMED_OUT, RecycleReport, RecycleRow, RecycleStop
     from tai42_skeleton.backup import sections
-    from tai42_skeleton.config.service import ApplyResult, ConfigService
+    from tai42_skeleton.config.service.results import ApplyResult
+    from tai42_skeleton.config.service.service import ConfigService
 
     verdict = [
         AwaitingWorker(name="backend-2", keys=["BACKEND_MANIFEST_KEY"]),
@@ -442,7 +444,7 @@ def _landed_but_unpropagated(op_name: str) -> Any:
 
 def _config_service(monkeypatch: pytest.MonkeyPatch, service: object) -> FakeBus:
     """Serve ``service`` as the app's :class:`ConfigService` over a serve writer's bus; that bus."""
-    from tai42_skeleton.config.service import ConfigService
+    from tai42_skeleton.config.service.service import ConfigService
 
     manager = SimpleNamespace(read_env=lambda: {"BACKEND_MANIFEST_KEY": "OLD"})
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(config=SimpleNamespace(config_manager=manager)))
@@ -492,7 +494,7 @@ async def test_the_manifest_section_restore_reports_the_recycle_roll_its_change_
 ) -> None:
     from tai42_skeleton.app.bus import FleetResult
     from tai42_skeleton.backup import sections
-    from tai42_skeleton.config.service import ApplyResult
+    from tai42_skeleton.config.service.results import ApplyResult
 
     roll = _converged_roll()
     result = ApplyResult(

@@ -12,6 +12,7 @@ import pytest
 
 import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance, template_detach_referees
+from tai42_skeleton.app.build import rehydrate_versioned_presets_if_store_in_use
 from tai42_skeleton.states import consumers
 
 from .._fakes.client_ctx import client_ctx_raising
@@ -47,7 +48,7 @@ async def test_rehydrate_handler_logs_the_off_line_and_registers_nothing(
     no_skeleton_database, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.INFO, logger="tai42_skeleton.app.instance"):
-        await instance.rehydrate_versioned_presets_if_store_in_use()
+        await rehydrate_versioned_presets_if_store_in_use()
     assert "presets: skipping versioned-preset rehydration" in caplog.text
     assert instance.app.preset_manager.registered_names() == frozenset()
 

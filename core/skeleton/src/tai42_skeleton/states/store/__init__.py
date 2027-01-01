@@ -36,14 +36,6 @@ what is never optional.
 
 from __future__ import annotations
 
-# The pooled-client seam and the settings reader are re-exported here — bound before the
-# concern submodules import — so a test's package-alias monkeypatch (``client_ctx`` for the
-# fake transport, ``states_settings`` for the retention window) is read through this package
-# at call time and bites.
-from tai42_kit.clients import client_ctx
-
-from tai42_skeleton.states.db import states_settings
-
 from .cursors import make_cursor, make_row_cursor, split_row_cursor
 from .retention import store_settings_default_retention, store_settings_retention
 from .store import PostgresStatesStore
@@ -55,12 +47,10 @@ from .trace import stamp_trace, trace_stamp
 
 __all__ = [
     "PostgresStatesStore",
-    "client_ctx",
     "make_cursor",
     "make_row_cursor",
     "split_row_cursor",
     "stamp_trace",
-    "states_settings",
     "store_settings_default_retention",
     "store_settings_retention",
     "trace_stamp",

@@ -170,9 +170,7 @@ async def test_extension_branch_over_fenced_base_is_fenced_for_non_admin(non_adm
 @pytest.fixture
 def deploy_env_usable(monkeypatch: pytest.MonkeyPatch) -> None:
     """The caller may use the preset ``deploy_env``."""
-    monkeypatch.setattr(
-        "tai42_skeleton.operations.presets.ownership.usable_preset_names", async_returning({"deploy_env"})
-    )
+    monkeypatch.setattr("tai42_skeleton.presets.usable.usable_preset_names", async_returning({"deploy_env"}))
 
 
 # A branch of a preset over the fenced tool, and a branch of a preset over a branch of it.

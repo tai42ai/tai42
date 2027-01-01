@@ -49,7 +49,7 @@ from tai42_kit.states.templates import (
     effective_parameters,
     validate_template,
 )
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.render import resolve_schema_body
 

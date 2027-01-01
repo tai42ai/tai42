@@ -18,9 +18,10 @@ from tai42_contract.conversations import ConversationEvent, ConversationEventSub
 from tai42_contract.sessions import SessionInput
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.session_replies import send_session_reply
+from tai42_skeleton.conversations.turn import errors as errors_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 from tai42_skeleton.operations.errors import NotFoundError
@@ -73,7 +74,7 @@ def _session_of(target_kind: str) -> str:
 
 async def _submitted(**named: str) -> ApiSubmitResult:
     """Submit :data:`_EVENT` to the thread ``named`` names on the ``line`` route, its turn run to its end."""
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "line",
         ConversationEventSubmission(event=_EVENT, wait_seconds=0, **named),  # type: ignore[arg-type]
         "svc-int",
@@ -132,7 +133,7 @@ async def test_an_event_for_a_thread_the_route_does_not_hold_is_not_found(monkey
     _wire(monkeypatch, FakeManager(_route(target_kind)), FakeChannel())
     sessions = serve_sessions(monkeypatch, FakeSessions())
 
-    with pytest.raises(turn_module.ThreadNotFoundError):
+    with pytest.raises(errors_module.ThreadNotFoundError):
         await _submitted(address=SENDER)
 
     assert (sessions.claims, sessions.inputs) == ([], [])

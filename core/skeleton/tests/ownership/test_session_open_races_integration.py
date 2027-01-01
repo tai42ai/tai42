@@ -15,7 +15,7 @@ from tai42_contract.sessions import AgentTemplate
 
 from tai42_skeleton.access_control import principal_lifecycle, role_surface
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.operations.limits import effective_limits
+from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.sessions import session_open
 from tai42_skeleton.ownership import principal_end
 from tai42_skeleton.ownership import standing as standing_module

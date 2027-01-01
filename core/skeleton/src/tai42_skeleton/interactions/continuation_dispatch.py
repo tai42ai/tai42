@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Sequence
-from typing import Any, Final
+from typing import Any
 
 from tai42_contract.interactions import (
     EXPIRY_ANSWER,
@@ -39,36 +39,20 @@ from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext, SubjectCandidates
 
-from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.interactions.continuation import drive_and_deliver
 from tai42_skeleton.interactions.expiry import EXPIRY_ANSWERED_BY
-from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore, park_subject_candidates, ttl
+from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore, park_subject_candidates
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "CALLER_RESUMED_BY",
-    "CANCEL_ANSWERED_BY",
     "EXPIRY_ANSWER",
     "EXPIRY_ANSWERED_BY",
-    "EXTERNAL_CALLBACK_ANSWERED_BY",
-    "continuation_due_timing",
     "dispatch_continuation",
     "fire_continuation_after_claim",
     "redeliver_continuation",
 ]
-
-# Recorded as the answerer when a person's cancel withdraws a park whose continuation still fires
-# (a session's ask): in the platform's provenance namespace, so no principal id can equal it.
-CANCEL_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}cancel"
-
-# Recorded as the answerer of an answer claimed by its question's ticket.
-EXTERNAL_CALLBACK_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}external-callback"
-
-# Recorded as the answerer of a caller resume: the resolving run, not a human.
-CALLER_RESUMED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}caller"
 
 # Strong references to in-flight detached continuation tasks. The event loop holds
 # only a WEAK reference to a bare ``create_task`` result, so without this a
@@ -157,19 +141,6 @@ def _spawn_detached_delivery(
         _log_continuation_done(t, tool, interaction_id)
 
     task.add_done_callback(_on_done)
-
-
-def continuation_due_timing(settings: InteractionsSettings) -> tuple[int, int]:
-    """``(horizon in seconds, first-attempt time in ms)`` for a durable continuation-due record, computed at call time.
-
-    The horizon is the idle retention horizon, from which the store sets the record's deadline and
-    its TTL backstop; the first redelivery attempt is seeded one redelivery delay out, so a healthy
-    fire clears the record before the reaper would ever redeliver it. Callers pass these to
-    ``record_answer`` so the outbox enqueue commits in the SAME transaction as the
-    claim; the caller supplies its own ``settings`` (the store holds none).
-    """
-    now_ms = ttl.now_ms()
-    return settings.idle_ttl_seconds, now_ms + int(settings.redelivery_delay_seconds * 1000)
 
 
 def dispatch_continuation(

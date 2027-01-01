@@ -32,7 +32,7 @@ from tai42_skeleton.access_control.path_canon import MalformedPathError, canonic
 from tai42_skeleton.access_control.settings import access_control_settings
 
 if TYPE_CHECKING:
-    from tai42_skeleton.app.route_registry import RouteMetadata
+    from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +197,7 @@ async def check_always_public_routes() -> None:
     ``pre_auth=True`` is not public (registration refuses it; nothing inconsistent may reach
     the registry by any path).
     """
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     settings = access_control_settings()
     prefixes = settings.always_public_path_prefixes
@@ -281,7 +281,7 @@ async def check_spa_shell_public() -> None:
     from tai42_skeleton.access_control import verifier as verifier_module
     from tai42_skeleton.access_control.path_canon import under_prefix
     from tai42_skeleton.access_control.verifier import registered_reserved_get_paths
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     settings = access_control_settings()
     control_plane = route_registry.control_plane_prefixes()
@@ -345,7 +345,7 @@ def _classify_spa_shell_routes(
 
     See :func:`check_spa_shell_public` for the rule each bucket encodes.
     """
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     audit = _SpaShellAudit()
     for meta in routes:
@@ -431,7 +431,7 @@ async def check_route_actions() -> None:
     (allow-by-omission is dead), mirroring the ``summary``/``tags`` registration raises.
     Runs after the routers register so the whole surface is audited at once.
     """
-    from tai42_skeleton.app.route_registry import route_action_violations
+    from tai42_skeleton.app.route_registry.scan import route_action_violations
 
     violations = route_action_violations()
     if violations:
@@ -460,7 +460,7 @@ async def check_fenced_routes_resolvable() -> None:
     """
     from tai42_skeleton.access_control.projection_pattern_sampling import _sample_path_for_pattern
     from tai42_skeleton.access_control.role_gate import RouteIndex
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
     from tai42_skeleton.app.route_registry.serving_order import path_pattern
 
     routes = route_registry.pending_routes()
@@ -503,7 +503,7 @@ async def check_raw_path_routes_resolvable() -> None:
 
     from tai42_skeleton.access_control.path_canon import MalformedPathError
     from tai42_skeleton.access_control.role_gate import RouteIndex
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     def _probe(template: str) -> str:
         # A plain ``{name}`` becomes an ENCODED-slash value (exercises the raw-path fence);

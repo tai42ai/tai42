@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import sys
-
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_kit.doors import register_door
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
+from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.operations import (
     BadRequestError,
     PayloadTooLargeError,
@@ -24,13 +23,6 @@ from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOO
 
 register_door(API_INTERACTIONS_DOOR)
 
-# This submodule's OWN package object (the one it was imported as part of), captured at
-# import time from ``sys.modules`` — NOT ``from tai42_skeleton.routers import interactions``,
-# whose parent-attribute read is stale mid-reload. The seam symbols
-# (``client_ctx``/``interactions_settings``/…) are read through it at call time, so a test's
-# patch on this package alias is the single point the door reads.
-_pkg = sys.modules["tai42_skeleton.routers.interactions"]
-
 
 async def _extract_answer(request: Request) -> dict:
     """Read + bound the human-answer body at the HTTP edge into the operation's flat ``answer`` argument.
@@ -41,7 +33,7 @@ async def _extract_answer(request: Request) -> dict:
     made here so the operation receives an already-parsed answer (the adapter's plain parse would
     yield 422).
     """
-    settings = _pkg.interactions_settings()
+    settings = interactions_settings()
     try:
         raw = await read_bounded_body(request, settings.callback_max_body_bytes)
     except RequestBodyTooLargeError as exc:
@@ -76,7 +68,7 @@ async def _extract_react(request: Request) -> dict:
     The SAME byte cap (413), invalid JSON (400), and missing-key (400) rejections the answer
     door applies — the in-app reaction door inherits the answer door's caps, adding nothing.
     """
-    settings = _pkg.interactions_settings()
+    settings = interactions_settings()
     try:
         raw = await read_bounded_body(request, settings.callback_max_body_bytes)
     except RequestBodyTooLargeError as exc:

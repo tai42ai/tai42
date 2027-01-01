@@ -7,7 +7,7 @@ import re
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_library_testing import OwnerViews, provider_bound
 from tai42_kit.utils.data.jq_util import run_jq_first
 

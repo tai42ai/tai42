@@ -10,9 +10,10 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.states.models import StateDeclaration
 
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
+
+from ._fakes.states_gate import set_states_service_gate
 
 HOOK_CONTEXT = StateContext(
     door="hook",
@@ -24,7 +25,7 @@ HOOK_CONTEXT = StateContext(
 async def declare_probe_state(monkeypatch: pytest.MonkeyPatch) -> StatesFacet:
     """Declare ``probe-state`` (subject kinds ``thread``/``session``, default ``thread``) and return the facet
     serving it."""
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     svc = StatesService(store=PostgresStatesStore())
     await svc.put_declaration(
         StateDeclaration(

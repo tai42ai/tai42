@@ -14,7 +14,6 @@ import json
 import mcp.types
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.app.instance  # noqa: F401 — bind app
 from tai42_skeleton.connectors.structured_errors import (
     CONNECTOR_ERROR_PREFIX,
     extract_connector_error_payload,

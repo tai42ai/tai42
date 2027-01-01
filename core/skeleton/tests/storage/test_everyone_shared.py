@@ -17,7 +17,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.tools import TemplateRef
 from tai42_kit.time_testing import wait_reached
 
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.storage.everyone_shared import (
     hold_files_shared_with_everyone,
     hold_files_shared_with_everyone_per_configuration,
@@ -35,7 +35,7 @@ from .._fakes.stored_file_ownership import (
 
 @pytest.fixture
 def files(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership]:
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         records = stage_gated_stored_files(monkeypatch)
         stage_stored_file(records, "x/private", ".", owner="x")
         stage_stored_file(records, "x/named", ".", owner="x", visibility="shared", shared_with=["q"])

@@ -14,8 +14,8 @@ from __future__ import annotations
 import zlib
 from typing import Any, Final, Protocol
 
-from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
 from tai42_kit.llm.checkpoint.chunking import CheckpointValueRef
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 
 KIT_ENVELOPE_ID: Final[tuple[str, ...]] = ("tai42_kit", "llm", "checkpoint", "codec", "value")
 

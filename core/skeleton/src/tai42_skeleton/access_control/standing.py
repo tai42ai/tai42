@@ -26,7 +26,7 @@ from tai42_skeleton.access_control.policy_rows import ACCOUNT_ANCHOR_CLAIM
 from tai42_skeleton.access_control.user import effective_scopes, is_admin_policy
 
 if TYPE_CHECKING:
-    from tai42_skeleton.app.route_registry import RouteMetadata
+    from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 
 logger = logging.getLogger(__name__)
 

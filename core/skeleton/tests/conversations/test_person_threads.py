@@ -26,7 +26,7 @@ from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import persons as persons_module
-from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import record_query as record_query_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -34,7 +34,7 @@ from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import NotFoundError
 
-from .conftest import _store, create_record
+from .conftest import _store, create_record, serve_record_store_client
 from .fake_record_redis import FakeRecordRedis
 from .read_doors_harness import reading_as, serve_read_routes, the_route_owner_reading
 
@@ -115,7 +115,7 @@ def fake(monkeypatch) -> FakeRecordRedis:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fk = FakeRecordRedis()
     ctx = client_ctx_yielding(fk)
-    monkeypatch.setattr(records_module, "client_ctx", ctx)
+    serve_record_store_client(monkeypatch, ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     return fk
 
@@ -303,8 +303,8 @@ async def _seed_two_legs(fake, count: int, *, matching: set[int]) -> None:
 async def test_an_aggregated_search_reaches_every_candidate_a_budget_at_a_time(
     fake, monkeypatch, newest_first, found, examined
 ):
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 2)
-    monkeypatch.setattr(records_module, "_FILTER_SCAN_WINDOW", 1)
+    monkeypatch.setattr(record_query_module, "_FILTER_RECORD_SCAN", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_SCAN_WINDOW", 1)
     await _seed_two_legs(fake, 5, matching={4})
 
     pages, after = [], None
@@ -358,7 +358,7 @@ async def test_an_aggregated_read_keeps_the_records_its_predicate_admits_past_th
 
 
 async def test_an_aggregated_read_by_predicate_reports_truncated_on_budget(fake, monkeypatch):
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_RECORD_SCAN", 2)
     await _seed_two_legs(fake, 3, matching=set())
 
     first, _ = await _store().list_person_thread_records(
@@ -626,7 +626,7 @@ async def test_person_transcript_q_search_filters_the_merged_history(fake, monke
 async def test_person_transcript_q_search_reports_truncated_on_budget(fake, monkeypatch):
     # A route index that fills its per-index scan window may hold more, so the bounded person
     # search reports truncated LOUDLY rather than silently serving a partial filter.
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 2)
+    monkeypatch.setattr(record_query_module, "_FILTER_RECORD_SCAN", 2)
     fake.seed_route("chat-api")
     store = _store()
     _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))

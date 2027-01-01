@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from tai42_skeleton.app.route_registry import GenerationView, RouteMetadata
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 
 
 class _Registry:

@@ -7,13 +7,11 @@ import time
 import pytest
 from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.pending import pending_messages
 from tai42_skeleton.conversations.records import ConversationRecordStore
-from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import create_record
+from .conftest import _store, create_record, serve_record_store_client
 from .fake_record_redis import FakeRecordRedis
 
 pytestmark = pytest.mark.usefixtures("redis_conversations_backend")
@@ -25,8 +23,8 @@ _THREAD = "bridge:line:t"
 def store(monkeypatch) -> ConversationRecordStore:
     fake = FakeRecordRedis()
     fake.seed_route("line")
-    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
-    return ConversationRecordStore(ConversationsSettings())
+    serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
+    return _store()
 
 
 def _accepted(message_id: str, created_at: float, text: str, *, thread_id: str = _THREAD) -> ConversationRecord:

@@ -11,9 +11,9 @@ from fastmcp.exceptions import ToolError
 from tai42_contract.interactions import AskAnswer
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.connectors.providers import connectable, registry
-from tai42_skeleton.interactions.ask.prepared import AskShape
-from tai42_skeleton.interactions.session_ask import session_asker
+from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.interactions.ask.shape import AskShape
+from tai42_skeleton.interactions.asker_context import session_asker
 from tai42_skeleton.tools.builtin.connections import NO_SESSION_REFUSAL, connection_request
 
 from ..._deployment_settings import set_public_base_url
@@ -110,7 +110,7 @@ async def test_the_connector_is_read_in_the_session_owner_s_reach(monkeypatch: p
 
     monkeypatch.setattr(registry, "everyones_connectors", dict)
     monkeypatch.setattr(registry, "connectors_usable", usable)
-    monkeypatch.setattr(connectable, "connectors_through_things", through_nothing)
+    monkeypatch.setattr(registry, "_connectors_through_things", through_nothing)
     asker = _Asker()
     with session_asker(asker), pytest.raises(ToolError) as refused:
         await connection_request("widgets")

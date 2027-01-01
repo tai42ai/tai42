@@ -104,7 +104,7 @@ async def _list_scope() -> RunScope:
     scope = _whole_read_scope()
     if scope.every_row or scope.key is not None:
         return scope
-    from tai42_skeleton.operations.presets.ownership import readable_preset_names
+    from tai42_skeleton.presets.ownership import readable_preset_names
 
     return replace(scope, presets=tuple(sorted(await readable_preset_names())))
 

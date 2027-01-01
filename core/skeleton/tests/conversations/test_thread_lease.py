@@ -35,18 +35,18 @@ from tai42_kit.time_testing import (
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import persons as persons_module
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
 from tai42_skeleton.conversations.thread_lease import ThreadLeaseLostError, ThreadTurnLease
-from tai42_skeleton.conversations.turn import operator_send
+from tai42_skeleton.conversations.turn.operator_send import operator_send
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 from tai42_skeleton.utils.redis_lease import LeaseWaitExpiredError
 
+from .._fakes.conversation_operations import serve_operations_manager
 from .._fakes.kit_redis import KitFakeRedis
 from .conftest import (
     DeclaresNoRunKind,
@@ -55,6 +55,7 @@ from .conftest import (
     durable_manager,
     fixed_settings,
     hold_thread_turn,
+    serve_record_store_client,
     serve_tool,
 )
 from .fake_record_redis import FakeRecordRedis
@@ -126,7 +127,7 @@ class _FakeMonotonic:
 
 def _wire(monkeypatch, fake: FakeRecordRedis) -> None:
     ctx = client_ctx_yielding(fake)
-    monkeypatch.setattr(records_module, "client_ctx", ctx)
+    serve_record_store_client(monkeypatch, ctx)
     monkeypatch.setattr(target_config_module, "client_ctx", ctx)
     monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
@@ -477,7 +478,7 @@ async def test_door_operator_send_blocks_behind_a_turn(fake, monkeypatch, delive
 @in_virtual_time
 async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch, checkpoint_saver):
     manager = durable_manager()
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
 
     async def tool_route(route_name: str) -> ConversationRoute:
         return _tool_api_route(route_name)
@@ -503,7 +504,7 @@ async def test_door_delete_thread_blocks_behind_a_turn(fake, monkeypatch, checkp
 async def test_door_person_gone_branch_serializes_behind_a_turn(fake, monkeypatch, checkpoint_saver):
     # No person row is seeded: the erase takes its person-gone branch.
     manager = durable_manager()
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
     thread_id = f"{PERSON_THREAD_PREFIX}PID1"
 
     async with _lease_held_by_a(thread_id):

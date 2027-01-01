@@ -22,7 +22,7 @@ def _assert_revoked(record: ConnectionRecord, vendor_revocation: str | None) -> 
 
 @pytest.mark.parametrize("lapsed", [False, True], ids=["working", "lapsed"])
 async def test_the_grant_is_revoked_at_the_vendor_before_the_record_is_written_revoked(harness, monkeypatch, lapsed):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID), lapsed=lapsed)
     order = recording_order(monkeypatch, store)
 
@@ -35,7 +35,7 @@ async def test_the_grant_is_revoked_at_the_vendor_before_the_record_is_written_r
 
 
 async def test_a_grant_the_vendor_did_not_revoke_stops_nothing_and_is_kept_on_the_record(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID))
     recording_order(monkeypatch, store, outcome="failed")
 
@@ -45,7 +45,7 @@ async def test_a_grant_the_vendor_did_not_revoke_stops_nothing_and_is_kept_on_th
 
 
 async def test_a_form_connection_sends_nothing_and_keeps_no_vendor_answer(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_form_record(connection_id=CID))
     order = recording_order(monkeypatch, store)
 
@@ -56,7 +56,7 @@ async def test_a_form_connection_sends_nothing_and_keeps_no_vendor_answer(harnes
 
 
 async def test_a_connection_whose_sign_in_the_connector_no_longer_offers_is_revoked(harness, monkeypatch, caplog):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(without_its_sign_in())
     records[CID] = make_oauth_record()
     order = recording_order(monkeypatch, store)
@@ -68,7 +68,7 @@ async def test_a_connection_whose_sign_in_the_connector_no_longer_offers_is_revo
 
 
 async def test_a_connection_whose_secrets_cannot_be_opened_is_revoked(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record()
     store.blobs[CID] = b"sealed by a key that is gone"
     order = recording_order(monkeypatch, store)
@@ -78,7 +78,7 @@ async def test_a_connection_whose_secrets_cannot_be_opened_is_revoked(harness, m
 
 
 async def test_a_revoked_connection_is_revoked_no_further(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID))
     order = recording_order(monkeypatch, store)
     await revoke_connection(CID)
@@ -90,7 +90,7 @@ async def test_a_revoked_connection_is_revoked_no_further(harness, monkeypatch):
 
 
 async def test_a_revoked_connection_is_removed_with_nothing_sent_to_the_vendor(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID))
     order = recording_order(monkeypatch, store)
     await revoke_connection(CID)
@@ -104,7 +104,7 @@ async def test_a_revoked_connection_is_removed_with_nothing_sent_to_the_vendor(h
 
 
 async def test_a_connection_not_revoked_is_never_removed_with_its_grant(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID))
     recording_order(monkeypatch, store)
 

@@ -10,7 +10,7 @@ from tai42_contract.interactions import DeliveryAddress
 from tai42_contract.states import StateContext
 from tai42_contract.tools import RunDelivery, run_delivery
 
-from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.states.context import state_context
 
 

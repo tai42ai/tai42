@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 from tai42_contract.manifest import TaiMCPConfig
 
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
+from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.registry import ToolRegistry

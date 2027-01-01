@@ -35,12 +35,13 @@ from tai42_contract.tools import RunDelivery, run_delivery
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.authz import execution as execution_module
-from tai42_skeleton.authz.execution import IdentityAuthorityError, IdentityBindError, bind_execution_identity
+from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.authz.refusals import IdentityAuthorityError, IdentityBindError
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions.ask.park import resolve_async_continuation

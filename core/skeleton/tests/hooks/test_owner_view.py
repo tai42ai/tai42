@@ -9,7 +9,7 @@ import pytest
 from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data.jq_errors import JqLibraryError
-from tai42_kit.utils.data.jq_library import current_library
+from tai42_kit.utils.data.jq_library_provider import current_library
 
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings

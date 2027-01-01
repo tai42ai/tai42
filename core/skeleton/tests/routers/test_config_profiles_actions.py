@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 
 # The pinned (method, path) → action-class for every profile door. The apply door is
 # covered separately and is intentionally absent here.

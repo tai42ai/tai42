@@ -22,7 +22,6 @@ import pytest
 from fakeredis import aioredis
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-import tai42_skeleton.app.bus as bus_module
 import tai42_skeleton.app.bus.worker_bus as worker_bus_module
 from tai42_skeleton.app.bus import (
     WorkerBus,
@@ -34,7 +33,7 @@ from tai42_skeleton.app.bus import (
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.graceful_exit import depart
 
-from .._fakes.client_ctx import client_ctx_on_server
+from .._fakes.client_ctx import client_ctx_on_server, serve_bus
 from ._lifecycle_without_server import LifecycleWithoutServer
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
@@ -55,7 +54,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeServer:
     """One fake Redis server every bus connection opens onto."""
     fake_server = fakeredis.FakeServer()
 
-    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(fake_server, aioredis.FakeRedis))
+    serve_bus(monkeypatch, client_ctx_on_server(fake_server, aioredis.FakeRedis))
     return fake_server
 
 

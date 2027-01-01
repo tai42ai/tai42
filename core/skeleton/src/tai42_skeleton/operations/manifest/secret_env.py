@@ -14,7 +14,7 @@ from tai42_kit.utils.data.env_markers import format_env_marker
 from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.config.boundary import ENV_KEY_RE, EnvKeyClasses
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, known_fleet_env
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations import BadRequestError, ConflictError, UpstreamError, operation
 from tai42_skeleton.operations._broadcast import apply_response
 from tai42_skeleton.operations.errors import translate_orphan_env_write

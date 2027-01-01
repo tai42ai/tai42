@@ -12,7 +12,7 @@ from tai42_contract.connectors.store import (
     slot_of,
 )
 
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, sealed_connection
 
 from .letting_go import purge_lapsed_slot_holder
@@ -52,7 +52,7 @@ async def refuse_a_held_slot(slot: ConnectionSlot, refusal: str, *, claimant: st
     it. The store's slot index decides at the write; this answers the person before a sign-in they
     could not complete.
     """
-    holder = await _svc.token_store().slot_holder(slot)
+    holder = await token_store().slot_holder(slot)
     if holder is None or holder.connection_id == claimant:
         return
     if slot.visibility == "shared":
@@ -74,7 +74,7 @@ async def _persist(record: ConnectionRecord, *, expected_blob: bytes | None = No
     gone. Without it the record is created. An account another connection holds is refused with its
     ``409``; a held slot raises the store's :class:`ConnectionSlotTakenError`.
     """
-    store = _svc.token_store()
+    store = token_store()
     sealed = sealed_connection(record)
     try:
         committed = await store.put(sealed, create_only=expected_blob is None, expected_blob=expected_blob)

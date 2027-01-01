@@ -21,11 +21,10 @@ from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._fakes.reply_texts import reply_texts_in
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.ownership_facet import OwnershipFacet
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_scripts import _DROP_ROUTE_THREADS_LUA
-from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import (
@@ -38,6 +37,7 @@ from tai42_skeleton.operations.errors import (
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.conversation_operations import check_route_keys_by, resolve_operations_caller, serve_operations_manager
 from .._fakes.jq_owner_views import serve_owner_views
 from .._fakes.live_principals import every_owner_live
 from .._fakes.memory_resource_manager import resource_manager_holding
@@ -51,6 +51,7 @@ from .conftest import (
     ROUTE_OWN_SETTINGS,
     _assert_park_cancelled,
     _seed_park,
+    _store,
     conversations_router,
     create_record,
 )
@@ -73,7 +74,7 @@ async def _seed_thread_on(route_name: str, *, door: str, thread_id: str) -> None
     """One delivered record on ``route_name``, so the route's thread index holds a thread."""
     now = time.time()
     await create_record(
-        ConversationRecordStore(ConversationsSettings()),
+        _store(),
         ConversationRecord(
             message_id=f"m-{thread_id}",
             route_name=route_name,
@@ -872,7 +873,7 @@ async def test_create_bind_refusal_leaves_no_row(wired, monkeypatch):
     async def _refuse(caller, kind, runs_as, *, owner=None):
         raise BadRequestError("not yours")
 
-    monkeypatch.setattr(ops, "assert_runs_as_bindable", _refuse)
+    check_route_keys_by(monkeypatch, _refuse)
     with pytest.raises(BadRequestError, match="not yours"):
         await ops.create_conversation_route(
             route_name="chat",
@@ -914,8 +915,8 @@ async def test_create_binding_an_account_is_a_400_and_leaves_no_row(wired, monke
     every_owner_live(monkeypatch)
     monkeypatch.setattr(authority, "policy_enforcer", _Enforcer)
     monkeypatch.setattr(management, "get_principal", _get_principal)
-    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
-    monkeypatch.setattr(ops, "resolve_caller", _caller)
+    check_route_keys_by(monkeypatch, authority.assert_runs_as_bindable)
+    resolve_operations_caller(monkeypatch, _caller)
 
     with bound_caller_identity("alice"), pytest.raises(BadRequestError) as refused:
         await ops.create_conversation_route(
@@ -983,7 +984,7 @@ async def test_list_counts_an_indexed_route_with_no_row(monkeypatch):
     fake = FakeRedis()
     monkeypatch.setattr(redis_module, "client_ctx", client_ctx_yielding(fake))
     manager = RedisConversationsManager(ConversationsSettings())
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
 
     def _route(name: str) -> ConversationRoute:
         return ApiConversationRoute(
@@ -1037,7 +1038,7 @@ async def test_delete_reclaims_the_routes_thread_indexes(wired, record_redis):
     now = time.time()
     for index in range(2):
         await create_record(
-            ConversationRecordStore(settings),
+            _store(),
             ConversationRecord(
                 message_id=f"m{index}",
                 route_name="chat",
@@ -1151,7 +1152,7 @@ async def test_a_thread_opened_during_the_edit_still_refuses_the_door_flip(wired
         await _seed_thread_on("chat", door="api:conversations-messages", thread_id="bridge:chat:alice/user-1")
         return "fp-derived"
 
-    monkeypatch.setattr(ops, "assert_runs_as_bindable", _bind_while_a_first_message_lands)
+    check_route_keys_by(monkeypatch, _bind_while_a_first_message_lands)
 
     with pytest.raises(BadRequestError, match="holds 1 thread"):
         await ops.create_conversation_route(
@@ -1248,7 +1249,7 @@ async def test_unclaimed_channel_identity_rejects_a_blank_identity(wired):
 async def test_operations_501_without_a_backend(monkeypatch):
     from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: InMemoryConversationsManager(ConversationsSettings()))
+    serve_operations_manager(monkeypatch, lambda: InMemoryConversationsManager(ConversationsSettings()))
     with pytest.raises(NotSupportedError):
         await ops.list_conversation_routes()
     with pytest.raises(NotSupportedError):
@@ -1264,7 +1265,7 @@ async def test_the_route_kind_holds_no_record_without_a_backend(monkeypatch):
     # no route, so the walk reads none instead of failing for a backend the end does not need.
     from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: InMemoryConversationsManager(ConversationsSettings()))
+    serve_operations_manager(monkeypatch, lambda: InMemoryConversationsManager(ConversationsSettings()))
     registration = ops.route_registration()
     assert await registration.list_by_owner("alice") == []
     assert await registration.records_named(["chat"]) == []
@@ -1661,7 +1662,7 @@ async def test_the_delegation_check_runs_before_the_bind_check(wired, monkeypatc
         raise ForbiddenError(f"access denied: may not bind {runs_as!r}")
 
     instance.app.conversations.register_target_validator("tool", "echo-tool", _probe)
-    monkeypatch.setattr(ops, "assert_runs_as_bindable", _refuse)
+    check_route_keys_by(monkeypatch, _refuse)
     with pytest.raises(ForbiddenError, match="may not bind 'svc'"):
         await ops.create_conversation_route(
             route_name="chat",
@@ -1784,7 +1785,7 @@ async def test_create_without_runs_as_with_access_control_on_is_refused(wired, m
 
     set_access_control(monkeypatch, enable=True)
     every_owner_live(monkeypatch)
-    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
+    check_route_keys_by(monkeypatch, authority.assert_runs_as_bindable)
     with bound_caller_identity("root"), pytest.raises(BadRequestError) as refused:
         await _create_api_route()
     assert refused.value.message == "a route needs a key to run as: set runs_as"
@@ -1795,7 +1796,7 @@ async def test_create_naming_runs_as_with_access_control_off_is_refused(wired, m
     from tai42_skeleton.operations import _authority as authority
 
     set_access_control(monkeypatch, enable=False)
-    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
+    check_route_keys_by(monkeypatch, authority.assert_runs_as_bindable)
     with pytest.raises(BadRequestError) as refused:
         await _create_api_route(runs_as="svc")
     assert refused.value.message == "runs_as names a key the owner does not hold"
@@ -1806,7 +1807,7 @@ async def test_create_naming_no_key_with_access_control_off_stores_none(wired, m
     from tai42_skeleton.operations import _authority as authority
 
     set_access_control(monkeypatch, enable=False)
-    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
+    check_route_keys_by(monkeypatch, authority.assert_runs_as_bindable)
     await _create_api_route()
     assert wired.rows["chat"].runs_as is None
     assert wired.rows["chat"].runs_as_fingerprint is None
@@ -1875,7 +1876,7 @@ def test_the_http_door_names_runs_as_on_its_refusal(wired, monkeypatch):
     router = conversations_router()
 
     set_access_control(monkeypatch, enable=False)
-    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
+    check_route_keys_by(monkeypatch, authority.assert_runs_as_bindable)
     routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
     response = TestClient(Starlette(routes=routes)).post(
         "/api/conversations/chat",

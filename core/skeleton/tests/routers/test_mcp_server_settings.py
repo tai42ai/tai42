@@ -11,7 +11,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.routers import manifest as router
 

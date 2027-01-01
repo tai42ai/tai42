@@ -9,8 +9,8 @@ from tai42_contract.interactions import reset_park_completion, set_park_completi
 from tai42_contract.tools import tool_call_frame
 
 from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
-from tai42_skeleton.interactions.session_ask import AnsweredConversation, session_asker
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
+from tai42_skeleton.interactions.asker_context import AnsweredConversation, session_asker
 from tai42_skeleton.tools.builtin import working_signal as builtin
 from tai42_skeleton.tools.builtin.working_signal import signal_working
 

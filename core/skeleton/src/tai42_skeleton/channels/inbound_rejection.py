@@ -21,7 +21,8 @@ from tai42_skeleton.channels.participant_notice import send_participant_notice
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.address import canonical_address
 from tai42_skeleton.conversations.reply_texts import resolved_reply_texts
-from tai42_skeleton.conversations.turn import ConversationRouteResolutionError, _resolve_channel_route
+from tai42_skeleton.conversations.turn.errors import ConversationRouteResolutionError
+from tai42_skeleton.conversations.turn.routing import _resolve_channel_route
 from tai42_skeleton.conversations.turn.standing_locales import address_locales
 from tai42_skeleton.hooks.platform_events import emit_platform_event
 

@@ -177,7 +177,7 @@ def _refused_write(monkeypatch, store, write) -> str:
     """Drive ``write`` on the running app's config service over ``store``; the refusal, the live generation kept."""
     from tai42_skeleton.app.epoch import current_epoch
     from tai42_skeleton.config.errors import UnstartableConfigError
-    from tai42_skeleton.config.service import ConfigService
+    from tai42_skeleton.config.service.service import ConfigService
 
     async def run() -> str:
         async with app.app_context(Manifest.model_validate({})):

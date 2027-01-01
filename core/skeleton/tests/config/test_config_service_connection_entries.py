@@ -1,6 +1,6 @@
 """A write of an installed kind's connections setting: refused unless its value is a list of the kind's entries.
 
-Every env write of :class:`~tai42_skeleton.config.service.ConfigService` is read: the settings
+Every env write of :class:`~tai42_skeleton.config.service.service.ConfigService` is read: the settings
 page's save and the restore (``apply_env_change``), the install (``apply_env_and_change``, and
 ``apply_derived_env_change`` for its env-only step), a profile's save (``validate_profile_env``)
 and its apply (``apply_replace_env``). The refusal is ``<setting>: <the schema's refusals>``; the
@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.agent_kinds import ConnectionsSetting
 
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.sessions import kind_registry
 
 from .._worker_bus import disable_bus

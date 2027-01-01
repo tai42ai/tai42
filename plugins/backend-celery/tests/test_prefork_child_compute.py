@@ -26,7 +26,8 @@ from tai42_kit.compute.testing import (
 from tai42_kit.fork_gate import ForkGate
 from tai42_kit.process_testing import kill_process
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
+from tai42_kit.utils.data.jq_library import NO_LIBRARY
+from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.data.jq_util import run_jq_first
 
 pytestmark = pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")

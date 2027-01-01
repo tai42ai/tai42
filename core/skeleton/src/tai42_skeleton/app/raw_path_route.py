@@ -24,7 +24,7 @@ from starlette.routing import Match, Route
 from starlette.types import Scope
 
 from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_path_params, sent_request_path
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 
 
 class RawPathRoute(Route):
@@ -67,7 +67,7 @@ class SpaFallbackRoute(Route):
 
     The catch-all is registered on ``/{spa_path:path}`` and so path-matches every request,
     the control plane included (``/api`` and the mounted streamable-http transport, see
-    :meth:`~tai42_skeleton.app.route_registry.RouteRegistry.control_plane_prefixes`). Those
+    :meth:`~tai42_skeleton.app.route_registry.registry.RouteRegistry.control_plane_prefixes`). Those
     own their own routes; an unknown path under them is a genuine 404 the router raises
     natively, never the SPA shell, and a known route addressed with the wrong method keeps its
     own native 405. :meth:`matches` therefore returns :attr:`~starlette.routing.Match.NONE`

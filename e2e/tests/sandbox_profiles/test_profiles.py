@@ -24,7 +24,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.sandbox_profiles import DEFAULT_SANDBOX_PROFILE, SANDBOX_PROFILE_KIND, SANDBOX_PROFILE_NAME_PATTERN
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.httpapi import ApiClient, refusal_of
 from tai42_e2e.index_pages import listed_rows

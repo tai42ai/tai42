@@ -21,11 +21,12 @@ from tai42_contract.connectors.models import CONNECTION_KIND, ConnectionFacts, R
 from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
 from tai42_kit.ownership import held_name_gone
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
-from tai42_kit.settings.base import present_env_value
+from tai42_kit.settings.field_values import present_env_value
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.connectors.runtime.refresh import SAFETY_MARGIN_SECONDS
 from tai42_skeleton.connectors.runtime.resolver import (
     resolve_shared_connection,

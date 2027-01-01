@@ -56,6 +56,7 @@ from ..._fakes.mcp_surface import remove_every_surface_tool
 from ..._fakes.template_renderer import FakeTemplateRenderer
 from ..._fakes.tool_hand_over import visit_handed_over
 from ..._fakes.tool_runs_redis import FakeRedis as ToolRunsFakeRedis
+from ..._fakes.tool_runs_wiring import wire_tool_runs
 from ..._interactions_store import configure_interactions_store
 from ...interactions._continuation_support import bind_no_identity
 
@@ -421,18 +422,22 @@ def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.fixture
 def tool_runs_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """Turn the tool-run store on over an in-process fake; yields the fake, its store and the module."""
-    ops = importlib.import_module("tai42_skeleton.operations.tool_runs")
+    """Turn the tool-run store on over an in-process fake; yields the fake, its store and the doors."""
+    doors = importlib.import_module("tai42_skeleton.operations.tool_runs.doors")
+    from tai42_skeleton.operations.tool_runs.store import ToolRunStore
     from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     fake = ToolRunsFakeRedis()
     settings = ToolRunsSettings()
 
-    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
-    monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
-    return SimpleNamespace(fake=fake, store=ops.ToolRunStore(settings.key_prefix), ops=ops)
+    wire_tool_runs(
+        monkeypatch,
+        client_ctx=client_ctx_yielding(fake),
+        settings=settings,
+        now=lambda: datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    return SimpleNamespace(fake=fake, store=ToolRunStore(settings.key_prefix), doors=doors)
 
 
 # -- the real interactions wiring ---------------------------------------------------

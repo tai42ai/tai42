@@ -10,7 +10,7 @@ and the kit installs the serialization guard, wraps the saver with the shared va
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -18,6 +18,8 @@ import ormsgpack
 from langgraph.checkpoint.base import BaseCheckpointSaver, _with_msgpack_allowlist
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
+from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedCheckpoint, PreEncodedValue
 from tai42_kit.llm.checkpoint.providers import (
     CheckpointProvider,
     checkpoint_provider,
@@ -39,22 +41,6 @@ logger = logging.getLogger(__name__)
 CleanupFn = Callable[[], Awaitable[None]]
 
 
-class CheckpointSerializationError(Exception):
-    """A checkpoint value could not be stored faithfully, or a stored value could not be read back.
-
-    The guard converts ormsgpack's ``MsgpackEncodeError`` into this typed error so a value
-    the serializer cannot encode fails loudly — never a silent pickle fallback, never an
-    opaque engine crash. The checkpoint guard owns the storage integer range: an integer
-    outside the native msgpack range ``[-2**63, 2**64-1]`` has no encoding, and the message
-    NAMES the offending path. A store's codec raises it for a value it cannot store
-    faithfully and for a stored value it cannot decode.
-    """
-
-
-class CheckpointDeleteError(Exception):
-    """A checkpoint thread still holds what a delete was to remove: the store could not take it out whole."""
-
-
 def _serialization_error(obj: Any, cause: ormsgpack.MsgpackEncodeError) -> CheckpointSerializationError:
     # The reactive guard fires only after msgpack aborts, so it names the true
     # encode-failure culprit: an integer outside the native msgpack range. A value
@@ -71,40 +57,6 @@ def _serialization_error(obj: Any, cause: ormsgpack.MsgpackEncodeError) -> Check
 
 # The suffix of a stored value's type tag when the value holds a reference to a shared value.
 REFERENCING_TYPE_SUFFIX: Final = "+ref"
-
-
-class PreEncodedValue:
-    """A checkpoint value the kit already encoded: the saver's serializer returns ``encoded`` as it is.
-
-    ``references``: the value holds a reference to a shared value, so its type tag carries
-    :data:`REFERENCING_TYPE_SUFFIX`.
-    """
-
-    __slots__ = ("encoded", "references")
-
-    def __init__(self, encoded: tuple[str, bytes], *, references: bool = False) -> None:
-        """``encoded``: the ``(type, bytes)`` pair the serializer returns for this value."""
-        self.encoded = encoded
-        self.references = references
-
-
-class PreEncodedCheckpoint(dict[str, Any]):
-    """A checkpoint the kit already encoded whole, carrying the checkpoint's keys for the library saver.
-
-    The library saver reads the checkpoint's id and copies it before handing it to its serializer;
-    the copy keeps the encoding, and the serializer returns ``encoded`` as it is. ``references``: as
-    :class:`PreEncodedValue`.
-    """
-
-    def __init__(self, checkpoint: Mapping[str, Any], encoded: tuple[str, bytes], *, references: bool = False) -> None:
-        """``encoded``: the ``(type, bytes)`` pair the serializer returns for this checkpoint."""
-        super().__init__(checkpoint)
-        self.encoded = encoded
-        self.references = references
-
-    def copy(self) -> PreEncodedCheckpoint:  # pyright: ignore[reportIncompatibleMethodOverride]
-        """A shallow copy that keeps the encoding."""
-        return PreEncodedCheckpoint(self, self.encoded, references=self.references)
 
 
 def _referencing(encoded: tuple[str, bytes]) -> tuple[str, bytes]:

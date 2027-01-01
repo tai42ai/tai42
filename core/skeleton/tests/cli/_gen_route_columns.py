@@ -37,7 +37,7 @@ from typing import Any, NamedTuple
 from pydantic import BaseModel, RootModel
 from pydantic.fields import FieldInfo
 
-from tai42_skeleton.app.route_registry import load_api_routes
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 
 _SCALAR_TYPES = (str, int, float, bool)
 

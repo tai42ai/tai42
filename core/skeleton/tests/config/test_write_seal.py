@@ -1,7 +1,7 @@
 """The config-manager raw-write seal.
 
 Every manifest / env mutation must cross the one pipeline
-(:class:`~tai42_skeleton.config.service.ConfigService`), so feature code must never call
+(:class:`~tai42_skeleton.config.service.service.ConfigService`), so feature code must never call
 the config manager's raw write seams directly — ``mutate_manifest``,
 ``replace_manifest``, and ``write_env`` — only the config layer
 (``config/``, including ``ConfigService``) and the config managers themselves may.

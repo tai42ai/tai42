@@ -19,7 +19,8 @@ from tai42_contract.interactions.models import AnswerFormat
 from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
-from tai42_skeleton.app.route_registry import RouteMetadata, method_to_action
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.route_action import method_to_action
 from tai42_skeleton.cli.openapi import (
     _assign_component,
     _component_schemas,
@@ -167,7 +168,7 @@ def test_the_four_raw_json_routes_emit_their_real_top_level_schema() -> None:
     # so its 200 application/json body is the model's schema directly (no {"data": ...}
     # wrapper, no x-no-body). The metadata is read from the live registry, not a
     # synthetic probe, so this pins the actual registrations.
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     expected = {
         ("/ready", "GET"): "ReadinessStatus",

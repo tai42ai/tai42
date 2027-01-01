@@ -22,13 +22,13 @@ from tai42_skeleton.app.facets.states import StatesFacet
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations import state_templates as ops
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
@@ -76,7 +76,7 @@ def manager(monkeypatch: pytest.MonkeyPatch) -> ResourceManager:
 
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch, manager: ResourceManager):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
     monkeypatch.setattr(ops, "states_facet", lambda: StatesFacet(SimpleNamespace(_states_service=service)))  # type: ignore[arg-type]
     monkeypatch.setattr(instance.app._serving_core, "_states_service", service)

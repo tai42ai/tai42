@@ -22,7 +22,7 @@ from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.conversations.turn import ApiSubmitResult
+from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 
 from .._fakes.access_control_gate import set_access_control
 from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores

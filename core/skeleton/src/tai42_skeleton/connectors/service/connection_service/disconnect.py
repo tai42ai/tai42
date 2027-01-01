@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from tai42_contract.connectors.service import DisconnectResult
 
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.runtime.locks import connection_lock
+from tai42_skeleton.connectors.store import token_store
+from tai42_skeleton.connectors.store.persistence import load_connection
 
 from .letting_go import let_go, vendor_revocation_of
 
@@ -17,10 +19,10 @@ async def disconnect(*, connection_id: str) -> DisconnectResult:
     ends the connection whatever the service answered; ``skipped`` is the answer where nothing was
     asked of it.
     """
-    async with _svc.connection_lock(connection_id):
-        connection = await _svc.load_connection(connection_id, include_expired=True, durable=True)
+    async with connection_lock(connection_id):
+        connection = await load_connection(connection_id, include_expired=True, durable=True)
         outcome = await let_go(connection)
-        await _svc.token_store().delete(connection_id)
+        await token_store().delete(connection_id)
 
     return DisconnectResult(
         connection_id=connection_id,

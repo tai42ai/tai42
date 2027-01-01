@@ -13,9 +13,8 @@ from dataclasses import dataclass
 import pytest
 from tai42_contract.presets import PresetBody, PresetInputSchemaSupport
 
-import tai42_skeleton.operations.presets as presets_ops
 from tai42_skeleton.operations.errors import ForbiddenError
-from tai42_skeleton.operations.presets import _enforce_registration_tier, _input_schema_authoring_error
+from tai42_skeleton.operations.presets import _enforce_registration_tier, _input_schema_authoring_error, authoring
 
 
 @dataclass
@@ -36,10 +35,10 @@ async def test_tier_gate_admits_admin_and_refuses_non_admin(process_app_bound, m
     async def _non_admin() -> _Caller:
         return _Caller(is_admin=False)
 
-    monkeypatch.setattr(presets_ops, "resolve_caller", _admin)
+    monkeypatch.setattr(authoring, "resolve_caller", _admin)
     await _enforce_registration_tier("fenced_base")  # admin: no raise
 
-    monkeypatch.setattr(presets_ops, "resolve_caller", _non_admin)
+    monkeypatch.setattr(authoring, "resolve_caller", _non_admin)
     with pytest.raises(ForbiddenError):
         await _enforce_registration_tier("fenced_base")
 
@@ -56,10 +55,10 @@ async def test_tier_gate_over_a_branch_of_a_fenced_tool_is_the_tools_own(
     async def _non_admin() -> _Caller:
         return _Caller(is_admin=False)
 
-    monkeypatch.setattr(presets_ops, "resolve_caller", _admin)
+    monkeypatch.setattr(authoring, "resolve_caller", _admin)
     await _enforce_registration_tier("branched_tool_chain")  # admin: no raise
 
-    monkeypatch.setattr(presets_ops, "resolve_caller", _non_admin)
+    monkeypatch.setattr(authoring, "resolve_caller", _non_admin)
     with pytest.raises(ForbiddenError):
         await _enforce_registration_tier("branched_tool_chain")
 
@@ -68,7 +67,7 @@ async def test_tier_gate_is_a_noop_for_an_undeclared_base(process_app_bound, mon
     def _fail() -> _Caller:
         raise AssertionError("resolve_caller must not be consulted for an undeclared base tool")
 
-    monkeypatch.setattr(presets_ops, "resolve_caller", _fail)
+    monkeypatch.setattr(authoring, "resolve_caller", _fail)
     # No tier declared → the presets' own default write action, no extra gate.
     await _enforce_registration_tier("plain_base")
 

@@ -14,11 +14,12 @@ from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import cache as cache_module
-from tai42_skeleton.conversations import mode as mode_module
+from tai42_skeleton.conversations import mode_store as mode_store_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations.conversations import backend
 
 from .conftest import person_address
 from .read_doors_harness import READ_ROUTE, reading_as, routed_record_redis, serve_read_routes
@@ -34,9 +35,9 @@ _SECRET = READ_ROUTE.model_copy(update={"route_name": "secret", "initial_mode": 
 @pytest.fixture(autouse=True)
 def _open_and_secret(routed_record_redis, monkeypatch):
     monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(routed_record_redis))
-    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(routed_record_redis))
+    monkeypatch.setattr(mode_store_module, "client_ctx", client_ctx_yielding(routed_record_redis))
     monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(routed_record_redis))
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: ops.get_conversations_manager())
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: backend.get_conversations_manager())
     serve_read_routes(monkeypatch, _OPEN, _SECRET)
 
 

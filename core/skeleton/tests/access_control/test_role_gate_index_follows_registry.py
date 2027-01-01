@@ -16,7 +16,9 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
 from tai42_skeleton.access_control import role_gate
-from tai42_skeleton.app.route_registry import MOUNT_METHODS, RouteMetadata, route_registry
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.route_action import MOUNT_METHODS
 
 
 @pytest.fixture(autouse=True)

@@ -22,7 +22,7 @@ from tai42_kit.settings import (
     settings_value_refusals,
 )
 from tai42_kit.settings.reader_descriptions import declarations_kept
-from tai42_kit.settings.registry import registered_only
+from tai42_kit.settings.testing import registered_only
 
 _NOT_AN_INTEGER = "Input should be a valid integer, unable to parse string as an integer"
 

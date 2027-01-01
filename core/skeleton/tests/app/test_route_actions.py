@@ -10,12 +10,9 @@ import dataclasses
 import pytest
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app.route_registry import (
-    RouteRegistry,
-    derive_route_action,
-    method_to_action,
-    route_action_violations,
-)
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.route_action import derive_route_action, method_to_action
+from tai42_skeleton.app.route_registry.scan import route_action_violations
 
 
 async def _plain(request):  # pragma: no cover - never invoked, only introspected
@@ -105,46 +102,49 @@ def test_record_rejects_fenced_or_secret_on_public_route() -> None:
 def test_route_action_violations_flags_a_mismatched_gated_route() -> None:
     # A synthetic gated route whose stored action disagrees with its method: the boot
     # audit lists it (allow-by-omission / mis-declaration is dead).
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry.registry import route_registry
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
-    rr.load_all_routes()  # populate the registry (import routers offline)
-    meta = rr.route_registry.routes()[0]
+    load_all_routes()  # populate the registry (import routers offline)
+    meta = route_registry.routes()[0]
     bad = dataclasses.replace(meta, path="/api/__bad__", methods=("POST",), action="read", authed=True)
-    rr.route_registry._routes["/api/__bad__", ("POST",)] = bad
+    route_registry._routes["/api/__bad__", ("POST",)] = bad
     try:
         violations = route_action_violations()
         assert any("/api/__bad__" in v for v in violations)
     finally:
-        del rr.route_registry._routes["/api/__bad__", ("POST",)]
+        del route_registry._routes["/api/__bad__", ("POST",)]
 
 
 def test_route_action_violations_flags_an_unclassified_action() -> None:
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry.registry import route_registry
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
-    rr.load_all_routes()  # populate the registry (import routers offline)
-    meta = rr.route_registry.routes()[0]
+    load_all_routes()  # populate the registry (import routers offline)
+    meta = route_registry.routes()[0]
     bad = dataclasses.replace(meta, path="/api/__none__", methods=("GET",), action=None, authed=True)  # type: ignore[arg-type]
-    rr.route_registry._routes["/api/__none__", ("GET",)] = bad
+    route_registry._routes["/api/__none__", ("GET",)] = bad
     try:
         violations = route_action_violations()
         assert any("/api/__none__" in v for v in violations)
     finally:
-        del rr.route_registry._routes["/api/__none__", ("GET",)]
+        del route_registry._routes["/api/__none__", ("GET",)]
 
 
 async def test_check_route_actions_raises_on_a_bad_route() -> None:
     from tai42_skeleton.access_control.startup import check_route_actions
-    from tai42_skeleton.app import route_registry as rr
+    from tai42_skeleton.app.route_registry.registry import route_registry
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
-    rr.load_all_routes()  # populate the registry (import routers offline)
-    meta = rr.route_registry.routes()[0]
+    load_all_routes()  # populate the registry (import routers offline)
+    meta = route_registry.routes()[0]
     bad = dataclasses.replace(meta, path="/api/__bad2__", methods=("DELETE",), action="read", authed=True)
-    rr.route_registry._routes["/api/__bad2__", ("DELETE",)] = bad
+    route_registry._routes["/api/__bad2__", ("DELETE",)] = bad
     try:
         with pytest.raises(RuntimeError, match="action-class audit"):
             await check_route_actions()
     finally:
-        del rr.route_registry._routes["/api/__bad2__", ("DELETE",)]
+        del route_registry._routes["/api/__bad2__", ("DELETE",)]
 
 
 async def test_check_route_actions_passes_on_the_real_surface() -> None:

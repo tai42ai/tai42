@@ -17,8 +17,9 @@ from tests._fakes.rebuild import empty_manifest, no_rebuild
 
 from tai42_skeleton.app import applied_env, instance, registry_staging
 from tai42_skeleton.app import epoch as epoch_mod
-from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch, current_epoch
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.epoch import Epoch, current_epoch
+from tai42_skeleton.app.epoch_build import build_and_swap_epoch
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.connectors.providers import registry as connector_registry
 from tai42_skeleton.monitoring import registry as monitoring_registry

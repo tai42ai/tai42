@@ -22,6 +22,8 @@ from tai42_skeleton.ownership import principal_end
 from tai42_skeleton.ownership.end_rows import WorksOn
 from tai42_skeleton.ownership.team_things import list_team_things
 
+from .._fakes.conversation_operations import serve_operations_manager
+
 PRINCIPAL = "usr-1"
 
 
@@ -67,7 +69,7 @@ class _OneRoute(InMemoryConversationsManager):
 
 def _install(monkeypatch: pytest.MonkeyPatch, manager: BaseConversationsManager) -> None:
     """``manager`` the conversations manager, the route kind the one registered kind."""
-    monkeypatch.setattr(conversations_ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
     app = TaiMCP(name="route-ownership")
     app.ownership.register(route_registration())
     monkeypatch.setattr(instance, "_app", app)

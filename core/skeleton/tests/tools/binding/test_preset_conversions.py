@@ -24,6 +24,7 @@ from tai42_skeleton.interactions.served_media import load_served_media
 from tai42_skeleton.media_formats import convert
 from tai42_skeleton.presets.store import PresetStoreView
 from tai42_skeleton.states.context import state_context
+from tai42_skeleton.tools.binding import in_process_run
 from tai42_skeleton.tools.binding.in_process_run import in_process_body
 
 from ...media_formats._converting import MISSING, PDF, TEXT, TO_TEXT, Rig, converting, warnings_of
@@ -126,6 +127,12 @@ async def rig(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_PresetRig]:
 
         served.serve(lambda: "Total 12")
         yield served
+
+
+def test_no_converter_is_answered_before_one_is_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(in_process_run, "_preset_file_converter", None)
+    with pytest.raises(RuntimeError, match="preset_file_converter is not installed"):
+        in_process_run.preset_file_converter()
 
 
 # -- what the input map reads -------------------------------------------------

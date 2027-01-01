@@ -14,10 +14,11 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_kit.access_control import registry
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.operations.api_keys as ops_api_keys
 import tai42_skeleton.routers.api_keys as router
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle
+from tai42_skeleton.access_control.policy_store import ac_policy_store
+from tai42_skeleton.operations._authority import resolve_caller
 
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.caller_identity import bound_caller_identity
@@ -243,7 +244,7 @@ async def test_a_non_admin_key_edits_no_key_of_another_principal(wired):
 
 async def _is_admin(caller_id: str) -> bool:
     with bound_caller_identity(caller_id):
-        return (await ops_api_keys.resolve_caller()).is_admin
+        return (await resolve_caller()).is_admin
 
 
 async def test_a_conditioned_key_of_an_admin_cannot_clear_its_own_condition(wired):
@@ -511,7 +512,7 @@ async def test_list_policy_versions_admin_succeeds(wired, monkeypatch):
     mem = MemoryVersionedStore()
     monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
     _seed_caller(pg, "admin1", scopes=["*"])
-    await ops_api_keys.ac_policy_store().write("target", _policy_body(["a"]))
+    await ac_policy_store().write("target", _policy_body(["a"]))
     resp = await _call(router.list_policy_versions, "admin1", _req(path_params={"user_id": "target"}, method="GET"))
     assert resp.status_code == 200
     assert len(response_data(resp)) == 1
@@ -524,7 +525,7 @@ async def test_rollback_policy_admin_succeeds(wired, monkeypatch):
     _seed_caller(pg, "admin1", scopes=["*"])
     # A live target policy plus two history versions; admin rolls back to version 1.
     pg.add_policy("target", scopes=["b"])
-    store = ops_api_keys.ac_policy_store()
+    store = ac_policy_store()
     await store.write("target", _policy_body(["a"]))
     await store.write("target", _policy_body(["b"]))
     resp = await _call(

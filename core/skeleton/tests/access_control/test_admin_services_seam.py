@@ -19,8 +19,8 @@ from tai42_contract.accounts.errors import LastAdminError
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.role_surface import seed_default_roles
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
 from .._fakes.caller_identity import bound_caller_identity

@@ -21,10 +21,10 @@ from tai42_skeleton.states.outbox import apply as apply_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import loud as loud_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
-from tai42_skeleton.states.outbox.apply import in_flight_tasks, run_calls
+from tai42_skeleton.states.outbox.apply import current_applying_save, run_calls
 from tai42_skeleton.states.outbox.calls import DeferredCallNotStartedError
-from tai42_skeleton.states.outbox.drain import current_applying_save
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
+from tai42_skeleton.states.outbox.tasks import in_flight_tasks
 
 from ..._refused_characters import refused_characters
 from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind

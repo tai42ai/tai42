@@ -7,7 +7,8 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app.route_registry import RouteRegistry, load_all_routes
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.cli.openapi import _success_response
 
 from .conftest import schemas_for

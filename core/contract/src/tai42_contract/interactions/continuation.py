@@ -67,9 +67,11 @@ __all__ = [
     "PARK_COMPLETION_SUCCEEDED",
     "ChainedResume",
     "DeliveryAddress",
+    "Dispatcher",
     "NestedParkOwnershipError",
     "ParkDeliveryUnauthorizedError",
     "ParkResumeUnauthorizedError",
+    "ResumeFrame",
     "RunTerminalFailed",
     "chained_door",
     "chained_holder_landing",
@@ -81,12 +83,11 @@ __all__ = [
     "get_resume_continuation_tool",
     "open_nested_run_face",
     "outer_run_face",
-    "reset_chained_resume",
     "reset_drive_redelivery",
     "reset_park_completion",
     "reset_resume_continuation_tool",
     "reset_resumed_lineage",
-    "set_chained_resume",
+    "resume_frame",
     "set_drive_redelivery",
     "set_park_completion",
     "set_resume_continuation_tool",
@@ -144,14 +145,14 @@ class ChainedResume(NamedTuple):
     asked_by: tuple[str, ...]
 
 
-class _Dispatcher(NamedTuple):
+class Dispatcher(NamedTuple):
     """The run that made a nested dispatch: its door, ``None`` outside any, and its declaration as a holder."""
 
     door: SeenRunDoor | None
     holder_landing: CallerAskLanding | None
 
 
-class _ResumeFrame(NamedTuple):
+class ResumeFrame(NamedTuple):
     """The resume binding of the current context: the driver continuation, the chain routing and the crossed lineage.
 
     ``continuation_tool`` is the bound driver continuation. ``routing`` is the chain routing bound
@@ -170,18 +171,18 @@ class _ResumeFrame(NamedTuple):
     lineage: tuple[str, ...]
     face: object
     outer_face: object | None = None
-    dispatcher: _Dispatcher | None = None
+    dispatcher: Dispatcher | None = None
 
 
 # The frame outside any driver and any chained dispatch, under the root run face.
-_UNBOUND: Final[_ResumeFrame] = _ResumeFrame(None, None, (), object())
+_UNBOUND: Final[ResumeFrame] = ResumeFrame(None, None, (), object())
 
-_resume_frame: ContextVar[_ResumeFrame] = ContextVar("tai42_resume_frame", default=_UNBOUND)
+resume_frame: ContextVar[ResumeFrame] = ContextVar("tai42_resume_frame", default=_UNBOUND)
 
 
 def get_chained_resume() -> ChainedResume | None:
     """The chain routing bound around the current nested dispatch, or ``None`` when unchained."""
-    return _resume_frame.get().routing
+    return resume_frame.get().routing
 
 
 def chained_door() -> RunDoor | None:
@@ -189,13 +190,13 @@ def chained_door() -> RunDoor | None:
 
     ``None`` when unchained, or when that run was started at no door.
     """
-    dispatcher = _resume_frame.get().dispatcher
+    dispatcher = resume_frame.get().dispatcher
     return None if dispatcher is None or dispatcher.door is None else dispatcher.door.take()
 
 
 def chained_holder_landing() -> CallerAskLanding | None:
     """The caller-ask declaration the run that made the current nested dispatch stood under as a holder, or ``None``."""
-    dispatcher = _resume_frame.get().dispatcher
+    dispatcher = resume_frame.get().dispatcher
     return None if dispatcher is None else dispatcher.holder_landing
 
 
@@ -208,49 +209,22 @@ def chained_lineage() -> tuple[str, ...]:
     (:func:`set_resumed_lineage`). A park raised by the dispatcher itself, under its own binding, is nested
     under none of its own calls and records nothing of them. Empty outside any crossed chained call.
     """
-    return _resume_frame.get().lineage
+    return resume_frame.get().lineage
 
 
-def set_resumed_lineage(chain_keys: Sequence[str]) -> Token[_ResumeFrame]:
+def set_resumed_lineage(chain_keys: Sequence[str]) -> Token[ResumeFrame]:
     """Start a resumed run nested in the chained calls ``chain_keys``, outermost first; return the reset token.
 
     For the drive of a parked run, and for a fire at a waiting one, under the calls its step is nested in. No routing
     is bound and nothing of the surrounding context's nesting is kept.
     """
-    frame = _resume_frame.get()
-    return _resume_frame.set(_ResumeFrame(frame.continuation_tool, None, tuple(chain_keys), frame.face))
+    frame = resume_frame.get()
+    return resume_frame.set(ResumeFrame(frame.continuation_tool, None, tuple(chain_keys), frame.face))
 
 
-def reset_resumed_lineage(token: Token[_ResumeFrame]) -> None:
+def reset_resumed_lineage(token: Token[ResumeFrame]) -> None:
     """Restore the chain routing and the lineage to the values captured in ``token``."""
-    _resume_frame.reset(token)
-
-
-def set_chained_resume(routing: ChainedResume | None) -> Token[_ResumeFrame]:
-    """Bind ``routing`` as the current nested dispatch's chain routing and return the reset token.
-
-    The lineage is not extended here: the routing's key joins it only when a nested run binds its
-    continuation under it (:func:`set_resume_continuation_tool`). A ``None`` routing starts a new,
-    empty lineage: a dispatch nothing can wait on keeps no chain of an outer dispatch.
-
-    The dispatching run's door and its holder's caller-ask declaration are read here, in its own
-    frame (:func:`chained_door`, :func:`chained_holder_landing`): what the dispatch reaches may run in
-    another run's.
-    """
-    # Function-local: both modules name this one's types.
-    from tai42_contract.interactions.caller_ask_landing import holder_caller_ask_landing
-    from tai42_contract.interactions.run_door import see_run_door
-
-    frame = _resume_frame.get()
-    if routing is None:
-        return _resume_frame.set(frame._replace(routing=None, lineage=(), dispatcher=None))
-    dispatcher = _Dispatcher(see_run_door(), holder_caller_ask_landing())
-    return _resume_frame.set(frame._replace(routing=routing, dispatcher=dispatcher))
-
-
-def reset_chained_resume(token: Token[_ResumeFrame]) -> None:
-    """Restore the chain routing and its lineage to the values captured in ``token``."""
-    _resume_frame.reset(token)
+    resume_frame.reset(token)
 
 
 _drive_redelivery: ContextVar[bool] = ContextVar("tai42_drive_redelivery")
@@ -464,10 +438,10 @@ def get_resume_continuation_tool() -> str | None:
 
     ``None`` is the default, and applies to any code outside a driver dispatch.
     """
-    return _resume_frame.get().continuation_tool
+    return resume_frame.get().continuation_tool
 
 
-def set_resume_continuation_tool(tool_name: str | None) -> Token[_ResumeFrame]:
+def set_resume_continuation_tool(tool_name: str | None) -> Token[ResumeFrame]:
     """Bind ``tool_name`` as the current driver's resume continuation and return the reset token.
 
     The driver calls this around a tool dispatch; pass the returned token to
@@ -479,12 +453,12 @@ def set_resume_continuation_tool(tool_name: str | None) -> Token[_ResumeFrame]:
     mints a fresh run face (:func:`current_run_face`). The reset restores the lineage and the face
     with the binding.
     """
-    frame = _resume_frame.get()
+    frame = resume_frame.get()
     lineage = frame.lineage
     if frame.routing is not None:
         key = frame.routing.chain_key
         lineage = lineage[: lineage.index(key) + 1] if key in lineage else (*lineage, key)
-    return _resume_frame.set(_ResumeFrame(tool_name, frame.routing, lineage, object(), dispatcher=frame.dispatcher))
+    return resume_frame.set(ResumeFrame(tool_name, frame.routing, lineage, object(), dispatcher=frame.dispatcher))
 
 
 def current_run_face() -> object:
@@ -494,7 +468,7 @@ def current_run_face() -> object:
     :func:`set_resume_continuation_tool` bind and by :func:`open_nested_run_face`; binding a chain
     routing keeps the face.
     """
-    return _resume_frame.get().face
+    return resume_frame.get().face
 
 
 def outer_run_face() -> object | None:
@@ -504,10 +478,10 @@ def outer_run_face() -> object | None:
     continuation of its own (:func:`set_resume_continuation_tool`) or that the platform resumes
     (:func:`set_resumed_lineage`) has none.
     """
-    return _resume_frame.get().outer_face
+    return resume_frame.get().outer_face
 
 
-def open_nested_run_face() -> Token[_ResumeFrame]:
+def open_nested_run_face() -> Token[ResumeFrame]:
     """Mint a fresh run face under the current continuation, routing and lineage; return the reset token.
 
     For a driver that runs a nested run under its parent's continuation: the nested run gets a face
@@ -515,16 +489,16 @@ def open_nested_run_face() -> Token[_ResumeFrame]:
     Nothing joins the lineage. Reset with
     :func:`reset_resume_continuation_tool`.
     """
-    frame = _resume_frame.get()
-    return _resume_frame.set(frame._replace(face=object(), outer_face=frame.face))
+    frame = resume_frame.get()
+    return resume_frame.set(frame._replace(face=object(), outer_face=frame.face))
 
 
-def reset_resume_continuation_tool(token: Token[_ResumeFrame]) -> None:
+def reset_resume_continuation_tool(token: Token[ResumeFrame]) -> None:
     """Restore the resume continuation, the chain routing and the lineage to the values captured in ``token``.
 
     ``token`` comes from the matching :func:`set_resume_continuation_tool` call.
     """
-    _resume_frame.reset(token)
+    resume_frame.reset(token)
 
 
 def get_park_completion() -> DeliveryAddress:

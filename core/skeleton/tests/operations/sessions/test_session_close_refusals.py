@@ -65,9 +65,9 @@ def test_the_http_door_answers_the_close_refusal_with_its_code(monkeypatch: pyte
     from starlette.testclient import TestClient
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
 
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         from tai42_skeleton.routers import sessions as router
 
     closes = _reached(monkeypatch, SessionRecord.model_construct(id="s-1", state="running", open_work={}))

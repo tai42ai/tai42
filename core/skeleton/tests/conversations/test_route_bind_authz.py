@@ -20,6 +20,7 @@ from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import BadRequestError
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.conversation_operations import serve_operations_manager
 from .._fakes.live_principals import every_owner_live
 from .._fakes.template_renderer import FakeTemplateRenderer
 from ..access_control.conftest import (
@@ -88,7 +89,7 @@ def env(monkeypatch):
     role_grants_module.reset_role_grants_cache()
 
     manager = RoutingRowsManager()
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
     from tai42_skeleton.app import instance
 
     monkeypatch.setattr(instance, "_app", _FakeApp())

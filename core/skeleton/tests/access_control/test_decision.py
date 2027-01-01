@@ -25,7 +25,7 @@ from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 
@@ -99,7 +99,7 @@ async def _request(stack: ASGIApp, user_id: str | None, path: str = "/x") -> tup
 
 @pytest.fixture
 def files(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership]:
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         yield stage_gated_stored_files(monkeypatch)
 
 

@@ -12,7 +12,7 @@ uninstall flows in :mod:`~tai42_skeleton.marketplace.installer_install`, the upd
 upgrade-all flows in :mod:`~tai42_skeleton.marketplace.installer_update` — and this
 class composes them into the one public installer.
 
-Every manifest write crosses :class:`~tai42_skeleton.config.service.ConfigService`,
+Every manifest write crosses :class:`~tai42_skeleton.config.service.service.ConfigService`,
 reached FRESH per use because a reload swaps app internals. A packaged plugin's
 environments are built beside the ones in use and swapped in, so an unwind restores the
 previous builds with no pip call.

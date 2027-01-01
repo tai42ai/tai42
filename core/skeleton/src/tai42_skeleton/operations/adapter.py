@@ -30,7 +30,8 @@ from tai42_kit.db import DatabaseNotConfiguredError
 from tai42_kit.model_refusals import refusals_text, validation_error_fields
 from tai42_kit.settings import NotConfiguredError
 
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata, RouteAction
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.route_action import RouteAction
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
 from tai42_skeleton.operations.errors import BadRequestError, NotSupportedError
 from tai42_skeleton.utils.finite_json import refuse_non_finite_floats

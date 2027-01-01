@@ -7,9 +7,9 @@ from typing import Any, cast
 from starlette.applications import Starlette
 from starlette.routing import Mount, Route
 
-import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.role_gate import role_reach
+from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, OperationFailedError, operation
 from tai42_skeleton.operations.response_models.api_keys import RouteMappingList, RouteWriteAck, UrlAck
 from tai42_skeleton.operations.response_models.shared import StringList
@@ -69,11 +69,11 @@ async def list_routes() -> list[dict[str, Any]]:
     """
     # OFF: access control disabled → no scope mappings exist, so the honest answer
     # is the empty route list (no AC store touched under the synthetic admin).
-    settings = _pkg.access_control_settings()
+    settings = access_control_settings()
     if not settings.enable:
         return []
     from tai42_skeleton.access_control.verifier import declares_public_reach
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     mappings = await management.get_all_route_mappings()
     # MOUNTED surfaces (the MCP transports, the sub-MCP mount) are dropped before the
@@ -120,7 +120,7 @@ async def list_routes() -> list[dict[str, Any]]:
 async def list_public_routes() -> list[str]:
     """Every route pinned to the public marker."""
     # OFF: access control disabled → no pins exist; the honest empty list.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         return []
     return await management.get_public_route_pins()
 
@@ -141,7 +141,7 @@ async def pin_public_route(url: str, pattern: str | None, keep_pattern: bool = F
     """
     # OFF: access control disabled → refuse the pin with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
     try:
         change = await management.pin_route_public(url, route_pattern_arg(pattern, keep_pattern))
@@ -164,7 +164,7 @@ async def unpin_public_route(url: str) -> dict[str, str]:
     """Unpin a public ``url``; a url that is absent or scope-mapped is a loud 404."""
     # OFF: access control disabled → refuse the unpin with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
     try:
         unpinned = await management.unpin_public_route(url)

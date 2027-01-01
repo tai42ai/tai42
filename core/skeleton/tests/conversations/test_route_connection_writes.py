@@ -12,7 +12,7 @@ from tai42_contract.connectors.models import ConnectionFacts
 from tai42_contract.connectors.store import StoredConnection
 from tai42_contract.conversations import ChannelConversationRoute
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
 from tai42_skeleton.conversations import backup, route_connection, route_writes

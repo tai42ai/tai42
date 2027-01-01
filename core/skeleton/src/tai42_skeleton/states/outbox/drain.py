@@ -16,10 +16,8 @@ import asyncio
 import json
 import logging
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -31,7 +29,7 @@ from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.db import states_settings
 
-from .apply import apply_row
+from .apply import _applying_save, _ApplyingSave, _EntryMark, _run_entry_mark, apply_row
 from .keys import subject_key_of, subject_keys_of
 from .metrics import outbox_metrics
 from .models import OutboxPending, OutboxRow, RowApply
@@ -242,31 +240,6 @@ def held_subjects(held: Sequence[HeldPendingSave]) -> list[dict[str, Any]]:
 
 
 # -- the run side -----------------------------------------------------------
-@dataclass(frozen=True, slots=True)
-class _EntryMark:
-    """The subjects one task has drained at its run entries.
-
-    The task is held weakly: every snapshot of a context carrying the mark keeps it.
-    """
-
-    task: weakref.ref[asyncio.Task[Any]]
-    subjects: frozenset[str]
-
-
-@dataclass(frozen=True, slots=True)
-class _ApplyingSave:
-    """The pending save whose deferred calls the current execution runs, under one claim."""
-
-    save_id: int
-    subject_keys: frozenset[str]
-    claim: str
-
-
-_run_entry_mark: ContextVar[_EntryMark | None] = ContextVar("tai42_states_run_entry_mark", default=None)
-# Inherited by every task a deferred call starts; a drain honours it only while the save still runs under the claim.
-_applying_save: ContextVar[_ApplyingSave | None] = ContextVar("tai42_states_applying_save", default=None)
-
-
 def _states_on() -> bool:
     """Whether the states feature is on, read through its module at call time."""
     return states_db.states_store_configured()
@@ -295,30 +268,6 @@ async def run_entry_drain() -> AsyncIterator[None]:
         yield
     finally:
         _run_entry_mark.reset(token)
-
-
-@contextmanager
-def outbox_apply_scope(save_id: int, subject_keys: frozenset[str], claim: str) -> Iterator[None]:
-    """Bind the execution of save ``save_id``'s deferred calls under ``claim``.
-
-    The binding task's own run entries skip the drain of the save's subjects (its claim ordered them); a drain beneath
-    it, in any task, skips only the saves whose calls wait on this one.
-    """
-    task = asyncio.current_task()
-    if task is None:
-        raise RuntimeError("outbox_apply_scope must run inside an asyncio task")
-    mark_token = _run_entry_mark.set(_EntryMark(task=weakref.ref(task), subjects=subject_keys))
-    save_token = _applying_save.set(_ApplyingSave(save_id=save_id, subject_keys=subject_keys, claim=claim))
-    try:
-        yield
-    finally:
-        _applying_save.reset(save_token)
-        _run_entry_mark.reset(mark_token)
-
-
-def current_applying_save() -> _ApplyingSave | None:
-    """The deferred-call scope bound to the current execution, or ``None``."""
-    return _applying_save.get()
 
 
 def live_states_service() -> _StatesServiceBase:

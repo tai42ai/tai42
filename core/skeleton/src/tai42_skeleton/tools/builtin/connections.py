@@ -17,8 +17,8 @@ from tai42_contract.ownership import RecordDisabledError
 
 from tai42_skeleton.connectors.providers.registry import usable_connector
 from tai42_skeleton.connectors.service.connection_service.connect_ask import connect_page_link
-from tai42_skeleton.interactions.ask.prepared import AskShape
-from tai42_skeleton.interactions.session_ask import current_session_asker
+from tai42_skeleton.interactions.ask.shape import AskShape
+from tai42_skeleton.interactions.asker_context import current_session_asker
 
 #: The refusal of a call made outside a session.
 NO_SESSION_REFUSAL: Final = (

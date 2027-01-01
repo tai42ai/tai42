@@ -20,16 +20,15 @@ from tai42_contract.template import TemplateEviction
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.time_testing import park_until
 from tai42_kit.utils.data.jq_errors import JqLibraryError
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_library_testing import provider_bound
 from tai42_kit.utils.data.jq_util import run_jq_first
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.jq_library import StoredJqLibrary
 from tai42_skeleton.jq_library.places import LIBRARY_DIR_ID
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.storage.ownership import stored_ids_starting_with
 from tai42_skeleton.template import ResourceManager
@@ -40,6 +39,7 @@ from .bus import FakeBus
 from .jq_library_rows import LibraryRows, copy_of, install_library_rows
 from .live_principals import every_owner_live
 from .served_references import no_media_of_this_deployment, unread_served_media
+from .states_gate import set_states_service_gate
 from .stored_use import EveryStoredIdUsable
 
 
@@ -160,7 +160,7 @@ def install_library_place(
     monkeypatch.setattr(instance.app, "_bus", place.bus)
     monkeypatch.setattr(instance.app._serving_core, "_states_service", place.states)
     monkeypatch.setattr(tai42_app, "_impl", instance.app)
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     with provider_bound(instance.app._jq_library):
         yield place
 

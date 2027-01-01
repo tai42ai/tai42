@@ -17,12 +17,14 @@ from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.operations import ConflictError, NotFoundError, operation
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.errors import OperationFailedError
-from tai42_skeleton.operations.holders import JudgedConfig, delete_holders, holders_refusal, removed_by_delete
+from tai42_skeleton.operations.holders import delete_holders, removed_by_delete
+from tai42_skeleton.operations.live_config import live_judged_config
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
-from tai42_skeleton.operations.presets.ownership import preset_owner_write
 from tai42_skeleton.operations.presets.read import require_preset
 from tai42_skeleton.operations.response_models.presets import PresetDeleteResult
+from tai42_skeleton.ownership.holders import holders_refusal
+from tai42_skeleton.presets.ownership import preset_owner_write
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +58,7 @@ async def delete_preset(name: str) -> dict[str, Any]:
     # The one read of the tool names the delete removes; the gate, the cascades and the
     # overlay cleanup all walk it.
     removed = await removed_by_delete(name)
-    holders = await delete_holders(removed, await JudgedConfig.live("delete_preset"))
+    holders = await delete_holders(removed, await live_judged_config("delete_preset"))
     if holders:
         raise await holders_refusal(f"preset {name!r} cannot be deleted", holders, "remove those references first")
     try:

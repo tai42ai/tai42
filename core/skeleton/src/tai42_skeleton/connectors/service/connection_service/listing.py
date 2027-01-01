@@ -23,7 +23,7 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.connectors.managed_listing import mounted_title
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry, usable_connector
 from tai42_skeleton.connectors.runtime.resolver import resolve_named_connection
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.operations._broadcast import broadcast
 
 
 async def list_the_acts_entries(record: ConnectionRecord, connector: ConnectorEntry) -> None:
@@ -61,7 +61,7 @@ async def _list_and_bind(
 
 async def bind_on_every_worker(titles: list[str]) -> None:
     """Bind the servers ``titles`` from their kept listings, on this worker and on every other."""
-    await _svc.broadcast(
+    await broadcast(
         BindListedMcps(op="bind_listed_mcps", titles=titles),
         None,
         lambda: reload_gate.run(lambda: tai42_app.admin.bind_listed_mcps(titles), reimports=False),

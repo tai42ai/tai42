@@ -36,6 +36,7 @@ from tai42_contract.tools import (
 from tai42_kit.utils.error_text import error_text, failure_text
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
+from tai42_skeleton.app.instance import running_app
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.connectors.command_server.asking import OwnerAsking
 from tai42_skeleton.runs.connections_used import noting_call_connection
@@ -202,9 +203,8 @@ class CarryingCall:
 
         The entry's digest is of the arguments as recorded; the dispatch takes them as given.
         """
-        # Imported here: the access-control store runs through the app, whose doors import this module.
+        # Imported here: each reaches the tools' dispatch, which imports this module.
         from tai42_skeleton.access_control.management import shown_principal_name
-        from tai42_skeleton.app.instance import build_app
         from tai42_skeleton.runs.chokepoint import summed_usage
 
         owner = self._asking.server.owner
@@ -215,7 +215,7 @@ class CarryingCall:
         outcome: dict[str, Any] = {}
         with noting_call_connection() as used:
             try:
-                digest = recorded_digest(name, await build_app()._tool_binding.recorded_arguments(name, arguments))
+                digest = recorded_digest(name, await running_app()._tool_binding.recorded_arguments(name, arguments))
                 with carried_person_wait(self._person_wait):
                     value = await self._dispatch(name, arguments, usage)
                 outcome = recorded_result(name, value)
@@ -242,7 +242,7 @@ class CarryingCall:
 
     async def _dispatch(self, name: str, arguments: dict[str, Any], usage: list[TokenUsage]) -> Any:
         """Dispatch ``name`` as the outermost run of the door ``code``; one that pauses is taken down whole."""
-        # Imported here: each runs through the app, whose doors import this module.
+        # Imported here: each reaches the tools' dispatch, which imports this module.
         from tai42_skeleton.authz.execution import bind_execution_identity
         from tai42_skeleton.interactions.kill import kill_run_if_pending
 
@@ -268,10 +268,7 @@ class CarryingCall:
 
 async def _run_to_its_end(name: str, arguments: dict[str, Any], usage: list[TokenUsage]) -> Any:
     """The result of ``name`` on ``arguments``, run once here; a pause and a failed call's result are raised."""
-    # Imported here: the app's doors import this module.
-    from tai42_skeleton.app.instance import build_app
-
-    app = build_app()
+    app = running_app()
     call = _PlatformToolCall(name, app.fastmcp, usage)
     returned = await app._tool_binding.run_tool(name, arguments, offload_sync=True, door_call=call)
     outcome = await tai42_app.interactions.normalise_started(returned)

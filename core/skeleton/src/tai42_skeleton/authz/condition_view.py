@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
 from tai42_kit.utils.data.jq_errors import JqLibraryError
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.access_control.policy import PolicyEvaluationError
 from tai42_skeleton.authz.identity import acting_account

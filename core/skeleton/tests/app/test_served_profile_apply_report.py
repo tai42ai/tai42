@@ -39,7 +39,8 @@ from tai42_skeleton.app.recycle import (
 )
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
-from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
+from tai42_skeleton.config.service.results import ProfileApplyOutcome
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.operations import versioning_gate
 

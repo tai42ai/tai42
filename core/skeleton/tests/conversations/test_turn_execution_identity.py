@@ -24,21 +24,18 @@ from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.authz.execution_identity import get_execution_identity
-from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import ledger as ledger_module
-from tai42_skeleton.conversations import mode as mode_module
-from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import mode_store as mode_store_module
 from tai42_skeleton.conversations import target_config as target_config_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.records import ConversationRecordStore
-from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.conversation_delivery import serve_delivery_app, serve_manager_to_turns_and_deliveries
 from ..access_control.conftest import (
     FakeAccessControlPg,
     FakeRedis,
@@ -48,6 +45,8 @@ from .conftest import (
     FakeChannel,
     FakeManager,
     _FakeApp,
+    _store,
+    serve_record_store_client,
 )
 from .fake_record_redis import FakeRecordRedis
 
@@ -112,22 +111,21 @@ def store(monkeypatch) -> ConversationRecordStore:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
+    serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
     monkeypatch.setattr(ledger_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(mode_store_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(redis_lease_module, "client_ctx", client_ctx_yielding(fake))
-    return ConversationRecordStore(ConversationsSettings())
+    return _store()
 
 
 def _wire_turn(monkeypatch, runs_as: str, tool: str, arguments: dict) -> tuple[FakeChannel, ConversationRoute]:
     route = _route(runs_as, tool, arguments)
     manager = FakeManager(route)
     channel = FakeChannel()
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: manager)
+    serve_manager_to_turns_and_deliveries(monkeypatch, manager)
     # The reply's send and the turn's reply-window read resolve the SAME registered channel.
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    serve_delivery_app(monkeypatch, _FakeApp(channel))
     monkeypatch.setattr(reply_window_module, "tai42_app", _FakeApp(channel))
     return channel, route
 
@@ -138,7 +136,7 @@ async def _run_turn_answer(store: ConversationRecordStore) -> tuple[str, str, st
     message is accepted, so the wait is for the outcome, not for the record."""
     # The channel's door, as the channel plugin declares it at registration.
     app.channels.declare_door("twilio", "tests.conversations.channel")
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",

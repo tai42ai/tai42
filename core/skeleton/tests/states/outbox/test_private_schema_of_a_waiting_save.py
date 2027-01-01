@@ -15,6 +15,7 @@ from tai42_contract.states import AttachBody, StateBatchWrite, StateTemplateDocu
 from tai42_contract.states.ownership import StateOwnership
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.states.outbox.apply import apply_row
 from tai42_skeleton.states.service import StatesService
@@ -39,7 +40,7 @@ async def private(bed: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
         "jq": {"content": '[{op: "set", path: ["note"], value: $input.note}]'},
     }
     document = {"name": template, "schema": {"id": "a/schema"}, "template_jq": {"keep": program}}
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         stage_stored_file(stage_gated_stored_files(monkeypatch), "a/schema", json.dumps(_SCHEMA), owner="a")
         await bed.svc._store.write_declaration_ownership(bed.state, StateOwnership(owner="a"))
         with bound_caller_identity("a"):

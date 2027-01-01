@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 from pydantic_settings import BaseSettings
 
-from tai42_kit.settings.base import ReloadClass, present_env_value
+from tai42_kit.settings.field_values import ReloadClass, present_env_value
 from tai42_kit.settings.registry import (
     _REGISTRY,
     SettingsClassInfo,

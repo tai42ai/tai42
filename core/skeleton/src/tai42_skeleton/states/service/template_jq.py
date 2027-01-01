@@ -8,7 +8,6 @@ chokepoint as any delta.
 
 from __future__ import annotations
 
-import copy
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -35,7 +34,7 @@ from tai42_kit.states.template_jq import (
     select_template_jq,
 )
 from tai42_kit.states.templates import effective_parameters
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.service.base import _StatesServiceBase
@@ -49,7 +48,8 @@ from tai42_skeleton.states.store.writes import DeclarationMovedError, DerivedOps
 class ResolvedProgram:
     """A program as a state's attachment holds it: selected over the stored documents, which needs no render.
 
-    ``parameters`` are the effective ones.
+    ``parameters`` are the effective ones. The values in them and the ``declarations`` are the catalog entry's own, to
+    be read and never changed.
     """
 
     document: StateTemplateDocument
@@ -140,8 +140,8 @@ class _TemplateJqMixin(_StatesServiceBase):
                 StateTemplateDocument.model_validate(a.attached.body),
                 a.attached,
                 list(a.path),
-                copy.deepcopy(a.parameters),
-                copy.deepcopy(a.declarations),
+                a.parameters,
+                a.declarations,
             )
             for a in entry.attachments
             if a.attached is not None

@@ -384,7 +384,7 @@ async def test_a_preset_row_whose_ownership_record_the_model_refuses_is_refused_
 
 
 async def test_a_role_row_whose_condition_is_no_templated_text_is_refused_naming_the_rule(pg) -> None:
-    import tai42_skeleton.access_control.roles  # noqa: F401 — registers the role kind's reader on import
+    import tai42_skeleton.access_control.role_apply  # noqa: F401 — registers the role kind's reader on import
 
     payload = {
         "documents": [_document(1, "r", kind="role")],
@@ -646,6 +646,6 @@ async def test_a_configuration_with_access_control_off_is_restored_whatever_its_
 
 
 def test_roles_register_their_configuration_reader() -> None:
-    import tai42_skeleton.access_control.roles  # noqa: F401 — registers the role kind's reader on import
+    import tai42_skeleton.access_control.role_apply  # noqa: F401 — registers the role kind's reader on import
 
     assert restore_checks.configuration_reader("role") is not None

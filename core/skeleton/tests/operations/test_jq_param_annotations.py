@@ -21,7 +21,7 @@ from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.presets import PRESET_INPUT_MAP_ANNOTATION, PRESET_OUTPUT_MAP_ANNOTATION
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TEMPLATED_TEXT_ANNOTATION_KEY
 
-from tai42_skeleton.app.route_registry import load_api_routes
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.operations.api_keys.conditions import validate_condition
 from tai42_skeleton.operations.api_keys.keys import create_api_key
 from tai42_skeleton.operations.api_keys.models import ApiKeyCreate, ApiKeyEdit, ConditionValidation

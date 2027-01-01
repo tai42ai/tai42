@@ -29,13 +29,17 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import record as record_module
+from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
+from tai42_skeleton.conversations.turn.outcome import _SilentOutcome
 from tai42_skeleton.conversations.turn.payload import turn_payload
 from tai42_skeleton.conversations.turn_handing import TurnHanding
 
@@ -103,7 +107,7 @@ def _tool_route(
 
 
 async def _accept(text: str, pid: str) -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio", _OUR, _ADDR, _ADDR, text, pid, medium_message_id=None, reply_to_medium_message_id=None
     )
 
@@ -313,7 +317,7 @@ _SERVED_PHOTO = MediaItem(kind=MediaKind.IMAGE, url=f"{MEDIA_ROUTE_PREFIX}{_SERV
 
 
 async def _accept_photo(pid: str, *, photo: MediaItem = _PHOTO) -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio",
         _OUR,
         _ADDR,
@@ -426,7 +430,7 @@ async def test_settle_window_is_fixed_from_the_lead_and_keeps_the_intake_lease_l
     at_settle = (await _record(id1)).delivery_status
     assert at_settle is DeliveryStatus.ACCEPTED  # still settling, not reaped
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await asyncio.sleep(0)
     assert (await _record(id1)).delivery_status is DeliveryStatus.ACCEPTED
     await _settle()
@@ -555,7 +559,7 @@ async def test_an_event_turn_is_never_merged_superseded_or_a_canceller(conversat
     submission = ConversationEventSubmission(
         thread_id=thread_id, event=ConversationEvent(event_id="E1", kind="ping", payload={"x": 1})
     )
-    result = await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+    result = await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
     await _settle()
 
     record = await _record(result.message_id)
@@ -630,7 +634,7 @@ async def test_an_event_turn_on_a_cancel_route_arms_no_watcher_and_survives_a_ne
     submission = ConversationEventSubmission(
         thread_id=thread_id, event=ConversationEvent(event_id="E1", kind="ping", payload={"x": 1})
     )
-    event_result = await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+    event_result = await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
     await asyncio.wait_for(tools.entered.wait(), WAIT_TIMEOUT_S)  # the event turn is dispatched and in flight
 
     # A newer participant message: its accept writes a strictly-newer cancel marker while the event
@@ -671,11 +675,13 @@ async def test_the_api_door_sync_wait_returns_a_superseded_marker_with_successor
     serve_tool(monkeypatch, agent)
 
     first = asyncio.create_task(
-        turn_module.submit_api_message("chat", "user-7", "one", "alice", WAIT_TIMEOUT_S, client_connected=_connected)
+        api_door_module.submit_api_message(
+            "chat", "user-7", "one", "alice", WAIT_TIMEOUT_S, client_connected=_connected
+        )
     )
     await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
     second = asyncio.create_task(
-        turn_module.submit_api_message("chat", "user-7", "two", "alice", 5, client_connected=_connected)
+        api_door_module.submit_api_message("chat", "user-7", "two", "alice", 5, client_connected=_connected)
     )
     result1 = await asyncio.wait_for(first, WAIT_TIMEOUT_S)  # superseded once the watcher fires
     agent.release.set()  # let the second (surviving) turn finish
@@ -700,7 +706,7 @@ async def test_the_api_door_posts_a_merged_marker_to_the_callback(conversations_
         posted.append(json.loads(body))
         return 200
 
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _post)
     route = _echo_route(
         OverlapPolicy(deliver="all", settle_seconds=1), door="api:conversations-messages", route_name="chat"
     )
@@ -708,11 +714,11 @@ async def test_the_api_door_posts_a_merged_marker_to_the_callback(conversations_
     _wire_tool(monkeypatch, echo)
 
     lead = asyncio.create_task(
-        turn_module.submit_api_message("chat", "user-7", "one", "alice", 0, client_connected=_connected)
+        api_door_module.submit_api_message("chat", "user-7", "one", "alice", 0, client_connected=_connected)
     )
     r_lead = await asyncio.wait_for(lead, WAIT_TIMEOUT_S)  # accepted, its turn inside the settle window
     follower = asyncio.create_task(
-        turn_module.submit_api_message("chat", "user-7", "two", "alice", 0, client_connected=_connected)
+        api_door_module.submit_api_message("chat", "user-7", "two", "alice", 0, client_connected=_connected)
     )
     r_follower = await asyncio.wait_for(follower, WAIT_TIMEOUT_S)
     await _settle()
@@ -758,7 +764,7 @@ async def test_the_ambient_turn_ref_is_set_around_the_session_branch(conversatio
 
     async def _deliver(route, text, *, record, attachments):
         seen.append(current_conversation_turn())
-        return session_turn_module._SilentOutcome()
+        return _SilentOutcome()
 
     route = _echo_route(OverlapPolicy()).model_copy(update={"target_kind": "agent"})
     _wire(monkeypatch, FakeManager(route), FakeChannel())
@@ -1138,14 +1144,13 @@ async def test_a_missing_conversations_backend_refuses_the_cancel_marker_loudly(
     # The record store refuses to construct without the conversations Redis, so the overlap
     # machinery has no silent in-memory no-op branch: a missing backend is the store's loud 501,
     # never a quiet continue.
-    from tai42_skeleton.conversations.records import ConversationRecordStore
     from tai42_skeleton.operations.errors import NotSupportedError
 
     monkeypatch.delenv("CONVERSATIONS_REDIS_URL", raising=False)
     settings = ConversationsSettings()
     assert settings.in_memory
     with pytest.raises(NotSupportedError):
-        ConversationRecordStore(settings)
+        _store()
 
     record = _msg_record("m1", 1.0, "one")
     with pytest.raises(NotSupportedError):

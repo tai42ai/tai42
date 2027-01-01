@@ -32,6 +32,7 @@ from tai42_kit.settings.registry import (
     _field_type,
     _qualname,
     _registered_readers,
+    _settings_class_of,
     _settings_member,
 )
 
@@ -121,6 +122,17 @@ def describe_env_reader(cls: type[BaseSettings]) -> EnvReader:
     return _describe(cls, _field_type)
 
 
+def _describe_extracted(info: SettingsClassInfo) -> EnvReader:
+    """Describe the class of the extracted ``info`` and keep the description on it; returns the description.
+
+    Each scalar field's JSON-schema type is the one the extraction resolved.
+    """
+    types_by_name = {field.name: field.type for field in info.fields}
+    reader = _describe(_settings_class_of(info), lambda name, _field_info: types_by_name[name])
+    info._env_reader = reader
+    return reader
+
+
 def _notify(reader: EnvReader) -> None:
     for listener in _DESCRIBED_LISTENERS:
         listener(reader)
@@ -143,8 +155,9 @@ def declare_env_reader(cls: type[BaseSettings]) -> None:
             continue
         seen.add(qualname)
         info = _extract(current)
+        reader = _describe_extracted(info)
         _DECLARED[qualname] = info
-        _notify(_env_reader_of(info))
+        _notify(reader)
         for field_info in current.model_fields.values():
             member = _settings_member(field_info.annotation)
             if member is not None:

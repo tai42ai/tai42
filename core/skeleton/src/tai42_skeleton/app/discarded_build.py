@@ -1,7 +1,7 @@
 """The known state an epoch build discarded before its swap leaves, and the reload statement of it.
 
 A failing epoch build is discarded before any commit step runs
-(:func:`tai42_skeleton.app.epoch.build_and_swap_epoch`): the previous epoch keeps serving under
+(:func:`tai42_skeleton.app.epoch_build.build_and_swap_epoch`): the previous epoch keeps serving under
 the env the discard restored. The failure re-raised once the discard completed is marked here
 (:func:`mark_discarded_build`). A reload that failed that way states, on the failure, the
 recycle-class drift as it stands after the discard (:func:`state_discarded_build`): the same

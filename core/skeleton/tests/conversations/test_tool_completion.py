@@ -10,10 +10,12 @@ from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, PARK_COMPLETION_SUCCEEDED
 from tests._fakes.reply_texts import reply_texts_in
 
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME, CompletionTarget
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.turn import completion_delivery as completion_module
+from tai42_skeleton.conversations.turn import errors as errors_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import record as record_module
 from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.states.context import current_state_context
@@ -47,9 +49,9 @@ async def _fire_tool(**kw):
     kw.setdefault("target_name", "echo-tool")
     cid = kw.get("completion_id")
     if not isinstance(cid, str) or not cid:
-        return await turn_module.deliver_tool_completion(**kw)
+        return await completion_module.deliver_tool_completion(**kw)
     with delivery_fire(cid):
-        return await turn_module.deliver_tool_completion(**kw)
+        return await completion_module.deliver_tool_completion(**kw)
 
 
 async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(conversations_env, monkeypatch):
@@ -72,7 +74,7 @@ async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(conv
 
     _wire_tool(monkeypatch, _park)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -92,7 +94,7 @@ async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(conv
     assert channel.sends == []
     assert len(bound) == 1
     address, park_context = bound[0]
-    assert address.tool == turn_module.DELIVER_TOOL_COMPLETION_NAME
+    assert address.tool == DELIVER_TOOL_COMPLETION_NAME
     assert park_context is not None
     thread_id = park_context.thread
     assert thread_id == "bridge:tool-line:+15550002222"
@@ -196,7 +198,7 @@ async def test_deliver_tool_completion_non_success_delivers_error_notice(convers
     _wire(monkeypatch, FakeManager(route, origin), channel)
 
     async def _last_wrote_from_the_line(route_name, client_address):
-        return completion_module.CompletionTarget(route, client_address)
+        return CompletionTarget(route, client_address)
 
     monkeypatch.setattr(completion_module, "resolve_completion_target", _last_wrote_from_the_line)
 
@@ -459,7 +461,7 @@ async def test_deliver_tool_completion_maps_via_the_pinned_originating_route(con
 
     # Simulate the linked person having last written from route B: their reply goes to B.
     async def _resolve_to_b(route_name, client_address):
-        return completion_module.CompletionTarget(route_b, "+15550002222")
+        return CompletionTarget(route_b, "+15550002222")
 
     monkeypatch.setattr(completion_module, "resolve_completion_target", _resolve_to_b)
 
@@ -487,7 +489,7 @@ async def test_deliver_tool_completion_raises_on_vanished_originating_route(conv
     route = _tool_channel_route(route_name="tool-live", reply_expr=".result.reply // null")
     _wire(monkeypatch, FakeManager(route), channel)
 
-    with pytest.raises(turn_module.CompletionDeliveryError):
+    with pytest.raises(errors_module.CompletionDeliveryError):
         await _fire_tool(
             thread_id="bridge:tool-live:+15550002222",
             completion_id="v1",
@@ -507,7 +509,7 @@ async def test_completion_tools_refuse_outside_the_delivery_fire(conversations_e
     _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".result.reply // null")), channel)
 
     with pytest.raises(ParkDeliveryUnauthorizedError):
-        await turn_module.deliver_tool_completion(
+        await completion_module.deliver_tool_completion(
             thread_id="bridge:tool-line:+15550002222",
             route_name="tool-line",
             client_address="+15550002222",
@@ -622,7 +624,7 @@ async def test_deliver_completion_withdrawn_is_refused_outside_the_delivery_fire
     _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".result.reply // null")), channel)
 
     with pytest.raises(ParkDeliveryUnauthorizedError):
-        await turn_module.deliver_tool_completion(
+        await completion_module.deliver_tool_completion(
             thread_id="bridge:tool-line:+15550002222",
             route_name="tool-line",
             client_address="+15550002222",

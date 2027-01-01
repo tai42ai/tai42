@@ -34,6 +34,7 @@ from tai42_kit.interactions import MediaIngestOwn, media_ingest_settings
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.conversations import media_meta as meta_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -960,7 +961,7 @@ async def test_ingest_writes_the_exact_path_the_reaper_deletes(provider, meta, m
     """
     from tai42_skeleton.conversations.media_reaper import _reap_one_media
 
-    app = instance.build_app()
+    app = build_app()
     monkeypatch.setattr(app._storage_registry, "_provider", provider)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
     referees = TemplateDeleteRefereeRegistry()

@@ -641,7 +641,9 @@ class _FakeApp:
 
 def binding_app(svc: Any) -> Any:
     """The app a state binding's render seam reaches: ``svc`` as its states, inline slots rendered to themselves."""
-    return SimpleNamespace(states=svc, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
+    return SimpleNamespace(
+        states=svc, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()), on_serving_loop=lambda: False
+    )
 
 
 def serve_only_the_known_person(monkeypatch: pytest.MonkeyPatch) -> None:

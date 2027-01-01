@@ -13,8 +13,8 @@ from collections.abc import Iterator
 import pytest
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.app import instance
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.app.build import build_app
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations import backup as backup_ops
 from tai42_skeleton.storage.ownership import StoredFileOwnership
 
@@ -38,7 +38,7 @@ class _Restore:
 @pytest.fixture
 def target(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Restore]:
     disable_bus(monkeypatch)
-    with prompted_settings_registered(), tai42_app.bound(instance.build_app()):
+    with prompted_settings_registered(), tai42_app.bound(build_app()):
         restore = _Restore(stage_gated_stored_files(monkeypatch))
 
         def from_app(cls: type[ConfigService]) -> ConfigService:

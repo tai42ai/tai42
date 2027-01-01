@@ -13,12 +13,12 @@ from tai42_contract.states import StateContext
 
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import language as language_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.language import acting_thread
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
-from tai42_skeleton.interactions.session_ask import AnsweredConversation, session_asker
+from tai42_skeleton.conversations.turn import intake as intake_module
+from tai42_skeleton.interactions.asker_context import AnsweredConversation, session_asker
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.builtin.conversation_language import state_conversation_language
 
@@ -244,7 +244,7 @@ async def test_an_address_no_route_serves_is_refused(monkeypatch, send_channel):
 
 
 async def _accept(text: str, provider_message_id: str) -> str:
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         _IDENTITY,
         _ADDRESS,

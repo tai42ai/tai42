@@ -12,21 +12,19 @@ from tai42_contract.channels import NOTIFICATION_MESSAGE_MAX_CHARS, ReplyOption
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
-from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import ledger as ledger_module
-from tai42_skeleton.conversations import mode as mode_module
-from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import mode_store as mode_store_module
 from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations.caps import ThreadBusyError
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import operator_send
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
+from tai42_skeleton.conversations.turn.operator_send import operator_send
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
+from .._fakes.conversation_delivery import serve_delivery_app, serve_manager_to_turns_and_deliveries
 from .._fakes.ownership_check import admit_every_use
 from .conftest import (
     FakeChannel,
@@ -38,6 +36,7 @@ from .conftest import (
     _settle,
     _store,
     hold_thread_turn,
+    serve_record_store_client,
 )
 from .fake_record_redis import FakeRecordRedis
 from .pairing_harness import seed_target_config
@@ -49,8 +48,9 @@ def env(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_GRACE_SECONDS", "1")
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
-    for module in (records_module, ledger_module, mode_module, redis_lease_module, target_config_module):
+    for module in (ledger_module, mode_store_module, redis_lease_module, target_config_module):
         monkeypatch.setattr(module, "client_ctx", client_ctx_yielding(fake))
+    serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
     monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
     monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
     fake.seed_route("line")
@@ -58,9 +58,8 @@ def env(monkeypatch):
 
 
 def _wire(monkeypatch, manager: FakeManager, channel: FakeChannel) -> None:
-    for module in (delivery_module, cache_module):
-        monkeypatch.setattr(module, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    serve_manager_to_turns_and_deliveries(monkeypatch, manager)
+    serve_delivery_app(monkeypatch, _FakeApp(channel))
 
 
 async def test_operator_send_creates_and_delivers(env, monkeypatch):

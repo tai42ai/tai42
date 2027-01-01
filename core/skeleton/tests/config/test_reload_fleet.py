@@ -26,7 +26,7 @@ from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS
 from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
 from tai42_skeleton.app.writer_exit import WriterExitScope
 from tai42_skeleton.config.recycle_policy import REFUSED_BUILD, RecycleReason
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 from .._fakes.bus import FakeBus, UnreachableBus

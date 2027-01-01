@@ -11,7 +11,8 @@ from tai42_contract.connectors.types import CUSTOM_CONNECTOR_KIND
 from tai42_contract.presets import PresetBody
 from tai42_contract.tools import ReferenceHolder
 
-from tai42_skeleton.connectors.custom import delete, store
+from tai42_skeleton.app.build import build_app
+from tai42_skeleton.connectors.custom import kept_names, store
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.operations import holders, reference_graph
 from tai42_skeleton.operations.holders import JudgedConfig, account_end_holders, served_names
@@ -29,6 +30,11 @@ _BRANCH = "relay__send_later"
 
 def _agent(name: str, tool: str) -> ReferenceHolder:
     return holder_kinds.AGENT.holder(name=name, summary=f"agent {name!r} lists {tool!r} among its tools")
+
+
+async def _extending_send(_op_name: str) -> JudgedConfig:
+    """The live configuration, whose tool-extensions map extends the connector's ``send`` and nothing else."""
+    return JudgedConfig(presets=StoredPresets({}), settings_references=(), tool_extensions={"relay__send": [[]]})
 
 
 @pytest.fixture(autouse=True)
@@ -49,20 +55,14 @@ def _relay_serves_two_tools(monkeypatch: pytest.MonkeyPatch) -> None:
         held = {"relay__read": "reader", _BRANCH: "sender"}
         return {tool: [_agent(agent, tool)] for tool, agent in held.items() if tool in names}
 
-    async def live(_op_name: str) -> JudgedConfig:
-        return JudgedConfig(presets=StoredPresets({}), settings_references=(), tool_extensions={"relay__send": [[]]})
-
     registry = SimpleNamespace(
         branches_of=lambda tool: [_BRANCH] if tool == "relay__send" else [],
         base_of=lambda tool: "relay__send" if tool == _BRANCH else tool,
         delete_referees=lambda kind="tools": [referee] if kind == "tools" else [],
     )
-    monkeypatch.setattr(
-        holders.instance, "_app", SimpleNamespace(tools=registry, ownership=holders.instance.build_app().ownership)
-    )
-    monkeypatch.setattr(delete, "read_connector_listings", listings)
+    monkeypatch.setattr(holders.instance, "_app", SimpleNamespace(tools=registry, ownership=build_app().ownership))
+    monkeypatch.setattr(kept_names, "read_connector_listings", listings)
     monkeypatch.setattr(store, "read_custom_connector", record)
-    monkeypatch.setattr(JudgedConfig, "live", live)
 
 
 async def test_a_connector_serves_each_of_its_kept_tools_with_the_branches_bound_off_it() -> None:
@@ -85,7 +85,7 @@ async def test_what_depends_on_a_connector_is_what_holds_any_of_its_tools(monkey
     owned = FixtureRecord(owner=CALLER)
     registered_records(monkeypatch, {"agents": {"reader": owned, "sender": owned}})
     with bound_caller(monkeypatch, admin=True):
-        found = await account_end_holders([removed], own=())
+        found = await account_end_holders([removed], own=(), live_judged_config=_extending_send)
 
     assert found == {
         (CUSTOM_CONNECTOR_KIND.key, RELAY): [_agent("reader", "relay__read"), extended, _agent("sender", _BRANCH)]
@@ -106,7 +106,6 @@ async def test_a_preset_built_over_one_of_a_connector_s_tools_or_its_branch_depe
     async def composed_tools(name: str, _body: PresetBody) -> set[str]:
         return {"relay__read"} if name == "reads" else set()
 
-    monkeypatch.setattr(JudgedConfig, "live", live)
     monkeypatch.setattr(reference_graph, "_preset_references", composed_tools)
     monkeypatch.setattr(holders.instance.app.tools, "delete_referees", lambda kind="tools": [])
     registered_records(
@@ -119,7 +118,7 @@ async def test_a_preset_built_over_one_of_a_connector_s_tools_or_its_branch_depe
         served_names=await served_names(CUSTOM_CONNECTOR_KIND.key, [RELAY]),
     )
     with bound_caller(monkeypatch, admin=True):
-        found = await account_end_holders([removed], own=())
+        found = await account_end_holders([removed], own=(), live_judged_config=live)
 
     assert [holder.summary for holder in found[CUSTOM_CONNECTOR_KIND.key, RELAY]] == [
         "preset 'reads' has base tool 'relay__read'",

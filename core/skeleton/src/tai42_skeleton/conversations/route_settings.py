@@ -7,11 +7,14 @@ from typing import TYPE_CHECKING
 
 from tai42_kit.settings import own_model_of, own_over
 
+from tai42_skeleton.conversations.person_thread import person_routes
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
 
 if TYPE_CHECKING:
     from tai42_contract.conversations import ConversationRoute
+
+    from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 
 logger = logging.getLogger(__name__)
 
@@ -40,12 +43,10 @@ def route_settings(route: ConversationRoute | None, settings: ConversationsSetti
     return own_over(settings, RouteOwnSettings.model_validate(own))
 
 
-async def _readable_route(route_name: str) -> ConversationRoute | None:
+async def _readable_route(manager: BaseConversationsManager, route_name: str) -> ConversationRoute | None:
     """The standing route ``route_name``; ``None`` where it is gone, or, logged, where its row does not parse."""
-    from tai42_skeleton.conversations.cache import get_conversations_manager
-
     try:
-        return await get_conversations_manager().get_route(route_name)
+        return await manager.get_route(route_name)
     except ValueError:
         logger.warning(
             "conversations: the row of route %r does not parse; the installation's settings stand for its own",
@@ -55,12 +56,16 @@ async def _readable_route(route_name: str) -> ConversationRoute | None:
         return None
 
 
-async def named_route_settings(route_name: str, settings: ConversationsSettings) -> ConversationsSettings:
+async def named_route_settings(
+    manager: BaseConversationsManager, route_name: str, settings: ConversationsSettings
+) -> ConversationsSettings:
     """:func:`route_settings` of the route ``route_name``; ``settings`` themselves where it is gone or unreadable."""
-    return route_settings(await _readable_route(route_name), settings)
+    return route_settings(await _readable_route(manager, route_name), settings)
 
 
-async def thread_retention_ttl_seconds(thread_id: str, settings: ConversationsSettings) -> int:
+async def thread_retention_ttl_seconds(
+    manager: BaseConversationsManager, thread_id: str, settings: ConversationsSettings
+) -> int:
     """How long the keys held for the whole thread ``thread_id``, its mode and its stated language, are kept.
 
     A route-keyed thread takes its route's answer retention. A linked person's thread takes the longest among the
@@ -69,12 +74,9 @@ async def thread_retention_ttl_seconds(thread_id: str, settings: ConversationsSe
     """
     thread = parse_thread_id(thread_id)
     if isinstance(thread, RouteThreadId):
-        return (await named_route_settings(thread.route_name, settings)).answer_retention_ttl_seconds
-    from tai42_skeleton.conversations.cache import get_conversations_manager
-    from tai42_skeleton.conversations.person_thread import person_routes
-
-    person = await get_conversations_manager().persons.get_by_id_or_survivor(thread.person_id)
-    spanned = [] if person is None else [await _readable_route(name) for name in person_routes(person)]
+        return (await named_route_settings(manager, thread.route_name, settings)).answer_retention_ttl_seconds
+    person = await manager.persons.get_by_id_or_survivor(thread.person_id)
+    spanned = [] if person is None else [await _readable_route(manager, name) for name in person_routes(person)]
     return max(
         (route_settings(route, settings).answer_retention_ttl_seconds for route in spanned if route is not None),
         default=settings.answer_retention_ttl_seconds,

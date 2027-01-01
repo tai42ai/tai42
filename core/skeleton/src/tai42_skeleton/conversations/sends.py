@@ -36,6 +36,7 @@ from tai42_kit.utils.error_text import named_error_text
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.address import canonical_address
+from tai42_skeleton.conversations.delivery_tasks import _confirm_after_grace, _spawn
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.outbound_order import ordered_send
 from tai42_skeleton.conversations.record_send import SendEndStatus, SendPlacement, send_placement_warning
@@ -44,6 +45,7 @@ from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, 
 from tai42_skeleton.conversations.send_models import AskSend, SentBy, SentMessage
 from tai42_skeleton.conversations.send_scope import send_scope
 from tai42_skeleton.conversations.settings import conversations_settings
+from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread
 from tai42_skeleton.conversations.turn_lead import turn_lead_record
 from tai42_skeleton.monitoring import get_monitoring
 
@@ -128,9 +130,6 @@ def _route_identity(route: ConversationRoute) -> str:
 
 async def _attribute(store: ConversationRecordStore, route: ConversationRoute, address: str) -> _Placement:
     """The thread of ``address`` on ``route``, or the ambient turn's own thread when it is that turn's participant."""
-    # Deferred: the turn package reads this module.
-    from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread
-
     client_address = canonical_address(address)
     multichannel = await _multichannel_context(route, address=client_address, accountable=client_address)
     thread_id = (await _resolve_thread(route, multichannel, client_address)).thread_id
@@ -285,9 +284,7 @@ async def _complete(
     _log_placement(completed, result)
     _log_early_receipts(completed, result)
     if result.code in (0, 1) and result.detail == DeliveryStatus.PROVISIONAL.value:
-        from tai42_skeleton.conversations import delivery as _pkg
-
-        _pkg._spawn(_pkg._confirm_after_grace(completed.message_id, store.settings.delivery_grace_seconds))
+        _spawn(_confirm_after_grace(completed.message_id, store.settings.delivery_grace_seconds))
 
 
 async def _end(

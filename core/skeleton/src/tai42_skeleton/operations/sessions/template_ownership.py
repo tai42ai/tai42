@@ -19,7 +19,7 @@ from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, operation
-from tai42_skeleton.operations.limits import register_usage_count
+from tai42_skeleton.operations.limits.usage import register_usage_count
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     SharedRecordView,

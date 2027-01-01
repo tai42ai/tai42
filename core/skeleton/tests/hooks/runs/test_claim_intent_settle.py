@@ -15,9 +15,10 @@ from tai42_contract.interactions import VisitAct
 from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import wait_reached
 
-from tai42_skeleton.hooks.runs import runtime
+from tai42_skeleton.hooks.runs import spawn as spawn_module
 from tai42_skeleton.hooks.runs.attempt import untold_claim_text
 from tai42_skeleton.hooks.runs.models import ClaimIntent
+from tai42_skeleton.hooks.runs.spawn import spawn_attempt
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
 from tai42_skeleton.interactions import hand_over as hand_over_module
 from tai42_skeleton.interactions import parked_runs as parked_runs_module
@@ -246,12 +247,11 @@ async def test_a_failed_confirm_and_a_failed_verdict_are_settled_by_the_reclaim(
 
 async def _intent_left_by_a_dead_holder(manager, monkeypatch, intent: VisitAct) -> str:
     """Accept as a process that writes the ``before`` claim intent and dies; returns the run id."""
-    spawn = runtime.spawn_attempt
     as_process(monkeypatch, DEAD)
-    monkeypatch.setattr(runtime, "spawn_attempt", lambda job: None)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", lambda job: None)
     [run_id] = (await manager.on_event("t", {"who": "pA"})).run_ids
     assert await manager._mark_acted(run_id, DEAD, intent, None)
-    monkeypatch.setattr(runtime, "spawn_attempt", spawn)
+    monkeypatch.setattr(spawn_module, "spawn_attempt", spawn_attempt)
     return run_id
 
 

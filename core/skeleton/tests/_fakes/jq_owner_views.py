@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tai42_kit.utils.data.jq_library import bind_library_provider
+from tai42_kit.utils.data.jq_library_provider import bind_library_provider
 from tai42_kit.utils.data.jq_library_testing import BrokenLibrary, OwnerViews
 
 

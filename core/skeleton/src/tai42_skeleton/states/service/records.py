@@ -56,6 +56,7 @@ from tai42_skeleton.states.service.rows import _page_limit, _subject_from_row
 from tai42_skeleton.states.service.unit import current_state_unit
 from tai42_skeleton.states.store import make_cursor, make_row_cursor, split_row_cursor, store_settings_retention
 from tai42_skeleton.states.store.restore import RestoreOutcome
+from tai42_skeleton.states.store.retention import store_settings_default_retention
 from tai42_skeleton.states.store.writes import DerivedOps
 
 if TYPE_CHECKING:
@@ -582,9 +583,7 @@ class _RecordMixin(_StatesServiceBase):
         Returns the per-state record removal counts and the held saves it skipped.
         """
         self._ensure_available()
-        from tai42_skeleton.states import service as _pkg
-
-        default = _pkg.store_settings_default_retention()
+        default = store_settings_default_retention()
         if default is not None and (isinstance(default, bool) or default < 1 or default > MAX_RETENTION_DAYS):
             raise ValueValidationError(
                 f"STATES_DEFAULT_RETENTION_DAYS must be a positive integer ≤ {MAX_RETENTION_DAYS} or unset, "

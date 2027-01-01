@@ -101,7 +101,7 @@ class ConfigReloadMixin(LifecycleState):
         serving under the env the discard restored, and the drift standing there is what the
         worker's ``failed`` reply states. Any other failure is re-raised as it is.
         """
-        from tai42_skeleton.app.epoch import build_and_discard_epoch, build_and_swap_epoch
+        from tai42_skeleton.app.epoch_build import build_and_discard_epoch, build_and_swap_epoch
 
         build = build_and_swap_epoch if self._require_reload_bus().identity.member else build_and_discard_epoch
         try:

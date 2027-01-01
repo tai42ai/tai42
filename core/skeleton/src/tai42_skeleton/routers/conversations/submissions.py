@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Awaitable, Callable
 
 from fastapi import Request
 from pydantic import BaseModel
 from starlette.responses import JSONResponse, Response
+from tai42_contract.access_control import acting_principal
 from tai42_contract.conversations import (
     API_CONVERSATIONS_MESSAGES_DOOR_NAME,
     ConversationAnswer,
@@ -20,11 +20,11 @@ from tai42_contract.errors import OperationError
 from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.conversations.caps import AddressRateLimitedError
 from tai42_skeleton.conversations.models import PersonThreadClosedError
-from tai42_skeleton.conversations.turn import (
-    ApiSubmitResult,
+from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
+from tai42_skeleton.conversations.turn.errors import (
     ConversationRouteResolutionError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
@@ -42,13 +42,6 @@ API_CONVERSATIONS_MESSAGES_DOOR = DoorDeclaration(
     owner=__name__,
 )
 register_door(API_CONVERSATIONS_MESSAGES_DOOR)
-
-# This submodule's OWN package object (the one it was imported as part of), captured at
-# import time from ``sys.modules`` — NOT ``from tai42_skeleton.routers import conversations``,
-# whose parent-attribute read is stale mid-reload. The seam symbols
-# (``acting_principal``) are read through it at call time, so a test's
-# patch on this package alias is the single point the submission doors read.
-_pkg = sys.modules["tai42_skeleton.routers.conversations"]
 
 # The shared exception-type -> HTTP-status table for turn-submission failures; the
 # event door extends it with its event-only terminals.
@@ -94,7 +87,7 @@ def _door_caller_principal() -> str | None:
     tools submit under. ``None`` when no identity is bound or the bound one is the platform-internal
     principal, which the turn seam refuses.
     """
-    return _pkg.acting_principal()
+    return acting_principal()
 
 
 def _turn_submission_error(exc: Exception, status_map: dict[type[Exception], int]) -> JSONResponse | None:

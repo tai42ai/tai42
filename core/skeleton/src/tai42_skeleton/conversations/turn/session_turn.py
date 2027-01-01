@@ -16,9 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import uuid
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 from tai42_contract.conversations import ConversationRoute
@@ -31,10 +29,11 @@ from tai42_kit.utils.error_text import error_text
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.session_taken import SessionTaken, _input_id
 from tai42_skeleton.conversations.thread_ids import thread_address
 from tai42_skeleton.conversations.turn.attachment_media import UnservedAttachmentError, served_attachment_ids
 from tai42_skeleton.conversations.turn.context import _participant_text
-from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _SilentOutcome, _ToolOutcome
+from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _ToolOutcome
 from tai42_skeleton.conversations.turn.overlap import is_message_turn, until_newer_message
 from tai42_skeleton.conversations.turn.route_identity import bind_route_turn
 from tai42_skeleton.interactions.hand_over import AgentTarget, SessionHandOver, SessionTarget, hand_over
@@ -52,36 +51,6 @@ logger = logging.getLogger("tai42_skeleton.conversations.turn")
 
 #: The status of an operation failure that is the platform's own fault, never a refusal the sender is answered.
 _INTERNAL: Final = 500
-
-
-#: The namespace of the ids a route's messages are delivered as: one record, one input.
-_MESSAGE_INPUTS: Final = uuid.UUID("5d8f0c1e-6a43-4b8e-9a0b-2f6c7e31d4a9")
-
-
-def _input_id(record: ConversationRecord) -> str:
-    return str(uuid.uuid5(_MESSAGE_INPUTS, record.message_id))
-
-
-@dataclass(frozen=True, slots=True)
-class SessionTaken:
-    """A message ``session_id`` took as its input ``input_id``: the session answers the sender."""
-
-    session_id: str
-    input_id: str
-
-    @property
-    def outcome(self) -> _SilentOutcome:
-        """The route turn's outcome: silent, its reply the session's later replies."""
-        return _SilentOutcome(
-            reply_pending=True, note=f"delivered to session {self.session_id} as input {self.input_id}"
-        )
-
-
-def delivered_input(record: ConversationRecord) -> SessionTaken | None:
-    """The session input ``record``'s completed turn delivered its message as, else ``None``."""
-    if not record.reply_pending or record.target_kind != "session" or record.target_name is None:
-        return None
-    return SessionTaken(record.target_name, _input_id(record))
 
 
 async def until_session_turn_ended(route: ConversationRoute, batch: Batch, taken: SessionTaken) -> None:
@@ -194,4 +163,4 @@ async def _run_session_turn(
             return _FailedOutcome(error=f"turn error: {error_text(exc)}", reply=None)
 
 
-__all__ = ["SessionTaken", "_run_session_turn", "delivered_input", "session_took", "until_session_turn_ended"]
+__all__ = ["_run_session_turn", "session_took", "until_session_turn_ended"]

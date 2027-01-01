@@ -17,7 +17,8 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.tools import RunDelivery, run_delivery
 
-from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.interactions.continuation_frame import continuation_context, continuation_frame
 from tai42_skeleton.interactions.waiter_doors import waiter_door
 

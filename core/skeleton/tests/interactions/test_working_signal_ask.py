@@ -26,7 +26,7 @@ from tests._fakes.addressing_channels import DeliverOnlyChannel
 from tests._interactions_store import await_add_event
 
 from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions.ask import wait as wait_module
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError

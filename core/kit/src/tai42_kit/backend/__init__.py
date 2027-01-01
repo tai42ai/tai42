@@ -62,7 +62,8 @@ from tai42_kit.backend.callback import (
     prepare_backend_kwargs,
 )
 from tai42_kit.backend.callback_run import CALLBACK_OPTION
-from tai42_kit.backend.conformance import check_backend_declarations, check_runtime_declarations, check_tool_surface
+from tai42_kit.backend.conformance import check_backend_declarations, check_tool_surface
+from tai42_kit.backend.declarations import check_runtime_declarations
 from tai42_kit.backend.follow_up import register_follow_up
 from tai42_kit.backend.inspection_tools import BackendInspection, register_inspection_tools
 from tai42_kit.backend.job_record import recorded_job_kwargs

@@ -13,13 +13,15 @@ from tai42_contract.channels import ChannelDeliveryError, ChannelInputError, Sen
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._fakes.addressing_channels import AddressingChannel
 
-from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations import delivery_tasks as delivery_tasks_module
 from tai42_skeleton.conversations import ledger as ledger_module
 from tai42_skeleton.conversations import record_index as record_index_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
+from .._fakes.conversation_delivery import confirm_deliveries_by
+from .conftest import serve_record_store_client
 from .fake_record_redis import FakeRecordRedis
 
 if TYPE_CHECKING:
@@ -50,7 +52,7 @@ def delivery_redis(monkeypatch: pytest.MonkeyPatch) -> FakeRecordRedis:
     """One faked redis behind both the record store and the send ledger, so a test reads
     the same keyspace the executor writes through."""
     backing = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(backing))
+    serve_record_store_client(monkeypatch, client_ctx_yielding(backing))
     monkeypatch.setattr(ledger_module, "client_ctx", client_ctx_yielding(backing))
     return backing
 
@@ -63,16 +65,16 @@ def no_grace_timers(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _noop(message_id: str, grace_seconds: float) -> None:
         return None
 
-    monkeypatch.setattr(delivery_module, "_confirm_after_grace", _noop)
+    confirm_deliveries_by(monkeypatch, _noop)
 
 
 @pytest.fixture
 def leftover_deliveries_cancelled() -> Iterator[None]:
     """After the test, cancel every delivery task it left running."""
     yield
-    for task in list(delivery_module._DELIVERY_TASKS):
+    for task in list(delivery_tasks_module._DELIVERY_TASKS):
         task.cancel()
-    delivery_module._DELIVERY_TASKS.clear()
+    delivery_tasks_module._DELIVERY_TASKS.clear()
 
 
 class ScriptedSendChannel(AddressingChannel):
@@ -195,6 +197,6 @@ async def stored_record(store: ConversationRecordStore, message_id: str) -> Conv
 
 async def drain_spawned_deliveries() -> None:
     """Await every delivery task still running."""
-    pending = [task for task in delivery_module._DELIVERY_TASKS if not task.done()]
+    pending = [task for task in delivery_tasks_module._DELIVERY_TASKS if not task.done()]
     if pending:
         await asyncio.gather(*pending)

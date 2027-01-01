@@ -138,7 +138,7 @@ def cli(
     """  # noqa: D301 - a plain backslash-b is Click's no-rewrap marker
     from tai42_kit.utils.runtime.uvicorn_util import parse_and_validate_uvicorn_args
 
-    from tai42_skeleton.authz.execution import IdentityBindError
+    from tai42_skeleton.authz.refusals import IdentityBindError
     from tai42_skeleton.cli.mcp_app import run_mcp_app
     from tai42_skeleton.exceptions.exceptions import TaiValidationError
     from tai42_skeleton.settings.cache import manifest_path as default_manifest_path

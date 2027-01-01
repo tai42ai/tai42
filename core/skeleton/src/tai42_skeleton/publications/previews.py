@@ -5,7 +5,7 @@ from __future__ import annotations
 from tai42_contract.publications import PublicationVersionBody
 from tai42_contract.versioning.models import DocumentVersion
 
-from tai42_skeleton.operations.limits import effective_limits
+from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.publications.bodies import APP_KIND, read_body
 from tai42_skeleton.publications.settings_store import PublicationSettingsRow
 from tai42_skeleton.publications.store import PublicationRecord, publication_store

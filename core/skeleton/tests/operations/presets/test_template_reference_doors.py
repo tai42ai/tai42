@@ -39,6 +39,7 @@ from ..._fakes.app_storage import install_app_storage
 from ..._fakes.hook_runs import HookRunsHarness
 from ..._fakes.stored_file_ownership import MemoryStoredFileOwnership, StoredFilesStorage, install_stored_file_ownership
 from ..._fakes.tool_runs_redis import FakeRedis
+from ..._fakes.tool_runs_wiring import wire_tool_runs
 from .conftest import _create, preset_stored
 
 pytestmark = pytest.mark.usefixtures("door_context", "access_control_off")
@@ -491,14 +492,13 @@ async def _prompted(input_schema: dict[str, Any], input_map: str, extensions: li
 @pytest.fixture
 def recorded(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """The tool-run store, configured over the in-memory fake, so a hook fire writes its run record."""
-    ops = importlib.import_module("tai42_skeleton.operations.tool_runs")
+    doors = importlib.import_module("tai42_skeleton.operations.tool_runs.doors")
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
+    wire_tool_runs(monkeypatch, client_ctx=client_ctx_yielding(fake), settings=settings)
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
-    return SimpleNamespace(ops=ops)
+    return SimpleNamespace(doors=doors)
 
 
 def test_a_preset_with_an_authored_input_has_its_blob_unread(versioning_pg, store, hooks_manager) -> None:
@@ -531,7 +531,7 @@ def test_a_template_id_the_map_places_is_judged_at_run(
         with caplog.at_level(logging.ERROR):
             [run_id] = (await hooks_manager.on_event("events", {})).run_ids
             await hook_runs.close()
-        runs = [await recorded.ops.get_run(run["run_id"]) for run in await recorded.ops.list_tool_runs("prompted")]
+        runs = [await recorded.doors.get_run(run["run_id"]) for run in await recorded.doors.list_tool_runs("prompted")]
         assert [(run["status"], run["error"]) for run in runs] == [("failed", _RUN_MISS)]
         [hook_run] = [run for run in (await hooks_manager.list_hook_runs(None, 10, None)).items if run.id == run_id]
         hook_error = f"TemplateNotFoundError: {_RUN_MISS}"

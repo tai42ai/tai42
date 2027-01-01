@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 
 from ..versioning.conftest import FakeVersioningPg
 

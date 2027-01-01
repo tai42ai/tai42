@@ -46,14 +46,16 @@ from tai42_kit.backend import error_written_since_read, fired_kwargs, read_store
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_backend_celery.core.app import celery_app
-from tai42_backend_celery.core.entry_firing import ScheduledEntry, cadence_from_now, queue_run_state
+from tai42_backend_celery.core.entry_firing import (
+    _FIRE_ERROR_FIELD,
+    ScheduledEntry,
+    cadence_from_now,
+    queue_run_state,
+)
 from tai42_backend_celery.core.redbeat_mapping import from_redbeat, to_celery_schedule, to_redbeat
 from tai42_backend_celery.core.settings import CelerySettings, celery_settings
 from tai42_backend_celery.core.shown_arguments import shown_arguments
 from tai42_backend_celery.core.tasks import TOOL_EXECUTION_TASK, tool_execution
-
-#: The entry-hash field holding the words of the entry's failed fire, or of its removed target.
-_FIRE_ERROR_FIELD = "fire_error"
 
 #: The hash field holding the schedule's ownership fields.
 _OWNERSHIP_FIELD = "ownership"

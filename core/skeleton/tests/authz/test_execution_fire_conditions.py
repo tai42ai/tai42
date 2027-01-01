@@ -28,7 +28,7 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations import _authority as authority
-from tai42_skeleton.operations import api_keys as api_keys_ops
+from tai42_skeleton.operations.api_keys import keys
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
@@ -215,7 +215,7 @@ def test_a_policy_row_edited_after_the_bind_is_denied_at_the_next_fire(
 
     asyncio.run(_fire("k-fire", probe_op, settings))  # allowed before the edit
 
-    asyncio.run(api_keys_ops.edit_api_key(user_id="k-fire", updates={"condition": TemplatedText(content=_FAIL_OPEN)}))
+    asyncio.run(keys.edit_api_key(user_id="k-fire", updates={"condition": TemplatedText(content=_FAIL_OPEN)}))
 
     # The stored row really did change — the edit landed.
     assert ac_env.policy("k-fire")["condition"] == TemplatedText(content=_FAIL_OPEN).model_dump()

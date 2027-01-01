@@ -159,7 +159,7 @@ async def _stored_checkpoint_key(saver: Any, thread_id: str) -> str:
 async def test_an_undecodable_stored_channel_value_raises_from_every_read(redis_saver: Any) -> None:
     import asyncio
 
-    from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
+    from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 
     thread_id = f"codec-{uuid.uuid4().hex}"
     checkpoint = empty_checkpoint()
@@ -183,7 +183,7 @@ async def test_an_undecodable_stored_channel_value_raises_from_every_read(redis_
 async def test_an_undecodable_stored_write_raises(redis_saver: Any) -> None:
     import base64
 
-    from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
+    from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 
     thread_id = f"codec-{uuid.uuid4().hex}"
     saved = await redis_saver.aput(
@@ -341,7 +341,7 @@ _REFUSED: dict[str, tuple[Any, str]] = {
 
 @pytest.mark.parametrize("name", list(_REFUSED))
 async def test_a_value_json_cannot_hold_is_refused_by_put_and_put_writes(redis_saver: Any, name: str) -> None:
-    from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
+    from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 
     value, reason = _REFUSED[name]
     thread_id = f"codec-{uuid.uuid4().hex}"
@@ -391,7 +391,7 @@ async def test_deleting_a_thread_removes_every_write_past_one_search_page(redis_
 
 
 async def test_a_delete_round_that_removes_nothing_raises(redis_saver: Any, monkeypatch) -> None:
-    from tai42_kit.llm.checkpoint.checkpoint import CheckpointDeleteError
+    from tai42_kit.llm.checkpoint.errors import CheckpointDeleteError
 
     thread_id = f"delete-{uuid.uuid4().hex}"
     saved = await redis_saver.aput(

@@ -26,7 +26,8 @@ from tai42_skeleton.app.admission import (
     mark_current_request_drain_exempt,
     track_current_stream_replies,
 )
-from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch, current_epoch
+from tai42_skeleton.app.epoch import Epoch, current_epoch
+from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
@@ -43,7 +44,7 @@ async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_it
     """A background tool run whose tool call runs in a child task (the run gathers it): the call
     that drives a reload is still the run's work, so the retire it drives leaves the run running
     and it records its real outcome."""
-    from tai42_skeleton.operations.tool_runs import supervisor as supervisor_mod
+    from tai42_skeleton.operations.tool_runs.in_flight import _discard_supervisor, _enroll_supervisor
 
     install_boot("boot-app")
     boot = current_epoch()
@@ -67,8 +68,8 @@ async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_it
         outcome.append("run completed")
 
     task = asyncio.create_task(_background_run())
-    supervisor_mod._enroll_supervisor(task)
-    task.add_done_callback(supervisor_mod._discard_supervisor)
+    _enroll_supervisor(task, boot.number)
+    task.add_done_callback(_discard_supervisor)
     try:
         await task
     except asyncio.CancelledError as exc:
@@ -80,7 +81,11 @@ async def test_a_supervised_run_whose_tool_call_runs_in_a_child_task_survives_it
 
 async def test_a_task_outliving_its_supervisor_drives_nothing() -> None:
     """A task that copied a supervised run's context and outlived the run acts for no run."""
-    from tai42_skeleton.operations.tool_runs import supervisor as supervisor_mod
+    from tai42_skeleton.operations.tool_runs.in_flight import (
+        _discard_supervisor,
+        _enroll_supervisor,
+        running_supervisor,
+    )
 
     install_boot("boot-app")
     boot = current_epoch()
@@ -96,10 +101,10 @@ async def test_a_task_outliving_its_supervisor_drives_nothing() -> None:
         spawned.append(asyncio.create_task(_later()))
 
     task = asyncio.create_task(_run())
-    supervisor_mod._enroll_supervisor(task)
-    task.add_done_callback(supervisor_mod._discard_supervisor)
+    _enroll_supervisor(task, boot.number)
+    task.add_done_callback(_discard_supervisor)
     await task
-    assert supervisor_mod.running_supervisor() is None
+    assert running_supervisor() is None
     go.set()
     await spawned[0]
     assert boot.driving_tasks == set()
@@ -203,16 +208,16 @@ async def test_a_gate_waiter_giving_up_after_the_synchronous_drain_ended_leaves_
     loop = asyncio.get_running_loop()
 
     if gives_up == "during-the-supervisor-drain":
-        from tai42_skeleton.operations import tool_runs
+        from tai42_skeleton.operations.tool_runs import supervisor
 
-        drain_supervisors = tool_runs.drain_supervisors
+        drain_supervisors = supervisor.drain_supervisors
 
         async def _waiter_leaves_then_drain(*args: object, **kwargs: object) -> None:
             waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
             await drain_supervisors(*args, **kwargs)  # type: ignore[arg-type]
 
-        monkeypatch.setattr(tool_runs, "drain_supervisors", _waiter_leaves_then_drain)
+        monkeypatch.setattr(supervisor, "drain_supervisors", _waiter_leaves_then_drain)
 
     def _waiter_arrives_then_leaves() -> None:
         go.set()

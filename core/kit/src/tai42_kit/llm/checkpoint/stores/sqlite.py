@@ -16,13 +16,9 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 from tai42_kit.llm.checkpoint.ledger import as_utc, stale_threads_by_walk
-from tai42_kit.llm.checkpoint.providers import (
-    CheckpointProvider,
-    CheckpointProviderFacts,
-    CheckpointWrite,
-    register_checkpoint_provider,
-)
+from tai42_kit.llm.checkpoint.providers import CheckpointProvider, CheckpointProviderFacts, register_checkpoint_provider
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
+from tai42_kit.llm.checkpoint.write import CheckpointWrite
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence

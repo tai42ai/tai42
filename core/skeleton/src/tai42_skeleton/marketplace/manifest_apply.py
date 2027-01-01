@@ -18,7 +18,8 @@ from typing import Any
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.config.errors import ManifestSchemaError
-from tai42_skeleton.config.service import ApplyResult, ConfigService, PersistedChange
+from tai42_skeleton.config.service.results import ApplyResult, PersistedChange
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace.errors import ManifestComposeError, ManifestRefusedError
 
 

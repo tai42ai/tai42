@@ -32,11 +32,11 @@ from typing import TYPE_CHECKING, Any, cast
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
 
-from tai42_kit.llm.checkpoint.checkpoint import PreEncodedCheckpoint, PreEncodedValue
 from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError, resolve_references, resolve_tuple
-from tai42_kit.llm.checkpoint.providers import CheckpointWrite
+from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedCheckpoint, PreEncodedValue
 from tai42_kit.llm.checkpoint.reads import CheckpointRead, presence_only, raise_failures
 from tai42_kit.llm.checkpoint.thread_config import config_thread_id
+from tai42_kit.llm.checkpoint.write import CheckpointWrite
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig

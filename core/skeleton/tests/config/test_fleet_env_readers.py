@@ -27,8 +27,8 @@ from tai42_kit.settings import (
     encode_env_readers,
     registered_settings,
 )
-from tai42_kit.settings import reader_descriptions as env_readers_mod
-from tai42_kit.settings import registry as settings_registry
+from tai42_kit.settings.reader_descriptions import declarations_kept
+from tai42_kit.settings.testing import registrations_kept
 from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import applied_env
@@ -57,7 +57,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 @pytest.fixture
 def isolated_registry() -> Iterator[None]:
     """Registrations and reader declarations a test makes are dropped at its end."""
-    with settings_registry.registrations_kept(), env_readers_mod.declarations_kept():
+    with registrations_kept(), declarations_kept():
         yield
 
 
@@ -110,7 +110,7 @@ def _row_readers() -> dict[str, tuple[EnvReader, ...]]:
 def test_a_worker_without_a_plugin_s_settings_owns_what_the_worker_with_them_owns(
     monkeypatch: pytest.MonkeyPatch, isolated_registry: None, deployment: dict[str, str]
 ) -> None:
-    with settings_registry.registrations_kept():
+    with registrations_kept():
         _define_plugin_groups()
         for key, value in deployment.items():
             monkeypatch.setenv(key, value)

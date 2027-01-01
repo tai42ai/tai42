@@ -280,7 +280,8 @@ def fake_storage(resource_manager: Any) -> SimpleNamespace:
 
 
 def fake_app(states: FakeStates, resources: dict[str, str] | None = None) -> Any:
-    return SimpleNamespace(states=states, storage=fake_storage(FakeTemplateRenderer(resources or {})))
+    storage = fake_storage(FakeTemplateRenderer(resources or {}))
+    return SimpleNamespace(states=states, storage=storage, on_serving_loop=lambda: False)
 
 
 # -- template programs: the rows-view template, its states and its bindings --

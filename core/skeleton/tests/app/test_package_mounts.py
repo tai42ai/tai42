@@ -16,7 +16,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.mount_map import MountMapError, bind_module, build_mount_map, package_mounts
-from tai42_skeleton.app.route_registry import RouteRegistry
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
 _MODULE = "synthetic_pkg.routes"
 _PACKAGE = "synthetic_pkg"

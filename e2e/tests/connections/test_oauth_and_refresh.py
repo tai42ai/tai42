@@ -8,7 +8,7 @@ import asyncio
 
 import psycopg
 import pytest
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.booting import connector_keys
 from tai42_e2e.connections import connect_oauth, disconnect_all, set_vendor_app

@@ -10,12 +10,12 @@ from fastmcp.resources.template import ResourceTemplate
 from fastmcp.server.providers import LocalProvider
 from fastmcp.tools import Tool
 from tai42_contract.app import tai42_app
+from tai42_kit.access_control.registry import reset_registry as reset_identity_registry
 from tai42_kit.accounts.registry import reset_registry as reset_accounts_registry
 from tai42_kit.backend.stored_schedules import reset_registry as reset_schedule_store_registry
 from tai42_kit.doors import reset_registry as reset_door_registry
-from tai42_kit.utils.data.jq_library import bind_library_provider
+from tai42_kit.utils.data.jq_library_provider import bind_library_provider
 
-from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.applied_env import applied_env_keys
 from tai42_skeleton.app.boot_rules import (
     require_apply_window_covers_drain,
@@ -25,9 +25,10 @@ from tai42_skeleton.app.boot_rules import (
     require_hooks_store_for_workers,
     require_sub_mcp_store_for_workers,
 )
-from tai42_skeleton.app.kind_status import summary_line, warn_if_noop_monitoring
+from tai42_skeleton.app.kind_status import collect_kind_status, summary_line, warn_if_noop_monitoring
 from tai42_skeleton.app.lifecycle.manifest_imports import prepare_manifest_imports
 from tai42_skeleton.app.lifecycle.state import LifecycleState
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.connectors import connect_ask_steps, connection_steps
 from tai42_skeleton.connectors.providers.registry import reset_registry
 from tai42_skeleton.extensions import ExtensionRegistry
@@ -106,7 +107,7 @@ class BootMixin(LifecycleState):
         # in its manifest lifecycle_modules, which _initialize_components
         # imports below — that import-only registration is the sole home, exactly as
         # the shared_secret webhook verifier registers.
-        _lifecycle.reset_identity_registry()
+        reset_identity_registry()
 
         # Clear the accounts-provider registry beside the identity reset: an accounts
         # provider registers into BOTH registries on import, so without this mirror an
@@ -156,7 +157,7 @@ class BootMixin(LifecycleState):
         # surface stays untouched); at boot the committed one. The re-import below and
         # the serving app's mounts repopulate it, so an uninstalled/remapped route leaves
         # the served generation by simply not re-registering.
-        _lifecycle.route_registry.reset_generation()
+        route_registry.reset_generation()
 
         self._initialize_registries()
         await self._initialize_components(installed)
@@ -175,7 +176,7 @@ class BootMixin(LifecycleState):
         # partial table), plus the once-per-process warning when NoOp monitoring is
         # the active recorder — the point where "not configured" becomes
         # distinguishable from "no traffic".
-        kind_rows = _lifecycle.collect_kind_status()
+        kind_rows = collect_kind_status()
         logger.info("[kinds]")
         for row in kind_rows:
             logger.info(f"\t. {row.kind}: {summary_line(row)}")
@@ -313,7 +314,7 @@ class BootMixin(LifecycleState):
         expected_owners = {
             plugin_owner(binding) for binding in (self._mount_map or {}).values() if binding.declared_routes
         }
-        _lifecycle.route_registry.audit_plugin_routes_preserved(expected_owners)
+        route_registry.audit_plugin_routes_preserved(expected_owners)
 
     def _initialize_registries(self):
         if self._manifest is None:

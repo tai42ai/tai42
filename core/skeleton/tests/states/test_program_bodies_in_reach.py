@@ -17,21 +17,22 @@ from tai42_contract.states.errors import TemplateValidationError, ValueValidatio
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
 from tai42_contract.states.ownership import StateOwnership, StateTemplateOwnership
 from tai42_contract.template import TemplateEviction
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_library_testing import provider_bound
 
 import tai42_skeleton.operations.storage as storage_ops
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.operations import caller_view as caller_view_module
 from tai42_skeleton.ownership import check as check_module
 from tai42_skeleton.states import db as states_db
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.jq_library_rows import install_library_rows
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .fake_service_store import FakeStatesStore, _subject
 
@@ -70,9 +71,9 @@ class _Staged:
 
 @contextmanager
 def _staged(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Staged]:
-    for module in (states_db, service_mod):
-        monkeypatch.setattr(module, "states_store_configured", lambda: True)
-    with tai42_app.bound(instance.build_app()):
+    monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
+    with tai42_app.bound(build_app()):
         records = stage_gated_stored_files(monkeypatch)
         # The refusal's caller view reads the caller's readable tags as the use check does.
         monkeypatch.setattr(caller_view_module, "readable_feature_tags", check_module.readable_feature_tags)

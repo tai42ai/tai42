@@ -16,8 +16,8 @@ from tai42_skeleton.app.epoch import current_epoch
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.errors import ManifestSchemaError, UnstartableConfigError
 from tai42_skeleton.config.file_manager import FileConfigManager
-from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.results import ApplyResult
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 
 from .._worker_bus import disable_bus

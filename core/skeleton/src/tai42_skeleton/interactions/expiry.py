@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Final
 
 from tai42_contract.interactions import InteractionResponse, InteractionState
 
-from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
+from tai42_skeleton.access_control.deployment import PLATFORM_PROVENANCE_PREFIX
 
 if TYPE_CHECKING:
     from tai42_skeleton.interactions.store import AskHead

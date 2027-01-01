@@ -8,13 +8,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app.route_registry import (
+from tai42_skeleton.app.route_registry.metadata import (
     CORE_OWNER,
     CrossOwnerRouteCollisionError,
     EpochRouteAuditError,
     RouteOwner,
-    RouteRegistry,
 )
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
 
 async def _handler(request: Request) -> Response:

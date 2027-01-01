@@ -1,5 +1,5 @@
 """Shared harness for the connection-lifecycle tests: the real connection store over in-memory backends,
-the ``harness`` fixture wiring it onto the connection_service package, and the token-response /
+the ``harness`` fixture wiring it onto the connection_service modules, and the token-response /
 flow-state / descriptor builders the operation tests reuse."""
 
 from __future__ import annotations
@@ -26,12 +26,27 @@ from tai42_contract.connectors.providers import (
 from tai42_contract.connectors.service import FlowOperation
 from tai42_contract.connectors.store import ConnectionSlot, StoredConnection
 
-import tai42_skeleton.connectors.service.connection_service as cs
 from tai42_skeleton.connectors import connection_steps
 from tai42_skeleton.connectors.oauth import client as oauth_client
+from tai42_skeleton.connectors.oauth import state
 from tai42_skeleton.connectors.oauth.client import RevokeOutcome, TokenResponse
 from tai42_skeleton.connectors.oauth.state import FlowState, OAuthFlowState
 from tai42_skeleton.connectors.providers import registry
+from tai42_skeleton.connectors.service.connection_service import (
+    disconnect,
+    ending,
+    letting_go,
+    listing,
+    making,
+    ownership,
+    patch,
+    persist,
+    replacement,
+    revocation,
+    settings,
+    share,
+    write_error,
+)
 from tai42_skeleton.connectors.service.connection_service import flow as flow_module
 from tai42_skeleton.connectors.store import persistence
 from tai42_skeleton.connectors.store.persistence import open_record, sealed_connection
@@ -52,6 +67,22 @@ from ..conftest import (
 
 REDIRECT = "https://app.example.com/oauth-bridge.html"
 ORIGIN = "https://app.example.com"
+
+#: The connection service's modules that take the connection lock.
+LOCK_READERS = (
+    disconnect,
+    ending,
+    making,
+    ownership,
+    patch,
+    replacement,
+    revocation,
+    settings,
+    share,
+    write_error,
+)
+#: The connection service's modules, and the store's, that read the active token store.
+STORE_READERS = (disconnect, letting_go, making, persist, replacement, revocation, share, persistence)
 
 
 class Records(MutableMapping[str, ConnectionRecord]):
@@ -190,8 +221,8 @@ def harness(monkeypatch, vendor_app):
     flows: dict[str, FlowState] = {}
     events = {"revoked": [], "state_put": [], "broadcasts": [], "listings": []}
 
-    monkeypatch.setattr(cs, "token_store", lambda: store)
-    monkeypatch.setattr(persistence, "token_store", lambda: store)
+    for module in STORE_READERS:
+        monkeypatch.setattr(module, "token_store", lambda: store)
 
     held_locks: set[tuple[asyncio.Task | None, str]] = set()
 
@@ -208,12 +239,13 @@ def harness(monkeypatch, vendor_app):
         finally:
             held_locks.discard(holder)
 
-    monkeypatch.setattr(cs, "connection_lock", fake_lock)
+    for module in LOCK_READERS:
+        monkeypatch.setattr(module, "connection_lock", fake_lock)
 
     async def fake_clear_cooldown(cid):
         return None
 
-    monkeypatch.setattr(cs, "clear_refresh_cooldown", fake_clear_cooldown)
+    monkeypatch.setattr(making, "clear_refresh_cooldown", fake_clear_cooldown)
 
     # The listing a connection's act runs: recorded, every entry listed (``ListingAdmin.refused`` lists none).
     listing_admin = ListingAdmin(events["listings"])
@@ -227,7 +259,7 @@ def harness(monkeypatch, vendor_app):
         )
         return {"op": op.op, "results": []}
 
-    monkeypatch.setattr(cs, "broadcast", fake_broadcast)
+    monkeypatch.setattr(listing, "broadcast", fake_broadcast)
 
     # OAuth state store: in-memory.
     async def fake_state_put(flow_state):
@@ -237,11 +269,11 @@ def harness(monkeypatch, vendor_app):
     async def fake_state_get_delete(flow_id):
         return flows.pop(flow_id, None)
 
-    monkeypatch.setattr(cs.state, "put", fake_state_put)
-    monkeypatch.setattr(cs.state, "get_and_delete", fake_state_get_delete)
+    monkeypatch.setattr(state, "put", fake_state_put)
+    monkeypatch.setattr(state, "get_and_delete", fake_state_get_delete)
 
     with connection_steps.registrations_fresh():
-        yield cs, records, store, flows, events, connectors
+        yield records, store, flows, events, connectors
     registry.reset_registry()
 
 

@@ -14,7 +14,7 @@ from tai42_contract.states import StateContext
 from tai42_kit.sessions.credentials import CREDENTIAL_UNRESOLVED, CredentialUnresolvedError
 
 from tai42_skeleton.operations.errors import OperationError
-from tai42_skeleton.operations.limits import PersonNotFoundError
+from tai42_skeleton.operations.limits.person import PersonNotFoundError
 from tai42_skeleton.sessions import input_binding, kind_reads, way_hosts
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import (

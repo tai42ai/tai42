@@ -6,9 +6,11 @@ import pytest
 from tai42_contract.tools import ClientTool, RetryLevel
 
 import tai42_skeleton.runs.chokepoint as chokepoint
-from tai42_skeleton.app.instance import app
+from tai42_skeleton.app.build import build_app
 
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
+
+app = build_app()
 
 
 @pytest.fixture

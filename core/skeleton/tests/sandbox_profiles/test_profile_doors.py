@@ -12,7 +12,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import SandboxError, SandboxSpecRejectedError
 from tai42_contract.sandbox_profiles import SandboxProfile
 
-from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.operations import sandbox_profiles as operations
 from tai42_skeleton.ownership import check

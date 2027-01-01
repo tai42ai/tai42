@@ -24,7 +24,8 @@ from tai42_contract.states.models import StateTemplateDocument
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.states.db import states_store_configured
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.reconcile_support import _AttachReconcileRecords
 from tai42_skeleton.states.service.templates import TemplateWrite
@@ -36,7 +37,7 @@ class _RegistrationMixin(_StatesServiceBase):
 
     async def holders_of(self, states: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         """Every holder of each of ``states``, whoever asks: each registered lister, asked once for them all."""
-        from tai42_skeleton.operations.holders import holders_by_name
+        from tai42_skeleton.ownership.holders import holders_by_name
 
         return await holders_by_name(list(self._consumer_listers.all().values()), sorted(states))
 
@@ -119,9 +120,7 @@ class _RegistrationMixin(_StatesServiceBase):
 
     async def apply_template_seeds(self) -> None:
         """Create each shipped template seed that is absent from the store (a no-op while the feature is off)."""
-        from tai42_skeleton.states import service as _pkg
-
-        if not _pkg.states_store_configured():
+        if not states_store_configured():
             return
         from tai42_skeleton.states.seeds import apply_template_seeds
 

@@ -13,12 +13,12 @@ from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
 from tai42_skeleton.conversations.record_locale import RecordLocaleMixin
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import intake as intake_module
+from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.conversations.turn_handing import TurnHanding
 
@@ -53,7 +53,7 @@ async def test_thread_overflow_writes_no_state_so_the_provider_retry_succeeds(co
     serve_tool(monkeypatch, agent)
     store = _store()
 
-    first = await turn_module.accept(
+    first = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -67,7 +67,7 @@ async def test_thread_overflow_writes_no_state_so_the_provider_retry_succeeds(co
 
     # The thread's only slot is taken, so the next message is refused LOUDLY...
     with pytest.raises(ThreadQueueOverflowError):
-        await turn_module.accept(
+        await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -87,7 +87,7 @@ async def test_thread_overflow_writes_no_state_so_the_provider_retry_succeeds(co
 
     # The retry after the thread drains is a genuinely fresh attempt, not a dedupe hit
     # on a message that never ran.
-    retry = await turn_module.accept(
+    retry = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -124,7 +124,7 @@ async def test_a_failed_persist_leaves_the_inbound_pair_unclaimed(conversations_
     # One accept per admission verdict: admitted, shed with a paid reply, shed silently.
     for provider_message_id in ("PID1", "PID2", "PID3"):
         with pytest.raises(RuntimeError, match="redis is down"):
-            await turn_module.accept(
+            await intake_module.accept(
                 "twilio",
                 "+15550001111",
                 "+15550002222",
@@ -162,7 +162,7 @@ async def test_an_indeterminate_inbound_claim_is_resolved_not_left_at_intake(con
     monkeypatch.setattr(records_module.ConversationRecordStore, "create_record", _create_then_lose_the_reply)
 
     with pytest.raises(TimeoutError):
-        await turn_module.accept(
+        await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -242,7 +242,7 @@ async def test_a_settings_reload_mid_accept_does_not_leak_the_reserved_slot(conv
 
     monkeypatch.setattr(records_module.ConversationRecordStore, "create_record", _reload_then_create)
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -269,7 +269,7 @@ async def test_redrive_claims_and_adopts_a_record_stranded_before_its_claim(conv
     store = _store()
     await _create_stranded_intake(store, conversations_env, "stranded")
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     assert await store.get_inbound_owner("twilio", "PID1") == "stranded"
@@ -297,7 +297,7 @@ async def test_redrive_of_a_record_stranded_mid_dispatch_takes_its_hand_over_bac
         "stranded", TurnHanding(target=("tool", "echo"), unseen_pending=[], memory_appended=stamp)
     )
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     record = await store.get_record("stranded")
@@ -318,7 +318,7 @@ async def test_redrive_of_a_record_stranded_mid_turn_fails_it_and_never_reruns_t
     await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     record = await store.get_record("stranded")
@@ -344,7 +344,7 @@ async def test_a_stranded_turn_whose_languages_cannot_be_read_is_ended_with_the_
 
     monkeypatch.setattr(RecordLocaleMixin, "get_thread_locale", unreadable)
     with caplog.at_level(logging.ERROR):
-        await turn_module.redrive_accepted()
+        await redrive_module.redrive_accepted()
     await _settle()
 
     record = await store.get_record("stranded")
@@ -371,7 +371,7 @@ async def test_a_stranded_turn_uses_the_route_reply_texts_error_when_set(convers
     await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     record = await store.get_record("stranded")
@@ -409,7 +409,7 @@ async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_f
     await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     record = await store.get_record("stranded")
@@ -440,7 +440,7 @@ async def test_two_re_drives_adopting_one_stranded_record_still_produce_one_outc
 
     monkeypatch.setattr(records_module.ConversationRecordStore, "claim_intake", _both_adopt)
 
-    await asyncio.gather(turn_module.redrive_accepted(), turn_module.redrive_accepted())
+    await asyncio.gather(redrive_module.redrive_accepted(), redrive_module.redrive_accepted())
     await _settle()
 
     assert [n.message for n in channel.sends] == [built_in_text("error")]
@@ -464,7 +464,7 @@ async def test_a_turn_task_that_dies_resolves_its_own_record_without_waiting_for
     monkeypatch.setattr(target_module, "_resolve_turn_record", _die)
     store = _store()
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -496,7 +496,7 @@ async def test_redrive_discards_an_intake_record_that_lost_its_claim(conversatio
     await _create_stranded_intake(store, conversations_env, "loser")
     assert await store.claim_inbound("twilio", "PID1", "winner") == "winner"
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     assert await store.get_record("loser") is None
@@ -532,7 +532,7 @@ async def test_redrive_isolates_a_failing_record_and_resolves_the_rest(conversat
 
     monkeypatch.setattr(records_module.ConversationRecordStore, "claim_intake", _claim)
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     left = await store.get_record("bad")
@@ -559,7 +559,7 @@ async def test_redrive_fails_a_stranded_event_record_that_owns_its_claim_without
     assert await store.claim_event("tool-line", "evt-1", "stranded-event") == "stranded-event"
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.conversations.turn"):
-        await turn_module.redrive_accepted()
+        await redrive_module.redrive_accepted()
         await _settle()
 
     resolved = await store.get_record("stranded-event")
@@ -591,7 +591,7 @@ async def test_a_redrive_that_loses_the_guard_logs_no_unvoiced_failure(conversat
     monkeypatch.setattr(records_module.ConversationRecordStore, "complete_record", _lost_the_guard)
 
     with caplog.at_level(logging.WARNING, logger="tai42_skeleton.conversations.turn"):
-        await turn_module.redrive_accepted()
+        await redrive_module.redrive_accepted()
         await _settle()
 
     assert any(
@@ -611,7 +611,7 @@ async def test_redrive_discards_a_stranded_event_record_whose_claim_belongs_else
     # Another record already owns the event claim, so the stranded one lost it.
     assert await store.claim_event("tool-line", "evt-1", "winner-event") == "winner-event"
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     assert await store.get_record("loser-event") is None  # discarded, not delivered
@@ -638,7 +638,7 @@ async def test_an_overlap_terminal_record_is_never_redriven_or_stranded(conversa
     )
     assert await getattr(store, transition)(terminal) == 1
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     record = await store.get_record("stranded")

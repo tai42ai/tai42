@@ -35,12 +35,14 @@ from tai42_contract.manifest import ApiToolsConfig
 import tai42_skeleton.routers as _routers_pkg
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.route_registry import load_all_routes, route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations
 from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
+from .._fakes.conversation_operations import check_route_keys_by, serve_operations_manager
 from .._fakes.projected_tools import ProjectedToolsRecorder
 from .._http_responses import response_data
 from .._operation_faces import faced_operation
@@ -559,14 +561,14 @@ def test_the_route_list_tool_answers_the_routes_the_route_answers(monkeypatch):
 
     from tai42_skeleton.access_control import management
     from tai42_skeleton.app.epoch import current_epoch
-    from tai42_skeleton.operations import api_keys as api_keys_ops
+    from tai42_skeleton.operations.api_keys import routes as route_doors
     from tai42_skeleton.routers import api_keys as api_keys_router
 
     async def _mappings() -> dict[str, str]:
         return {"/api/tools": "things"}
 
     monkeypatch.setattr(management, "get_all_route_mappings", _mappings)
-    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    monkeypatch.setattr(route_doors, "access_control_settings", lambda: AccessControlSettings(enable=True))
 
     async def run():
         async with app.app_context(_manifest(include=["list_routes"])):
@@ -584,7 +586,7 @@ def test_the_route_list_tool_answers_the_routes_the_route_answers(monkeypatch):
 
 
 def test_the_fleet_restart_tool_called_with_no_arguments_reaches_the_whole_fleet(monkeypatch):
-    from tai42_skeleton.config.service import ConfigService
+    from tai42_skeleton.config.service.service import ConfigService
 
     asked: list[list[str] | None] = []
 
@@ -663,7 +665,6 @@ def test_create_conversation_route_tool_refuses_an_unregistered_channel(monkeypa
     no plugin registered is refused before anything is bound or stored."""
     from fastmcp.exceptions import ToolError
 
-    import tai42_skeleton.operations.conversations as conversations_ops
     from tai42_skeleton.operations.errors import BadRequestError
 
     class _DurableManager:
@@ -672,8 +673,8 @@ def test_create_conversation_route_tool_refuses_an_unregistered_channel(monkeypa
     def _no_bind(*_args, **_kwargs):
         raise AssertionError("the channel refusal comes before the bind check")
 
-    monkeypatch.setattr(conversations_ops, "get_conversations_manager", lambda: _DurableManager())
-    monkeypatch.setattr(conversations_ops, "assert_runs_as_bindable", _no_bind)
+    serve_operations_manager(monkeypatch, lambda: _DurableManager())
+    check_route_keys_by(monkeypatch, _no_bind)
 
     async def run():
         async with app.app_context(_manifest(include=["create_conversation_route"])):
@@ -719,7 +720,6 @@ def test_the_reaction_tool_is_decided_on_the_reaction_route_and_answers_a_refusa
     from fastmcp.exceptions import ToolError
     from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 
-    import tai42_skeleton.operations.conversations as conversations_ops
     from tai42_skeleton.access_control import role_grants
     from tai42_skeleton.access_control.role_gate import reset_route_index
     from tai42_skeleton.authz.execution import bind_execution_identity
@@ -742,7 +742,7 @@ def test_the_reaction_tool_is_decided_on_the_reaction_route_and_answers_a_refusa
     install_access_control_stores(monkeypatch, pg, FakeRedis())
     reset_route_index()
     role_grants.reset_role_grants_cache()
-    monkeypatch.setattr(conversations_ops, "get_conversations_manager", _NoRoute)
+    serve_operations_manager(monkeypatch, _NoRoute)
     manifest = Manifest.model_validate(
         {
             "api_tools": {"enabled": True},

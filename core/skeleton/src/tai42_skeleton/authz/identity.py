@@ -17,12 +17,12 @@ from typing import Any
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import get_current_user_id
 
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.request_scopes import (
     get_request_effective_scopes,
     get_request_identity_claims,
     get_request_is_admin,
 )
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 
 def acting_account(user_id: str, owner: str | None) -> str:

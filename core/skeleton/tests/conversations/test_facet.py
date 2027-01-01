@@ -27,7 +27,7 @@ from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOPIC
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.turn import event_door
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 
 from .._fakes.hooks_manager import RecordingHooksManager
 
@@ -333,7 +333,7 @@ def rejection_wired(monkeypatch, register_channel):
     ``tai42_app.conversations`` runs the whole facet -> forwarder -> chokepoint path for real."""
     channel = register_channel("fakechan", NotifyRecordingChannel())
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     routes = _RoutesManager()
     monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: routes)
     return SimpleNamespace(channel=channel, events=hooks.events)

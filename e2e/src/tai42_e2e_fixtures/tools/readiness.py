@@ -63,12 +63,12 @@ async def e2e_kill_perpetual_task(name: str, request_exit: bool = True) -> dict:
     only the marker, leaving the process serving so a test can read the transient
     ``/ready`` 503 over real HTTP.
     """
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.instance import running_app
 
     attr = _PERPETUAL_TASK_ATTRS.get(name)
     if attr is None:
         raise ValueError(f"{name!r} is not a perpetual lifespan task; expected one of {sorted(_PERPETUAL_TASK_ATTRS)}")
-    app = instance.build_app()
+    app = running_app()
     live = getattr(app, attr)
     if live is None or live.done():
         raise RuntimeError(

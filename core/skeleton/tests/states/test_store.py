@@ -16,13 +16,13 @@ from tai42_contract.states.models import CompletedOrigin
 from tai42_kit.states.templates.trace import inject_trace
 from tai42_kit.utils.keyset_paging import MalformedCursorError
 
-from tai42_skeleton.states import store as store_mod
 from tai42_skeleton.states.store import (
     make_cursor,
     stamp_trace,
     store_settings_default_retention,
     store_settings_retention,
 )
+from tai42_skeleton.states.store import retention as retention_mod
 from tai42_skeleton.states.store.cursors import _split_cursor
 from tai42_skeleton.states.store.trace import (
     _abs_regime_paths,
@@ -189,9 +189,9 @@ def test_trace_stamp_carries_the_origin_in_the_traced_shape(origin: CompletedOri
 def test_store_settings_retention_validates(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
-    monkeypatch.setattr(store_mod, "states_settings", lambda: SimpleNamespace(op_retention_days=30))
+    monkeypatch.setattr(retention_mod, "states_settings", lambda: SimpleNamespace(op_retention_days=30))
     assert store_settings_retention() == 30
-    monkeypatch.setattr(store_mod, "states_settings", lambda: SimpleNamespace(op_retention_days=0))
+    monkeypatch.setattr(retention_mod, "states_settings", lambda: SimpleNamespace(op_retention_days=0))
     with pytest.raises(StatesError, match="OP_RETENTION_DAYS"):
         store_settings_retention()
 
@@ -199,9 +199,9 @@ def test_store_settings_retention_validates(monkeypatch: pytest.MonkeyPatch) -> 
 def test_store_settings_default_retention_reads_fresh(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 
-    monkeypatch.setattr(store_mod, "states_settings", lambda: SimpleNamespace(default_retention_days=None))
+    monkeypatch.setattr(retention_mod, "states_settings", lambda: SimpleNamespace(default_retention_days=None))
     assert store_settings_default_retention() is None
-    monkeypatch.setattr(store_mod, "states_settings", lambda: SimpleNamespace(default_retention_days=45))
+    monkeypatch.setattr(retention_mod, "states_settings", lambda: SimpleNamespace(default_retention_days=45))
     assert store_settings_default_retention() == 45
 
 

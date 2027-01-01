@@ -20,9 +20,9 @@ from tai42_contract.connectors import types as contract_types
 from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_contract.connectors.types import CustomConnectorRecord
 
-from tai42_skeleton.app import lifecycle as lifecycle_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import component_import
+from tai42_skeleton.connectors import mounted_servers
 from tai42_skeleton.connectors.providers import registry as conn_registry
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
@@ -192,10 +192,10 @@ class _Stored:
             self.reads.append(f"listings of {connector_id}")
             return [kept for kept in self.kept.values() if kept.connector_id == connector_id]
 
-        monkeypatch.setattr(component_import, "listing_store_configured", lambda: configured)
-        monkeypatch.setattr(component_import, "read_mounted_settings", read_settings)
-        monkeypatch.setattr(component_import, "read_all_listings", read_all)
-        monkeypatch.setattr(component_import, "read_connector_listings", read_connectors)
+        monkeypatch.setattr(mounted_servers, "listing_store_configured", lambda: configured)
+        monkeypatch.setattr(mounted_servers, "read_mounted_settings", read_settings)
+        monkeypatch.setattr(mounted_servers, "read_all_listings", read_all)
+        monkeypatch.setattr(mounted_servers, "read_connector_listings", read_connectors)
 
 
 @pytest.fixture
@@ -214,7 +214,7 @@ async def test_every_sub_service_is_read_with_its_own_settings_and_kept_listing(
     stored.settings = [mail]
     stored.kept = {"acme_files": KeptListing("acme_files", "acme", tools, datetime(2026, 1, 1, tzinfo=UTC))}
 
-    servers = await component_import.read_mounted_servers()
+    servers = await mounted_servers.read_mounted_servers()
 
     assert {title: server.title for title, server in servers.items()} == {
         "acme_mail": "acme_mail",
@@ -242,7 +242,7 @@ async def test_a_servers_entry_holds_the_values_of_the_markers_its_settings_keep
     )
     stored.settings = [mail.model_copy(deep=True)]
 
-    server = (await component_import.read_mounted_servers("acme"))["acme_mail"]
+    server = (await mounted_servers.read_mounted_servers("acme"))["acme_mail"]
 
     resolved = {"name": "wrap", "config": {"label": "kept4nobody", "n": 7}}
     assert server.config.extensions == {"acme_mail__send": [[resolved]]}
@@ -258,7 +258,7 @@ async def test_a_value_its_marker_does_not_take_refuses_the_read_by_the_servers_
     stored.settings = [MountedServerSettings(connector_id="acme", sub_service="mail", extensions={"send": [[marked]]})]
 
     with pytest.raises(InvalidManifestError, match="the settings of 'acme_mail'") as refused:
-        await component_import.read_mounted_servers()
+        await mounted_servers.read_mounted_servers()
 
     assert "kept4nobody" not in str(refused.value)
 
@@ -266,15 +266,15 @@ async def test_a_value_its_marker_does_not_take_refuses_the_read_by_the_servers_
 @pytest.mark.usefixtures("two_connectors")
 async def test_one_connectors_servers_are_read_alone(monkeypatch):
     stored = _Stored(monkeypatch)
-    assert set(await component_import.read_mounted_servers("notes")) == {"notes"}
+    assert set(await mounted_servers.read_mounted_servers("notes")) == {"notes"}
     assert stored.reads == ["settings", "listings of notes"]
-    assert await component_import.read_mounted_servers("gone") == {}
+    assert await mounted_servers.read_mounted_servers("gone") == {}
 
 
 @pytest.mark.usefixtures("two_connectors")
 async def test_with_no_store_the_servers_have_nothing_stored_and_nothing_is_read(monkeypatch):
     stored = _Stored(monkeypatch, configured=False)
-    servers = await component_import.read_mounted_servers()
+    servers = await mounted_servers.read_mounted_servers()
     assert [server.kept_tools for server in servers.values()] == [None, None, None]
     assert stored.reads == []
 
@@ -288,8 +288,8 @@ def _custom_records(monkeypatch: pytest.MonkeyPatch, *records: CustomConnectorRe
     async def one(connector_id: str) -> CustomConnectorRecord | None:
         return held.get(connector_id)
 
-    monkeypatch.setattr(component_import, "list_custom_connectors", every)
-    monkeypatch.setattr(component_import, "read_custom_connector", one)
+    monkeypatch.setattr(mounted_servers, "list_custom_connectors", every)
+    monkeypatch.setattr(mounted_servers, "read_custom_connector", one)
 
 
 @pytest.mark.usefixtures("two_connectors")
@@ -299,12 +299,12 @@ async def test_a_custom_record_is_read_beside_the_installed_connectors(monkeypat
     tools = [mcp.types.Tool(name="read", inputSchema={"type": "object"})]
     stored.kept = {_RELAY: KeptListing(_RELAY, _RELAY, tools, datetime(2026, 1, 1, tzinfo=UTC))}
 
-    servers = await component_import.read_mounted_servers()
+    servers = await mounted_servers.read_mounted_servers()
 
     assert set(servers) == {"acme_mail", "acme_files", "notes", _RELAY}
     relay = servers[_RELAY]
     assert (relay.prefix, relay.connector.name, relay.kept_tools) == ("relay", "relay", tools)
-    assert await component_import.read_mounted_servers(_RELAY) == {_RELAY: relay}
+    assert await mounted_servers.read_mounted_servers(_RELAY) == {_RELAY: relay}
     # The read alone holds nothing: the registry follows where the servers are taken up.
     assert _RELAY not in {entry.descriptor.id for entry in conn_registry.list_connectors()}
 
@@ -521,14 +521,14 @@ def test_start_aborts_on_broken_scalar_slot_module():
 
 def _imports_recorded(mp: pytest.MonkeyPatch) -> list[str]:
     """Every module the lifecycle imports from now on, in order; each import still runs."""
-    real_import = lifecycle_module.import_package_modules
+    real_import = component_import.import_package_modules
     imported: list[str] = []
 
     def _spy_import(module, *args, **kwargs):
         imported.append(module)
         return real_import(module, *args, **kwargs)
 
-    mp.setattr(lifecycle_module, "import_package_modules", _spy_import)
+    mp.setattr(component_import, "import_package_modules", _spy_import)
     return imported
 
 
@@ -625,7 +625,7 @@ def test_cross_owner_route_collision_keeps_its_type_through_the_seam():
     # condition — the operator remaps the item's base — not an import/compat failure. The seam
     # lets it keep its own type so the marketplace install door can answer it; at boot it still
     # propagates and aborts boot. Every OTHER import-time exception is wrapped as CorePluginBootError.
-    from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
+    from tai42_skeleton.app.route_registry.metadata import CrossOwnerRouteCollisionError
 
     manifest = Manifest.model_validate({"lifecycle_modules": ["tests.app._fixtures.neutral"]})
 
@@ -636,7 +636,7 @@ def test_cross_owner_route_collision_keeps_its_type_through_the_seam():
         )
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(lifecycle_module, "import_package_modules", _collide)
+        mp.setattr(component_import, "import_package_modules", _collide)
         with pytest.raises(CrossOwnerRouteCollisionError, match="remap the mount base to resolve"):
             _boot(manifest)
 
@@ -651,7 +651,7 @@ def test_non_collision_registration_error_is_wrapped_as_boot_abort():
         raise RuntimeError("registration blew up")
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(lifecycle_module, "import_package_modules", _boom)
+        mp.setattr(component_import, "import_package_modules", _boom)
         with pytest.raises(CorePluginBootError, match=r"lifecycle plugin .* failed to import: .*registration blew up"):
             _boot(manifest)
 

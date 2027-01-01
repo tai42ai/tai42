@@ -546,7 +546,7 @@ async def assert_link_dispatchable(record: TriggerLinkRecord, *, door: str) -> N
     """Assert the link ``record`` may dispatch through ``door`` now: its key binds, its owner's, and it is enabled.
 
     The dispatch is a use of the link, asked of the one check as the identity the dispatch
-    binds. Raises :class:`~tai42_skeleton.authz.execution.IdentityBindError` for a key that does
+    binds. Raises :class:`~tai42_skeleton.authz.refusals.IdentityBindError` for a key that does
     not bind, :class:`~tai42_contract.ownership.RecordDisabledError` for a disabled link.
     """
     async with bind_execution_identity(

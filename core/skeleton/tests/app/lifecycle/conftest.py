@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.app import lifecycle as lifecycle_module
+from tai42_skeleton.app.lifecycle import mcp_probe
 
 from ...connectors import mcp_fakes
 from ...connectors.credential_path import CredentialPath
@@ -58,7 +58,7 @@ def short_reload_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_MCP_MCP_PROBE_TIMEOUT", "10")
     monkeypatch.setenv("TAI_MCP_MCP_RELOAD_PROBE_TIMEOUT", "0.1")
     reset_all_settings()
-    monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: True)
+    monkeypatch.setattr(mcp_probe, "is_epoch_rebuild_in_progress", lambda: True)
 
 
 @pytest.fixture

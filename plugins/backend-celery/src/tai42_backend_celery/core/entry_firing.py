@@ -44,6 +44,9 @@ from tai42_backend_celery.core.settings import celery_settings
 
 logger = logging.getLogger(__name__)
 
+#: The entry-hash field holding the words of the entry's failed fire, or of its removed target.
+_FIRE_ERROR_FIELD = "fire_error"
+
 
 def dump_held_call(app: Celery, args: tuple[Any, ...], kwargs: dict[str, Any], options: dict[str, Any]) -> list[Any]:
     """The call as ``app``'s task serializer writes it: its content type, its encoding and its body.
@@ -174,14 +177,6 @@ class EntryFiringScheduler(RedBeatScheduler):
 
     Entry = ScheduledEntry
 
-    def __init__(self, app: Celery, **kwargs: Any) -> None:
-        """Build RedBeat's scheduler, with the store's name of the entry-hash field that holds a fire's error."""
-        # The store imports this module, so its name can be read only once both are loaded.
-        from tai42_backend_celery.core.schedule_store import _FIRE_ERROR_FIELD
-
-        self._fire_error_field = _FIRE_ERROR_FIELD
-        super().__init__(app, **kwargs)
-
     def maybe_due(self, entry: ScheduledEntry, **kwargs: Any) -> float:
         """Send the schedule ``entry`` names when it is due as stored now, its next run written first.
 
@@ -233,7 +228,7 @@ class EntryFiringScheduler(RedBeatScheduler):
             if not is_due:
                 return wait
             schedule_key = self.app.redbeat_conf.schedule_key
-            stored_meta, error = pipe.hmget(key, "meta", self._fire_error_field)
+            stored_meta, error = pipe.hmget(key, "meta", _FIRE_ERROR_FIELD)
             stored_score = pipe.zscore(schedule_key, key)
             runs = stored.total_run_count + (1 if stored.enabled else 0)
             meta, score = cadence_from_now(self.app, stored.schedule, {"total_run_count": runs})
@@ -258,7 +253,7 @@ class EntryFiringScheduler(RedBeatScheduler):
                 return
             pipe.multi()
             queue_run_state(pipe, self.app.redbeat_conf.schedule_key, key, fire.meta, int(fire.score))
-            pipe.hset(key, self._fire_error_field, error.model_dump_json())
+            pipe.hset(key, _FIRE_ERROR_FIELD, error.model_dump_json())
 
         get_redis(self.app).transaction(put_back, key)
 
@@ -266,9 +261,9 @@ class EntryFiringScheduler(RedBeatScheduler):
         """Remove ``error`` from the entry ``key``, unless the sent job has recorded one of its own by now."""
 
         def remove(pipe: Any) -> None:
-            if pipe.hget(key, self._fire_error_field) != error:
+            if pipe.hget(key, _FIRE_ERROR_FIELD) != error:
                 return
             pipe.multi()
-            pipe.hdel(key, self._fire_error_field)
+            pipe.hdel(key, _FIRE_ERROR_FIELD)
 
         get_redis(self.app).transaction(remove, key)

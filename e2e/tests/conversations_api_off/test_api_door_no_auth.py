@@ -10,7 +10,7 @@ route, POST a message with no ``Authorization`` header, and read the accepted tu
 from __future__ import annotations
 
 import pytest
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 
 from tai42_e2e.stack import TaiStack
 

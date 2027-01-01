@@ -19,11 +19,14 @@ from tai42_contract.conversations import (
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.session_replies import send_session_reply
 from tai42_skeleton.conversations.thread_ids import person_thread_id
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import session_turn as session_turn_module
 from tai42_skeleton.interactions.hand_over import HandedInput, SessionHandOver
 from tai42_skeleton.runs.chokepoint import delivery_fire
@@ -74,7 +77,7 @@ def _link(fake, route: ConversationRoute, *addresses: str) -> None:
 
 
 async def _message(address: str, provider_id: str) -> str:
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio", IDENTITY, address, address, "hi", provider_id, medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
@@ -86,7 +89,7 @@ async def _event(
 ) -> str:
     event = ConversationEvent(event_id="evt-1", kind="provider.update", payload={})
     submission = ConversationEventSubmission(event=event, address=address, thread_id=thread_id)
-    result = await turn_module.submit_event(route.route_name, submission, principal, client_connected=_connected)
+    result = await event_door_module.submit_event(route.route_name, submission, principal, client_connected=_connected)
     await _settle()
     return result.message_id
 
@@ -151,11 +154,11 @@ async def test_an_event_turn_on_an_api_route_names_the_address_its_reply_goes_to
 ):
     route = _tool_api_route()
     _wire(monkeypatch, FakeManager(route))
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     _link(conversations_env, route, "alice/u-7", "alice/u-8")
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
     for user in ("u-7", "u-8"):
-        await turn_module.submit_api_message(
+        await api_door_module.submit_api_message(
             route.route_name, user, "hi", "alice", wait_seconds=0, client_connected=_connected
         )
         await _settle()
@@ -178,7 +181,7 @@ async def test_a_late_reply_s_turn_names_the_address_the_person_last_wrote_from(
     channel.sends.clear()
 
     with delivery_fire("c-late"):
-        await turn_module.deliver_tool_completion(
+        await completion_delivery_module.deliver_tool_completion(
             thread_id=_PERSON_THREAD,
             route_name=route.route_name,
             client_address=_FIRST,

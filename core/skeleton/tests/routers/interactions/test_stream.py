@@ -18,6 +18,7 @@ from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.stream import _CONNECT_FRAME, _stream_events
 
 from ..._http_responses import response_json
+from ..._interaction_doors import stream_module
 from ._harness import (
     _EXPECTED_MEDIA_FRAME,
     _MEDIA_ITEMS,
@@ -150,7 +151,7 @@ async def test_stream_tail_keepalive_then_disconnect(wired):
     # An idle tail whose keepalive deadline is due emits the SSE keepalive comment,
     # and a client disconnect ends the generator instead of blocking forever. A
     # zero window makes the deadline due on the first idle iteration.
-    wired.monkeypatch.setattr(router, "_KEEPALIVE_SECONDS", 0)
+    wired.monkeypatch.setattr(stream_module, "_KEEPALIVE_SECONDS", 0)
     cursor = await _events_cursor(wired)
     frames = await _collect_stream(_stream_events(_stream_request(), wired.store, cursor))
     # The connect comment flushes first (at connect, before the tail's first XREAD), then
@@ -171,8 +172,8 @@ async def test_keepalive_is_deadline_driven_not_reset_by_filtered_events(wired):
     #             left the 1010 deadline untouched (a reset to 1013 would suppress it).
     # Asserting on the full frame list makes any spurious keepalive visible.
     clock = {"t": 1000.0}
-    wired.monkeypatch.setattr(router, "_now", lambda: clock["t"])
-    wired.monkeypatch.setattr(router, "_KEEPALIVE_SECONDS", 10)
+    wired.monkeypatch.setattr(stream_module, "_now", lambda: clock["t"])
+    wired.monkeypatch.setattr(stream_module, "_KEEPALIVE_SECONDS", 10)
 
     real_xread = wired.fake.xread
     advances = iter([3, 8])  # window 1 stays before the deadline; window 2 crosses it
@@ -215,8 +216,8 @@ async def test_keepalive_deadline_rearmed_by_delivered_frame(wired):
     #             window would spuriously emit one.
     # Asserting on the full frame list makes any spurious keepalive visible.
     clock = {"t": 1000.0}
-    wired.monkeypatch.setattr(router, "_now", lambda: clock["t"])
-    wired.monkeypatch.setattr(router, "_KEEPALIVE_SECONDS", 10)
+    wired.monkeypatch.setattr(stream_module, "_now", lambda: clock["t"])
+    wired.monkeypatch.setattr(stream_module, "_KEEPALIVE_SECONDS", 10)
 
     real_xread = wired.fake.xread
     advances = iter([8, 4])  # window 1 stays before the deadline; window 2 crosses only the original

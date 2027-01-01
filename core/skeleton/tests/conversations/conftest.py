@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cached_property
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import pytest
 from fakeredis import aioredis
@@ -53,9 +53,9 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations import delivery_tasks as delivery_tasks_module
 from tai42_skeleton.conversations import ledger as ledger_module
-from tai42_skeleton.conversations import mode as mode_module
+from tai42_skeleton.conversations import mode_store as mode_store_module
 from tai42_skeleton.conversations import pair_codes as pair_codes_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
@@ -68,6 +68,7 @@ from tai42_skeleton.conversations.managers.base_conversations_manager import (
 )
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
+from tai42_skeleton.conversations.mode_store import ConversationModeStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.route_ownership import RouteOwnership
@@ -82,7 +83,6 @@ from tai42_skeleton.conversations.turn import route_identity as route_identity_m
 from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
-from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations import reference_check as reference_check_module
 from tai42_skeleton.operations.conversations import thread_sessions as thread_sessions_module
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
@@ -94,6 +94,12 @@ from tai42_skeleton.utils import redis_lease as redis_lease_module
 from .._deployment_settings import deploy_with_no_database_and_no_env_file
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.configuration_race import Pause
+from .._fakes.conversation_delivery import (
+    serve_delivery_app,
+    serve_manager_to_turns_and_deliveries,
+    spawn_deliveries_by,
+)
+from .._fakes.conversation_operations import check_route_keys_by, resolve_operations_caller, serve_operations_manager
 from .._fakes.in_process_compute_pool import InProcessComputePool
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.ownership_check import admit_every_use
@@ -295,7 +301,7 @@ def resolve_caller_as(monkeypatch: pytest.MonkeyPatch, caller: ResolvedCaller) -
     async def _resolve() -> ResolvedCaller:
         return caller
 
-    monkeypatch.setattr(ops, "resolve_caller", _resolve)
+    resolve_operations_caller(monkeypatch, _resolve)
 
 
 async def hold_thread_turn(caps: TurnCaps, thread_id: str, holding: asyncio.Event, release: asyncio.Event) -> None:
@@ -312,6 +318,20 @@ def store_on_fake_redis[S](
     """A ``store_class`` on default settings whose module's ``client_ctx`` yields ``fake``."""
     monkeypatch.setattr(sys.modules[store_class.__module__], "client_ctx", client_ctx_yielding(fake))
     return store_class(ConversationsSettings())
+
+
+def serve_record_store_client(monkeypatch: pytest.MonkeyPatch, client_context: Callable[..., Any]) -> None:
+    """Have ``client_context`` answer the client of every module the record store is composed of."""
+    for part in ConversationRecordStore.__mro__:
+        module = sys.modules[part.__module__]
+        if hasattr(module, "client_ctx"):
+            monkeypatch.setattr(module, "client_ctx", client_context)
+
+
+def record_store_on_fake_redis(monkeypatch: pytest.MonkeyPatch, fake: object) -> ConversationRecordStore:
+    """The record store on default settings, every part of it reading ``fake``."""
+    serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
+    return _store()
 
 
 @asynccontextmanager
@@ -508,7 +528,7 @@ def install_send_channel[C: AddressingChannel](monkeypatch: pytest.MonkeyPatch, 
 def delivery_spawns_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Close every coroutine the delivery machine would spawn, unrun: no delivery or grace
     confirmation runs in the background."""
-    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
+    spawn_deliveries_by(monkeypatch, lambda coro: coro.close())
 
 
 @pytest.fixture
@@ -536,7 +556,7 @@ def line_record_redis(redis_conversations_backend: None) -> FakeRecordRedis:
 def line_record_store(monkeypatch: pytest.MonkeyPatch, line_record_redis: FakeRecordRedis) -> ConversationRecordStore:
     """The record store on ``line_record_redis``, the ``line`` route standing."""
     serve_routes(monkeypatch, _channel_route())
-    return store_on_fake_redis(monkeypatch, line_record_redis, ConversationRecordStore)
+    return record_store_on_fake_redis(monkeypatch, line_record_redis)
 
 
 @pytest.fixture
@@ -545,7 +565,7 @@ def record_redis(monkeypatch) -> FakeRecordRedis:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
     ctx = client_ctx_yielding(fake)
-    monkeypatch.setattr(records_module, "client_ctx", ctx)
+    serve_record_store_client(monkeypatch, ctx)
     monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     return fake
@@ -590,7 +610,7 @@ def wired(monkeypatch, record_redis):
     """Wire a dict-backed manager, a pass-role bind that returns a fingerprint and a tool
     registry holding ``echo-tool`` — the standard happy-path environment."""
     manager = _DictManager(record_redis)
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
+    serve_operations_manager(monkeypatch, lambda: manager)
 
     async def _bindable(caller, kind, runs_as, *, owner):
         return "fp-derived"
@@ -598,8 +618,8 @@ def wired(monkeypatch, record_redis):
     async def _caller():
         return object()
 
-    monkeypatch.setattr(ops, "assert_runs_as_bindable", _bindable)
-    monkeypatch.setattr(ops, "resolve_caller", _caller)
+    check_route_keys_by(monkeypatch, _bindable)
+    resolve_operations_caller(monkeypatch, _caller)
     # The deployment's own principal owns every route these tests write: access control off for the ownership rule.
     set_access_control(monkeypatch, enable=False)
 
@@ -803,9 +823,9 @@ class FakeManager(BaseConversationsManager):
 
 
 def serve_routes(monkeypatch: pytest.MonkeyPatch, *routes: ConversationRoute) -> FakeManager:
-    """Have the conversations manager every store resolves a route through hold ``routes``."""
+    """Have the conversations manager every store and delivery resolves a route through hold ``routes``."""
     manager = FakeManager(*routes)
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
+    serve_manager_to_turns_and_deliveries(monkeypatch, manager)
     return manager
 
 
@@ -942,7 +962,7 @@ def conversations_router():
     on the offline spec harness, whatever app the test serves as the process app."""
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app.route_registry import _SpecApp
+    from tai42_skeleton.app.route_registry.scan import _SpecApp
 
     with tai42_app.bound(_SpecApp()):
         from tai42_skeleton.routers import conversations as router
@@ -1401,10 +1421,9 @@ async def lua_env(monkeypatch) -> AsyncIterator[LuaEnv]:
     _ctx = client_ctx_yielding(client)
 
     for module in (
-        records_module,
         persons_module,
         ledger_module,
-        mode_module,
+        mode_store_module,
         pair_codes_module,
         target_config_module,
         throttle_module,
@@ -1414,6 +1433,7 @@ async def lua_env(monkeypatch) -> AsyncIterator[LuaEnv]:
         send_receipts_module,
     ):
         monkeypatch.setattr(module, "client_ctx", _ctx)
+    serve_record_store_client(monkeypatch, _ctx)
     manager = RedisConversationsManager(conversations_settings())
     # The process singleton itself, so every module that bound ``get_conversations_manager`` at
     # import answers this manager too.
@@ -1432,10 +1452,10 @@ def serve_conversations_from_fake_redis(monkeypatch: pytest.MonkeyPatch) -> Fake
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_GRACE_SECONDS", "1")
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
+    serve_record_store_client(monkeypatch, client_ctx_yielding(fake))
     monkeypatch.setattr(ledger_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(mode_store_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(redis_lease_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(pair_codes_module, "client_ctx", client_ctx_yielding(fake))
@@ -1448,12 +1468,30 @@ def serve_conversations_from_fake_redis(monkeypatch: pytest.MonkeyPatch) -> Fake
     return fake
 
 
+class _ServedManager:
+    """The conversations manager served when an attribute is read, so a test may serve one after building a store."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(cache_module.get_conversations_manager(), name)
+
+
+def served_manager() -> BaseConversationsManager:
+    """The manager a store built by a test is given: each read of it answers from the one served then."""
+    return cast(BaseConversationsManager, _ServedManager())
+
+
 def _store() -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
+    """The record store on default settings, its manager the one served at each read."""
+    return ConversationRecordStore(ConversationsSettings(), served_manager())
+
+
+def _mode_store() -> ConversationModeStore:
+    """The mode store on default settings, its manager the one served at each read."""
+    return ConversationModeStore(ConversationsSettings(), served_manager())
 
 
 def _unfinished_turn_and_delivery_tasks() -> list[asyncio.Task[Any]]:
-    return [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
+    return [t for t in (*schedule_module._TURN_TASKS, *delivery_tasks_module._DELIVERY_TASKS) if not t.done()]
 
 
 async def _quiet() -> bool:
@@ -1493,11 +1531,7 @@ def _wire(
     *,
     template_by_id: dict[str, str] | None = None,
 ) -> None:
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: manager)
-    # Every turn submodule reads the conversations manager through the cache module, and
-    # ``mode.default_mode`` resolves a person thread's spanned routes through the same lazy
-    # accessor, so the fake manager answers everywhere through this one patch point.
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
+    serve_manager_to_turns_and_deliveries(monkeypatch, manager)
     # The turn renders a tool route's reply jq slot, and the door-contract helper renders the
     # start/cancel/resume/extras jq slots, through the bound resource manager immediately before
     # evaluating them; a fake renders inline slots verbatim and a stored id from ``template_by_id``.
@@ -1506,7 +1540,7 @@ def _wire(
     monkeypatch.setattr(door_contract_module, "tai42_app", fake_template_app)
     if channel is not None:
         # The reply's send and the turn's reply-window read resolve the SAME registered channel.
-        monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+        serve_delivery_app(monkeypatch, _FakeApp(channel))
         monkeypatch.setattr(reply_window_module, "tai42_app", _FakeApp(channel))
 
 

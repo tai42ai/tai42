@@ -8,12 +8,15 @@ from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_code_mask import PAIR_CODE_MASK
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import errors as errors_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 
 from .conftest import (
     _BASELINE_CHANNEL_PAYLOAD,
@@ -44,7 +47,7 @@ async def test_accept_channel_happy_path(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     serve_tool(monkeypatch, agent)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         " +15550002222 ",
@@ -75,7 +78,7 @@ async def test_accept_is_idempotent_on_provider_message_id(conversations_env, mo
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     serve_tool(monkeypatch, agent)
 
-    first = await turn_module.accept(
+    first = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -86,7 +89,7 @@ async def test_accept_is_idempotent_on_provider_message_id(conversations_env, mo
         reply_to_medium_message_id=None,
     )
     await _settle()
-    second = await turn_module.accept(
+    second = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -105,8 +108,8 @@ async def test_accept_is_idempotent_on_provider_message_id(conversations_env, mo
 async def test_no_matching_route_raises_loudly(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")))
     _wire_tool(monkeypatch, echo)
-    with pytest.raises(turn_module.ConversationRouteResolutionError):
-        await turn_module.accept(
+    with pytest.raises(errors_module.ConversationRouteResolutionError):
+        await intake_module.accept(
             "twilio",
             "+19999999999",
             "+15550002222",
@@ -127,7 +130,7 @@ async def test_two_routes_claiming_one_channel_identity_is_a_loud_corrupt_table(
     )
     _wire_tool(monkeypatch, echo)
     with pytest.raises(RuntimeError, match="routing table is inconsistent"):
-        await turn_module.accept(
+        await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -147,7 +150,7 @@ async def test_blank_inbound_text_is_refused_before_any_state(conversations_env,
 
     for blank in ("", "   ", "\t\n"):
         with pytest.raises(BlankInboundTextError):
-            await turn_module.accept(
+            await intake_module.accept(
                 "twilio",
                 "+15550001111",
                 "+15550002222",
@@ -170,7 +173,7 @@ async def test_a_blank_accountable_cap_key_is_refused_loudly(conversations_env, 
 
     for blank in ("", "   ", "\t\n"):
         with pytest.raises(ValueError, match="non-blank"):
-            await turn_module.accept(
+            await intake_module.accept(
                 "twilio",
                 "+15550001111",
                 "+15550002222",
@@ -191,7 +194,7 @@ async def test_two_messages_from_one_address_remember_via_the_thread_id(conversa
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     serve_tool(monkeypatch, agent)
 
-    first = await turn_module.accept(
+    first = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -202,7 +205,7 @@ async def test_two_messages_from_one_address_remember_via_the_thread_id(conversa
         reply_to_medium_message_id=None,
     )
     await _settle()
-    second = await turn_module.accept(
+    second = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -233,7 +236,7 @@ async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(conversation
     serve_tool(monkeypatch, agent)
     store = _store()
 
-    admitted = await turn_module.accept(
+    admitted = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -244,7 +247,7 @@ async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(conversation
         reply_to_medium_message_id=None,
     )
     await _settle()
-    replied = await turn_module.accept(
+    replied = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -255,7 +258,7 @@ async def test_rate_shed_records_the_paid_reply_and_the_silent_drop(conversation
         reply_to_medium_message_id=None,
     )
     await _settle()
-    dropped = await turn_module.accept(
+    dropped = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -305,7 +308,7 @@ async def test_rate_shed_sends_the_route_slow_down_reply_when_set(conversations_
     serve_tool(monkeypatch, agent)
     store = _store()
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -316,7 +319,7 @@ async def test_rate_shed_sends_the_route_slow_down_reply_when_set(conversations_
         reply_to_medium_message_id=None,
     )
     await _settle()
-    replied = await turn_module.accept(
+    replied = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -345,7 +348,7 @@ async def test_a_blank_provider_message_id_is_refused_with_nothing_written(conve
 
     for blank in ("", "   "):
         with pytest.raises(ValueError, match="provider_message_id must be a non-blank string"):
-            await turn_module.accept(
+            await intake_module.accept(
                 "twilio",
                 "+15550001111",
                 "+15550002222",
@@ -374,7 +377,7 @@ async def test_a_shed_reply_that_loses_its_claim_writes_nothing_deliverable(conv
     serve_tool(monkeypatch, agent)
     store = _store()
 
-    first = await turn_module.accept(
+    first = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -392,7 +395,7 @@ async def test_a_shed_reply_that_loses_its_claim_writes_nothing_deliverable(conv
         return None
 
     monkeypatch.setattr(ConversationRecordStore, "get_inbound_owner", _no_owner_yet)
-    owner = await turn_module.accept(
+    owner = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -423,7 +426,7 @@ async def test_accept_with_form_stamps_the_record_and_the_tool_payload(conversat
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -452,7 +455,7 @@ async def test_accept_without_form_keeps_the_payload_byte_identical(conversation
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -479,7 +482,7 @@ async def test_accept_form_reaches_an_agent_target_as_text_only(conversations_en
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     serve_tool(monkeypatch, agent)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -506,7 +509,7 @@ async def test_accept_refuses_an_invalid_form_before_any_state(conversations_env
     _wire_tool(monkeypatch, lambda kw: "ok")
 
     with pytest.raises(ValueError, match="form must be a JSON object"):
-        await turn_module.accept(
+        await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -532,7 +535,7 @@ async def test_shed_records_carry_the_inbound_form(conversations_env, monkeypatc
     _wire_tool(monkeypatch, lambda kw: "ok")
     store = _store()
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -543,7 +546,7 @@ async def test_shed_records_carry_the_inbound_form(conversations_env, monkeypatc
         reply_to_medium_message_id=None,
     )
     await _settle()
-    shed_with_reply = await turn_module.accept(
+    shed_with_reply = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -555,7 +558,7 @@ async def test_shed_records_carry_the_inbound_form(conversations_env, monkeypatc
         form={"name": "Alice"},
     )
     await _settle()
-    shed_silent = await turn_module.accept(
+    shed_silent = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -584,9 +587,9 @@ async def test_api_submit_with_form_stamps_the_record_and_the_tool_payload(conve
     route = _tool_api_route(start_expr="{msg: .message, form: .form}")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "tool-api", "u-7", "name: Alice", "caller", 2, form={"name": "Alice"}, client_connected=_connected
     )
     await _settle()
@@ -604,7 +607,7 @@ async def test_accept_keeps_the_message_s_params_on_its_record(conversations_env
     _wire(monkeypatch, FakeManager(route), FakeChannel())
     _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -627,9 +630,9 @@ async def test_api_submit_keeps_the_message_s_params_on_its_record(conversations
     route = _tool_api_route(start_expr="{msg: .message}")
     _wire(monkeypatch, FakeManager(route))
     _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "tool-api", "u-7", "hi", "caller", 2, {"ref": "R-7"}, client_connected=_connected
     )
     await _settle()
@@ -654,7 +657,7 @@ async def test_accept_with_attachments_and_location_stamps_record_and_the_tool_p
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -705,7 +708,7 @@ async def test_accept_takes_a_handed_on_attachment_without_its_conversion(conver
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
     handed = _DOC.model_copy(update={"converted": ConvertedMedia(error="the file is gone")})
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -732,7 +735,7 @@ async def test_accept_without_attachments_or_location_keeps_payload_byte_identic
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -760,7 +763,7 @@ async def test_accept_attachments_reach_an_agent_target_as_text_only(conversatio
     _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     serve_tool(monkeypatch, agent)
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -787,7 +790,7 @@ async def test_accept_refuses_invalid_attachments_before_any_state(conversations
     _wire_tool(monkeypatch, lambda kw: "ok")
 
     with pytest.raises(ValueError, match="non-empty list when present"):
-        await turn_module.accept(
+        await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -812,7 +815,7 @@ async def test_shed_records_carry_attachments_and_location(conversations_env, mo
     _wire_tool(monkeypatch, lambda kw: "ok")
     store = _store()
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -823,7 +826,7 @@ async def test_shed_records_carry_attachments_and_location(conversations_env, mo
         reply_to_medium_message_id=None,
     )
     await _settle()
-    shed_with_reply = await turn_module.accept(
+    shed_with_reply = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -835,7 +838,7 @@ async def test_shed_records_carry_attachments_and_location(conversations_env, mo
         attachments=[_DOC],
     )
     await _settle()
-    shed_silent = await turn_module.accept(
+    shed_silent = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -863,9 +866,9 @@ async def test_api_submit_with_attachments_and_location(conversations_env, monke
     route = _tool_api_route(start_expr="{msg: .message, attachments: .attachments, location: .location}")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "tool-api",
         "u-7",
         "see attached",
@@ -903,7 +906,7 @@ async def test_media_params_surface_on_target_payload(conversations_env, monkeyp
         "media_sha256": "deadbeefcafe",
         "media_size": "1234",
     }
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -930,7 +933,7 @@ async def test_accept_with_form_tag_stamps_the_record_and_the_tool_payload(conve
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -959,7 +962,7 @@ async def test_accept_without_form_tag_keeps_the_payload_byte_identical(conversa
     _wire(monkeypatch, FakeManager(route), channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -986,7 +989,7 @@ async def test_accept_form_tag_requires_a_form_before_any_state(conversations_en
     _wire_tool(monkeypatch, lambda kw: "ok")
 
     with pytest.raises(ValueError, match="form_tag rides a form submission"):
-        await turn_module.accept(
+        await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -1008,7 +1011,7 @@ async def test_accept_form_tag_bound_is_enforced_before_any_state(conversations_
     _wire_tool(monkeypatch, lambda kw: "ok")
 
     with pytest.raises(ValueError, match="form_tag must be 1 to"):
-        await turn_module.accept(
+        await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",
@@ -1034,7 +1037,7 @@ async def test_shed_records_carry_the_inbound_form_tag(conversations_env, monkey
     _wire_tool(monkeypatch, lambda kw: "ok")
     store = _store()
 
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -1045,7 +1048,7 @@ async def test_shed_records_carry_the_inbound_form_tag(conversations_env, monkey
         reply_to_medium_message_id=None,
     )
     await _settle()
-    shed_with_reply = await turn_module.accept(
+    shed_with_reply = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -1058,7 +1061,7 @@ async def test_shed_records_carry_the_inbound_form_tag(conversations_env, monkey
         form_tag="tag-a",
     )
     await _settle()
-    shed_silent = await turn_module.accept(
+    shed_silent = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -1087,9 +1090,9 @@ async def test_api_submit_with_form_tag_stamps_the_record_and_the_tool_payload(c
     route = _tool_api_route(start_expr="{msg: .message, form: .form, tag: .form_tag}")
     _wire(monkeypatch, FakeManager(route))
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         "tool-api",
         "u-7",
         "name: Alice",
@@ -1120,7 +1123,7 @@ async def test_a_message_carrying_a_pairing_code_is_stored_masked_whatever_its_a
     statuses, texts, forms = [], [], []
 
     for provider_id in ("PID1", "PID2", "PID3"):
-        message_id = await turn_module.accept(
+        message_id = await intake_module.accept(
             "twilio",
             "+15550001111",
             "+15550002222",

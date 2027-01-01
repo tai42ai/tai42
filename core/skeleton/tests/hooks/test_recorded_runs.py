@@ -1,7 +1,7 @@
 """Hook- and trigger-dispatched fires write the SAME run records a background submit
 does, so they are listable via ``GET /api/tool-runs`` and gettable by id.
 
-The firing path routes through ``operations.tool_runs.run_recorded``: with the tool-run
+The firing path routes through ``operations.tool_runs.supervisor.run_recorded``: with the tool-run
 store configured a fire creates a ``running`` record and writes a terminal
 (``succeeded``/``failed``) record under the fire's runs_as key; with the store OFF
 the tool still runs, unrecorded. A raising tool is recorded ``failed`` AND its hook run is
@@ -36,6 +36,7 @@ from .._fakes.caller_identity import gate_on_with_built_keys
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._fakes.tool_hand_over import visit_handed_over
 from .._fakes.tool_runs_redis import FakeRedis
+from .._fakes.tool_runs_wiring import wire_tool_runs
 
 
 class _Tools:
@@ -122,23 +123,23 @@ class _App:
 def wired(monkeypatch):
     """Wire the tool-run store seam to the in-memory fake and bind a fake ``tai42_app``.
 
-    ``operations.tool_runs`` is imported HERE (at test-run time), not at module top: the
-    operations registry test-isolation pops and re-imports operation leaf modules, so a
-    reference captured at collection can go stale — while the hook firing path imports
-    ``run_recorded`` fresh at fire time from the CURRENT module. Importing the same current
-    module here keeps the monkeypatches on the object the fire actually runs.
-
     The store presence gate reads env fresh — a test sets/clears it to toggle ON/OFF."""
     import importlib
 
-    ops = importlib.import_module("tai42_skeleton.operations.tool_runs")
+    doors = importlib.import_module("tai42_skeleton.operations.tool_runs.doors")
+    in_flight = importlib.import_module("tai42_skeleton.operations.tool_runs.in_flight")
+    store = importlib.import_module("tai42_skeleton.operations.tool_runs.store")
+    supervisor = importlib.import_module("tai42_skeleton.operations.tool_runs.supervisor")
 
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
-    monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
+    wire_tool_runs(
+        monkeypatch,
+        client_ctx=client_ctx_yielding(fake),
+        settings=settings,
+        now=lambda: datetime(2026, 1, 1, tzinfo=UTC),
+    )
 
     def bind(raise_for: set[str] | None = None, gate: asyncio.Event | None = None) -> _App:
         app = _App(raise_for, gate)
@@ -146,7 +147,13 @@ def wired(monkeypatch):
         return app
 
     return SimpleNamespace(
-        fake=fake, settings=settings, bind=bind, store=ops.ToolRunStore(settings.key_prefix), ops=ops
+        fake=fake,
+        settings=settings,
+        bind=bind,
+        store=store.ToolRunStore(settings.key_prefix),
+        doors=doors,
+        in_flight=in_flight,
+        supervisor=supervisor,
     )
 
 
@@ -176,7 +183,7 @@ async def test_hook_fire_records_run_listable_and_gettable(hook_runs, wired, mon
 
     assert app.tools.calls == [("echo_tool", {}, True)]
 
-    entries = await wired.ops.list_tool_runs("echo_tool")
+    entries = await wired.doors.list_tool_runs("echo_tool")
     assert [e["status"] for e in entries] == ["succeeded"]
     run_id = entries[0]["run_id"]
 
@@ -185,7 +192,7 @@ async def test_hook_fire_records_run_listable_and_gettable(hook_runs, wired, mon
     assert record["tool_name"] == "echo_tool"
     assert {k: record.get(k) for k in ("principal", "key")} == {"principal": "k-fire", "key": None}
 
-    view = await wired.ops.get_run(run_id)
+    view = await wired.doors.get_run(run_id)
     assert view["result"] == {"ok": True}
 
 
@@ -257,7 +264,7 @@ async def test_run_recorded_resets_detached_flag_after_success_store_on(wired, m
 
     assert in_detached_run() is False
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
-        await wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
+        await wired.supervisor.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
 
     assert app.tools.detached_seen == [True]
     assert in_detached_run() is False
@@ -273,7 +280,7 @@ async def test_run_recorded_resets_detached_flag_after_success_store_off(wired, 
 
     assert in_detached_run() is False
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
-        await wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
+        await wired.supervisor.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
 
     assert app.tools.detached_seen == [True]
     assert in_detached_run() is False
@@ -289,7 +296,7 @@ async def test_run_recorded_resets_detached_flag_on_failure_store_on(wired, monk
 
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         with pytest.raises(RuntimeError, match="boom"):
-            await wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
+            await wired.supervisor.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
 
     assert app.tools.detached_seen == [True]
     assert in_detached_run() is False
@@ -304,7 +311,7 @@ async def test_run_recorded_resets_detached_flag_on_failure_store_off(wired, mon
 
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         with pytest.raises(RuntimeError, match="boom"):
-            await wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
+            await wired.supervisor.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED)
 
     assert app.tools.detached_seen == [True]
     assert in_detached_run() is False
@@ -322,9 +329,9 @@ async def test_failing_hook_tool_is_recorded_failed_and_still_surfaces(hook_runs
         await manager.on_event("t", {"any": 1})
         await hook_runs.drain()
 
-    entries = await wired.ops.list_tool_runs("echo_tool")
+    entries = await wired.doors.list_tool_runs("echo_tool")
     assert [e["status"] for e in entries] == ["failed"]
-    view = await wired.ops.get_run(entries[0]["run_id"])
+    view = await wired.doors.get_run(entries[0]["run_id"])
     assert view["status"] == "failed"
     assert view["error"] == "boom"
 
@@ -351,7 +358,7 @@ async def test_hook_fired_run_in_flight_is_drained_to_failed(wired, monkeypatch)
     app = wired.bind(gate=gate)
 
     async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
-        run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED))
+        run = asyncio.create_task(wired.supervisor.run_recorded("echo_tool", {}, retry=RetryLevel.NEVER_REACHED))
     # Let the run create its record and reach the gated tool.
     async with asyncio.timeout(WAIT_TIMEOUT_S):
         while not app.tools.calls and not run.done():
@@ -359,11 +366,11 @@ async def test_hook_fired_run_in_flight_is_drained_to_failed(wired, monkeypatch)
     if run.done():
         run.result()  # a run that finished before reaching the tool re-raises its failure
     # It enrolled in the drain registry, exactly like a submitted run.
-    assert [t for t in wired.ops._SUPERVISORS if not t.done()]
-    run_id = (await wired.ops.list_tool_runs("echo_tool"))[0]["run_id"]
+    assert [t for t in wired.in_flight._SUPERVISORS if not t.done()]
+    run_id = (await wired.doors.list_tool_runs("echo_tool"))[0]["run_id"]
 
     reason = "the serving epoch was retired by a config apply before the tool-run completed"
-    await wired.ops.drain_supervisors(reason=reason)
+    await wired.supervisor.drain_supervisors(reason=reason)
 
     # The drain cancelled-and-awaited the run: its terminal ``failed`` record names the
     # drain reason and the record is NOT left ``running``.
@@ -375,7 +382,7 @@ async def test_hook_fired_run_in_flight_is_drained_to_failed(wired, monkeypatch)
     # The awaiting ``run_recorded`` surfaced the cancellation; the drain registry is clear.
     with pytest.raises(asyncio.CancelledError):
         await run
-    assert set() == wired.ops._SUPERVISORS
+    assert set() == wired.in_flight._SUPERVISORS
 
 
 @pytest.mark.parametrize("recorded", [True, False], ids=["recorded", "store-off"])

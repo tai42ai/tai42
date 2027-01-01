@@ -16,6 +16,7 @@ from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import interactions as ops
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._interaction_doors import wire_door_client, wire_door_settings
 from .._interactions_store import configure_interactions_store
 from ..routers.interactions._harness import make_request
 from ._continuation_support import await_continuation_tasks, make_wired
@@ -29,8 +30,8 @@ each_question = pytest.mark.parametrize("sensitive", [True, False], ids=["sensit
 def wired(monkeypatch: pytest.MonkeyPatch, fake_redis: Any, fake_client_ctx: Any) -> SimpleNamespace:
     configure_interactions_store(monkeypatch)
     wired = make_wired(monkeypatch, fake_redis, fake_client_ctx)
-    monkeypatch.setattr(router, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(router, "interactions_settings", lambda: wired.settings)
+    wire_door_client(monkeypatch, fake_client_ctx)
+    wire_door_settings(monkeypatch, wired.settings)
     monkeypatch.setattr(reaper_module, "dispatch_continuation", lambda *_fired: None)
     return wired
 

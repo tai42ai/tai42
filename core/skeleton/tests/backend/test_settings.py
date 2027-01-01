@@ -44,8 +44,8 @@ def test_the_serving_app_registers_the_backend_settings_group() -> None:
     command module loaded."""
     probe = (
         "import json, sys\n"
-        "from tai42_skeleton.app import instance\n"
-        "from tai42_skeleton.app.route_registry import load_api_routes\n"
+        "import tai42_skeleton.app.build\n"
+        "from tai42_skeleton.app.route_registry.scan import load_api_routes\n"
         "from tai42_kit.settings import registered_settings\n"
         "load_api_routes()\n"
         "print(json.dumps({\n"

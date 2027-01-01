@@ -42,7 +42,7 @@ async def test_the_deployment_block_names_an_absent_config_provider(monkeypatch:
     def _absent_provider() -> Any:
         raise ImportError("config mode 'vault' needs the 'tai42_config_vault' provider (install tai42-config-vault)")
 
-    monkeypatch.setattr(instance, "build_app", _absent_provider)
+    monkeypatch.setattr("tai42_skeleton.app.build.build_app", _absent_provider)
 
     with pytest.raises(click.ClickException, match="needs the 'tai42_config_vault' provider"):
         async with deployment():

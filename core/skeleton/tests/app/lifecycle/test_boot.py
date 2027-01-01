@@ -15,7 +15,8 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend import FleetOpApplied
 from tai42_contract.template import TemplateEviction
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, JqLibraryProvider, bind_library_provider
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary
+from tai42_kit.utils.data.jq_library_provider import JqLibraryProvider, bind_library_provider
 
 from tai42_skeleton.app import kind_status as ks
 from tai42_skeleton.app.instance import app
@@ -500,7 +501,7 @@ def test_start_fails_when_kind_status_collector_raises(monkeypatch):
     def _boom():
         raise RuntimeError("collector exploded")
 
-    monkeypatch.setattr("tai42_skeleton.app.lifecycle.collect_kind_status", _boom)
+    monkeypatch.setattr("tai42_skeleton.app.lifecycle.boot.collect_kind_status", _boom)
 
     async def run():
         async with app.app_context(Manifest.model_validate({})):

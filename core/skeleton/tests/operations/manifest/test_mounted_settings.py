@@ -10,12 +10,13 @@ from tai42_contract.manifest import MCPServerOwnSettings
 from tai42_contract.presets import PresetBody
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
-from tai42_skeleton.operations import manifest as manifest_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.manifest import runtime as runtime_ops
+from tai42_skeleton.operations.manifest import sections as section_ops
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR
 
 from ..._fakes.mcp_surface import remove_every_surface_tool
@@ -38,10 +39,10 @@ async def test_a_pick_is_stored_by_the_servers_own_names_and_bound_on_every_work
     async with deployment.serving():
         assert _bound() == {"acme__send", "acme__send_plainwrap", "acme__read_all", "acme__drop"}
 
-        answer = await manifest_ops.set_mcp_tool_filter("acme", [], ["acme__read_all", "acme__gone"])
+        answer = await section_ops.set_mcp_tool_filter("acme", [], ["acme__read_all", "acme__gone"])
 
         assert _bound() == {"acme__send", "acme__send_plainwrap", "acme__drop"}
-        read = await manifest_ops.list_mcp_advertised_tools("acme")
+        read = await runtime_ops.list_mcp_advertised_tools("acme")
     assert (read["exclude"], read["unadvertised"]) == (["acme__read_all", "acme__gone"], ["acme__gone"])
     (stored,) = deployment.writes
     assert (stored.include, stored.exclude) == ([], ["Read-All", "gone"])
@@ -54,7 +55,7 @@ async def test_a_pick_is_stored_by_the_servers_own_names_and_bound_on_every_work
 async def test_the_settings_are_read_and_stored_inside_the_config_write_span(deployment: MountedDeployment) -> None:
     async with deployment.serving():
         deployment.store.events.clear()
-        await manifest_ops.set_mcp_tool_filter("acme", ["acme__send"], [])
+        await section_ops.set_mcp_tool_filter("acme", ["acme__send"], [])
 
     events = deployment.store.events
     assert events[0] == "exclusive_write:enter"
@@ -70,7 +71,7 @@ async def test_unpicking_a_tool_in_use_is_refused_naming_the_connector_and_the_h
     async with deployment.serving():
         registered_records(monkeypatch, {"presets": {"notify": shared}})
         with pytest.raises(ConflictError) as refused:
-            await manifest_ops.set_mcp_tool_filter("acme", ["acme__read_all"], [])
+            await section_ops.set_mcp_tool_filter("acme", ["acme__read_all"], [])
 
     assert refused.value.message == "Acme: acme__send is used by:\n- preset 'notify' has base tool 'acme__send'"
     assert (deployment.writes, deployment.bus.publish_calls) == ([], [])
@@ -81,7 +82,7 @@ async def test_unpicking_a_tool_the_settings_extend_is_refused(deployment: Mount
 
     async with deployment.serving():
         with pytest.raises(ConflictError, match="tool-extensions map entry for 'acme__send'"):
-            await manifest_ops.set_mcp_tool_filter("acme", [], ["acme__send"])
+            await section_ops.set_mcp_tool_filter("acme", [], ["acme__send"])
 
     assert deployment.writes == []
 
@@ -97,7 +98,7 @@ async def test_unpicking_a_tool_names_a_preset_on_a_branch_this_worker_has_not_b
         deployment.presets = {"notify": on_branch}
         registered_records(monkeypatch, {"presets": {"notify": shared}})
         with pytest.raises(ConflictError, match="preset 'notify' has base tool 'acme__send_plainwrap'"):
-            await manifest_ops.set_mcp_tool_filter("acme", [], ["acme__send"])
+            await section_ops.set_mcp_tool_filter("acme", [], ["acme__send"])
 
     assert deployment.writes == []
 
@@ -126,7 +127,7 @@ async def test_unpicking_a_tool_a_marker_names_is_refused_while_it_is_in_use(
         shared = FixtureRecord(owner="maker", visibility="shared", shared_with="*")
         registered_records(monkeypatch, {"presets": {"notify": shared}})
         with pytest.raises(ConflictError, match="acme__send is used by"):
-            await manifest_ops.set_mcp_tool_filter("acme", ["acme__read_all"], [])
+            await section_ops.set_mcp_tool_filter("acme", ["acme__read_all"], [])
 
     assert deployment.writes == []
 
@@ -143,7 +144,7 @@ async def test_a_secret_in_a_pick_is_refused_without_its_value(deployment: Mount
 
     async with deployment.serving():
         with pytest.raises(BadRequestError) as refused:
-            await manifest_ops.set_mcp_tool_filter("acme", [], ["kept4nobody"])
+            await section_ops.set_mcp_tool_filter("acme", [], ["kept4nobody"])
 
     assert "exclude[0] would store in plain text the value of ACME_KEY" in str(refused.value)
     assert "kept4nobody" not in str(refused.value)
@@ -158,7 +159,7 @@ async def test_a_custom_connectors_server_is_unknown_to_everyone_its_maker_among
 
     async with deployment.serving():
         with pytest.raises(NotFoundError, match="unknown mcp entry title: 'relay_0a1b2c3d'"):
-            await manifest_ops.set_mcp_tool_filter("relay_0a1b2c3d", ["relay__send"], [])
+            await section_ops.set_mcp_tool_filter("relay_0a1b2c3d", ["relay__send"], [])
 
     assert deployment.writes == []
 
@@ -175,12 +176,12 @@ async def test_the_servers_own_values_are_stored_beside_its_pick_and_its_extensi
     own = {"call_timeout_seconds": 600.0, "probe_timeout_seconds": 9.0, "schema_max_depth": 8}
 
     async with deployment.serving():
-        await manifest_ops.set_mcp_server_settings("acme", **own)
-        read = await manifest_ops.list_mcp_advertised_tools("acme")
+        await section_ops.set_mcp_server_settings("acme", **own)
+        read = await runtime_ops.list_mcp_advertised_tools("acme")
         assert app._mounted_servers["acme"].config.model_dump(include=set(own)) == own
 
-        await manifest_ops.set_mcp_tool_filter("acme", [], [])
-        await manifest_ops.set_mcp_server_settings("acme", schema_max_depth=8)
+        await section_ops.set_mcp_tool_filter("acme", [], [])
+        await section_ops.set_mcp_server_settings("acme", schema_max_depth=8)
 
     set_all, picked, set_one = deployment.writes
     assert (_own_values(set_all), {field: read[field] for field in own}) == (own, own)
@@ -200,10 +201,10 @@ async def test_a_custom_connectors_server_takes_own_values_of_a_caller_who_reach
 
     async with deployment.serving():
         if owner == "admin":
-            await manifest_ops.set_mcp_server_settings("relay_0a1b2c3d", call_timeout_seconds=600)
+            await section_ops.set_mcp_server_settings("relay_0a1b2c3d", call_timeout_seconds=600)
         else:
             with pytest.raises(NotFoundError, match="unknown mcp entry title: 'relay_0a1b2c3d'"):
-                await manifest_ops.set_mcp_server_settings("relay_0a1b2c3d", call_timeout_seconds=600)
+                await section_ops.set_mcp_server_settings("relay_0a1b2c3d", call_timeout_seconds=600)
 
     assert [write.call_timeout_seconds for write in deployment.writes] == ([600] if owner == "admin" else [])
 
@@ -217,7 +218,7 @@ async def test_a_stored_pick_whose_re_mount_fails_here_still_reaches_the_fleet(
     async with deployment.serving():
         monkeypatch.setattr(app, "_remount_connector", fails)
         with pytest.raises(FleetBroadcastError, match="no bind"):
-            await manifest_ops.set_mcp_tool_filter("acme", ["acme__send"], [])
+            await section_ops.set_mcp_tool_filter("acme", ["acme__send"], [])
 
     assert deployment.settings.include == ["send"]
     assert [published[0] for published in deployment.bus.publish_calls] == [CONNECTOR_CHANGED]

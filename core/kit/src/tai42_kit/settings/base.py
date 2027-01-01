@@ -1,53 +1,15 @@
-"""Kit base for env-sourced settings groups and their reload disposition."""
+"""Kit base for env-sourced settings groups."""
 
 import json
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Final, Literal
+from typing import Any, ClassVar
 
-from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from tai42_kit.settings.env_file import DEFAULT_ENV_FILE, TaiDotEnvSettingsSource, env_file_in_effect
+from tai42_kit.settings.field_values import ENV_IGNORE_EMPTY, ReloadClass
 from tai42_kit.settings.judged_env import reading_settings_env
-
-# Reload disposition of a settings group (or a single field) across a settings
-# epoch flip: ``hot`` re-reads live, ``recycle`` needs its pooled resource torn
-# down and rebuilt, ``excluded`` must not change without a full process restart.
-ReloadClass = Literal["hot", "recycle", "excluded"]
-
-# Field type for env-sourced key material (KEKs, HMAC/signing keys). A
-# ``SecretStr`` so masking applies everywhere a secret does; the ``key_material``
-# flag is what the registry surfaces so downstream policy can refuse to expose it.
-KeyMaterial = Annotated[SecretStr, Field(json_schema_extra={"key_material": True})]
-
-# The settings layer reads an empty env value as absent (``env_ignore_empty``).
-ENV_IGNORE_EMPTY: Final = True
-
-
-def fold_env_name(name: str) -> str:
-    """``name`` as the settings layer matches env names: upper-cased.
-
-    A settings group reads env names case-insensitively (pydantic-settings' default), so
-    ``app_args_port`` and ``APP_ARGS_PORT`` set the same field; the registry records each name
-    upper-cased. A test of an env name against a set of settings names folds both sides here.
-    """
-    return name.upper()
-
-
-def present_env_value(env: Mapping[str, str], var: str) -> str | None:
-    """The value the settings layer reads for ``var``; ``None`` when absent or empty.
-
-    Every spelling of ``var`` in ``env`` counts (:func:`fold_env_name`): an empty one is absent
-    (the kit's empty-is-absent rule) and of the others the last one wins, as the settings
-    layer's env source reads them.
-    """
-    folded = fold_env_name(var)
-    value: str | None = None
-    for key, candidate in env.items():
-        if fold_env_name(key) == folded and not (ENV_IGNORE_EMPTY and candidate == ""):
-            value = candidate
-    return value
+from tai42_kit.settings.registration import _register
 
 
 class TaiBaseSettings(BaseSettings):
@@ -136,11 +98,6 @@ class TaiBaseSettings(BaseSettings):
         # No fields → no group to register.
         if not cls.model_fields:
             return
-        # Import at registration time, not module import: the base module takes
-        # no import-time dependency on the registry (only reached once a concrete
-        # subclass with fields is defined).
-        from tai42_kit.settings.registry import _register
-
         _register(cls)
 
     def with_fallbacks(self, user_config: dict) -> dict:

@@ -24,10 +24,10 @@ import tai42_skeleton.cli.mcp_app as mcp_app
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import backup as ac_backup
 from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.runs.chokepoint import RunRecord

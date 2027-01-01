@@ -37,7 +37,7 @@ from tai42_kit.llm.checkpoint.retention import ThreadRetention
 from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import state_context
 
-from tai42_skeleton.app.instance import app as platform_app
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.manifest import Manifest
@@ -53,6 +53,8 @@ from tai42_skeleton.utils import redis_lease
 
 from ..._fakes.memory_resource_manager import resource_manager_holding
 from ..._fakes.scripted_chat import ScriptedChatModel
+
+platform_app = build_app()
 
 #: The durable provider the rig's pausing calls keep their threads on.
 DURABLE = "redis"

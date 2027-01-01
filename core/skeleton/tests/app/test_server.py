@@ -468,7 +468,7 @@ def test_fleet_broadcast_error_surfaces_a_route_collision_cause():
     # FleetBroadcastError; the collision message (naming the remap remedy) plus the report
     # reach the caller, not the generic masked 500.
     from tai42_skeleton.app.bus.models import FleetResult
-    from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
+    from tai42_skeleton.app.route_registry.metadata import CrossOwnerRouteCollisionError
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
     cause = CrossOwnerRouteCollisionError(
@@ -492,7 +492,7 @@ def test_fleet_broadcast_error_surfaces_a_route_collision_cause():
         ("tai42_kit.settings", "UnknownOwnedSettingError"),
         ("tai42_skeleton.app.boot_rules", "ConfigInvariantError"),
         ("tai42_skeleton.manifest.refusals", "InvalidManifestError"),
-        ("tai42_skeleton.app.route_registry", "EpochRouteAuditError"),
+        ("tai42_skeleton.app.route_registry.metadata", "EpochRouteAuditError"),
     ],
 )
 def test_fleet_broadcast_error_surfaces_a_cause_written_for_the_caller(module: str, error_type: str):

@@ -73,7 +73,6 @@ class ConnectorsFacet:
 
     async def write_error(self, connection_id: str, text: str) -> None:
         """Write that the vendor refused the connection's credential, ``text`` its cause."""
-        # The connection service's modules import the app.
-        from tai42_skeleton.connectors.service import connection_service
+        from tai42_skeleton.connectors.service.connection_service.write_error import write_error
 
-        await connection_service.write_error(connection_id, text)
+        await write_error(connection_id, text)

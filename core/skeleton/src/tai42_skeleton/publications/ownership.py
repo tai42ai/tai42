@@ -17,7 +17,7 @@ from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations.errors import ConflictError
-from tai42_skeleton.operations.limits import register_usage_count
+from tai42_skeleton.operations.limits.usage import register_usage_count
 from tai42_skeleton.ownership import owners_write
 from tai42_skeleton.publications.app_lanes import destroy_app, sleep_app
 from tai42_skeleton.publications.app_rows import Lane, LaneHold, LaneHoldLostError, app_rows

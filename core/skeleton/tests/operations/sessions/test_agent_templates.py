@@ -26,7 +26,7 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.db import locks as db_locks
-from tai42_skeleton.interactions.session_ask import session_asker
+from tai42_skeleton.interactions.asker_context import session_asker
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -39,7 +39,8 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.decorator import operation_metadata_of
-from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, EffectiveLimits, LimitValues, Person
+from tai42_skeleton.operations.limits.effective import EffectiveLimits, LimitValues
+from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS, Person
 from tai42_skeleton.operations.limits.usage import usage_of
 from tai42_skeleton.operations.projection import _make_tool
 from tai42_skeleton.operations.sessions import template_ownership as ownership_ops

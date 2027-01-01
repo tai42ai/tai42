@@ -28,14 +28,13 @@ from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.clients.impl.redis import KitAsyncRedis
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState
 from tai42_skeleton.app.bus.subscribe import OpApplier, OpFailurePayload
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from ..._fakes.client_ctx import client_ctx_on_server
+from ..._fakes.client_ctx import client_ctx_on_server, serve_bus
 from ..._fakes.kit_redis import KitFakeRedis
 
 
@@ -48,7 +47,7 @@ def server() -> fakeredis.FakeServer:
 def wire_bus_client(monkeypatch: pytest.MonkeyPatch, server: fakeredis.FakeServer) -> None:
     """Route the bus's ``client_ctx`` to a fresh fake handle on the shared server."""
 
-    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
+    serve_bus(monkeypatch, client_ctx_on_server(server))
 
 
 @pytest.fixture
@@ -75,7 +74,7 @@ def wire_pooled_bus_client(monkeypatch: pytest.MonkeyPatch, server: fakeredis.Fa
             with contextlib.suppress(Exception):
                 await client.aclose()
 
-    monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
+    serve_bus(monkeypatch, fake_ctx)
 
 
 def make_settings(namespace: str = "tai", **over: float) -> BusSettings:
@@ -314,7 +313,7 @@ def recording_bus_client(monkeypatch: pytest.MonkeyPatch, server: fakeredis.Fake
         finally:
             await inner.aclose()
 
-    monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
+    serve_bus(monkeypatch, fake_ctx)
     return clients
 
 
@@ -332,7 +331,7 @@ def record_client_opens(
         finally:
             await client.aclose()
 
-    monkeypatch.setattr(bus_module, "client_ctx", opened)
+    serve_bus(monkeypatch, opened)
 
 
 def record_pubsubs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:

@@ -38,9 +38,9 @@ def _routes_imported() -> Iterator[None]:
     reflects the record doors (raw-path-matched) and the SPA catch-all."""
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
 
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         import tai42_skeleton.routers.login
         import tai42_skeleton.routers.manifest
         import tai42_skeleton.routers.sessions

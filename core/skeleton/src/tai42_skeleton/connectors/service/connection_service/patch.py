@@ -12,7 +12,8 @@ from tai42_contract.connectors.service import FlowOperation, PatchResult
 
 from tai42_skeleton.connectors.oauth import redirect
 from tai42_skeleton.connectors.providers.registry import usable_connector
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.runtime.locks import connection_lock
+from tai42_skeleton.connectors.store.persistence import load_record_with_blob
 
 from .flow import Flow, start_oauth_flow
 from .listing import list_the_acts_entries
@@ -60,8 +61,8 @@ async def patch_sub_services(
     """
     landing = _validate_return_url(return_url)
 
-    async with _svc.connection_lock(connection_id):
-        record, started_blob = await _svc.load_record_with_blob(connection_id, durable=True)
+    async with connection_lock(connection_id):
+        record, started_blob = await load_record_with_blob(connection_id, durable=True)
         entry = await usable_connector(record.connector_id, record.owner)
         descriptor = entry.descriptor
         if not desired:

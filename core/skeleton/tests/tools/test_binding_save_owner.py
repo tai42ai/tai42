@@ -68,7 +68,7 @@ def svc(monkeypatch: pytest.MonkeyPatch, empty_jq_library: None) -> Iterator[Sta
     every_owner_live(monkeypatch)
     Stored(monkeypatch, [])
     with guarded_service(monkeypatch) as service, bound_caller_identity("bob"):
-        monkeypatch.setattr(instance, "build_app", lambda: door_app(service))
+        monkeypatch.setattr(instance, "_app", door_app(service))
         yield service
 
 

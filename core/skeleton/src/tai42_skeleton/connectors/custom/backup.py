@@ -26,7 +26,7 @@ from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.config.secret_seal import ResolvedSecretError
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.custom.store import (
     ConnectorNameTakenError,
     create_custom_connector,

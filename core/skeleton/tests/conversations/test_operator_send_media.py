@@ -12,10 +12,11 @@ import pytest
 from tai42_contract.channels import ReplyOption
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX
 
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.record_write import RecordWriteMixin
 from tai42_skeleton.conversations.settings import conversations_settings
+from tai42_skeleton.conversations.turn import intake as intake_module
+from tai42_skeleton.conversations.turn import operator_send as operator_send_module
 from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.settings.media_ingest import media_retention_settings
@@ -59,7 +60,7 @@ class _Line:
 
     async def send(self, **rich: Any) -> str:
         [route] = (await self.manager.list_routes())[0].values()
-        message_id = await turn_module.operator_send(
+        message_id = await operator_send_module.operator_send(
             route=route,
             thread_id=f"bridge:{route.route_name}:{_ADDRESS}",
             client_address=_ADDRESS,
@@ -126,7 +127,7 @@ async def test_a_sent_upload_is_in_the_next_turn_s_line(line, monkeypatch):
     await line.uploads.upload(picture, _OPERATOR)
 
     await line.send(media=[served(picture)])
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         _ADDRESS,

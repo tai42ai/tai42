@@ -22,7 +22,6 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.channels.notify import notify_user
-from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import sends as sends_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.records import ConversationRecordStore
@@ -30,7 +29,7 @@ from tai42_skeleton.conversations.sends import send_recorded
 from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import served_media
-from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.interactions.ask.shape import AskShape
 from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.served_media import load_served_media
 from tai42_skeleton.interactions.session_ask import (
@@ -45,8 +44,9 @@ from tai42_skeleton.operations.errors import BadRequestError
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.caller_identity import caller_identity, executing_as
+from .._fakes.conversation_delivery import spawn_deliveries_by
 from .._fakes.principal_rows import principal_rows
-from .._interactions_store import await_add_event
+from .._interactions_store import await_add_event, wire_ask_client
 from .conftest import LuaEnv, _channel_route, send_records
 from .fetched_media import (
     FORM_SCHEMA,
@@ -103,10 +103,10 @@ async def world(
     monkeypatch: pytest.MonkeyPatch, lua_env: LuaEnv, sink_redis: Any, fake_client_ctx: Any, register_channel: Any
 ) -> AsyncIterator[_World]:
     set_public_base_url(monkeypatch, "https://box.example")
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     for module in (notify_module, served_media):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
+    spawn_deliveries_by(monkeypatch, lambda coro: coro.close())
     channel = register_channel(_CHANNEL, FetchingChannel())
     async with uploads_of(monkeypatch, lua_env.manager) as uploads:
         yield _World(channel, uploads, lua_env, sink_redis)

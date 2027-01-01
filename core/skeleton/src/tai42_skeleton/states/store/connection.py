@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
 
@@ -27,12 +27,8 @@ def _settings() -> Any:
 
 
 def _pool(settings: Any) -> Any:
-    """Open a pooled client through the live ``states.store`` package's ``client_ctx``.
-
-    Read from :data:`sys.modules` at CALL time so a test's package-alias monkeypatch
-    (and a config reload's rebound package) bites, never a stale module-top binding.
-    """
-    return sys.modules["tai42_skeleton.states.store"].client_ctx(PostgresClient, settings)
+    """Open a pooled Postgres client on ``settings``."""
+    return client_ctx(PostgresClient, settings)
 
 
 class _StoreConnection(_StoreBase):

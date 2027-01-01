@@ -16,19 +16,17 @@ from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tai42_contract.connectors.service import ConnectionConflictError, FlowOperation, StartConnectResult
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import authorization, discovery
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth.authorization import OAuthAuthorizationCancelledError, OAuthIssuerMismatchError
 from tai42_skeleton.connectors.oauth.client import RedirectUriNotAllowedError
 from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError
 from tai42_skeleton.connectors.oauth.state import OAuthFlowState
-from tai42_skeleton.connectors.service.connection_service import (
-    complete_connect,
-    disconnect,
-    start_connect,
-    start_reconnect,
-)
+from tai42_skeleton.connectors.service.connection_service import making
+from tai42_skeleton.connectors.service.connection_service.complete import complete_connect
+from tai42_skeleton.connectors.service.connection_service.disconnect import disconnect
+from tai42_skeleton.connectors.service.connection_service.start import start_connect, start_reconnect
 from tai42_skeleton.connectors.store import client_store
 
 from ..client_store_fake import FakeClientStore
@@ -141,7 +139,7 @@ def _record(*, grant: ConnectionGrant | None, refresh_token: str | None = "old-r
 async def test_start_records_the_discovered_facts_and_builds_the_url_from_them(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     mcp = _publish(fake, authorization_response_iss_parameter_supported=True)
     issuer = f"{fake.base}/a"
     install_in_place(make_discovered_descriptor(mcp_url=mcp))
@@ -165,7 +163,7 @@ async def test_start_records_the_discovered_facts_and_builds_the_url_from_them(
 async def test_a_stored_client_flow_whose_callback_is_refused_stops_before_discovery_and_storage(
     harness, fake: FakeOAuthServer, monkeypatch
 ):
-    _, _, _, flows, events, _ = harness
+    _, _, flows, events, _ = harness
     monkeypatch.setenv("CONNECTORS_REDIRECT_URI_ALLOWLIST", "http://intranet.example.com")
     reset_all_settings()
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
@@ -177,7 +175,7 @@ async def test_a_stored_client_flow_whose_callback_is_refused_stops_before_disco
 
 
 async def test_a_connector_with_no_vendor_app_and_no_registration_needs_one(harness, fake: FakeOAuthServer):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     with pytest.raises(ConnectorClientRequiredError):
         await start_connect(**_connect_args())
@@ -199,7 +197,7 @@ async def test_a_sign_in_starts_with_the_registration_its_service_turned_on_sinc
 async def test_a_vendor_app_issuer_the_server_does_not_list_fails_the_start_and_sends_nothing(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     await _vendor_app(client_store_fake, f"{fake.base}/b")
     with pytest.raises(OAuthDiscoveryError) as info:
@@ -238,7 +236,7 @@ async def test_complete_exchanges_the_code_at_the_logins_server_with_its_resourc
 
 
 async def test_complete_persists_the_grant_on_the_record(harness, fake: FakeOAuthServer):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     flow_id, issuer = await _started(harness, fake)
     fake.route("POST", "/a/token", Reply(body={"access_token": "new-at"}))
     result = await complete_connect(flow_id=flow_id, code="c", iss=issuer)
@@ -287,7 +285,7 @@ async def test_an_iss_that_differs_in_any_way_is_rejected(harness, fake: FakeOAu
 async def test_an_error_answer_with_a_wrong_iss_is_an_issuer_mismatch_and_the_flow_is_spent(
     harness, fake: FakeOAuthServer
 ):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     flow_id, issuer = await _started(harness, fake, authorization_response_iss_parameter_supported=True)
     with pytest.raises(OAuthIssuerMismatchError) as info:
         await complete_connect(flow_id=flow_id, code=None, iss=f"{issuer}/x", error="access_denied")
@@ -304,7 +302,7 @@ async def test_an_error_answer_with_the_right_iss_is_cancelled(harness, fake: Fa
 
 @pytest.mark.parametrize("iss", [None, ACME_ISSUER])
 async def test_a_declared_flow_completes_with_and_without_an_iss(harness, monkeypatch, iss):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     flow = _flow(
         "acme", issuer=ACME_ISSUER, resource=None, client_id=VENDOR_CLIENT.client_id, enabled_sub_services=["mail"]
     )
@@ -337,7 +335,7 @@ async def test_an_issuer_change_mid_login_fails_before_any_token_request(harness
 
 
 async def test_a_flow_started_declared_and_completed_discovered_fails_cleanly(harness, fake: FakeOAuthServer):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     mcp = _publish(fake)
     flow = _flow("remote", issuer=ACME_ISSUER, resource=None)
     flows[flow.flow_id] = flow
@@ -348,7 +346,7 @@ async def test_a_flow_started_declared_and_completed_discovered_fails_cleanly(ha
 
 
 async def test_a_completion_whose_resource_changed_fails_before_any_token_request(harness, fake: FakeOAuthServer):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     mcp = _publish(fake)
     issuer = f"{fake.base}/a"
     flow = _flow("remote", issuer=issuer, resource="https://elsewhere.example.com/mcp")
@@ -371,7 +369,7 @@ async def test_a_token_endpoint_the_guard_refuses_fails_the_exchange(harness, fa
 async def test_the_orphan_revoke_goes_to_the_logins_server_with_the_logins_client(
     harness, fake: FakeOAuthServer, monkeypatch
 ):
-    _, records, _, flows, _, _ = harness
+    records, _, flows, _, _ = harness
     mcp = _publish(fake, servers=("/b", "/a"))
     server_a = f"{fake.base}/a"
     install_in_place(make_discovered_descriptor(mcp_url=mcp))
@@ -400,7 +398,7 @@ async def test_the_orphan_revoke_goes_to_the_logins_server_with_the_logins_clien
 
 
 async def _reconnect(harness, fake: FakeOAuthServer, record_grant: ConnectionGrant | None, monkeypatch):
-    cs_mod, records, _, flows, _, _ = harness
+    records, _, flows, _, _ = harness
     mcp = _publish(fake)
     issuer = f"{fake.base}/a"
     install_in_place(make_discovered_descriptor(mcp_url=mcp))
@@ -419,7 +417,7 @@ async def _reconnect(harness, fake: FakeOAuthServer, record_grant: ConnectionGra
     async def _no_cooldown(cid):
         return None
 
-    monkeypatch.setattr(cs_mod, "clear_refresh_cooldown", _no_cooldown)
+    monkeypatch.setattr(making, "clear_refresh_cooldown", _no_cooldown)
     fake.route("POST", "/a/token", Reply(body={"access_token": "new-at"}))
     await complete_connect(flow_id=flow.flow_id, code="c", iss=issuer)
     return records[CID], issuer
@@ -451,7 +449,7 @@ async def test_a_reconnect_under_another_grant_does_not_inherit(harness, fake: F
 async def test_a_reconnect_for_a_further_scope_signs_in_with_a_client_registered_for_it(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, records, _, flows, _, _ = harness
+    records, _, flows, _, _ = harness
     issuer = f"{fake.base}/a"
     mcp = _publish(fake, registration_endpoint=f"{fake.base}/register")
     install_in_place(make_discovered_descriptor(mcp_url=mcp))
@@ -474,7 +472,7 @@ async def test_a_reconnect_for_a_further_scope_signs_in_with_a_client_registered
 
 
 async def test_disconnect_of_a_record_with_no_refresh_token_revokes_the_access_token(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = _record(grant=None, refresh_token=None, connector_id="acme")
     revoked: list[str] = []
 
@@ -490,7 +488,7 @@ async def test_disconnect_of_a_record_with_no_refresh_token_revokes_the_access_t
 
 
 async def test_disconnect_when_discovery_fails_removes_the_connection(harness, fake: FakeOAuthServer):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=f"{fake.base}/mcp"))
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP_ID))
     result = await disconnect(connection_id=CID)
@@ -499,7 +497,7 @@ async def test_disconnect_when_discovery_fails_removes_the_connection(harness, f
 
 
 async def test_disconnect_when_the_client_is_missing_removes_the_connection(harness, fake: FakeOAuthServer):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="row-gone"))
     result = await disconnect(connection_id=CID)
@@ -511,7 +509,7 @@ async def test_disconnect_when_the_client_is_missing_removes_the_connection(harn
 async def test_disconnect_when_the_server_no_longer_lists_the_grants_issuer_sends_nothing(
     harness, fake: FakeOAuthServer
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake, servers=("/b",))))
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a"))
     result = await disconnect(connection_id=CID)
@@ -523,7 +521,7 @@ async def test_disconnect_when_the_server_no_longer_lists_the_grants_issuer_send
 async def test_disconnect_when_the_vendor_app_names_another_server_sends_nothing(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     await _vendor_app(client_store_fake, f"{fake.base}/b")
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP_ID))
@@ -537,7 +535,7 @@ async def test_disconnect_when_the_vendor_app_names_another_server_sends_nothing
 async def test_disconnect_revokes_at_the_grants_server_with_the_vendor_app(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     await _vendor_app(client_store_fake, f"{fake.base}/a")
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP_ID))
@@ -552,7 +550,7 @@ async def test_disconnect_revokes_at_the_grants_server_with_the_vendor_app(
 async def test_disconnect_at_a_revocation_endpoint_the_guard_refuses(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     mcp = _publish(fake, revocation_endpoint="https://172.16.5.5/revoke")
     install_in_place(make_discovered_descriptor(mcp_url=mcp))
     await _vendor_app(client_store_fake, f"{fake.base}/a")
@@ -564,7 +562,7 @@ async def test_disconnect_at_a_revocation_endpoint_the_guard_refuses(
 
 async def test_disconnect_of_a_declared_record_needs_no_client(harness, monkeypatch, client_store_fake):
     # A declared sign-in's revoke sends only the token, so a removed vendor app does not stop it.
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     await client_store_fake.delete_manual("acme")
     records[CID] = _record(grant=None, connector_id="acme")
     seen: list = []

@@ -21,12 +21,12 @@ from tai42_kit.settings import NotConfiguredError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.access_control.errors import AccessControlStartError
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.discarded_build import is_discarded_build_failure
 from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
 from tai42_skeleton.app.mount_map import MountMapError
 from tai42_skeleton.config.errors import UnstartableConfigError
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
@@ -306,7 +306,7 @@ async def test_a_backup_section_the_server_cannot_start_with_is_refused_with_not
     assert is_discarded_build_failure(failure)
     service, _admin, _bus = _service(store, admin=FakeReloadAdmin(raise_reload=failure))
     monkeypatch.setattr(ConfigService, "from_app", classmethod(lambda cls: service))
-    app = instance.build_app()
+    app = build_app()
     monkeypatch.setattr(app, "_config_manager", store)
     monkeypatch.setattr(app, "_bus", FakeBus())
 

@@ -46,7 +46,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.config.boundary import EnvKeyClasses, counting_diff_keys
 from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import (
     BadRequestError,

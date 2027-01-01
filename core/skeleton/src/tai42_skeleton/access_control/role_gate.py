@@ -29,13 +29,10 @@ from tai42_skeleton.access_control.path_canon import (
     routed_path,
     under_prefix,
 )
-from tai42_skeleton.app.route_registry import (
-    GenerationView,
-    RouteMetadata,
-    RouteRegistry,
-    method_to_action,
-    route_registry,
-)
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import RouteRegistry, route_registry
+from tai42_skeleton.app.route_registry.route_action import method_to_action
 from tai42_skeleton.app.route_registry.serving_order import ServingTable
 from tai42_skeleton.middleware.audit_log import UNMATCHED_ROUTE
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX

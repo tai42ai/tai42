@@ -38,15 +38,11 @@ from langgraph.types import Interrupt, Send, TimeoutPolicy
 from pydantic_core import TzInfo
 
 from tai42_kit.llm.checkpoint import codec, reads
-from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError, _GuardedSerializer
-from tai42_kit.llm.checkpoint.codec import (
-    CODEC_KINDS,
-    CheckpointedException,
-    FaithfulRedisSerializer,
-    RedisFaithfulCodec,
-    exception_record,
-)
+from tai42_kit.llm.checkpoint.checkpoint import _GuardedSerializer
+from tai42_kit.llm.checkpoint.codec import CODEC_KINDS, CheckpointedException, FaithfulRedisSerializer, exception_record
 from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, KIT_ENVELOPE_ID, BlobCompressCodec
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
+from tai42_kit.llm.checkpoint.redis_codec import RedisFaithfulCodec
 from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 
 from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
@@ -838,7 +834,7 @@ def test_the_guard_routes_blobs_through_the_codec():
 
 @pytest.mark.parametrize("codec", [None, BlobCompressCodec(10)], ids=["no codec", "blob compression"])
 def test_a_value_encoded_ahead_of_the_saver_takes_the_form_its_serializer_reads_back(codec):
-    from tai42_kit.llm.checkpoint.checkpoint import PreEncodedValue
+    from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedValue
 
     serde = _GuardedSerializer(JsonPlusSerializer(), codec)
     value = {"pad": "z" * 100}
@@ -849,7 +845,8 @@ def test_a_value_encoded_ahead_of_the_saver_takes_the_form_its_serializer_reads_
 
 
 def test_the_redis_codec_keeps_a_value_encoded_ahead_of_the_saver_as_its_text():
-    from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer, RedisFaithfulCodec
+    from tai42_kit.llm.checkpoint.codec import FaithfulRedisSerializer
+    from tai42_kit.llm.checkpoint.redis_codec import RedisFaithfulCodec
 
     encoded = ("json", b'{"pad": "' + b"z" * 100 + b'"}')
     serde = _GuardedSerializer(FaithfulRedisSerializer(), RedisFaithfulCodec(10))
@@ -872,7 +869,7 @@ def test_a_shared_snapshot_is_stored_under_the_referencing_tag(codec):
 
 
 def test_a_pre_encoded_value_holding_a_reference_is_stored_under_the_referencing_tag():
-    from tai42_kit.llm.checkpoint.checkpoint import PreEncodedCheckpoint, PreEncodedValue
+    from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedCheckpoint, PreEncodedValue
 
     serde = _GuardedSerializer(JsonPlusSerializer())
     assert serde.dumps_typed(PreEncodedValue(("msgpack", b"\x01"), references=True)) == ("msgpack+ref", b"\x01")
@@ -1235,7 +1232,7 @@ def test_a_ref_envelope_is_read_back_as_a_reference_on_both_paths():
 
 
 def test_a_pre_encoded_value_and_checkpoint_pass_the_guard_as_encoded():
-    from tai42_kit.llm.checkpoint.checkpoint import PreEncodedCheckpoint, PreEncodedValue
+    from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedCheckpoint, PreEncodedValue
 
     serde = _serde()
     assert serde.dumps_typed(PreEncodedValue(("json", b"[1]"))) == ("json", b"[1]")

@@ -12,6 +12,7 @@ import logging
 import time
 from typing import Literal
 
+from tai42_contract.app import tai42_app
 from tai42_contract.channels import Channel, ChannelDeliveryError, ChannelInputError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import AnswerPart, door_channel
 from tai42_kit.conversations.message_split import split_message
@@ -19,6 +20,7 @@ from tai42_kit.conversations.message_split import split_message
 from tai42_skeleton.channels.notify import prepared_notification
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.channel_refusal import admit_channel_send, notice_due, notify_refusal
+from tai42_skeleton.conversations.delivery_tasks import _confirm_after_grace, _spawn
 from tai42_skeleton.conversations.ledger import ChannelSendLedger, LedgerInconsistentError, SentChunk
 from tai42_skeleton.conversations.models import ConversationRecord
 from tai42_skeleton.conversations.outbound_order import Awaited, ordered_send, resumed_previous
@@ -156,8 +158,6 @@ async def _channel_delivery_preconditions(
     silent outcome on the channel door, no answer, an unregistered channel, or a channel with no
     resolvable split cap).
     """
-    from tai42_skeleton.conversations import delivery as _pkg
-
     channel_name = door_channel(record.door)
     if channel_name is None:
         raise RuntimeError(f"channel record {record.message_id!r} carries no channel to deliver on")
@@ -173,7 +173,7 @@ async def _channel_delivery_preconditions(
             f"channel record {record.message_id!r} is {record.delivery_status.value} and carries no answer to send"
         )
     try:
-        channel = _pkg.tai42_app.channels.get(channel_name)
+        channel = tai42_app.channels.get(channel_name)
     except KeyError as exc:
         # Config error: fail the record so the sweep stops re-driving a send that could never
         # complete, then raise loudly.
@@ -562,8 +562,6 @@ async def _settle_full_send(
     terminal; a message reported failed is told to the participant here, after the answer's last
     message. The ledger is cleared only where this worker's write settled the record.
     """
-    from tai42_skeleton.conversations import delivery as _pkg
-
     outcome = await store.mark_provisional(
         record.message_id,
         sends,
@@ -575,7 +573,7 @@ async def _settle_full_send(
     if outcome == 1:
         await ledger.clear(record.message_id)
         # Fallback confirmation for a medium whose receipt never arrives.
-        _pkg._spawn(_pkg._confirm_after_grace(record.message_id, settings.delivery_grace_seconds))
+        _spawn(_confirm_after_grace(record.message_id, settings.delivery_grace_seconds))
         return
     if outcome == 2:
         await ledger.clear(record.message_id)

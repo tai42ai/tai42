@@ -264,11 +264,13 @@ from tai42_contract.presets import PresetSpec
 from tai42_contract.tools import RetryLevel
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from tests._boot_read_bus import bus_built_as_the_boot_read
-from tai42_skeleton.app.instance import app
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.model_call.tools import model_tools
+
+app = build_app()
 
 async def main():
     with bus_built_as_the_boot_read(app):

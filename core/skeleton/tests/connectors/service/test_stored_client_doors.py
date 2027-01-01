@@ -17,17 +17,14 @@ from tai42_contract.connectors.service import FlowOperation, StartConnectResult
 from tai42_contract.connectors.types import OAuthCredential
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError
-from tai42_skeleton.connectors.service.connection_service import (
-    complete_connect,
-    disconnect,
-    patch_sub_services,
-    start_connect,
-    start_reconnect,
-)
 from tai42_skeleton.connectors.service.connection_service import flow as flow_module
+from tai42_skeleton.connectors.service.connection_service.complete import complete_connect
+from tai42_skeleton.connectors.service.connection_service.disconnect import disconnect
+from tai42_skeleton.connectors.service.connection_service.patch import patch_sub_services
+from tai42_skeleton.connectors.service.connection_service.start import start_connect, start_reconnect
 
 from ..client_store_fake import FakeClientStore
 from ..conftest import CID, make_discovered_descriptor
@@ -123,7 +120,7 @@ def _record(*, grant: ConnectionGrant | None, enabled: list[str] | None = None, 
 async def test_a_manual_client_keeps_its_issuer_wherever_the_server_lists_it(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake, servers=("/b", "/a"), registration=("/b",))))
     issuer_a = f"{fake.base}/a"
     await client_store_fake.put_manual("remote", issuer_a, "app-a", "app-secret", "client_secret_post")
@@ -140,7 +137,7 @@ async def test_a_manual_client_keeps_its_issuer_wherever_the_server_lists_it(
 async def test_a_manual_clients_issuer_no_longer_listed_fails_the_start(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake, servers=("/b",), registration=("/b",))))
     await client_store_fake.put_manual("remote", f"{fake.base}/a", "app-a", "app-secret", "client_secret_post")
     with pytest.raises(OAuthDiscoveryError) as info:
@@ -173,7 +170,7 @@ async def test_a_custom_connectors_login_goes_to_its_records_issuer(
 async def test_with_no_manual_client_a_new_login_goes_to_the_first_listed_server(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     install_in_place(
         make_discovered_descriptor(mcp_url=_publish(fake, servers=("/b", "/a"), registration=("/b", "/a")))
     )
@@ -188,7 +185,7 @@ async def test_with_no_manual_client_a_new_login_goes_to_the_first_listed_server
 async def test_a_provider_with_no_way_to_get_a_client_needs_one_until_one_is_set(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     with pytest.raises(ConnectorClientRequiredError):
         await _start()
@@ -218,7 +215,7 @@ async def _seed(kind: str, fake: FakeOAuthServer, store: FakeClientStore) -> dic
 async def test_a_stored_client_flow_carries_the_deployments_own_callback(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore, kind: str, operation: str
 ):
-    _, records, _, flows, _, _ = harness
+    records, _, flows, _, _ = harness
     metadata = await _seed(kind, fake, client_store_fake)
     mcp = _publish(fake, registration=("/a",), **metadata)
     install_in_place(make_discovered_descriptor(mcp_url=mcp, scopes=["files.read"]))
@@ -259,7 +256,7 @@ async def test_a_stored_client_flow_carries_the_deployments_own_callback(
 async def test_a_document_login_exchanges_with_no_secret_and_records_the_document_as_its_client(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake, client_id_metadata_document_supported=True)))
     result = await _start()
     assert _query(result)["client_id"] == [DOCUMENT]
@@ -281,7 +278,7 @@ async def test_a_document_login_exchanges_with_no_secret_and_records_the_documen
 async def test_a_dynamic_client_refused_at_the_code_exchange_is_marked_dead(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, _, _, _ = harness
+    _, _, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake, registration=("/a",))))
     result = await _start()
     fake.route("POST", "/a/token", Reply(status=401, body={"error": "invalid_client"}))
@@ -298,7 +295,7 @@ async def test_a_dynamic_client_refused_at_the_code_exchange_is_marked_dead(
 async def test_a_manual_client_refused_at_the_code_exchange_is_never_marked_dead(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, _, _, _ = harness
+    _, _, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     await client_store_fake.put_manual("remote", f"{fake.base}/a", "app-a", "wrong", "client_secret_post")
     result = await _start()
@@ -312,7 +309,7 @@ async def test_a_manual_client_refused_at_the_code_exchange_is_never_marked_dead
 async def test_a_client_row_removed_between_start_and_completion_fails_the_login(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, _, _, _, _, _ = harness
+    _, _, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     await client_store_fake.put_manual("remote", f"{fake.base}/a", "app-a", "s", "client_secret_post")
     result = await _start()
@@ -329,7 +326,7 @@ async def test_a_client_row_removed_between_start_and_completion_fails_the_login
 async def test_disconnect_with_a_dead_or_removed_client_removes_the_connection(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore, state: str
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     if state == "dead":
         client_store_fake.add_row(
@@ -345,7 +342,7 @@ async def test_disconnect_with_a_dead_or_removed_client_removes_the_connection(
 async def test_disconnect_revokes_with_the_grants_stored_client(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     client_store_fake.add_row(
         connector_id="remote",
@@ -367,7 +364,7 @@ async def test_disconnect_revokes_with_the_grants_stored_client(
 async def test_a_reconnect_flow_records_the_reconnect_operation(
     harness, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
-    _, records, _, flows, _, _ = harness
+    records, _, flows, _, _ = harness
     install_in_place(make_discovered_descriptor(mcp_url=_publish(fake)))
     await client_store_fake.put_manual("remote", f"{fake.base}/a", "app-a", "s", "client_secret_post")
     records[CID] = _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="app-a"))

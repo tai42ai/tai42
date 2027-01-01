@@ -583,12 +583,13 @@ async def test_a_restored_binding_whose_inline_slot_computes_its_include_name_re
     from tai42_contract.app import tai42_app
 
     from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
 
     from .._fakes.caller_identity import bound_caller_identity
     from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
     from .._fakes.memory_storage import InMemoryBytesStorage
 
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         records = stage_gated_stored_files(monkeypatch)
         stage_stored_file(records, "x/part", ".key", owner="x", **sharing)
         app: Any = SimpleNamespace(

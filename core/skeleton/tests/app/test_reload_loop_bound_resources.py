@@ -17,13 +17,13 @@ from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 from tai42_kit.settings import reset_all_settings
 from tests._fakes.rebuild import empty_manifest, no_rebuild
 
-from tai42_skeleton.app import epoch as epoch_mod
-from tai42_skeleton.app import epoch_retire, instance
-from tai42_skeleton.app.epoch import Epoch, build_and_discard_epoch
+from tai42_skeleton.app import epoch_build, epoch_retire, instance
+from tai42_skeleton.app.epoch import Epoch
+from tai42_skeleton.app.epoch_build import build_and_discard_epoch
 from tai42_skeleton.app.recycle import orchestrate_recycle
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 
 from .._fakes.bus import FakeBus
@@ -106,7 +106,7 @@ async def test_a_reload_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
         built_on.append(asyncio.get_running_loop())
         return await _build_resetting_settings(env, ownership=ownership)
 
-    monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _build)
+    monkeypatch.setattr(epoch_build, "build_and_swap_epoch", _build)
     mixin = _Mixin()
     mixin._bus = cast("Any", FakeBus(origin="serve-1"))
     mixin._config_manager = _EnvConfig()  # pyright: ignore[reportAttributeAccessIssue]

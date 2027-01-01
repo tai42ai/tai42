@@ -7,7 +7,9 @@ from __future__ import annotations
 from tests._route_door import TEST_ROUTES_DOOR
 from tests._route_generations import ProbeRoute, commit_generation, record_route
 
-from tai42_skeleton.app.route_registry import MOUNT_METHODS, RouteOwner, RouteRegistry
+from tai42_skeleton.app.route_registry.metadata import RouteOwner
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.route_action import MOUNT_METHODS
 
 _PLUGIN = RouteOwner(kind="plugin", owner_ref="acme/one", item_name="relay")
 

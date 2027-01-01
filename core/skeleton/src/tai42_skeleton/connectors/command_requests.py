@@ -125,7 +125,7 @@ async def call_command_entry(
     refreshed for the next call and this one raises
     :class:`~tai42_skeleton.connectors.runtime.refresh.ConnectorAuthExpiredError`.
     """
-    # Imported here: the command server's processes run through the app, and it and the tools import this module.
+    # Imported here: the command server and the tools reach this module.
     from tai42_skeleton.connectors.command_server.doors import call_command_server
     from tai42_skeleton.tools.mcp_start import McpStartPending
 
@@ -148,7 +148,7 @@ async def call_command_entry(
 
 async def list_command_entry(config: CommandServerEntry, connection: ResolvedConnection) -> list[mcp.types.Tool]:
     """List ``config``'s tools with ``connection``, waiting its server's start out."""
-    # Imported here: the command server's processes run through the app, which imports this module.
+    # Imported here: the command server reaches this module.
     from tai42_skeleton.connectors.command_server.doors import list_command_server
 
     return await list_command_server(await _asking(config, connection, managed_auth_of(connection)))

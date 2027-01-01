@@ -18,7 +18,7 @@ connectable joined: what an act on a connection asks, and what a list of connect
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Literal
@@ -269,6 +269,24 @@ async def connectors_shown(principal: str | None) -> dict[str, ConnectorEntry]:
     return in_reach | await connectable_connectors(principal, _GENERATION.committed().keys() - in_reach.keys())
 
 
+type ThingsConnectorsRead = Callable[[str, Mapping[str, ConnectorEntry]], Awaitable[set[str]]]
+
+_connectors_through_things: ThingsConnectorsRead | None = None
+
+
+def install_connectors_through_things(value: ThingsConnectorsRead) -> None:
+    """Install the read of the ids, among the connectors given, a principal reaches through a thing they may use."""
+    global _connectors_through_things
+    _connectors_through_things = value
+
+
+def connectors_through_things() -> ThingsConnectorsRead:
+    """The installed read of the connectors a principal reaches through things; none installed raises."""
+    if _connectors_through_things is None:
+        raise RuntimeError("connectors_through_things is not installed")
+    return _connectors_through_things
+
+
 async def connectable_connectors(principal: str | None, connector_ids: Collection[str]) -> dict[str, ConnectorEntry]:
     """The committed connectors among ``connector_ids``, none ``principal``'s own to use, connectable for them.
 
@@ -278,10 +296,7 @@ async def connectable_connectors(principal: str | None, connector_ids: Collectio
     asked = {connector_id: committed[connector_id] for connector_id in connector_ids if connector_id in committed}
     if principal is None or not asked:
         return {}
-    # The things' records are read above this module.
-    from tai42_skeleton.connectors.providers.connectable import connectors_through_things
-
-    through = await connectors_through_things(principal, asked)
+    through = await connectors_through_things()(principal, asked)
     return {connector_id: entry for connector_id, entry in asked.items() if connector_id in through}
 
 

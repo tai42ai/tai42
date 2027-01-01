@@ -20,7 +20,7 @@ from tai42_contract.tools import RetryLevel
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError
-from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.interactions.ask.shape import AskShape
 from tai42_skeleton.interactions.media_claims import media_refusal
 from tai42_skeleton.sessions.act_refusals import ActRefusedError
 from tai42_skeleton.sessions.actor import asks, turn_binds, turns

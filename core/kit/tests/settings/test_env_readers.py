@@ -24,18 +24,18 @@ from tai42_kit.settings import (
     registered_settings,
     settings_fields_set_by,
 )
-from tai42_kit.settings import reader_descriptions as env_readers_mod
-from tai42_kit.settings.registry import registered_only
+from tai42_kit.settings.reader_descriptions import _DECLARED, _DESCRIBED_LISTENERS, declarations_kept
+from tai42_kit.settings.testing import registered_only
 
 
 @pytest.fixture(autouse=True)
 def _clean_registry() -> Iterator[None]:
     """Run every test on an empty registry and no declared reader, then restore both."""
-    listeners = list(env_readers_mod._DESCRIBED_LISTENERS)
-    with env_readers_mod.declarations_kept(), registered_only():
-        env_readers_mod._DECLARED.clear()
+    listeners = list(_DESCRIBED_LISTENERS)
+    with declarations_kept(), registered_only():
+        _DECLARED.clear()
         yield
-    env_readers_mod._DESCRIBED_LISTENERS[:] = listeners
+    _DESCRIBED_LISTENERS[:] = listeners
 
 
 def _qualname(cls: type) -> str:
@@ -197,7 +197,7 @@ def test_a_declared_reader_enters_no_registry():
 def test_declarations_kept_drops_a_reader_declared_in_the_block_and_puts_the_entry_ones_back():
     declare_env_reader(_Sub)
 
-    with env_readers_mod.declarations_kept():
+    with declarations_kept():
         declare_env_reader(_Top)
         assert {reader.qualname for reader in env_readers()} == {_qualname(_Top), _qualname(_Sub)}
 

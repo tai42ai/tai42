@@ -24,7 +24,7 @@ from tai42_contract.sandbox import (
 from tai42_kit.sandbox import ProviderRef
 from tai42_kit.time_testing import park_until, wait_reached
 
-from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.db import owned_rows
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.publications.app_lanes import (

@@ -25,6 +25,7 @@ from tai42_contract.states.errors import StateNotFoundError, ValueValidationErro
 from tai42_kit.compute import compute_pool
 from tai42_kit.states.jq_call_rename import rename_calls
 from tai42_kit.utils.data.jq_errors import JqProgramError
+from tai42_kit.utils.data.jq_library import refuse_reserved_variables
 from tai42_kit.utils.data.jq_names import read_names
 from tai42_kit.utils.data.jq_reads import handed_variables, narrowed
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
@@ -38,7 +39,8 @@ from tai42_kit.utils.data.jq_worker import is_empty_expression
 # input: the attachment's effective ``$parameters`` and its ``$declarations``.
 MEMBER_JQ_VARIABLES: tuple[str, ...] = ("parameters", "declarations")
 
-# The prefix of every template program's def name: an input program is the sibling ``<prefix><name>``.
+# The prefix of every template program's def name, an input program being the sibling ``<prefix><name>``, and of the
+# values of the functions of an attachment (:func:`attachment_functions`), which no template program names.
 TEMPLATE_PROGRAM_PREFIX = "tjq_"
 
 # The jq variable that holds the records of the states a program may read, by state name.
@@ -136,6 +138,16 @@ def sibling_prelude(rendered_inputs: Mapping[str, str], order: Sequence[str]) ->
     )
 
 
+def _program_function(attachment: str, name: str) -> str:
+    """The name of the function that runs the input program ``name`` of ``attachment``."""
+    return f"{TEMPLATE_PROGRAM_PREFIX}_{attachment}__program__{name}"
+
+
+def _value_name(attachment: str, variable: str) -> str:
+    """The name of the value of ``attachment`` its programs read as ``$<variable>``."""
+    return f"{TEMPLATE_PROGRAM_PREFIX}_{attachment}__{variable}"
+
+
 def attachment_functions(
     *,
     state: str,
@@ -153,28 +165,31 @@ def attachment_functions(
     part of the state's record, read from ``$states`` (:data:`STATES_VARIABLE_NAME`), whatever its caller's ``.`` is.
     It calls ``tjq__<state>__<template>__program__<name>($params)``, which runs the program over its ``.`` with the
     attachment's ``declarations`` and ``parameters`` bound, each sibling ``tjq_<name>`` the program calls being that
-    sibling's function of this attachment. A ``-`` in the state's or the template's name is spelled
-    ``_``. ``owner`` is the template's owner, in whose view of the library the programs' calls are read; the calls
-    between the functions of one attachment, all of one source, are asked of no view.
+    sibling's function of this attachment. That function carries the two as its values, by the names
+    ``tjq__<state>__<template>__declarations`` and ``tjq__<state>__<template>__parameters``; its text holds the names
+    alone. A ``-`` in the state's or the template's name is spelled ``_``. ``owner`` is the template's owner, in whose
+    view of the library the programs' calls are read; the calls between the functions of one attachment, all of one
+    source, are asked of no view.
 
     jq places an error of a program in its function's text: a line of the program is the line typed, and so is the
     column, but after a renamed call on its line; on the program's first line the columns count past the function's
-    head and values.
+    head, which names the values and holds nothing of them.
     """
     attachment = f"{state}__{template}".replace("-", "_")
-    bodies = {name: f"{TEMPLATE_PROGRAM_PREFIX}_{attachment}__program__{name}" for name in programs}
+    bodies = {name: _program_function(attachment, name) for name in programs}
     renames = {TEMPLATE_PROGRAM_PREFIX + name: body for name, body in bodies.items()}
-    values = f"{json.dumps(declarations)} as $declarations | {json.dumps(parameters)} as $parameters | "
+    given = {"declarations": declarations, "parameters": parameters}
+    values = {_value_name(attachment, variable): value for variable, value in given.items()}
+    bound = "".join(f"${_value_name(attachment, variable)} as ${variable} | " for variable in given)
     record = f"${STATES_VARIABLE_NAME}" + "".join(f"[{json.dumps(step)}]" for step in (state, *path))
     source = f"template {template!r} on state {state!r}"
     functions: list[FunctionText] = []
     for name, jq in programs.items():
         body, handle = bodies[name], f"{TEMPLATE_PROGRAM_PREFIX}{attachment}__{name}"
-        texts = {
-            body: _input_def(body, values + _renamed(jq, renames)),
-            handle: _input_def(handle, f"{record} | {body}($params)"),
-        }
-        functions += [FunctionText(function, 1, text, source, owner) for function, text in texts.items()]
+        functions += [
+            FunctionText(body, 1, _input_def(body, bound + _renamed(jq, renames)), source, owner, values),
+            FunctionText(handle, 1, _input_def(handle, f"{record} | {body}($params)"), source, owner),
+        ]
     return functions
 
 
@@ -187,7 +202,7 @@ def _renamed(jq: str, renames: Mapping[str, str]) -> str:
 
 
 class TemplateJqCompileError(JqProgramError):
-    """A ``template_jq`` program the jq compile check refuses; ``program`` names it, the message is the refusal's."""
+    """A ``template_jq`` program that is refused at its compile; ``program`` names it, the message is the refusal's."""
 
     def __init__(self, program: str, cause: JqProgramError) -> None:
         """Name the ``program`` that failed and carry ``cause``'s jq message."""
@@ -206,8 +221,9 @@ async def compile_template_jq(programs: Mapping[str, StateTemplateJq], bodies: M
     not compile — as the program or as its sibling def — fails its own program, never a sibling.
     Every other program then compiles over the full sibling prelude (:func:`sibling_prelude`),
     as its evaluation runs it. A reference cycle among input programs (which jq cannot express)
-    fails the compile. The first program the jq compile check refuses raises
-    :class:`TemplateJqCompileError` naming it, chained to the refusal.
+    fails the compile. A program that names a variable under :data:`TEMPLATE_PROGRAM_PREFIX`, in a string or a
+    comment too, is refused whatever library is bound: such a name is a value of an attachment's functions. The first
+    program refused raises :class:`TemplateJqCompileError` naming it, chained to the refusal.
     """
     inputs = {name: bodies[name] for name, p in programs.items() if p.purpose == "input"}
     order = await compute_pool().run(input_order, inputs, timeout=jq_settings().timeout_seconds)
@@ -222,6 +238,7 @@ async def compile_template_jq(programs: Mapping[str, StateTemplateJq], bodies: M
 async def _compile_program(name: str, body: str, prelude: str, purpose: Literal["input", "update"]) -> None:
     """Compile one program's ``body`` over ``prelude``; a failure is a :class:`TemplateJqCompileError` naming it."""
     try:
+        refuse_reserved_variables(body, (TEMPLATE_PROGRAM_PREFIX,))
         await compile_check(body, prelude=prelude, variables=(*program_variables(purpose), STATES_VARIABLE_NAME))
     except JqProgramError as exc:
         raise TemplateJqCompileError(name, exc) from exc

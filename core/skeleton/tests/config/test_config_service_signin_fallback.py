@@ -1,6 +1,6 @@
 """A write of a loaded kind's sign-in fall-back setting: refused unless a credential of its item's connector.
 
-Every env write of :class:`~tai42_skeleton.config.service.ConfigService` is read: the settings
+Every env write of :class:`~tai42_skeleton.config.service.service.ConfigService` is read: the settings
 page's save and the restore (``apply_env_change``), the install (``apply_env_and_change``, and
 ``apply_derived_env_change`` for its env-only step), a profile's save (``validate_profile_env``)
 and its apply (``apply_replace_env``). The setting and its connector are read import-free from

@@ -15,7 +15,7 @@ from tai42_contract.sessions import AgentTemplate, SessionRecord
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import NotFoundError
-from tai42_skeleton.operations.limits import PersonLimitsOverride
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from tai42_skeleton.operations.publications import publish
 from tai42_skeleton.operations.sessions.session_files import WorkspaceRead
 from tai42_skeleton.publications import sources

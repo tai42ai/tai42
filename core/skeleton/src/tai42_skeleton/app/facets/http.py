@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from starlette.responses import Response
     from tai42_contract.app import DeclaredRouteMetadata, HostedUiPaths
 
-    from tai42_skeleton.app.route_registry import RouteAction
+    from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 
 class HttpFacet(_Facet):

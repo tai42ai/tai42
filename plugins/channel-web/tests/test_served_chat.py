@@ -22,7 +22,8 @@ from tai42_kit.interactions import MediaIngestOwn
 from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.app.channels_facet import ChannelsFacet
 from tai42_skeleton.app.raw_path_route import RawPathRoute
-from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteRegistry
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable
 from tai42_skeleton.middleware import body_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
 from tai42_skeleton.publications import kinds, surface

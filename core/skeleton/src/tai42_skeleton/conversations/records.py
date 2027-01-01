@@ -67,15 +67,13 @@ durable marker of a reclamation that was interrupted.
 Every exactly-once transition is a single Lua step guarded on the record's current
 ``delivery_status``, so racing writers produce ONE outcome, never two.
 
-The ~1140-line store is composed from one persistence-concern mixin per keyspace; the
-concerns share only :attr:`ConversationRecordStore.settings` and the tunable scan/prune
-budgets homed here, which they read THROUGH this module so a test's ``setattr`` on the budget
-or on ``client_ctx`` reaches every concern.
+The store is composed from one persistence-concern mixin per keyspace; the concerns share the
+store's settings and the manager that built it.
 """
 
 from __future__ import annotations
 
-from tai42_kit.clients import client_ctx as client_ctx
+from typing import TYPE_CHECKING
 
 from tai42_skeleton.conversations.record_dedupe import RecordDedupeMixin
 from tai42_skeleton.conversations.record_delivery_state import RecordDeliveryMixin
@@ -91,35 +89,10 @@ from tai42_skeleton.conversations.record_write import RecordWriteMixin
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations.errors import NotSupportedError
 
+if TYPE_CHECKING:
+    from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
+
 _NO_BACKEND = "conversation answer records require the redis conversations backend"
-
-#: Newest members of a thread the listing will read for a summary before giving up on it.
-#: A thread whose newest members are all rowless is being reclaimed, not displayed.
-_THREAD_SUMMARY_SCAN = 20
-
-#: Candidate threads a FILTERED route-thread listing examines before it reports the page
-#: LOUDLY truncated. There is no per-route+status index, so a status/address filter is an
-#: app-side post-scan and each candidate costs a summary read; this bounds it to a fixed page.
-_FILTER_THREAD_SCAN = 500
-
-#: Candidate records a transcript ``q`` search — or a route-scoped message search — examines
-#: before it reports the page LOUDLY truncated. Each candidate costs one record read (a full
-#: HGETALL + parse, since the searched text lives inside the JSON content blob).
-_FILTER_RECORD_SCAN = 1_000
-
-#: Threads or records a filter scan reads in ONE ranged command, so no single reply carries a
-#: whole route or thread.
-_FILTER_SCAN_WINDOW = 200
-
-#: Members of one thread's index, and threads of one route's index, a prune pass reads in
-#: ONE command. Both bound a single reply, so no pass ever asks Redis for a whole index.
-_PRUNE_MEMBERS_PER_BATCH = 200
-_PRUNE_THREADS_PER_BATCH = 200
-
-#: Units of work one prune pass spends. A thread costs one unit to EXAMINE plus one per
-#: candidate member it offers, so a route of a hundred thousand HEALTHY threads is bounded
-#: too; what is left over drains on the passes that follow.
-_PRUNE_WORK_PER_PASS = 5_000
 
 
 class ConversationRecordStore(
@@ -141,11 +114,15 @@ class ConversationRecordStore(
     be persisted to state that vanishes with the process.
     """
 
-    def __init__(self, settings: ConversationsSettings) -> None:
-        """Bind the conversations ``settings``, refusing a loud 501 when no Redis backend is configured."""
+    def __init__(self, settings: ConversationsSettings, manager: BaseConversationsManager) -> None:
+        """Bind the conversations ``settings`` and the ``manager`` that builds the store.
+
+        Refuses with a loud 501 when no Redis backend is configured.
+        """
         if settings.in_memory:
             raise NotSupportedError(_NO_BACKEND)
         self.settings = settings
+        self.manager = manager
 
 
 __all__ = [

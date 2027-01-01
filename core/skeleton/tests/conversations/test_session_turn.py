@@ -24,6 +24,7 @@ from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.session_taken import _input_id
 from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.conversations.turn import session_turn as session_turn_module
@@ -363,7 +364,7 @@ async def test_a_record_stranded_after_its_input_s_write_is_re_driven_as_the_ses
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
-    assert record.error == f"delivered to session s-9 as input {session_turn_module._input_id(record)}"
+    assert record.error == f"delivered to session s-9 as input {_input_id(record)}"
     assert (record.target_action, record.target_kind, record.target_name) == ("none", "session", "s-9")
     assert record.reply_pending is True
     assert channel.sends == []

@@ -15,7 +15,7 @@ from tai42_contract.sessions import (
 )
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
-from tai42_skeleton.interactions.session_ask import current_session_asker
+from tai42_skeleton.interactions.asker_context import current_session_asker
 from tai42_skeleton.ownership import check_act, check_principal_act, records_in_reach
 from tai42_skeleton.sessions.pinned_template import template_at
 from tai42_skeleton.sessions.store import read_record

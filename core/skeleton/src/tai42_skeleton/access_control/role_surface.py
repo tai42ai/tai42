@@ -48,7 +48,10 @@ from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control.role_gate import RoleGrants, role_reach
 from tai42_skeleton.access_control.roles import EDITOR_ROLE, StoredRole, role_store
-from tai42_skeleton.app.route_registry import GenerationView, RouteMetadata, method_to_action, route_registry
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.route_action import method_to_action
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 
 # The methods a viewer's read-only ceiling admits on any surface.

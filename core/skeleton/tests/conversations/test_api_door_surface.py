@@ -20,8 +20,8 @@ from tai42_contract.conversations import ConversationAnswer, ThreadQueueOverflow
 import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.conversations.caps import AddressRateLimitedError
 from tai42_skeleton.conversations.models import PersonThreadClosedError
-from tai42_skeleton.conversations.turn import (
-    ApiSubmitResult,
+from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
+from tai42_skeleton.conversations.turn.errors import (
     ConversationRouteResolutionError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
@@ -83,7 +83,7 @@ class _Engine:
 def _client(monkeypatch, engine: _Engine) -> TestClient:
     router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_api_message", engine)
-    monkeypatch.setattr(router, "acting_principal", lambda: "caller")
+    monkeypatch.setattr(router.submissions, "acting_principal", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/messages", router.send_conversation_message, methods=["POST"])]
     return TestClient(Starlette(routes=routes))
 
@@ -383,7 +383,7 @@ class _EventEngine:
 def _event_client(monkeypatch, engine: _EventEngine) -> TestClient:
     router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_event", engine)
-    monkeypatch.setattr(router, "acting_principal", lambda: "caller")
+    monkeypatch.setattr(router.submissions, "acting_principal", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/events", router.send_conversation_event, methods=["POST"])]
     return TestClient(Starlette(routes=routes))
 

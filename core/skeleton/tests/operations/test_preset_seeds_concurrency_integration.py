@@ -45,6 +45,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.presets import create as create_door
 from tai42_skeleton.presets.quarantine import displaced_key
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
@@ -120,7 +121,7 @@ def race_gates(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RaceGates]:
     parked = asyncio.Event()
     released = asyncio.Event()
     real_delete_meta = PostgresToolMetaStore.delete_meta
-    real_lock = preset_ops.advisory_names_lock
+    real_lock = create_door.advisory_names_lock
 
     def _is(task_name: str) -> bool:
         task = asyncio.current_task()
@@ -140,7 +141,7 @@ def race_gates(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RaceGates]:
         return real_lock(component, namespace, names)
 
     monkeypatch.setattr(PostgresToolMetaStore, "delete_meta", parking_delete_meta)
-    monkeypatch.setattr(preset_ops, "advisory_names_lock", signalling_lock)
+    monkeypatch.setattr(create_door, "advisory_names_lock", signalling_lock)
     yield _RaceGates(parked, released)
     released.set()
 

@@ -2,7 +2,7 @@
 
 The app is a FastMCP + Starlette ``custom_route`` server, so it emits no schema
 of its own. This module walks the shared route-enumeration primitive
-(:func:`tai42_skeleton.app.route_registry.load_api_routes`) and builds a valid
+(:func:`tai42_skeleton.app.route_registry.scan.load_api_routes`) and builds a valid
 OpenAPI 3.1 document: one operation per method, api-key ``security`` for authed
 routes, request bodies and query parameters described in pydantic's VALIDATION
 mode (what a client may SEND), responses described in pydantic's SERIALIZATION
@@ -47,7 +47,9 @@ from pydantic.json_schema import JsonSchemaMode, models_json_schema
 from tai42_contract.access_control import API_KEY_HEADER
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
-from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes, method_to_action
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.route_action import method_to_action
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 
 _SECURITY_SCHEME = "ApiKeyAuth"
 

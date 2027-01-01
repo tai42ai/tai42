@@ -8,10 +8,11 @@ from typing import Any, cast
 import pytest
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, PARK_COMPLETION_SUCCEEDED, RunTerminalFailed
 
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.turn import answer_media, route_identity, session_turn, tool_turn
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn.failed_turn import TURN_FAILED_EVENT_TOPIC
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions.media_claims import MediaRefusedError
 from tai42_skeleton.operations.errors import NotFoundError, PermissionDeniedError
 
@@ -41,7 +42,7 @@ def _raising(error: BaseException) -> Any:
 @pytest.fixture
 def hooks(monkeypatch: pytest.MonkeyPatch, conversations_env: Any) -> RecordingHooksManager:
     manager = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: manager)
     return manager
 
 
@@ -120,7 +121,7 @@ async def test_a_stranded_turn(hooks, monkeypatch, conversations_env):
     store = _store()
     await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
     assert _kinds(hooks) == ["interrupted"]
 
@@ -132,7 +133,7 @@ async def test_a_stranded_turn(hooks, monkeypatch, conversations_env):
 async def test_a_parked_turn_s_late_end(hooks, monkeypatch, status, result, kind):
     _tool_line(monkeypatch, reply_expr=".count")
     await fire_in_delivery(
-        turn_module.deliver_tool_completion,
+        completion_delivery_module.deliver_tool_completion,
         thread_id="bridge:tool-line:+15550002222",
         route_name="tool-line",
         client_address="+15550002222",

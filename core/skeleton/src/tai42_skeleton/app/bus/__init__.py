@@ -99,12 +99,6 @@ parent's own broadcast.
 
 from __future__ import annotations
 
-# ``client_ctx`` is bound on this package BEFORE the mixin submodules import, so it is
-# patchable at the ``tai42_skeleton.app.bus`` alias: the submodules read it through this
-# package object at call time, and a ``monkeypatch.setattr`` on the alias bites the
-# pooled connection every mixin opens.
-from tai42_kit.clients import client_ctx
-
 from tai42_skeleton.app.bus.exclusive import FleetLockLostError
 from tai42_skeleton.app.bus.exit_latch import ExitHold, ExitRefusal
 from tai42_skeleton.app.bus.models import (
@@ -148,6 +142,5 @@ __all__ = [
     "WorkerRow",
     "WorkerState",
     "_PresenceValue",
-    "client_ctx",
     "presence_fresh",
 ]

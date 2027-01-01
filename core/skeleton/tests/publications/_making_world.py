@@ -12,8 +12,10 @@ from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.policy_rows import ACCOUNT_ANCHOR_CLAIM
 from tai42_skeleton.authz import execution
 from tai42_skeleton.operations import _authority as authority
-from tai42_skeleton.operations.limits import EffectiveLimits, Person, PersonLimitsOverride, PersonSettingsDefaults
-from tai42_skeleton.operations.limits.effective import values_in_effect
+from tai42_skeleton.operations.limits.defaults import PersonSettingsDefaults
+from tai42_skeleton.operations.limits.effective import EffectiveLimits, values_in_effect
+from tai42_skeleton.operations.limits.person import Person
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from tai42_skeleton.operations.publications import create
 from tai42_skeleton.publications import previews
 

@@ -13,10 +13,10 @@ from tai42_contract.states.errors import StateNotFoundError, ValueValidationErro
 from tai42_contract.states.models import AttachBody, StateTemplateDocument, TemplateJqCall, WriteOrigin
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.template.stored_uses import TextHolder
 
+from .._fakes.states_gate import set_states_service_gate
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
 pytestmark = pytest.mark.usefixtures("door_context", "acting_deployment")
@@ -74,7 +74,7 @@ def _template(reads: str = "free") -> StateTemplateDocument:
 
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     with tai42_app.bound(_App()):
         yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
 

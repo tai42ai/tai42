@@ -35,12 +35,12 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.interactions.park_index import DriveInProgressError, Waiter
 from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_due, continuation_frame
 from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
-from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing
+from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import CONTINUATION_DROPPED
 from tai42_skeleton.operations import interactions as ops
@@ -361,7 +361,7 @@ _K1 = "tai42:chained-park:k1"
 @pytest.fixture
 def events(monkeypatch) -> RecordingHooksManager:
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     return hooks
 
 

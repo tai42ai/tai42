@@ -13,7 +13,7 @@ from tai42_contract.publications import PublicationOwnership, PublicationSetting
 from tai42_contract.sandbox import SandboxPolicy, SandboxSessionSpec
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.publications.app_lanes import workspace_key
 from tai42_skeleton.publications.app_rows import AppRow, Lane

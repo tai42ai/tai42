@@ -3,17 +3,14 @@
 A channel door chunks the answer through the channel's ``notify`` (:mod:`.delivery_channel`);
 the api door POSTs it under an HMAC signature or serves a poll-only row (:mod:`.delivery_api`).
 Every send is guarded by an atomic per-record leased claim. This module owns the per-record
-entrypoint (:func:`deliver`), the out-of-band receipt sink, task spawning, and the two
-boot/recovery operations (:func:`redrive_pending`, :func:`sweep_stalled_deliveries`) that
+entrypoint (:func:`deliver`), the out-of-band receipt sink, and the two boot/recovery
+operations (:func:`redrive_pending`, :func:`sweep_stalled_deliveries`) that
 re-drive individual stranded records; the process-wide periodic task that invokes them lives in
 :mod:`.delivery_sweep`.
 """
 
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import hmac
 import logging
 import time
 from typing import TYPE_CHECKING, Any
@@ -22,12 +19,12 @@ from uuid import uuid4
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import DeliveryReceipt, conversation_door_kind, door_channel
 
-from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.channels.send_receipts import record_send_receipt
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.channel_refusal import notice_due, notify_refusal
-from tai42_skeleton.conversations.delivery_api import _deliver_api, _post_callback
+from tai42_skeleton.conversations.delivery_api import _deliver_api
 from tai42_skeleton.conversations.delivery_channel import _deliver_channel, _index_accepted
+from tai42_skeleton.conversations.delivery_tasks import _confirm_after_grace, _spawn
 from tai42_skeleton.conversations.ledger import LedgerInconsistentError
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_send import send_placement_warning
@@ -39,26 +36,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.conversations.records import ConversationRecordStore
 
 logger = logging.getLogger(__name__)
-
-# Signed api-door callback signature prefix: ``sha256=<hex digest>``.
-_SIGNATURE_PREFIX = "sha256="
-
-# Strong references to in-flight delivery / grace tasks so they are not GC'd mid-flight.
-_DELIVERY_TASKS: set[asyncio.Task[None]] = set()
-
-
-def _sign(secret: str, body: bytes) -> str:
-    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
-    return f"{_SIGNATURE_PREFIX}{digest}"
-
-
-def _backoff_seconds(settings: ConversationsSettings, attempt: int) -> float:
-    """Exponential backoff for retry ``attempt`` (1-based).
-
-    ``base * 2**(attempt-1)`` capped at the configured maximum.
-    """
-    raw = settings.delivery_backoff_base_seconds * (2 ** (attempt - 1))
-    return min(raw, settings.delivery_backoff_max_seconds)
 
 
 # -- one-record delivery -----------------------------------------------------
@@ -95,7 +72,7 @@ async def deliver(message_id: str) -> bool:
             f"conversation record {message_id!r} is {record.delivery_status.value}, not pending_delivery, after "
             "winning the delivery claim; the delivery machine must not re-send it"
         )
-    settings = await named_route_settings(record.route_name, store.settings)
+    settings = await named_route_settings(get_conversations_manager(), record.route_name, store.settings)
     if record.attempts > 0:
         # Earlier attempts on a non-terminal record: this claim is a takeover.
         logger.info(
@@ -152,15 +129,6 @@ async def _ledgered_sends(
         )
         return []
     return await _index_accepted(store, record, channel_name, sent, settings)
-
-
-async def _confirm_after_grace(message_id: str, grace_seconds: float) -> None:
-    """Confirm a still-``provisional`` record ``delivered`` once its grace window elapses.
-
-    The atomic confirmation is a no-op on a record a receipt already made terminal.
-    """
-    await asyncio.sleep(grace_seconds)
-    await get_conversations_manager().records.confirm_after_grace(message_id, time.time())
 
 
 # -- out-of-band receipt sink ------------------------------------------------
@@ -285,7 +253,7 @@ async def mark_wait_delivered(message_id: str, route_name: str) -> bool:
     claimed = await store.claim_delivery(message_id, time.time(), token, store.settings.delivery_claim_lease_seconds)
     if claimed != 1:
         return False
-    settings = await named_route_settings(route_name, store.settings)
+    settings = await named_route_settings(get_conversations_manager(), route_name, store.settings)
     outcome = await store.mark_delivered(
         message_id,
         [],
@@ -382,29 +350,11 @@ def spawn_delivery(message_id: str) -> None:
     _spawn(deliver(message_id))
 
 
-def _spawn(coro) -> None:
-    task = spawn_root_task(coro)
-    _DELIVERY_TASKS.add(task)
-    task.add_done_callback(_on_task_done)
-
-
-def _on_task_done(task: asyncio.Task[None]) -> None:
-    _DELIVERY_TASKS.discard(task)
-    if task.cancelled():
-        return
-    exc = task.exception()
-    if exc is not None:
-        logger.error("conversations: delivery task failed", exc_info=exc)
-
-
 __all__ = [
-    "_post_callback",
     "deliver",
-    "get_conversations_manager",
     "mark_wait_delivered",
     "record_delivery_status",
     "redrive_pending",
     "spawn_delivery",
     "sweep_stalled_deliveries",
-    "tai42_app",
 ]

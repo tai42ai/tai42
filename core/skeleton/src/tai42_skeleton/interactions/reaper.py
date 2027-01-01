@@ -34,10 +34,10 @@ from tai42_skeleton.hooks.platform_events import emit_platform_event
 from tai42_skeleton.interactions.continuation_dispatch import (
     EXPIRY_ANSWER,
     EXPIRY_ANSWERED_BY,
-    continuation_due_timing,
     dispatch_continuation,
     redeliver_continuation,
 )
+from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
 from tai42_skeleton.interactions.giveup_delivery import deliver_park_giveup
 from tai42_skeleton.interactions.kill import (
     EXPIRY_KILL_REASON,

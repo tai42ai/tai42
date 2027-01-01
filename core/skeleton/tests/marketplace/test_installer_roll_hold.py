@@ -27,8 +27,8 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.run_bound import bounded_run
 
 import tai42_skeleton.app.lifecycle.carried_roll as carried_roll_module
-from tai42_skeleton.app import instance
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
+from tai42_skeleton.app.build import build_app
+from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, WriterExitScope
 from tai42_skeleton.config import roll_holds
 from tai42_skeleton.db.lock_keys import MARKETPLACE_LOCK_KEY
@@ -66,8 +66,8 @@ class _Carrier(TaiMCPLifecycleMixin):
 @pytest.fixture
 async def carrier(monkeypatch: pytest.MonkeyPatch, world: World) -> _Carrier:
     carrier = _Carrier(world.bus)
-    monkeypatch.setattr(instance.build_app(), "carry_roll", carrier.carry_roll)
-    monkeypatch.setattr(instance.build_app(), "release_carried_roll", carrier.release_carried_roll)
+    monkeypatch.setattr(build_app(), "carry_roll", carrier.carry_roll)
+    monkeypatch.setattr(build_app(), "release_carried_roll", carrier.release_carried_roll)
     monkeypatch.setattr(carried_roll_module, "orchestrate_recycle", world.roll)
     return carrier
 

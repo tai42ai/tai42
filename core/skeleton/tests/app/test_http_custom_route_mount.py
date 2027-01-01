@@ -16,7 +16,8 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.mount_map import MountBinding, MountRegistrationError, bind_module
-from tai42_skeleton.app.route_registry import RouteOwner, RouteRegistry
+from tai42_skeleton.app.route_registry.metadata import RouteOwner
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
 from tai42_skeleton.app.server import TaiMCP
 
 

@@ -17,9 +17,9 @@ from pydantic import SecretStr
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
 from tests._store_sql import execute_store_sql
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth.registration import RegisteredClient
-from tai42_skeleton.connectors.service.connection_service import disconnect
+from tai42_skeleton.connectors.service.connection_service.disconnect import disconnect
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
 
 from ..._env_gated_tiers import require_real_pg
@@ -46,7 +46,7 @@ async def connector_id() -> AsyncIterator[str]:
 async def test_a_connection_whose_client_is_dead_or_deleted_is_removed(
     harness, fake: FakeOAuthServer, connector_id: str, state: str
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     issuer = f"{fake.base}/a"
     mcp = f"{fake.base}/mcp"
     fake.protected_mcp("/mcp", pointer=f"{fake.base}/prm")

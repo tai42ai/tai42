@@ -34,7 +34,7 @@ from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.app.route_registry import load_api_routes
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations import state_templates as template_ops
 from tai42_skeleton.operations import states as ops
@@ -44,6 +44,7 @@ from tai42_skeleton.tools import holder_kinds
 from .._fakes.access_control_gate import set_access_control
 from .._fakes.bus import FakeBus
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.template_renderer import FakeTemplateRenderer
 from .._http_requests import json_request
@@ -674,7 +675,6 @@ class _ProgramResourceManager(FakeTemplateRenderer):
 def _real_states_door(monkeypatch: pytest.MonkeyPatch):
     """Wire ``states_facet`` to a real :class:`StatesService` over the in-memory store, with
     a resource manager bound for the render at the save door, and return the service."""
-    from tai42_skeleton.states import service as service_mod
     from tai42_skeleton.states.service import StatesService
 
     from ..states.fake_service_store import FakeStatesStore
@@ -682,7 +682,7 @@ def _real_states_door(monkeypatch: pytest.MonkeyPatch):
     class _App:
         storage = type("_S", (), {"resource_manager": _ProgramResourceManager()})()
 
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     stored = InMemoryBytesStorage(dict.fromkeys((*_TEMPLATE_JQ_STORED, _STORED_BINARY_ID), b"."))
     install_held_stored_files(monkeypatch, stored)
     svc = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]

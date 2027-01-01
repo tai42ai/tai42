@@ -15,6 +15,7 @@ from tai42_contract.access_control.models import AddedPrincipalKind
 from tai42_contract.accounts import OwnedChoice
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version, roles
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.owed_completions import (
     EnforcementNotRefreshedError,
     OwnedKeysNotRevokedError,
@@ -22,11 +23,9 @@ from tai42_skeleton.access_control.owed_completions import (
 )
 from tai42_skeleton.access_control.policy_rows import ACCOUNT_ANCHOR_CLAIM, new_account_anchor
 from tai42_skeleton.access_control.policy_store import ac_policy_store
+from tai42_skeleton.access_control.role_apply import apply_role, create_under_role, role_exists
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import (
-    DEPLOYMENT_PRINCIPAL,
-    DeploymentPrincipalRemovalError,
-)
+from tai42_skeleton.access_control.user import DeploymentPrincipalRemovalError
 from tai42_skeleton.media_formats.store import remove_conversions_of
 from tai42_skeleton.operations.limits.store import person_limits_store
 
@@ -53,9 +52,8 @@ async def create_principal(
     stands under the id, so the create is refused.
 
     That refusal and a duplicate ``user_id`` raise ``ValueError``; the rest as
-    :func:`~tai42_skeleton.access_control.roles.create_under_role`. Returns the created principal row.
+    :func:`~tai42_skeleton.access_control.role_apply.create_under_role`. Returns the created principal row.
     """
-    # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.channels.notifications_sink import remove_identity_feed
     from tai42_skeleton.ownership.end_rows import open_ends_on
     from tai42_skeleton.sessions.store import owner_has_sessions_on
@@ -72,7 +70,7 @@ async def create_principal(
             await remove_identity_feed(user_id)
         return created
 
-    return await roles.create_under_role(user_id, role, create)
+    return await create_under_role(user_id, role, create)
 
 
 async def seed_deployment_principal(role: str) -> bool:
@@ -80,7 +78,7 @@ async def seed_deployment_principal(role: str) -> bool:
 
     Idempotent create-only: under the principal guard, a row present is left as it is, its policy
     untouched; an absent one lands with its role in one transaction, the rest as
-    :func:`~tai42_skeleton.access_control.roles.create_under_role`. Concurrent seeds serialise on the
+    :func:`~tai42_skeleton.access_control.role_apply.create_under_role`. Concurrent seeds serialise on the
     guard's lock, so exactly one creates.
     """
 
@@ -89,7 +87,7 @@ async def seed_deployment_principal(role: str) -> bool:
             return None
         return await guard.create_deployment_principal()
 
-    return await roles.create_under_role(DEPLOYMENT_PRINCIPAL, role, create) is not None
+    return await create_under_role(DEPLOYMENT_PRINCIPAL, role, create) is not None
 
 
 async def revoke_owned_keys(user_id: str) -> None:
@@ -133,7 +131,6 @@ async def set_principal_disabled(
     :func:`~tai42_skeleton.ownership.end_steps.complete_end` names it, the end left to the
     ownership completer. Raises ``KeyError`` when the principal (or its policy row) is absent.
     """
-    # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership.end_steps import close_open_ends, complete_end
     from tai42_skeleton.ownership.principal_end import OpenedEnd, list_principal_end, record_principal_end
 
@@ -172,7 +169,6 @@ async def refuse_removals(user_ids: Collection[str], owned: OwnedChoice | None) 
     Each is judged as :func:`delete_principal` judges it, the others gone with it: an administrator among
     them is no enabled admin left and receives nothing. An id with no principal has no end to refuse.
     """
-    # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership.principal_end import refuse_principal_removal
 
     async with access_control_store().principal_guard_txn() as guard:
@@ -206,7 +202,6 @@ async def delete_principal(user_id: str, owned: OwnedChoice | None, *, person: s
     is never removed: its removal raises
     :class:`~tai42_skeleton.access_control.user.DeploymentPrincipalRemovalError`, nothing written.
     """
-    # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership.end_steps import complete_end
     from tai42_skeleton.ownership.principal_end import list_principal_end, record_principal_end
 
@@ -261,9 +256,9 @@ class SkeletonAccountsAdminServices:
     async def apply_role(self, user_id: str, role: str) -> None:
         """Assign role ``role`` to ``user_id``'s enforced policy.
 
-        See :func:`~tai42_skeleton.access_control.roles.apply_role`.
+        See :func:`~tai42_skeleton.access_control.role_apply.apply_role`.
         """
-        await roles.apply_role(user_id, role, change=f"given the role {role}")
+        await apply_role(user_id, role, change=f"given the role {role}")
 
     async def remove_policy(self, user_id: str, owned: OwnedChoice | None) -> None:
         """Delete a principal's policy AND principal row and revoke every key it owned; see :func:`delete_principal`."""
@@ -284,8 +279,8 @@ class SkeletonAccountsAdminServices:
         return await roles.principal_roles(user_ids)
 
     async def role_exists(self, role: str) -> bool:
-        """Whether ``role`` names a role; see :func:`~tai42_skeleton.access_control.roles.role_exists`."""
-        return await roles.role_exists(role)
+        """Whether ``role`` names a role; see :func:`~tai42_skeleton.access_control.role_apply.role_exists`."""
+        return await role_exists(role)
 
     def acting_principal(self) -> str | None:
         """The principal acting now; see :func:`~tai42_contract.access_control.acting_principal`."""

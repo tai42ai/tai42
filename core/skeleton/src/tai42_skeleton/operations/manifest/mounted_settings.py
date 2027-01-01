@@ -6,7 +6,8 @@ from collections.abc import Callable
 from typing import Any
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.config.service import ApplyResult, ConfigService
+from tai42_skeleton.config.service.results import ApplyResult
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.fleet import remount_on_every_worker
 from tai42_skeleton.connectors.managed_listing import MountedServer
 from tai42_skeleton.connectors.providers.registry import MarketplaceSource
@@ -28,7 +29,7 @@ async def write_mounted_server_settings(
 ) -> dict[str, Any]:
     """Store what ``edit`` makes of ``server``'s settings, then re-mount its connector's servers on every worker.
 
-    ``edit`` and the refusals: :meth:`~tai42_skeleton.config.service.ConfigService.persist_mounted_settings`.
+    ``edit`` and the refusals: :meth:`~tai42_skeleton.config.service.service.ConfigService.persist_mounted_settings`.
     Once stored, a re-mount that fails here still reaches the other workers and raises
     :class:`~tai42_skeleton.operations._broadcast.FleetBroadcastError`. Answers :func:`apply_response`'s shape;
     no setting is loaded and no worker restarts for it.

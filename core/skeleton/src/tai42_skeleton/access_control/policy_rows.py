@@ -26,6 +26,13 @@ POLICY_COLUMNS = "scopes, policy_data, condition"
 ACCOUNT_ANCHOR_CLAIM = "account_anchor"
 ACCOUNT_ANCHOR_PREFIX = "account:"
 
+# The policy_data key holding a user's LIVE role pointer — the role NAME whose CURRENT
+# grant map governs the user, resolved per request. It is orthogonal metadata read ONLY
+# for the grant lookup: it is NEVER routed through the policy condition (which would
+# collide with the ``is_admin_policy`` discriminator), and an ``allow_all``/admin policy carries
+# no pointer so that discriminator holds byte-for-byte.
+ROLE_POINTER_KEY = "role"
+
 
 def new_account_anchor() -> str:
     """The anchor of an account created now."""
@@ -83,8 +90,6 @@ def _edit_carried_claims(stored_policy_data: dict[str, Any]) -> tuple[str, ...]:
     changes the pointer: an edit that dropped it would lift the role's grants and leave its condition.
     A minted key's row holds no pointer, so what its client stores under that name is the client's.
     """
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
-
     if stored_policy_data.get(KEY_FINGERPRINT_CLAIM) is not None:
         return _SERVER_OWNED_POLICY_CLAIMS
     return (*_SERVER_OWNED_POLICY_CLAIMS, ROLE_POINTER_KEY)

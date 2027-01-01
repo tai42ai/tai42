@@ -40,7 +40,6 @@ from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.settings import TaiBaseSettings, reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
-import tai42_skeleton.app.bus as bus_package
 from tai42_skeleton.app.applied_env import applied_env_keys
 from tai42_skeleton.app.bus import (
     FleetResult,
@@ -68,7 +67,6 @@ from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, mark_discarded_build, state_discarded_build
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import bus_subscription as bus_subscription_module
-from tai42_skeleton.app.lifecycle import component_import
 from tai42_skeleton.app.lifecycle.carried_roll import HeldRoll
 from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
 from tai42_skeleton.app.recycle import RECYCLED, RecycleError, RecycleReport, RecycleRow, RecycleStop
@@ -76,6 +74,7 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.config import recycle_roll as recycle_roll_module
 from tai42_skeleton.config.recycle_policy import CENSUS_TARGET_KINDS, UNREACHABLE_REPORT
+from tai42_skeleton.connectors import mounted_servers
 from tai42_skeleton.connectors.custom.entry import custom_connector_entry
 from tai42_skeleton.connectors.managed_listing import mounted_server
 from tai42_skeleton.connectors.providers.registry import get_connector, register_connector, registrations_fresh
@@ -90,7 +89,7 @@ from tai42_skeleton.template.settings import TemplateCacheSettings
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from .._fakes.bus import FakeBus
-from .._fakes.client_ctx import client_ctx_on_server
+from .._fakes.client_ctx import client_ctx_on_server, serve_bus
 from .._fakes.kit_redis import KitFakeRedis
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
@@ -485,7 +484,7 @@ def fake_bus_server(monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeServer:
     """Route the worker bus's connections to one in-process Redis server."""
     server = fakeredis.FakeServer()
 
-    monkeypatch.setattr(bus_package, "client_ctx", client_ctx_on_server(server))
+    serve_bus(monkeypatch, client_ctx_on_server(server))
     return server
 
 
@@ -1464,7 +1463,7 @@ def _read_the_custom_records(m: _LifecycleOverAStore, monkeypatch: pytest.Monkey
     async def every() -> list[CustomConnectorRecord]:
         return m.custom_records
 
-    monkeypatch.setattr(component_import, "list_custom_connectors", every)
+    monkeypatch.setattr(mounted_servers, "list_custom_connectors", every)
 
 
 def _store_a_setting(m: _LifecycleOverAStore) -> None:

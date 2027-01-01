@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 
 if TYPE_CHECKING:
     from tests.config.fake_pipeline import FakeConfigStore

@@ -1,6 +1,6 @@
 """The shared env-write boundary validator — the refusals every env/manifest writer crosses.
 
-The refusals are enforced at the :class:`~tai42_skeleton.config.service.ConfigService` validation layer.
+The refusals are enforced at the :class:`~tai42_skeleton.config.service.service.ConfigService` validation layer.
 
 X-band refusal
     An env write may never carry a deployment / boot-identity key: the registry's

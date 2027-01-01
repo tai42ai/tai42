@@ -24,7 +24,8 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import poll_until
 from tests._store_sql import a_statement_waits_on_a_lock, execute_store_sql
 
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import (
     KEEP_PATTERN,
@@ -33,7 +34,6 @@ from tai42_skeleton.access_control.store import (
     public_route,
     scope_route,
 )
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains

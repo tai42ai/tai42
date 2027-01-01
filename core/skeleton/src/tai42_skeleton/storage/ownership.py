@@ -1,4 +1,4 @@
-"""The stored file as an owned kind: its ownership record, the store that keeps it, and its registration.
+"""The stored file as an owned kind: its ownership record, and the store that keeps it.
 
 A stored file is an object a principal added through the storage or the template door, named by
 its key (its ``resource_id``), with one ownership record, kept in the one store the process chose
@@ -25,7 +25,6 @@ from tai42_contract.ownership import (
     EVERYONE,
     KindNoun,
     OwnedKind,
-    OwnedKindRegistration,
     OwnedRecord,
     OwnershipAct,
     OwnershipLevel,
@@ -34,7 +33,6 @@ from tai42_contract.ownership import (
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
 from tai42_kit.db import component_store_configured, component_store_settings
-from tai42_kit.ownership import whole_store_registration
 
 from tai42_skeleton.app.reload_gate import hold_recorded
 from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
@@ -346,6 +344,30 @@ class _Choice:
     store: StoredFileOwnershipStore | None
 
 
+@dataclass(frozen=True)
+class ProviderFileRecords:
+    """The stored files' records as the storage provider keeps them: their keys' prefix and their store's class."""
+
+    prefix: str
+    ownership: type[StoredFileOwnershipStore]
+
+
+_provider_records: ProviderFileRecords | None = None
+
+
+def install_stored_file_records(records: ProviderFileRecords) -> None:
+    """Set the provider's records the choice of the store takes where the storage provider keeps them."""
+    global _provider_records
+    _provider_records = records
+
+
+def stored_file_records() -> ProviderFileRecords:
+    """The installed provider's records; :class:`RuntimeError` while none is installed."""
+    if _provider_records is None:
+        raise RuntimeError("the stored_file_records slot is not installed: the app's build installs it")
+    return _provider_records
+
+
 _STORE: Final = PostgresStoredFileOwnership()
 
 _NOT_CONFIGURED_NOUN = "stored file store"
@@ -368,14 +390,12 @@ def choose_stored_file_store(*, workers: int, execution_backend: bool) -> None:
     if component_store_configured(SKELETON_COMPONENT):
         _choice = _Choice(_STORE)
     elif workers == 1 and not execution_backend:
-        # The provider store's module reads this module's record types.
-        from tai42_skeleton.storage.provider_records import STORED_FILE_RECORDS_PREFIX, ProviderStoredFileOwnership
-
-        _choice = _Choice(ProviderStoredFileOwnership())
+        records = stored_file_records()
+        _choice = _Choice(records.ownership())
         logger.info(
             "stored files: their records are kept in the storage provider under %r, as no skeleton database is "
             "configured",
-            STORED_FILE_RECORDS_PREFIX,
+            records.prefix,
         )
     else:
         _choice = _Choice(None)
@@ -469,63 +489,22 @@ def _recorded(resource_id: str, ownership: StoredFileOwnership | None) -> Stored
     return ownership
 
 
-async def _rewrite(resource_id: str, as_read: StoredFileOwnership, ownership: StoredFileOwnership) -> None:
-    # The app that module reads imports this module.
-    from tai42_skeleton.storage.file_renders import write_file_readers
-
-    async def write() -> None:
-        async with stored_file_ownership().held([resource_id]) as held:
-            if held.records.get(resource_id) != as_read:
-                raise RecordOutOfReachError(FILE_KIND, resource_id)
-            await held.put(resource_id, ownership)
-
-    await write_file_readers(resource_id, write)
-
-
-async def _read_all() -> list[tuple[str, StoredFileOwnership]]:
-    if storage_provider() is None:
-        return []
-    return await stored_file_ownership().read_all()
-
-
-async def _remove_with_owner(owner: str, names: Sequence[str]) -> list[str]:
-    if storage_provider() is None:
-        return list(names)
-    # The door's module reads this module's record types.
-    from tai42_skeleton.operations.storage import remove_files_with_owner
-
-    return await remove_files_with_owner(owner, names)
-
-
-def stored_file_registration() -> OwnedKindRegistration:
-    """The stored file kind's ownership registration, over the ownership store.
-
-    With no storage provider registered the kind holds no stored file: it lists none, and an act
-    naming one finds it out of reach.
-    """
-    return whole_store_registration(
-        FILE_KIND,
-        read_all=_read_all,
-        rewrite=_rewrite,
-        remove_with_owner=_remove_with_owner,
-        share_route="/api/storage/resources/{resource_id:path}/share",
-    )
-
-
 __all__ = [
     "FILE_KIND",
     "RECORDS_ROLE",
     "HeldStoredFileRecords",
     "PostgresStoredFileOwnership",
+    "ProviderFileRecords",
     "StoredFileOwnership",
     "StoredFileOwnershipStore",
     "StoredFileRecordHomeRefusalError",
     "choose_stored_file_store",
     "file_in_reach",
+    "install_stored_file_records",
     "prove_stored_file_records_home",
     "reached_file",
     "reached_files_of",
     "stored_file_ownership",
-    "stored_file_registration",
+    "stored_file_records",
     "stored_ids_starting_with",
 ]

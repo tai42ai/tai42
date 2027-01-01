@@ -6,9 +6,9 @@ readers under its digest; a reader of the fleet's rows looks the descriptions up
 
 from __future__ import annotations
 
-import sys
 from typing import TYPE_CHECKING
 
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import decode_env_readers
 
@@ -20,11 +20,6 @@ if TYPE_CHECKING:
     from tai42_kit.settings import EnvReader
 
     from tai42_skeleton.app.bus_settings import BusSettings
-
-# The seam-package object this submodule reads ``client_ctx`` through at call time, so a
-# ``monkeypatch.setattr`` on the ``tai42_skeleton.app.bus`` alias bites the pooled
-# connection opened here. Captured as this package instance's own object.
-_pkg = sys.modules["tai42_skeleton.app.bus"]
 
 
 class WorkerBusEnvReadersMixin:
@@ -48,7 +43,7 @@ class WorkerBusEnvReadersMixin:
         if self._local:
             own = published_env_readers()
             return {own.digest: own.readers} if own.digest in digests else {}
-        async with _pkg.client_ctx(RedisClient, self._settings.redis) as conn:
+        async with client_ctx(RedisClient, self._settings.redis) as conn:
             bodies = await conn.mget([self._settings.env_readers_key(digest) for digest in digests])
         return {
             digest: decode_env_readers(body) for digest, body in zip(digests, bodies, strict=True) if body is not None

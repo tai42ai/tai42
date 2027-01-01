@@ -10,7 +10,7 @@ fallback is serving — the NoOp monitoring recorder or the ``file`` config prov
 or ``off`` (nothing registered and the kind has no built-in fallback, or a setting the
 kind needs is not configured or cannot be read — a legal, reported state, never an error).
 
-The startup summary (:mod:`tai42_skeleton.app.lifecycle`) and the
+The startup summary (:mod:`tai42_skeleton.app.lifecycle.boot`) and the
 ``GET /api/system/kinds`` route both render these rows, so the module lives beside
 the app rather than in a router: the startup summary reports in every deployment
 regardless of which routers a manifest mounts. App-bound facets are read through

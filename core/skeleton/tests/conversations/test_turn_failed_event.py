@@ -13,11 +13,13 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED, RunTerminalFaile
 from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn.failed_turn import TURN_FAILED_EVENT_TOPIC
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 
 from .._fakes.hooks_manager import FailingHooksManager, RecordingHooksManager
@@ -54,7 +56,7 @@ class _RecordingHooksManager(RecordingHooksManager):
 
 def _recording_hooks(monkeypatch) -> _RecordingHooksManager:
     hooks = _RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     return hooks
 
 
@@ -104,7 +106,7 @@ async def test_a_failed_event_turn_is_logged_with_its_record_and_emits_the_event
     await open_channel_thread(conversations_env, monkeypatch, channel)
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-line", event_submission(address="+15550002222"), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -157,7 +159,7 @@ async def test_a_stranded_turn_the_redrive_fails_emits_the_event_once(conversati
     await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     assert [n.message for n in channel.sends] == [built_in_text("error")]
@@ -189,7 +191,7 @@ async def test_a_redrive_that_loses_the_guard_emits_no_event(conversations_env, 
 
     monkeypatch.setattr(records_module.ConversationRecordStore, "complete_record", _lost_the_guard)
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     assert hooks.turn_failed() == []
@@ -206,7 +208,7 @@ async def test_a_failed_completion_of_a_parked_turn_emits_the_event_once(convers
     )
 
     out = await fire_in_delivery(
-        turn_module.deliver_tool_completion,
+        completion_delivery_module.deliver_tool_completion,
         thread_id="bridge:tool-line:+15550002222",
         route_name="tool-line",
         client_address="+15550002222",
@@ -243,7 +245,7 @@ async def test_a_hooks_manager_fault_leaves_the_failed_turn_stored_as_it_was(con
     )
     _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
     hooks = FailingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
 
     message_id = await accept_turn()
 

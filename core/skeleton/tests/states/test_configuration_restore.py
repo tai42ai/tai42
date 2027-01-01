@@ -25,10 +25,10 @@ from tai42_contract.states.models import AttachBody, StateDeclaration
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.backup.registry import import_mode
 from tai42_skeleton.states import backup as backup_mod
 from tai42_skeleton.states import configuration_restore
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.backup import import_states
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -38,6 +38,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 from .._fakes.jq_library_rows import install_library_rows
 from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership
 from .conftest import FakeStatesPg
 from .fake_service_store import FakeStatesStore, _template_doc
@@ -55,9 +56,9 @@ def _gated_service(
     monkeypatch: pytest.MonkeyPatch, store: Any
 ) -> Iterator[tuple[StatesService, MemoryStoredFileOwnership]]:
     """The maker ``x``'s state on its private base, template fragment and check, through the real check; its records."""
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     monkeypatch.setattr(backup_mod, "states_store_configured", lambda: True)
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         records = stage_gated_stored_files(monkeypatch)
         stage_stored_file(records, "x/schema", json.dumps(_BASE), owner="x")
         stage_stored_file(records, "x/fragment", json.dumps(_FRAGMENT), owner="x")
@@ -585,6 +586,33 @@ async def test_an_inline_body_that_does_not_compile_refuses_its_row_with_the_com
     assert report.errors[0].startswith("template 'broken': template 'broken' ")
     assert "undefined_def/1 is not defined" in report.errors[0]
     assert set(_rows(fresh).templates) == {"sound"}
+
+
+@pytest.mark.parametrize("program", [". as $tjq_mine | $tjq_mine", '"costs $tjq_mine"'])
+async def test_an_attached_template_whose_program_names_a_variable_of_the_functions_is_refused_and_the_rest_lands(
+    gated: StatesService, program: str
+) -> None:
+    payload = await _source(gated)
+    for state, template in (("marked", "naming"), ("plain", "fine")):
+        payload["declarations"].append({**payload["declarations"][0], "name": state})
+        payload["attachments"].append(
+            {**payload["attachments"][0], "state": state, "template": template, "template_id": template}
+        )
+    added = _templates_only(_inline_program_template("naming", program), _inline_program_template("fine", ".items"))
+    payload["templates"] += added["templates"]
+    payload["template_programs"] = {**payload.get("template_programs", {}), **added["template_programs"]}
+    fresh = _fresh()
+
+    with bound_caller_identity("root", is_admin=True):
+        report = await _restored(payload)
+
+    assert report.errors[0] == (
+        "template 'naming': template 'naming' template_jq 'uses' is refused: "
+        "jq: $tjq_mine is a library function's value; a program cannot name it"
+    )
+    assert all("marked" in error for error in report.errors[1:])
+    assert set(_rows(fresh).templates) == {"frag-by-id", "fine"}
+    assert set(_rows(fresh).declarations) == {"alerts", "plain"}
 
 
 async def test_a_template_whose_rendered_programs_the_backup_does_not_hold_is_refused(gated: StatesService) -> None:

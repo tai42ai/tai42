@@ -12,8 +12,8 @@ import asyncio
 from tai42_contract.app import tai42_app
 from tai42_kit.time_testing import park_until, wait_reached
 
-from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs import sweep as sweep_module
+from tai42_skeleton.hooks.runs.spawn import attempt_count
 from tai42_skeleton.manifest import Manifest
 
 from .conftest import blocked, get_run, hook
@@ -25,6 +25,7 @@ def _spy_the_shutdown(monkeypatch) -> tuple[list[str], list[int]]:
 
     from tai42_skeleton.connectors.runtime import refresh_owner
 
+    in_flight = importlib.import_module("tai42_skeleton.operations.tool_runs.in_flight")
     supervisor = importlib.import_module("tai42_skeleton.operations.tool_runs.supervisor")
     order: list[str] = []
     live_at_drain: list[int] = []
@@ -43,7 +44,7 @@ def _spy_the_shutdown(monkeypatch) -> tuple[list[str], list[int]]:
 
     async def _drain(*args, **kwargs):
         order.append("drain_supervisors")
-        live_at_drain.append(sum(1 for task in supervisor._SUPERVISORS if not task.done()))
+        live_at_drain.append(sum(1 for task in in_flight._SUPERVISORS if not task.done()))
         return await drain(*args, **kwargs)
 
     monkeypatch.setattr(sweep_module, "stop_hook_runs_sweep", _stop)
@@ -92,7 +93,7 @@ async def test_a_hook_s_tool_ending_inside_the_grace_is_recorded_succeeded(
     assert order.index("stop_hook_runs_sweep finished") < order.index("drain_supervisors")
     assert live_at_drain == [0]
     assert await get_run(manager, run_id) is None
-    [record] = await tool_runs_store.ops.list_tool_runs("probe")
+    [record] = await tool_runs_store.doors.list_tool_runs("probe")
     assert record["status"] == "succeeded"
     assert len(world.tools.calls) == 1
 
@@ -110,7 +111,7 @@ async def test_an_accept_after_the_stop_writes_its_job_due_now_and_spawns_no_att
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
 
-    assert runtime.attempt_count() == 0
+    assert attempt_count() == 0
     run = await get_run(manager, run_id)
     assert run is not None
     assert (run.status, run.attempts, run.claimed_by, run.next_attempt_at) == ("pending", 0, None, clock.t)
@@ -140,7 +141,7 @@ async def test_an_accept_while_the_sweep_is_cancelled_spawns_no_attempt(
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
 
-    assert runtime.attempt_count() == 0
+    assert attempt_count() == 0
     release.set()
     await stop
     run = await get_run(manager, run_id)

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.interactions import InteractionStore, callback_claim
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import served_media as served_media_module
@@ -18,11 +18,11 @@ from tai42_skeleton.operations import interactions as ops
 from ..._deployment_settings import set_public_base_url
 from ..._fakes.caller_identity import deployment_caller
 from ..._fakes.settling_channel import record_settles
-from ..._interactions_store import configure_interactions_store
+from ..._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings
 
 # The router registers its routes on the bound handle at import, so it is imported under the process app.
-with tai42_app.bound(instance.build_app()):
-    from tai42_skeleton.routers import interactions as router
+with tai42_app.bound(build_app()):
+    from ..._interaction_doors import wire_door_client, wire_door_settings
 
 
 @pytest.fixture(autouse=True)
@@ -44,16 +44,16 @@ def _deployment_caller() -> Iterator[None]:
 def wired(monkeypatch, fake_redis, fake_client_ctx):
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
-    monkeypatch.setattr(router, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(router, "interactions_settings", lambda: settings)
+    wire_door_client(monkeypatch, fake_client_ctx)
+    wire_door_settings(monkeypatch, settings)
     # The answer door is an operation in ``operations.interactions``; it reads
     # ``client_ctx``/``interactions_settings`` from that module, so the same seams
     # are wired there too (the router patches still cover the callback/stream
     # handlers that stay in the router).
     monkeypatch.setattr(ops, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(ops, "interactions_settings", lambda: settings)
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     # The two callback POST doors reach the store through the claim.
     monkeypatch.setattr(callback_claim, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(callback_claim, "interactions_settings", lambda: settings)

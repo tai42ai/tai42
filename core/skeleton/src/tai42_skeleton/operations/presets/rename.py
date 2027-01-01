@@ -18,13 +18,13 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.errors import OperationFailedError
-from tai42_skeleton.operations.holders import JudgedConfig, holders_refusal, rename_holders
+from tai42_skeleton.operations.holders import rename_holders
+from tai42_skeleton.operations.live_config import live_judged_config
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import _enforce_registration_tier
 from tai42_skeleton.operations.presets.conflicted import renamed_unbound
 from tai42_skeleton.operations.presets.models import PresetRename
-from tai42_skeleton.operations.presets.ownership import preset_owner_write
 from tai42_skeleton.operations.presets.read import require_preset
 from tai42_skeleton.operations.presets.taken_name import (
     LOST_NAME_ERRORS,
@@ -35,8 +35,10 @@ from tai42_skeleton.operations.presets.taken_name import (
 from tai42_skeleton.operations.presets.versions import active_version
 from tai42_skeleton.operations.response_models.presets import PresetRenameResult
 from tai42_skeleton.ownership.end_rows import move_name_in_open_ends_on
+from tai42_skeleton.ownership.holders import holders_refusal
 from tai42_skeleton.ownership.owner_write import record_held
 from tai42_skeleton.presets.manager import preset_name_refusal
+from tai42_skeleton.presets.ownership import preset_owner_write
 from tai42_skeleton.presets.store import stored_preset_ownership
 from tai42_skeleton.tools.binding.branch import renamed_branches
 from tai42_skeleton.versioning.transaction import PgTransaction
@@ -277,7 +279,9 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     # operator updates them first, before any rename cascade runs. A referee raising fails
     # the rename loudly.
     if not unbound:
-        holders = await rename_holders(name, [old for old, _ in branch_pairs], await JudgedConfig.live("rename_preset"))
+        holders = await rename_holders(
+            name, [old for old, _ in branch_pairs], await live_judged_config("rename_preset")
+        )
         if holders:
             raise await holders_refusal(f"preset {name!r} cannot be renamed", holders, "update those references first")
 

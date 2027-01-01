@@ -16,8 +16,8 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, acting_identity
 from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.execution_identity import get_execution_identity
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 
 from .._fakes.access_control_gate import set_execution_gate

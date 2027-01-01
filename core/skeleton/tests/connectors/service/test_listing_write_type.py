@@ -15,12 +15,9 @@ from tai42_skeleton.connectors.custom.entry import custom_connector_entry
 from tai42_skeleton.connectors.custom.record import CustomConnectorOwnership
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime import resolver
-from tai42_skeleton.connectors.service.connection_service import (
-    list_tools_again,
-    patch_sub_services,
-    start_connect,
-    start_reconnect,
-)
+from tai42_skeleton.connectors.service.connection_service.listing import list_tools_again
+from tai42_skeleton.connectors.service.connection_service.patch import patch_sub_services
+from tai42_skeleton.connectors.service.connection_service.start import start_connect, start_reconnect
 
 from ..conftest import OWNER, form_descriptor
 from ..custom._records import custom_record
@@ -36,7 +33,7 @@ Hold = Callable[[Literal["connect", "write"]], None]
 def hold(harness, monkeypatch: pytest.MonkeyPatch) -> Hold:
     """Hold the custom connector ``notes``, of a type registered here whose servers are listed as asked."""
     monkeypatch.setattr(contract_types, "_CONNECTOR_TYPES", dict(contract_types._CONNECTOR_TYPES))
-    _, _, store, _, _, _ = harness
+    _, store, _, _, _ = harness
     monkeypatch.setattr(resolver, "token_store", lambda: store)
     record = custom_record(connector_id=NOTES, name="notes", type="notes", definition={"source": "x"}, owner=OWNER)
 
@@ -77,7 +74,7 @@ async def _every_act() -> None:
 
 
 async def test_a_type_listed_by_its_write_is_listed_by_no_act_of_a_connection(harness, hold: Hold) -> None:
-    _, _, _, _, events, _ = harness
+    _, _, _, events, _ = harness
     hold("write")
     await _every_act()
     assert events["listings"] == []
@@ -85,7 +82,7 @@ async def test_a_type_listed_by_its_write_is_listed_by_no_act_of_a_connection(ha
 
 
 async def test_a_type_listed_with_a_connection_is_listed_by_each_act(harness, hold: Hold) -> None:
-    _, _, _, _, events, _ = harness
+    _, _, _, events, _ = harness
     hold("connect")
     await _every_act()
     assert [titles for titles, _, _ in events["listings"]] == [TITLES, TITLES, TITLES[1:], TITLES[1:]]

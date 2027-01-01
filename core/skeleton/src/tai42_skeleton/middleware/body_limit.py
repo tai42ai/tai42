@@ -45,7 +45,9 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from tai42_skeleton.app.route_registry import RouteMatcherTable, RouteMetadata, route_registry
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable
 from tai42_skeleton.settings.body_limit import body_limit_settings
 
 

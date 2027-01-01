@@ -22,7 +22,7 @@ from tai42_contract.sandbox_profiles import SANDBOX_PROFILE_KIND
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import park_until, wait_reached
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.command_server.server_save import ListedServer, SaveStepFailedError
 from tai42_skeleton.connectors.custom import create, save
 from tai42_skeleton.connectors.custom.create import ConnectorCreate, create_connector

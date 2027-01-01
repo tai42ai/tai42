@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.records import PRUNE_START, PruneCursor
 from tai42_skeleton.conversations.settings import conversations_settings
+from tai42_skeleton.conversations.turn.redrive import redrive_accepted
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
 logger = logging.getLogger(__name__)
@@ -77,12 +79,7 @@ async def stop_delivery_sweep() -> None:
 
 
 async def _redrive_lapsed_intakes() -> None:
-    """Adopt and resolve records whose turn worker died, through the turn engine's lease-gated re-drive.
-
-    Imported inside the call: the turn engine imports the delivery module.
-    """
-    from tai42_skeleton.conversations.turn import redrive_accepted
-
+    """Adopt and resolve records whose turn worker died, through the turn engine's lease-gated re-drive."""
     await redrive_accepted()
 
 
@@ -98,9 +95,7 @@ async def _prune_terminal_indexes() -> None:
     the budget runs out and the cursor it returns is what the next one resumes from.
     """
     global _prune_cursor
-    from tai42_skeleton.conversations import delivery
-
-    manager = delivery.get_conversations_manager()
+    manager = get_conversations_manager()
     routes, _ = await manager.list_routes()
     _prune_cursor = await manager.records.prune_expired_terminal_indexes(routes, _prune_cursor)
 

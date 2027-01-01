@@ -18,7 +18,7 @@ def first_fire_on_another_worker(agent: str, kind_name: str, record: str, name: 
     from tests.operations.sessions._kinds import kind_item
     from tests.sessions._scripted_kind import ScriptedKind
 
-    from tai42_skeleton.app.instance import build_app
+    from tai42_skeleton.app.build import build_app
     from tai42_skeleton.authz.execution import execution_identity_scope
     from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
     from tai42_skeleton.operations.sessions import session_open

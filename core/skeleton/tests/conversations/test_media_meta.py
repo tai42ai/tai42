@@ -14,12 +14,12 @@ from fakeredis import aioredis
 from redis.exceptions import ResponseError
 from tai42_contract.interactions.models import MediaKind
 
+from tai42_skeleton.app.media_claiming_kinds import file_names_result
 from tai42_skeleton.conversations.media_meta import (
     _MEDIA_PUT_LUA,
     ConversionOutcome,
     InboundMediaMetaStore,
     OutcomeWrite,
-    file_names_result,
 )
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.utils.redis_typing import eval_script

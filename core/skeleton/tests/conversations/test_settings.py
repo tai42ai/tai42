@@ -24,7 +24,7 @@ def test_default_bounds_match_the_design():
 
 
 def test_the_delivery_backoff_schedule_spans_an_hour():
-    from tai42_skeleton.conversations.delivery import _backoff_seconds
+    from tai42_skeleton.conversations.delivery_api import _backoff_seconds
 
     # A receiver down for an hour is still retried before its answer fails. The waits
     # sit BETWEEN attempts, so there are ``delivery_max_attempts - 1`` of them.

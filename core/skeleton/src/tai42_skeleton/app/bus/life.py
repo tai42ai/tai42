@@ -27,13 +27,13 @@ import asyncio
 import contextvars
 import logging
 import os
-import sys
 import threading
 from collections.abc import Callable, Coroutine
 from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.app.bus.models import (
@@ -54,11 +54,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.app.bus_settings import BusSettings
 
 logger = logging.getLogger(__name__)
-
-# The seam-package object this submodule reads ``client_ctx`` through at call time, so a
-# ``monkeypatch.setattr`` on the ``tai42_skeleton.app.bus`` alias bites the connections
-# opened here. Captured as this package instance's own object.
-_pkg = sys.modules["tai42_skeleton.app.bus"]
 
 # Compare-token renew: extend the claim TTL only while this process still holds the
 # token, in one atomic step. The check-then-act GET/SET split cannot guarantee one
@@ -266,7 +261,7 @@ class WorkerBusLifeMixin:
         if self._local:
             return
         try:
-            async with _pkg.client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
+            async with client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
                 await self._establish_identity(conn)
                 self._life_heartbeat(self.identity.name)
         except TRANSPORT_ERRORS:
@@ -358,7 +353,7 @@ class WorkerBusLifeMixin:
         so an epoch retire's drain never closes it (the subscription's own connection
         is fresh for the same reason).
         """
-        async with _pkg.client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
+        async with client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
             await self._heartbeat_loop(conn)
 
     async def _heartbeat_loop(self, r: Any) -> None:
@@ -507,7 +502,7 @@ class WorkerBusLifeMixin:
         self._carry_leaving(presence)
         name = self.identity.name
         try:
-            async with _pkg.client_ctx(RedisClient, self._settings.redis) as conn:
+            async with client_ctx(RedisClient, self._settings.redis) as conn:
                 r: Any = conn
                 if not await self._renew_claim(r, name):
                     return
@@ -539,7 +534,7 @@ class WorkerBusLifeMixin:
         # and the keys left to their TTL, as a transport exit leaves them; any other error
         # propagates, and the lifespan raises it once the stop's remaining steps have run.
         try:
-            async with _pkg.client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
+            async with client_ctx(RedisClient, self._settings.redis, fresh=True) as conn:
                 r: Any = conn
                 released = await self._release_claim(r, identity.name)
                 if not released:

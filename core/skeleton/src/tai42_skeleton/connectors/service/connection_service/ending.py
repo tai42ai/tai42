@@ -18,10 +18,10 @@ from tai42_contract.connectors.providers import ConnectorDescriptor
 from tai42_kit.clients.background_end import end_in_background
 
 from tai42_skeleton.connectors.connection_steps import connection_steps
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.runtime.locks import connection_lock
 from tai42_skeleton.connectors.session_ttl import session_ttl
 from tai42_skeleton.connectors.store import client_store
-from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, session_end
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection, session_end
 from tai42_skeleton.connectors.store.redis_pg import EndedConnection, RedisPgConnectorTokenStore
 
 from .letting_go import LettingGo, let_go, vendor_revocation_of
@@ -120,9 +120,9 @@ async def _let_go_of_each(ending: ConnectorEnding, ended: Sequence[EndedConnecti
 
 async def _write_answer(connection_id: str, answer: VendorRevocation) -> None:
     """Write the vendor's ``answer`` on the ended record, unless another write has met it since."""
-    async with _svc.connection_lock(connection_id):
+    async with connection_lock(connection_id):
         try:
-            connection = await _svc.load_connection(connection_id, include_expired=True, durable=True)
+            connection = await load_connection(connection_id, include_expired=True, durable=True)
         except ConnectionNotFoundError:
             return
         facts = connection.facts

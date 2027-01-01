@@ -8,7 +8,7 @@ import pytest
 from tai42_contract.publications import PublicationOwnership, PublicationSettings
 
 from tai42_skeleton.operations import BadRequestError, ConflictError, LimitReachedError
-from tai42_skeleton.operations.limits import PersonLimitsOverride
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from tai42_skeleton.operations.publications.create import create_publication
 from tai42_skeleton.publications import kinds
 from tai42_skeleton.publications.bodies import empty_body

@@ -23,7 +23,7 @@ from tests._route_generations import ProbeRoute, commit_generation, stage_genera
 
 import tai42_skeleton.versioning as versioning_module
 import tai42_skeleton.versioning.backup as versioning_backup
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
+from tai42_skeleton.access_control import api_key_lifecycle, policy_version, role_apply
 from tai42_skeleton.access_control.owed_completions import OwnedKeysNotRevokedError
 from tai42_skeleton.access_control.policy_store import ac_policy_store
 from tai42_skeleton.access_control.principal_lifecycle import (
@@ -31,8 +31,9 @@ from tai42_skeleton.access_control.principal_lifecycle import (
     create_principal,
     revoke_owned_keys,
 )
+from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ, grantable_feature_tags, seed_default_roles
-from tai42_skeleton.access_control.roles import apply_role, role_store
+from tai42_skeleton.access_control.roles import role_store
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.versioning.backup import import_versioned_documents
@@ -131,7 +132,7 @@ def test_the_grantable_tags_follow_the_committed_generation(route_registry_resto
     # A route a committed generation serves feeds the grant map; one a later generation leaves
     # out stops feeding it though the dedup map keeps it, and one recorded in a generation still
     # being built feeds it only once that generation commits.
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     graded = ProbeRoute("/probe-graded", tags=("probe-graded",))
     commit_generation(route_registry, graded)
@@ -539,7 +540,9 @@ async def test_services_apply_role_whose_completion_is_owed_raises_it_with_the_r
     if fail == "bump":
         monkeypatch.setattr(policy_version, "bump_policy_version", down)
     else:
-        monkeypatch.setattr("tai42_skeleton.access_control.roles.ac_policy_store", lambda: SimpleNamespace(write=down))
+        monkeypatch.setattr(
+            "tai42_skeleton.access_control.role_apply.ac_policy_store", lambda: SimpleNamespace(write=down)
+        )
     with pytest.raises(CompletionOwedError) as raised:
         await SkeletonAccountsAdminServices().apply_role("bob", "viewer")
 
@@ -1060,10 +1063,8 @@ class _RoleReads:
 
 
 def _read_role_through(monkeypatch: pytest.MonkeyPatch, name: str, on_read: Any) -> _RoleReads:
-    import tai42_skeleton.access_control.roles as roles_module
-
-    reads = _RoleReads(roles_module.role_store(), name, on_read)
-    monkeypatch.setattr(roles_module, "role_store", lambda: reads)
+    reads = _RoleReads(role_store(), name, on_read)
+    monkeypatch.setattr(role_apply, "role_store", lambda: reads)
     return reads
 
 
@@ -1319,15 +1320,13 @@ async def test_a_create_whose_bump_raises_raises_its_owed_completion_with_both_r
 async def test_a_create_whose_history_write_raises_raises_its_owed_completion_with_both_rows_landed_and_bumped(
     mem: MemoryVersionedStore, pg: FakeAccessControlPg, redis: FakeRedis, monkeypatch, held_files: HeldStoredFiles
 ) -> None:
-    import tai42_skeleton.access_control.roles as roles_module
-
     await _role_naming_the_file(mem, monkeypatch, held_files, "gated")
     before = redis.policy_version()
 
     async def write_fails(_user_id: str, _body: dict[str, Any]) -> bool:
         raise ConnectionError("the versioned store is down")
 
-    monkeypatch.setattr(roles_module, "ac_policy_store", lambda: SimpleNamespace(write=write_fails))
+    monkeypatch.setattr(role_apply, "ac_policy_store", lambda: SimpleNamespace(write=write_fails))
 
     with pytest.raises(CompletionOwedError) as raised:
         await _create_bob()

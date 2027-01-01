@@ -15,6 +15,7 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_skeleton.operations import conversations as ops
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.conversation_operations import serve_operations_manager
 from .._fakes.live_principals import every_owner_live
 from .._fakes.ownership_check import set_ownership_gate
 from .conftest import LuaEnv, _assert_park_cancelled, _seed_park, deployment_api_route
@@ -25,7 +26,7 @@ THREAD = "bridge:chat:alice/user-0"
 @pytest.fixture
 def store(wired: object, lua_env: LuaEnv, monkeypatch: pytest.MonkeyPatch) -> LuaEnv:
     """The ``wired`` door environment over the real manager, each route its owner's alone."""
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: lua_env.manager)
+    serve_operations_manager(monkeypatch, lambda: lua_env.manager)
     every_owner_live(monkeypatch)
     set_ownership_gate(monkeypatch, enable=True)
     return lua_env

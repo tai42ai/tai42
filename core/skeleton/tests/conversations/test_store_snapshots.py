@@ -16,17 +16,15 @@ from fakeredis import aioredis
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations.managers import base_conversations_manager as base_module
 from tai42_skeleton.conversations.managers import redis_conversations_manager as redis_module
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 
-from .conftest import create_record, deployment_api_route
+from .conftest import _store, create_record, deployment_api_route, serve_record_store_client
 
 
 @pytest.fixture(autouse=True)
@@ -58,7 +56,7 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_CountingR
 
     monkeypatch.setattr(redis_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(target_config_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(records_module, "client_ctx", fake_client_ctx)
+    serve_record_store_client(monkeypatch, fake_client_ctx)
     try:
         yield client
     finally:
@@ -282,5 +280,5 @@ async def test_a_deleted_route_is_refused_by_the_record_create_while_a_reader_ho
         created_at=now,
         updated_at=now,
     )
-    await create_record(ConversationRecordStore(_s()), record)
+    await create_record(_store(), record)
     assert await lua_redis.zcard(_s().keyspace.route_threads_key("line")) == 0

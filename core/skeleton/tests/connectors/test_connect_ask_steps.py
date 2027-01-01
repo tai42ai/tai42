@@ -8,7 +8,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.connectors import ConnectAsk, ConnectionRecord
 
-from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.connectors import connect_ask_steps
 
 

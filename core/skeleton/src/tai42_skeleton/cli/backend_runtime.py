@@ -13,12 +13,12 @@ from tai42_kit.backend.reshaped_threads import bind_future_chaining
 from tai42_kit.logging import install_record_redaction, logging_settings, setup_logging
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import (
     require_bus_for_backend,
     require_bus_for_shared_config,
     require_hooks_store_for_backend,
 )
+from tai42_skeleton.app.build import build_app, register_cli_process_state
 from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.backend.settings import base_backend_settings
 from tai42_skeleton.config.config_mode import ConfigMode, config_mode
@@ -52,7 +52,7 @@ async def run_backend(extra_args):
     # the bus var rather than failing first on the external provider's connection.
     require_bus_for_shared_config()
 
-    app = instance.build_app()
+    app = build_app()
     # The host observes the stop's start: the first stop signal begins this worker's leaving, so
     # its census row reads ``recycling`` for the whole drain and a roll that reaches it meanwhile
     # finds it already leaving. A later one begins nothing again.
@@ -63,7 +63,7 @@ async def run_backend(extra_args):
     # fastmcp's settings are read again once the bridge has applied it. The public
     # factory registers nothing, so an embedded host's root logger and fastmcp
     # settings stay untouched.
-    instance.register_cli_process_state()
+    register_cli_process_state()
     # This CLI-owned process owns its whole logging surface, so the connector-secret
     # redactor covers every record in the process, not just the tai logger family.
     register_connector_log_redaction()

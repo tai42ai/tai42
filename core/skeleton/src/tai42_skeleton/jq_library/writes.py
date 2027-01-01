@@ -28,7 +28,8 @@ from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_kit.compute import compute_pool
 from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_kit.utils.data.jq_errors import JqLibraryFileError
-from tai42_kit.utils.data.jq_library import pinned, spelled_files
+from tai42_kit.utils.data.jq_library import spelled_files
+from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.data.jq_util import library_refusals
 

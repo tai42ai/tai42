@@ -221,7 +221,6 @@ async def _convert(
 
 async def _result_of(line: ConversionLine, default: MediaConversionRecord | None, owner: str, media_id: str) -> str:
     """The media id of the result ``default``'s tool gives for the file, stored and claimed for it."""
-    # Imported here: the app's doors import this module.
     from tai42_skeleton.app import instance
 
     if default is None:
@@ -246,8 +245,9 @@ async def _run(tool_name: str, arguments: dict[str, Any], to_format: str) -> byt
     and what it failed for is raised. An identity that is refused the tool is refused before a run is begun, so none is
     recorded.
     """
-    # Imported here: the app's doors import this module.
     from tai42_skeleton.app import instance
+
+    # Imported here: ``authz`` reaches back into this module.
     from tai42_skeleton.authz.execution import authorize_bound_dispatch
 
     app = instance.app

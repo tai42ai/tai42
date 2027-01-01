@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 
 if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager

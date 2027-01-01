@@ -23,7 +23,7 @@ from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
 import tai42_skeleton.access_control.policy_store
-import tai42_skeleton.access_control.roles  # noqa: F401 (with policy_store: each registers its kind on import)
+import tai42_skeleton.access_control.role_apply  # noqa: F401 (with policy_store: each registers its kind on import)
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents

@@ -17,7 +17,7 @@ import pytest
 import yaml
 from tai42_kit.logging import redaction_registrations, restore_redaction_registrations
 from tai42_kit.settings import owned_env_prefixes, reset_all_settings
-from tai42_kit.settings import registry as settings_registry
+from tai42_kit.settings.testing import registrations_kept
 from tai42_kit.transport import stdio_launch as stdio_launch_module
 from tests._fakes.plugin_environment_dists import install_fake_dist
 
@@ -25,7 +25,7 @@ from tai42_skeleton.app.epoch import current_epoch
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.config.errors import UnstartableConfigError
 from tai42_skeleton.config.file_manager import FileConfigManager
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.environments import activate as activate_module
 from tai42_skeleton.marketplace.environments.layout import layer_dir
@@ -66,7 +66,7 @@ def probe_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[No
         "    return ProbeSettings().limit\n"
     )
     monkeypatch.syspath_prepend(str(tmp_path))
-    with settings_registry.registrations_kept():
+    with registrations_kept():
         yield
     for name in [name for name in sys.modules if name.partition(".")[0] == "zzprobeplug"]:
         del sys.modules[name]
@@ -125,7 +125,7 @@ def call_time_plugin(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterato
     )
     (tmp_path / "zzbroken.py").write_text("raise RuntimeError('refused')\n")
     monkeypatch.syspath_prepend(str(tmp_path))
-    with settings_registry.registrations_kept():
+    with registrations_kept():
         yield
     for name in [name for name in sys.modules if name.partition(".")[0] == _CALLED]:
         del sys.modules[name]
@@ -288,7 +288,7 @@ def plugins_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Pat
     monkeypatch.setattr(stdio_launch_module, "_LAUNCH", stdio_launch_module._no_exposed_commands)
     _layer_build(directory, "b1", "1.0.0", importable=True)
     point_current(layer_dir(directory), "b1")
-    with settings_registry.registrations_kept():
+    with registrations_kept():
         yield directory
     for name in [name for name in sys.modules if name.partition(".")[0] == _LAYER_PLUGIN]:
         del sys.modules[name]

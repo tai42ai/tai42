@@ -413,7 +413,7 @@ class FileConfigManager(ConfigManager):
         materializes to the literal ``"N/A"`` until the env write lands.
         Refusing it here would abort boot for a legitimate deferred-env deployment. A
         mutation that INTRODUCES a dangling marker is still refused at the write/replace
-        validation (:class:`~tai42_skeleton.config.service.ConfigService`) and by the
+        validation (:class:`~tai42_skeleton.config.service.service.ConfigService`) and by the
         offline CLI ``validate`` — closing the silent WRITE path, never the boot read.
         """
         return parse_manifest_expanded(self._read_manifest_text())

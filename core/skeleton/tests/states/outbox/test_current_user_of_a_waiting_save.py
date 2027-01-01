@@ -20,7 +20,8 @@ from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.states.outbox import outcome as outcome_mod
-from tai42_skeleton.states.outbox.apply import apply_row, in_flight_tasks
+from tai42_skeleton.states.outbox.apply import apply_row
+from tai42_skeleton.states.outbox.tasks import in_flight_tasks
 
 from ..._fakes.caller_identity import deployment_caller
 from ..conftest import REAL_POSTGRES_FIXTURES

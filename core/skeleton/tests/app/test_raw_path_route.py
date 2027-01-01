@@ -113,7 +113,8 @@ def test_record_doors_are_marked_raw_path_matched() -> None:
     # ``use_raw_path_key`` marks the record-door metadata raw-path-matched at the SAME seam
     # it upgrades the served routes to ``RawPathRoute``, so this deterministic registry
     # assertion proves the whole family is raw-path-matched (the property authz reads).
-    from tai42_skeleton.app.route_registry import load_all_routes, route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     load_all_routes()  # imports the router universe, so states registered + the family marked
     record = [m for m in route_registry.routes() if m.path.startswith("/api/states/{name}/records/{target_kind}")]
@@ -122,7 +123,8 @@ def test_record_doors_are_marked_raw_path_matched() -> None:
 
 
 def test_the_principal_and_person_limits_doors_are_marked_raw_path_matched() -> None:
-    from tai42_skeleton.app.route_registry import load_all_routes, route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     load_all_routes()
     prefixes = ("/api/auth/principals/{user_id}", "/api/limits/{person}")
@@ -142,7 +144,8 @@ def test_a_principal_id_with_a_slash_reaches_its_door_as_one_segment() -> None:
 
 
 def test_the_doors_of_one_titled_entry_are_marked_raw_path_matched() -> None:
-    from tai42_skeleton.app.route_registry import load_all_routes, route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     load_all_routes()
     prefixes = ("/api/mcp-config/", "/api/tools-config/", "/api/agents-config/", "/api/mcp-status/")

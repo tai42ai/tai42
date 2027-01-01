@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from tai42_skeleton.app import epoch as epoch_mod
+from tai42_skeleton.app import epoch_build
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.manifest import Manifest
@@ -34,7 +34,7 @@ async def reload_with(app: Any, manifest: Manifest, env: Mapping[str, str] | Non
     async def _build_serving_app(epoch: Epoch):
         return _SentinelServingApp()
 
-    return await epoch_mod.build_and_swap_epoch(
+    return await epoch_build.build_and_swap_epoch(
         env or {},
         rebuild=_rebuild,
         build_serving_app=_build_serving_app,

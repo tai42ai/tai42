@@ -7,7 +7,6 @@ the create door, and the declared-seed appliers.
 from __future__ import annotations
 
 import logging
-import sys
 from dataclasses import dataclass
 from typing import Any, overload
 
@@ -29,7 +28,7 @@ from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db import SKELETON_COMPONENT, advisory_names_lock
 from tai42_skeleton.db.lock_keys import PRESET_LOCK_NAMESPACE
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -49,10 +48,6 @@ from tai42_skeleton.operations.presets.authoring import (
 from tai42_skeleton.operations.presets.delete import clear_overlay_rows
 from tai42_skeleton.operations.presets.displace import displace_record
 from tai42_skeleton.operations.presets.models import PresetCreate
-from tai42_skeleton.operations.presets.ownership import (
-    requested_preset_ownership,
-    seeded_preset_ownership,
-)
 from tai42_skeleton.operations.presets.reach import presets_read_in_reach
 from tai42_skeleton.operations.presets.taken_name import (
     LOST_NAME_ERRORS,
@@ -70,17 +65,15 @@ from tai42_skeleton.operations.reference_graph import (
 from tai42_skeleton.operations.response_models.presets import PresetCreateResult
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.presets.manager import preset_name_refusal
+from tai42_skeleton.presets.ownership import (
+    requested_preset_ownership,
+    seeded_preset_ownership,
+)
 from tai42_skeleton.presets.store import stored_preset_ownership
 from tai42_skeleton.tools.binding.branch import branch_names
 from tai42_skeleton.tools.naming import name_taken_refusal
 
 logger = logging.getLogger(__name__)
-
-# This submodule's own package generation, captured at import time (a reload builds a
-# fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``advisory_names_lock`` is read through it at
-# call time, so a test's ``monkeypatch.setattr`` on the package attribute is honored.
-_pkg = sys.modules["tai42_skeleton.operations.presets"]
 
 
 @dataclass(frozen=True)
@@ -179,8 +172,7 @@ async def _claim_preset_name(
     so a nested acquire would wait on a lock its own caller holds.
     """
     branches = sorted(branch_names(name, body.extensions))
-    # The advisory lock is read through the package object so a monkeypatch bites.
-    async with _pkg.advisory_names_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, [name, *branches]):
+    async with advisory_names_lock(SKELETON_COMPONENT, PRESET_LOCK_NAMESPACE, [name, *branches]):
         # The name's existence is re-read from the STORE here: the pre-checks above read
         # THIS worker's registry, which a sibling process's create never reaches. An
         # existing preset conflicts before the clean slate below, so a create of

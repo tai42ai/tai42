@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.app.route_registry import load_all_routes
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 
 _EXPECTED_ACTIONS: dict[tuple[str, str], str] = {
     ("GET", "/api/manifest/preserved"): "read",

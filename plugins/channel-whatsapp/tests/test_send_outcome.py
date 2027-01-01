@@ -27,7 +27,7 @@ import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-ef
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 from tai42_channel_whatsapp.client import SentMessage, send_outcome
 from tai42_channel_whatsapp.connection import SendingNumber
-from tai42_channel_whatsapp.inbound.forms import _MAX_FORM_REJECTIONS
+from tai42_channel_whatsapp.inbound.form_recovery import _MAX_FORM_REJECTIONS
 
 from .conftest import (
     _FORM_QUESTION,

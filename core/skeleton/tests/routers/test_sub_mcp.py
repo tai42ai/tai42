@@ -65,7 +65,7 @@ def install(monkeypatch, serve_tools, bind_sub_mcp_router):
     isolated; it is seeded from ``routes`` so the store-backed GET/DELETE see the
     same state the fake router is primed with.
     """
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import _invalidate_policy_cache
     from tai42_skeleton.sub_mcp import service
     from tai42_skeleton.sub_mcp import store as sub_mcp_store
 
@@ -78,7 +78,7 @@ def install(monkeypatch, serve_tools, bind_sub_mcp_router):
     redis = FakeRedis(strings={}, hashes={})
     install_access_control_redis(monkeypatch, redis)
     monkeypatch.setattr(service, "_mount_change_listeners", [])
-    service.on_mount_changed(instance._invalidate_policy_cache)
+    service.on_mount_changed(_invalidate_policy_cache)
 
     def _install(routes=None, registered=("get_forecast",)):
         routes = routes or {}

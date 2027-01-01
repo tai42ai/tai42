@@ -17,9 +17,9 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.persons import ConversationPersonStore, PairingTarget
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.turn import intake as intake_module
 
 from .conftest import FakeChannel, FakeManager, _FakeTools, _settle, _store, _wire_tool, echo, person_address
 from .conftest import _wire as wire_conversation
@@ -136,7 +136,7 @@ async def mint_via_link(monkeypatch, fake, route, *, address="+15550002222", pro
     """The link code a ``/link`` turn from ``address`` on ``route`` answers with."""
     channel = FakeChannel()
     wire_pairing(monkeypatch, FakeManager(route), channel)
-    mid = await turn_module.accept(
+    mid = await intake_module.accept(
         "twilio",
         route.our_identity,
         address,

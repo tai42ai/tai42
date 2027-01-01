@@ -24,9 +24,9 @@ from tests._fakes.rebuild import empty_manifest, no_rebuild
 
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.interactions.settings import interactions_settings
-from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.stream import _CONNECT_FRAME, stream
 
+from .._interaction_doors import wire_door_client
 from .._interactions_store import configure_interactions_store
 
 
@@ -67,7 +67,7 @@ async def test_an_open_inbox_stream_holds_no_retired_settings(
     gate: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     redis = _TailRedis(gate)
 
-    monkeypatch.setattr(router, "client_ctx", client_ctx_yielding(redis))
+    wire_door_client(monkeypatch, client_ctx_yielding(redis))
     response = await stream(cast(Request, _OpenRequest()))
     body = response.body_iterator  # type: ignore[attr-defined]
     assert await anext(body) == _CONNECT_FRAME
@@ -128,7 +128,8 @@ async def test_an_inbox_stream_open_across_a_reload_leaves_nothing_reported_whil
 ) -> None:
     import gc
 
-    from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch, current_epoch
+    from tai42_skeleton.app.epoch import Epoch, current_epoch
+    from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 
     configure_interactions_store(monkeypatch)
     env = {"INTERACTIONS_REDIS_URL": "redis://localhost:6379/0"}
@@ -149,7 +150,7 @@ async def test_an_inbox_stream_open_across_a_reload_leaves_nothing_reported_whil
     gate: asyncio.Future[None] = asyncio.get_running_loop().create_future()
     redis = _TailRedis(gate)
 
-    monkeypatch.setattr(router, "client_ctx", client_ctx_yielding(redis))
+    wire_door_client(monkeypatch, client_ctx_yielding(redis))
     with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
         await _reload()
         response = await stream(cast(Request, _OpenRequestOn(current_epoch().serving_app)))

@@ -9,7 +9,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
 
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.operations import backup as backup_ops
 from tai42_skeleton.operations.limits import store as store_module
 from tai42_skeleton.operations.limits.store import PersonLimitsOverride
@@ -34,7 +34,7 @@ _ARCHIVED = {
 
 @pytest.fixture
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryPersonLimits]:
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         yield install_person_limits(monkeypatch, MemoryPersonLimits())
 
 

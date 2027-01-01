@@ -15,6 +15,7 @@ from tai42_skeleton.connectors.providers.registry import (
     ConnectorEntry,
     ConnectorRegistrationError,
     MarketplaceSource,
+    connectable_connectors,
     connectors_in_reach,
     connectors_usable,
     get_connector,
@@ -119,6 +120,13 @@ def test_registrations_fresh_runs_the_block_on_no_connector_and_gives_entry_back
         register_connector(installed(make_oauth_descriptor(connector_id="inside")))
 
     assert list_connectors() == [entry]
+
+
+async def test_a_read_of_the_connectable_raises_while_nothing_is_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    register_connector(installed(make_oauth_descriptor()))
+    monkeypatch.setattr(registry, "_connectors_through_things", None)
+    with pytest.raises(RuntimeError, match="connectors_through_things is not installed"):
+        await connectable_connectors("user:alice", ["acme"])
 
 
 def _seed_category_ids_from_ddl() -> set[str]:

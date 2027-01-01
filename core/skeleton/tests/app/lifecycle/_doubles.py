@@ -7,7 +7,7 @@ from typing import Any, ClassVar, cast
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
 from tai42_skeleton.app.clients import ClientsFacet
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
+from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.app.server import ServingCore
 from tai42_skeleton.manifest import Manifest
 

@@ -48,18 +48,10 @@ Doors:
   confirm tap carries no value answer).
 
 Importing this package imports each door submodule, registering every route. The
-door callables are re-exported here (the public path ``tai42_skeleton.routers.interactions``
-is unchanged). ``client_ctx``, ``interactions_settings`` and ``_KEEPALIVE_SECONDS`` are
-homed here so a test's patch at this package alias is the single point every door that opens
-the interactions store itself reads through at call time; the media door reads through its
-shared reader and the two callback POST doors through the claim instead.
+door callables are re-exported here.
 """
 
 from __future__ import annotations
-
-from tai42_kit.clients import client_ctx
-
-from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 
 from .answer import answer, cancel, react
 
@@ -70,26 +62,17 @@ from .callback_react import callback_react
 from .listing import list_interactions, list_pending_interactions
 from .media import media
 
-# ``_now`` re-exported (``as`` marks the explicit re-export) so a test's ``router._now``
-# clock patch is the single seam the stream door reads through at call time; the tail
-# generator and its connect frame are driven directly through the package alias too.
+# The tail generator and its connect frame, driven directly through the package alias
+# (``as`` marks the explicit re-export).
 from .stream import _CONNECT_FRAME as _CONNECT_FRAME
-from .stream import _now as _now
 from .stream import _stream_events as _stream_events
 from .stream import stream
-
-# The SSE keepalive cadence, homed at the package alias so a test overrides it here and
-# the stream door reads it through the package at call time.
-_KEEPALIVE_SECONDS = 15
 
 __all__ = [
     "answer",
     "callback",
     "callback_react",
     "cancel",
-    "client_ctx",
-    "interactions_settings",
-    "interactions_store_configured",
     "list_interactions",
     "list_pending_interactions",
     "media",

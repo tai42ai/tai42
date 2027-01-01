@@ -18,9 +18,9 @@ possible single re-delivery across a crash in that narrow window.
 from __future__ import annotations
 
 from tai42_contract.conversations import ConversationRoute
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
 from tai42_skeleton.conversations.route_settings import route_settings
 from tai42_skeleton.utils.redis_typing import awaited
@@ -44,7 +44,7 @@ class RecordGreetingMixin(RecordStoreBase):
         settings = route_settings(route, self.settings)
         ttl_seconds = settings.pair_code_ttl_seconds if carries_pair_code else settings.owed_greeting_ttl_seconds
         key = self.settings.keyspace.owed_greeting_key(thread_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             await awaited(r.set(key, greeting, px=ttl_seconds * 1000))
 
     async def read_owed_greeting(self, thread_id: str) -> str | None:
@@ -55,7 +55,7 @@ class RecordGreetingMixin(RecordStoreBase):
         turn burns it with :meth:`burn_owed_greeting` only after its persist succeeds.
         """
         key = self.settings.keyspace.owed_greeting_key(thread_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             raw = await awaited(r.get(key))
         if raw is None:
             return None
@@ -68,5 +68,5 @@ class RecordGreetingMixin(RecordStoreBase):
         one turn ever both delivers and burns; every later turn reads ``None`` and prepends nothing.
         """
         key = self.settings.keyspace.owed_greeting_key(thread_id)
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             await awaited(r.delete(key))

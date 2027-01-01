@@ -1,6 +1,6 @@
 """A setting's write naming a stored file is refused unless the file is shared with everyone.
 
-Every env write of :class:`~tai42_skeleton.config.service.ConfigService` is read: the settings
+Every env write of :class:`~tai42_skeleton.config.service.service.ConfigService` is read: the settings
 page's save and the restore (``apply_env_change``), the install (``apply_env_and_change``) and a
 profile's apply (``apply_replace_env``). The check is change-aware on the file named: a write
 beside a setting the deployment sets, naming a file not shared with everyone, is not refused.
@@ -27,7 +27,8 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.app.build import build_app
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.tools.binding.surface import add_surface_tool, remove_surface_tool
@@ -62,7 +63,7 @@ def _refusal(env_var: str, resource_id: str) -> str:
 @pytest.fixture
 def files(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryStoredFileOwnership]:
     disable_bus(monkeypatch)
-    with prompted_settings_registered(), tai42_app.bound(instance.build_app()):
+    with prompted_settings_registered(), tai42_app.bound(build_app()):
         records = stage_gated_stored_files(monkeypatch)
         stage_stored_file(records, "x/private", ".", owner="x")
         stage_stored_file(records, "x/named", ".", owner="x", visibility="shared", shared_with=["q"])

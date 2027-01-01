@@ -34,12 +34,12 @@ from tai42_kit.settings import (
     reset_all_settings,
     respawn_class_env,
 )
-from tai42_kit.settings import registry as settings_registry
 from tai42_kit.settings.cache_registry import (
     _stamp_settings,
     settings_cache,
     sweep_stale_settings,
 )
+from tai42_kit.settings.testing import registrations_kept
 from tai42_kit.time_testing import (
     WAIT_TIMEOUT_S,
     in_virtual_time,
@@ -54,21 +54,17 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tests._staged_generations import stage_in_place_of_the_route_registry
 
 from tai42_skeleton.app import admission as admission_mod
-from tai42_skeleton.app import applied_env
+from tai42_skeleton.app import applied_env, epoch_build
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app import epoch_retire as epoch_retire_mod
 from tai42_skeleton.app import retired_generations as retired_mod
 from tai42_skeleton.app.admission import EpochAdmissionApp, mark_current_request_drain_exempt
 from tai42_skeleton.app.discarded_build import is_discarded_build_failure
-from tai42_skeleton.app.epoch import (
-    Epoch,
-    build_and_swap_epoch,
-    current_epoch,
-    current_epoch_or_none,
-)
+from tai42_skeleton.app.epoch import Epoch, current_epoch, current_epoch_or_none
+from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.app.importer import import_or_reload_package
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
+from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.app.reload_gate import hold_recorded, recorded_wait, reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.manifest import Manifest
@@ -182,7 +178,7 @@ async def test_the_build_reads_its_manifest_under_the_proposed_env_and_rebuilds_
     async def _rebuild(_epoch: Epoch, handed: Manifest) -> None:
         rebuilt_from.append(handed)
 
-    await epoch_mod.build_and_discard_epoch(
+    await epoch_build.build_and_discard_epoch(
         {"TAI_EPOCH_TEST_KEY": "proposed"},
         rebuild=_rebuild,
         build_serving_app=serve_sentinel("proven"),
@@ -250,7 +246,7 @@ async def test_a_group_a_discarded_build_registered_is_gone_and_registers_again_
     monkeypatch.syspath_prepend(str(tmp_path))
     # Set through monkeypatch before any build writes it, so the key is put back as it was found.
     monkeypatch.setenv(_PLUG_KEY, "1")
-    with settings_registry.registrations_kept():
+    with registrations_kept():
         install_boot("boot-app")
         bind_respawn_class_env()
 
@@ -359,7 +355,7 @@ async def test_the_swap_follows_the_persist_and_settles_before_the_previous_gene
     async def _retire(*_args: object) -> None:
         _step("retire")
 
-    monkeypatch.setattr(epoch_mod, "retire_epoch", _retire)
+    monkeypatch.setattr(epoch_build, "retire_epoch", _retire)
     await build_and_swap_epoch(
         {},
         persist=_persist,
@@ -391,7 +387,7 @@ async def test_a_cancel_while_the_swap_settles_is_raised_after_the_retire_and_th
     async def _handlers() -> None:
         order.append("handlers")
 
-    monkeypatch.setattr(epoch_mod, "retire_epoch", _retire)
+    monkeypatch.setattr(epoch_build, "retire_epoch", _retire)
     reload = asyncio.create_task(
         build_and_swap_epoch(
             {},
@@ -468,7 +464,8 @@ async def test_route_audit_failure_in_rebuild_keeps_old_epoch_serving(monkeypatc
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
 
-    from tai42_skeleton.app.route_registry import EpochRouteAuditError, RouteOwner, RouteRegistry
+    from tai42_skeleton.app.route_registry.metadata import EpochRouteAuditError, RouteOwner
+    from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
     registry = RouteRegistry()
     stage_in_place_of_the_route_registry(monkeypatch, registry)
@@ -612,7 +609,7 @@ async def test_retire_cancels_periodic_loops_and_calls_drain_epoch(monkeypatch: 
         drained_supervisors.append(deadline if deadline is not None else -1.0)
 
     monkeypatch.setattr(epoch_retire_mod, "drain_epoch", _fake_drain_epoch)
-    monkeypatch.setattr("tai42_skeleton.operations.tool_runs.drain_supervisors", _fake_drain_supervisors)
+    monkeypatch.setattr("tai42_skeleton.operations.tool_runs.supervisor.drain_supervisors", _fake_drain_supervisors)
 
     retired_number = boot_epoch.number
     await build_and_swap_epoch(
@@ -646,7 +643,7 @@ def test_a_retire_whose_three_drains_each_use_most_of_the_budget_fits_the_drain_
     """
     import logging
 
-    from tai42_skeleton.app.epoch_retire import retire_drain_floor_seconds
+    from tai42_skeleton.app.retire_drain import retire_drain_floor_seconds
 
     budget = 1.0
     step = 0.8 * budget
@@ -689,9 +686,11 @@ def test_a_retire_whose_three_drains_each_use_most_of_the_budget_fits_the_drain_
             await asyncio.sleep(step)
 
         monkeypatch.setattr(epoch_retire_mod, "drain_epoch", _pool_leases_return)
-        monkeypatch.setattr("tai42_skeleton.operations.tool_runs.drain_supervisors", _supervisors_write_their_terminals)
+        monkeypatch.setattr(
+            "tai42_skeleton.operations.tool_runs.supervisor.drain_supervisors", _supervisors_write_their_terminals
+        )
 
-        retire = epoch_mod.retire_epoch
+        retire = epoch_build.retire_epoch
 
         async def _timed_retire(old: Epoch, retired: int, deadline: float | None) -> None:
             start = loop.time()
@@ -700,7 +699,7 @@ def test_a_retire_whose_three_drains_each_use_most_of_the_budget_fits_the_drain_
             finally:
                 retire_durations.append(loop.time() - start)
 
-        monkeypatch.setattr(epoch_mod, "retire_epoch", _timed_retire)
+        monkeypatch.setattr(epoch_build, "retire_epoch", _timed_retire)
 
         with caplog.at_level(logging.WARNING):
             await build_and_swap_epoch(
@@ -1307,7 +1306,7 @@ async def test_a_pass_through_waiter_is_ordinary_work_once_the_gate_turns_over(
 async def test_the_supervised_run_driving_a_reload_survives_its_own_retire() -> None:
     """A background run (a tool-run supervisor) that dispatches the reload is not cancelled by
     the supervisor drain of the retire it drives: it completes and records its real outcome."""
-    from tai42_skeleton.operations.tool_runs import supervisor as supervisor_mod
+    from tai42_skeleton.operations.tool_runs.in_flight import _discard_supervisor, _enroll_supervisor
 
     install_boot("boot-app")
     boot = current_epoch()
@@ -1331,8 +1330,8 @@ async def test_the_supervised_run_driving_a_reload_survives_its_own_retire() -> 
         outcome.append("completed")
 
     task = asyncio.create_task(_supervised_reload())
-    supervisor_mod._enroll_supervisor(task)
-    task.add_done_callback(supervisor_mod._discard_supervisor)
+    _enroll_supervisor(task, boot.number)
+    task.add_done_callback(_discard_supervisor)
     try:
         await task
     except asyncio.CancelledError as exc:
@@ -1524,7 +1523,7 @@ async def test_a_build_failing_after_its_lifespan_entered_closes_that_lifespan()
 
 
 async def test_a_proven_build_is_discarded_with_the_live_epoch_untouched(caplog: pytest.LogCaptureFixture) -> None:
-    from tai42_skeleton.app.epoch import build_and_discard_epoch
+    from tai42_skeleton.app.epoch_build import build_and_discard_epoch
 
     app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
@@ -1576,7 +1575,7 @@ async def test_a_proven_build_is_discarded_with_the_live_epoch_untouched(caplog:
 async def test_a_proof_build_that_fails_raises_and_discards_like_the_swap_form(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    from tai42_skeleton.app.epoch import build_and_discard_epoch
+    from tai42_skeleton.app.epoch_build import build_and_discard_epoch
 
     app_state = install_boot("boot-app")
     boot_epoch = current_epoch()

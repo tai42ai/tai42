@@ -12,8 +12,10 @@ from typing import Any
 
 import pytest
 
-from tai42_skeleton.operations.limits import EffectiveLimits, Person, PersonLimitsOverride, PersonSettingsDefaults
-from tai42_skeleton.operations.limits.effective import values_in_effect
+from tai42_skeleton.operations.limits.defaults import PersonSettingsDefaults
+from tai42_skeleton.operations.limits.effective import EffectiveLimits, values_in_effect
+from tai42_skeleton.operations.limits.person import Person
+from tai42_skeleton.operations.limits.store import PersonLimitsOverride
 from tai42_skeleton.ownership.transfer_rows import TransferRow
 
 
@@ -56,7 +58,7 @@ def every_owner_live(monkeypatch: pytest.MonkeyPatch) -> None:
     """Read every owner's standing as live at the owned write, let it share with whom it names, and lock no record;
     no record has a transfer to settle."""
     monkeypatch.setattr("tai42_skeleton.ownership.check.access_control_store", LivePrincipals)
-    monkeypatch.setattr("tai42_skeleton.operations.limits.effective_limits", _default_limits)
+    monkeypatch.setattr("tai42_skeleton.operations.limits.effective.effective_limits", _default_limits)
     monkeypatch.setattr("tai42_skeleton.ownership.standing.access_control_store", LivePrincipals)
     monkeypatch.setattr("tai42_skeleton.ownership.record_lock.access_control_store", LivePrincipals)
     monkeypatch.setattr("tai42_skeleton.ownership.record_lock.lock_owned_records", _lock_nothing)

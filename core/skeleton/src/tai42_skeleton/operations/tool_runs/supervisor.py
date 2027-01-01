@@ -1,10 +1,9 @@
-"""Supervisor lifecycle and the per-worker concurrency-slot accounting for tool runs.
+"""The supervisor that drives each tool run, and the wait and drain of those still running.
 
 A supervisor wraps each run: it keeps the run's liveness key, record and index entries
 alive while the tool runs, writes the terminal record when the tool returns or raises, and in
-``finally`` cancels the liveness refresher. Spawned tasks are held so the event
-loop keeps a strong reference and each is tagged with the epoch that admitted its
-run, so an epoch retire drains only that generation's in-flight runs.
+``finally`` cancels the liveness refresher. Each supervisor is enrolled with the epoch that
+admitted its run, so an epoch retire drains only that generation's in-flight runs.
 """
 
 from __future__ import annotations
@@ -14,7 +13,6 @@ import json
 import logging
 import weakref
 from contextlib import contextmanager, suppress
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -28,19 +26,20 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import MissingDoorContextError
 from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import mask_secrets
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 from tai42_kit.utils.error_text import error_text
 from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
-import tai42_skeleton.operations.tool_runs as _pkg
 from tai42_skeleton.access_control.user import acting_key
+from tai42_skeleton.app.epoch import current_epoch_or_none
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.interactions.origin import reset_interaction_origin, set_interaction_origin
 from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
-from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
+from tai42_skeleton.routers.tool_runs_settings import tool_runs_settings, tool_runs_store_configured
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
@@ -48,7 +47,9 @@ from tai42_skeleton.tools.run_admission import detached_submit_run
 from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_unencodable_place
 from tai42_skeleton.utils.finite_json import finite_json
 
-from .models import _DEFAULT_CANCEL_REASON, _FAILED, _PARKED, _SUCCEEDED
+from .capacity import release_active_slot
+from .in_flight import _SUPERVISOR_EPOCH, _SUPERVISORS, _discard_supervisor, _enroll_supervisor
+from .models import _DEFAULT_CANCEL_REASON, _FAILED, _PARKED, _SUCCEEDED, _now
 from .store import ToolRunStore
 
 if TYPE_CHECKING:
@@ -62,21 +63,6 @@ if TYPE_CHECKING:
     from tai42_skeleton.authz.identity import CallerIdentity
 
 logger = logging.getLogger(__name__)
-
-# The ``operations.tool_runs`` package this submodule belongs to. A door reads every
-# package-alias seam symbol (``client_ctx``, ``tool_runs_settings``, ``_now`, …) and the
-# homed ``_ACTIVE_RUNS`` counter THROUGH this alias at call time, so a test's
-# ``setattr(operations.tool_runs, …)`` on this same generation's package takes effect.
-# Bound to THIS generation's package (reload re-imports each submodule, re-binding it).
-
-
-# The spawned supervisor tasks are held here so the event loop keeps a strong
-# reference (``asyncio`` only holds a weak one) — a dropped task would be
-# garbage-collected mid-run. Each task removes itself on completion. Every task is
-# tagged with the serving epoch that ADMITTED its run, so an epoch retire drains only
-# that generation's in-flight runs and never a run admitted on the fresh epoch.
-_SUPERVISORS: set[asyncio.Task[None]] = set()
-_SUPERVISOR_EPOCH: dict[asyncio.Task[None], int] = {}
 
 # Every supervisor task a drain cancelled, with the drain's reason. Written right before the
 # drain's cancel, so a ``run_recorded`` awaiting a marked supervisor knows a drain (not the
@@ -96,82 +82,6 @@ class ToolRunDrainedError(asyncio.CancelledError):
         """Carry the drain's ``reason``."""
         super().__init__(reason)
         self.reason = reason
-
-
-# The enrolled supervisor whose run the current code belongs to. Set in the supervisor
-# task's own context at enrollment, so every task the run spawns (an agent's tool node
-# runs each tool call in a child task) carries it too. Held weakly: every snapshot of such a
-# context keeps what the variable holds.
-_running_supervisor: ContextVar[weakref.ref[asyncio.Task[None]] | None] = ContextVar("running_supervisor", default=None)
-
-
-def reserve_active_slot(limit: int) -> bool:
-    """Synchronously claim one of ``limit`` per-worker concurrency slots.
-
-    Reads and increments the package-homed ``_ACTIVE_RUNS`` counter through the
-    package object so the single mutable binding is shared with the submit door's
-    reset patch. Check-and-increment is done with no ``await`` between the read and
-    the ``+= 1``, so two concurrent submits cannot both pass the check on the single
-    event loop. Returns ``False`` (no slot taken) when ``limit <= _ACTIVE_RUNS``.
-    """
-    if limit <= _pkg._ACTIVE_RUNS:
-        return False
-    _pkg._ACTIVE_RUNS += 1
-    return True
-
-
-def release_active_slot() -> None:
-    """Return one concurrency slot to the pool.
-
-    The ``-= 1`` the submit door's ``except`` and each supervisor's done-callback perform on the package-homed
-    ``_ACTIVE_RUNS`` counter.
-    """
-    _pkg._ACTIVE_RUNS -= 1
-
-
-def _enroll_supervisor(task: asyncio.Task[None]) -> None:
-    """Register ``task`` in the drain registry and tag it with the epoch that ADMITTED its run.
-
-    A whole-server drain cancels-and-awaits it and an epoch retire drains
-    exactly this generation's runs — sequencing its terminal write ahead of the pooled
-    clients' close. A ``None`` epoch (a loop-less unit context) tags nothing. ``task`` is
-    enrolled before its first step, so its context is not yet entered and the run's own
-    supervisor is set in it.
-    """
-    from tai42_skeleton.app.epoch import current_epoch_or_none
-
-    context = task.get_context()
-    context.run(_running_supervisor.set, weakref.ref(task))
-    _SUPERVISORS.add(task)
-    epoch = current_epoch_or_none()
-    if epoch is not None:
-        _SUPERVISOR_EPOCH[task] = epoch.number
-
-
-def running_supervisor() -> tuple[asyncio.Task[Any], int] | None:
-    """The enrolled supervisor whose run this code belongs to and the epoch number that admitted the run.
-
-    Found in the supervisor's task and in every task its run spawned. ``None`` outside a
-    run, once the run has finished (a task that outlived it acts for no run), or for a run
-    no epoch tagged. The reload gate reads it to record a supervised run that drives a
-    reload, so that generation's retire leaves it running.
-    """
-    ref = _running_supervisor.get()
-    task = None if ref is None else ref()
-    if task is None or task.done() or task not in _SUPERVISORS:
-        return None
-    epoch = _SUPERVISOR_EPOCH.get(task)
-    return None if epoch is None else (task, epoch)
-
-
-def _discard_supervisor(task: asyncio.Task[None]) -> None:
-    """Drop the drain registry's strong reference and epoch tag for a finished supervisor.
-
-    Reserves no ``_ACTIVE_RUNS`` slot to release — the caller that reserved one (the submit door) releases it in
-    its own done-callback.
-    """
-    _SUPERVISORS.discard(task)
-    _SUPERVISOR_EPOCH.pop(task, None)
 
 
 @dataclass(frozen=True)
@@ -235,6 +145,12 @@ async def _run_submitted(
         )
 
 
+def _admitting_epoch() -> int | None:
+    """The number of the live epoch, which admits a run enrolled now; ``None`` before one serves."""
+    epoch = current_epoch_or_none()
+    return None if epoch is None else epoch.number
+
+
 def _spawn_supervisor(
     run_id: str, tool_name: str, arguments: dict[str, Any], submit_context: StateContext, retry: RetryLevel
 ) -> None:
@@ -263,7 +179,7 @@ def _spawn_supervisor(
             acting_context=_SupervisedRunContext.capture(),
         )
     )
-    _enroll_supervisor(task)
+    _enroll_supervisor(task, _admitting_epoch())
     task.add_done_callback(lambda t: _on_supervisor_done(t, run_id, tool_name))
 
 
@@ -340,7 +256,7 @@ def _visit_terminal_fields(tool_name: str, outcome: VisitOutcome, resumed: list[
         status, value = _PARKED, tai42_app.interactions.run_answer(outcome).model_dump(mode="json")
     return {
         "status": status,
-        "finished_at": _pkg._now().isoformat(),
+        "finished_at": _now().isoformat(),
         "result": finite_json(mask_secrets(value), f"the result of tool {tool_name!r}"),
         "resumed_interactions": json.dumps(resumed),
     }
@@ -366,7 +282,7 @@ def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str])
     """
     fields = {
         "status": _FAILED,
-        "finished_at": _pkg._now().isoformat(),
+        "finished_at": _now().isoformat(),
         "resumed_interactions": json.dumps(resumed),
     }
     try:
@@ -388,9 +304,7 @@ async def _write_terminal(r: Any, store: ToolRunStore, run_id: str, tool_name: s
 
     async def write() -> None:
         try:
-            persisted = await store.mark_terminal_if_running(
-                r, run_id, fields, _pkg.tool_runs_settings().result_ttl_seconds
-            )
+            persisted = await store.mark_terminal_if_running(r, run_id, fields, tool_runs_settings().result_ttl_seconds)
         except Exception:
             logger.exception(
                 "tool-run %s (%s) ended as %s but its terminal write failed", run_id, tool_name, fields["status"]
@@ -448,13 +362,13 @@ async def _supervise(
     # The run reads its settings through the cached accessor at each use and keeps only what it
     # derives from them: it is a root task that can outlive the generation that admitted it, so a
     # settings instance bound here would hold that generation's configuration for the whole run.
-    store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
+    store = ToolRunStore(tool_runs_settings().key_prefix)
     # Rebind the run-acting facts the spawning caller captured (the bound execution identity the
     # dispatch authorizes as, its secret-read capability, and the run attribution) for the whole
     # run: a background submit's task inherited none of them (fresh root), an inline fire re-binds
     # the same values it already carries. The capability follows the identity the run acts as.
     with acting_context.bind():
-        async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
+        async with client_ctx(RedisClient, tool_runs_settings().redis) as r:
             refresher = asyncio.create_task(
                 _refresh_liveness_loop(
                     r,
@@ -462,8 +376,8 @@ async def _supervise(
                     run_id,
                     tool_name=tool_name,
                     key=acting_key(),
-                    result_ttl_seconds=_pkg.tool_runs_settings().result_ttl_seconds,
-                    liveness_ttl_seconds=_pkg.tool_runs_settings().liveness_ttl_seconds,
+                    result_ttl_seconds=tool_runs_settings().result_ttl_seconds,
+                    liveness_ttl_seconds=tool_runs_settings().liveness_ttl_seconds,
                 )
             )
             # Bind this run's id as the interaction origin for the tool body, so a
@@ -532,7 +446,7 @@ async def _supervise(
                         reason = cancel.args[0] if cancel.args else _DEFAULT_CANCEL_REASON
                         fields = {
                             "status": _FAILED,
-                            "finished_at": _pkg._now().isoformat(),
+                            "finished_at": _now().isoformat(),
                             "error": reason,
                             "resumed_interactions": json.dumps(resumed),
                         }
@@ -558,7 +472,7 @@ async def _supervise(
                         tool_error = exc
                         fields = {
                             "status": _FAILED,
-                            "finished_at": _pkg._now().isoformat(),
+                            "finished_at": _now().isoformat(),
                             "error": error_text(exc),
                             "resumed_interactions": json.dumps(resumed),
                         }
@@ -588,8 +502,8 @@ async def run_recorded(
     ``extras`` mapping the fired run reads through ``app.tools.extras()``; a hook door threads its
     ``extras_expr`` result here. ``None`` binds an empty mapping, exactly as a run with no door extras.
 
-    Writes the SAME running -> succeeded/failed lifecycle a background submit
-    writes — so a hook- or trigger-dispatched fire is listable via ``GET /api/tool-runs``
+    Writes the SAME lifecycle a background submit writes — so a hook- or
+    trigger-dispatched fire is listable via ``GET /api/tool-runs``
     and gettable by run id exactly as a submitted run, attributed to and indexed under the
     fire's runs_as key.
 
@@ -620,10 +534,10 @@ async def run_recorded(
             reset_detached_run(detached_token)
         return
 
-    store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
+    store = ToolRunStore(tool_runs_settings().key_prefix)
     # The record's principal and key are the fire's own bound identity's, so the record is
     # attributed and per-identity indexed exactly as a submit's is.
-    async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
+    async with client_ctx(RedisClient, tool_runs_settings().redis) as r:
         run_id = await reconcile.create_recorded_run(
             r, store, tool_name, principal=acting_principal(), key=acting_key()
         )
@@ -632,7 +546,7 @@ async def run_recorded(
     # terminal write lands BEFORE the pooled clients close, never leaving a completed run
     # stuck ``running`` to reconcile to ``lost``. The task reserves NO ``max_concurrent_runs``
     # slot (its capacity is the hook-run runtime's per-process ``max_workers`` slots), so its
-    # done-callback only clears the registry, never the submit door's ``_ACTIVE_RUNS`` count.
+    # done-callback only clears the registry, never the submit door's count of taken slots.
     # The run is still awaited INLINE, so ``propagate_failure`` re-raises a tool failure to
     # the caller exactly as a direct await would.
     task = asyncio.create_task(
@@ -646,7 +560,7 @@ async def run_recorded(
             acting_context=_SupervisedRunContext.capture(),
         )
     )
-    _enroll_supervisor(task)
+    _enroll_supervisor(task, _admitting_epoch())
     task.add_done_callback(_discard_supervisor)
     try:
         await task
@@ -733,7 +647,7 @@ async def drain_supervisors(
 
 def shutdown_drain_seconds() -> float:
     """The bound of a healthy :func:`_drain_supervisors`: the supervisors' terminal-write wait."""
-    return _pkg.tool_runs_settings().shutdown_drain_seconds
+    return tool_runs_settings().shutdown_drain_seconds
 
 
 @tai42_app.lifecycle.on_shutdown

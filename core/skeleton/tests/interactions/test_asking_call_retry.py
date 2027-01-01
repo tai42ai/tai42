@@ -24,7 +24,7 @@ from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.ask import waited_under
 from tai42_skeleton.interactions.ask.errors import InteractionCancelledError, InteractionTimeoutError
-from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY
+from tai42_skeleton.interactions.cancel_response import CANCEL_ANSWERED_BY
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.sessions.turn_wait import wait_for_input_turn
 from tai42_skeleton.sessions.log import LoggedEvent
@@ -33,7 +33,7 @@ from tai42_skeleton.tools.retry import dispatch_with_retry
 
 from .._fakes.scripted_session_log import logged, script_session_log
 from .._fakes.worker_task_door import TASK_TIMEOUT_SECONDS, serve_task_branches
-from .._interactions_store import await_add_event, configure_interactions_store
+from .._interactions_store import await_add_event, configure_interactions_store, wire_ask_client
 
 _WIDER = pytest.mark.parametrize("level", [RetryLevel.NOT_KNOWN, RetryLevel.RETURNED_FAILURE], ids=str)
 _EVERY_LEVEL = pytest.mark.parametrize("level", list(RetryLevel), ids=str)
@@ -52,7 +52,7 @@ class _Person:
 async def person(monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx) -> AsyncIterator[_Person]:
     """A person who answers each question as it is put, on the store ``ask`` writes to."""
     configure_interactions_store(monkeypatch)
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     monkeypatch.setattr(waited_under, "client_ctx", fake_client_ctx)
     store = InteractionStore(helper_module.interactions_settings().key_prefix)
     person = _Person()
@@ -137,7 +137,7 @@ async def test_a_call_whose_question_nobody_answers_in_time_is_made_once_and_ran
     monkeypatch: pytest.MonkeyPatch, fake_client_ctx, level: RetryLevel
 ) -> None:
     configure_interactions_store(monkeypatch)
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     outcomes: list[dict[str, Any]] = []
 
     async def asking() -> None:
@@ -152,7 +152,7 @@ async def test_a_call_cancelled_as_its_wait_is_noted_leaves_no_question_open(
     monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx
 ) -> None:
     configure_interactions_store(monkeypatch)
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     noting = asyncio.Event()
 
     async def note() -> None:

@@ -38,11 +38,12 @@ from tai42_contract.interactions import (
     declare_holder_caller_ask_landing,
     door_caller_ask_landing,
 )
-from tai42_contract.states import StateAttach, StateBinding, StateContext, SubjectCandidates
+from tai42_contract.states import StateAttach, StateBinding, StateContext, StateSubject, SubjectCandidates
 from tai42_contract.states.errors import OutcomeWriteRefusedError
 from tai42_contract.template import TemplatedText
 from tai42_kit.interactions.park_index import Waiter
 from tai42_kit.time_testing import poll_until, wait_reached
+from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.interactions import caller_questions as caller_questions_module
@@ -61,6 +62,8 @@ from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.operations import tools as tools_ops
+from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.keys import subject_keys_of
@@ -1364,3 +1367,33 @@ async def test_caller_resume_submitted_clean_resolves(store, fake_redis, fake_cl
     # The clean check let the resume drive to its terminal with the effective answer delivered.
     assert outcome.result["answer_received"] == {"slot": "9am"}
     assert captured["event"] == {"kind": "submitted"}  # the server RAN the submit check here too
+
+
+async def test_a_caller_resume_whose_submit_check_gives_an_invalid_update_shows_no_value_at_its_door(
+    store, fake_redis, fake_client_ctx, monkeypatch, caplog
+):
+    typed = "typed-by-a-person"
+    _wire_submitted(monkeypatch, fake_client_ctx, returns={"values": {"slot": [typed]}}, captured={})
+    await store.add(
+        fake_redis,
+        _reacting_caller_park(store, "i1", reactions=_SUBMITTED_REACTIONS, schema=_SUBMITTED_SCHEMA),
+        idle_ttl=86400,
+        to="caller",
+    )
+    resume = {
+        "title": "interactions",
+        "module": "tai42_skeleton.tools.builtin.interactions",
+        "include": ["resume_parked"],
+    }
+    subject = StateSubject(target_kind="agent", target_name="a", kind="person", key="pA")
+    async with instance.app.app_context(Manifest.model_validate({"tools": [resume]})):
+        with state_context(visit_state_context()), pytest.raises(OperationFailedError) as answered:
+            await tools_ops.run_tool("resume_parked", {"interaction_id": "i1", "payload": {"slot": typed}}, subject)
+
+    misfit = "reaction update values are not of the type of fields ['slot']"
+    assert misfit in answered.value.message
+    assert typed not in answered.value.message
+    # The door logs the failure with its traceback.
+    assert "run-tool 'resume_parked' raised during execution" in caplog.text
+    assert misfit in caplog.text
+    assert typed not in caplog.text

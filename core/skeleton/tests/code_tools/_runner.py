@@ -40,7 +40,8 @@ class Runner:
         self._platform = platform
         self._ids = itertools.count(1)
         self._waiting: dict[int, asyncio.Future[dict[str, Any]]] = {}
-        self._tasks = [asyncio.create_task(self._read_messages()), asyncio.create_task(self._read_stderr())]
+        self._messages_read = asyncio.create_task(self._read_messages())
+        self._stderr_read = asyncio.create_task(self._read_stderr())
 
     async def request(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """The whole answer to ``method``, its ``result`` or its ``error``."""
@@ -90,9 +91,9 @@ class Runner:
             with contextlib.suppress(ProcessLookupError):
                 self.process.kill()
         await self.exit_status()
-        for task in self._tasks:
-            task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._messages_read.cancel()
+        # A process a call started may hold the runner's stderr after the runner has ended.
+        await asyncio.gather(self._messages_read, self._stderr_read, return_exceptions=True)
 
     async def exit_status(self) -> int | None:
         """The status the runner ended with, once it has."""

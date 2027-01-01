@@ -24,7 +24,7 @@ from tai42_skeleton.interactions.origin import reset_interaction_origin, set_int
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.client_ctx import client_ctx_recording
-from .._interactions_store import await_add_event, configure_interactions_store
+from .._interactions_store import await_add_event, configure_interactions_store, wire_ask_client
 from .conftest import text_request
 
 
@@ -360,7 +360,7 @@ async def test_write_read_mark_cycle(fake_redis):
 
 
 async def test_ask_blocks_until_answer(monkeypatch, fake_redis, fake_client_ctx):
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     store = InteractionStore(helper_module.interactions_settings().key_prefix)
 
     async def answer_when_asked() -> None:
@@ -387,7 +387,7 @@ async def test_ask_blocks_until_answer(monkeypatch, fake_redis, fake_client_ctx)
 async def test_ask_sensitive_returns_secret_value(monkeypatch, fake_redis, fake_client_ctx):
     # A sensitive ask hands the caller the answer WRAPPED: the real value is reached
     # only through ``reveal()``, and repr/str never expose it.
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     store = InteractionStore(helper_module.interactions_settings().key_prefix)
 
     async def answer_when_asked() -> None:
@@ -438,7 +438,7 @@ async def _answer_and_report_origin(fake_redis, store) -> str | None:
 
 async def test_ask_stamps_origin_from_bound_context(monkeypatch, fake_redis, fake_client_ctx):
     # A question raised inside a bound run carries that run's origin on its durable record.
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     store = InteractionStore(helper_module.interactions_settings().key_prefix)
 
     token = set_interaction_origin("run-42")
@@ -452,7 +452,7 @@ async def test_ask_stamps_origin_from_bound_context(monkeypatch, fake_redis, fak
 
 async def test_ask_origin_none_outside_bound_context(monkeypatch, fake_redis, fake_client_ctx):
     # Outside any bound run the origin is None (an unattributed ask).
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     store = InteractionStore(helper_module.interactions_settings().key_prefix)
 
     answerer = asyncio.create_task(_answer_and_report_origin(fake_redis, store))
@@ -461,7 +461,7 @@ async def test_ask_origin_none_outside_bound_context(monkeypatch, fake_redis, fa
 
 
 async def test_ask_times_out(monkeypatch, fake_client_ctx):
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
+    wire_ask_client(monkeypatch, fake_client_ctx)
     with pytest.raises(helper_module.InteractionTimeoutError):
         await ask("no one answers", timeout=0.05)
 
@@ -478,7 +478,7 @@ async def test_ask_zero_timeout_raises_before_redis(monkeypatch):
     # Redis BLPOP treats 0 as "block forever", so a non-positive budget must
     # raise ValueError up front — before any redis connection is opened.
     calls: list = []
-    monkeypatch.setattr(helper_module, "client_ctx", client_ctx_recording(calls))
+    wire_ask_client(monkeypatch, client_ctx_recording(calls))
     with pytest.raises(ValueError, match="timeout must be positive"):
         await ask("too impatient", timeout=0)
     assert calls == []

@@ -55,11 +55,11 @@ async def deployment(manifest_path: str | None = None) -> AsyncIterator[Manifest
     if manifest_path is not None:
         os.environ["TAI_MANIFEST_PATH"] = manifest_path
 
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
     from tai42_skeleton.manifest.refusals import InvalidManifestError
 
     try:
-        app = instance.app
+        app = build_app()
     except ImportError as exc:
         raise click.ClickException(str(exc)) from exc
     try:

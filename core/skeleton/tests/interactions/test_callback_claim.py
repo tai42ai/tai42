@@ -20,11 +20,11 @@ from tai42_contract.interactions import (
 from tai42_skeleton.channels import inbound
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.drawn_replies import DrawnReplies
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions import callback_claim, reaction, reaction_failed
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
+from tai42_skeleton.interactions.cancel_response import ask_withdrawn_text
 from tai42_skeleton.interactions.expiry import EXPIRY_ANSWERED_BY
-from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.hooks_manager import RecordingHooksManager
@@ -376,7 +376,7 @@ async def test_a_refused_reply_s_notice_goes_on_the_route_the_question_went_on(w
 
     monkeypatch.setattr(inbound, "send_participant_notice", _notice)
     monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: SimpleNamespace(get_route=_route))
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", RecordingHooksManager)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", RecordingHooksManager)
     await _ask(wired, AnswerFormat.CONFIRM, channel="fakechan", sender_identity="op-1", route_name="line-a")
     store = _Correlations()
 

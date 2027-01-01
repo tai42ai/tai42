@@ -29,7 +29,7 @@ from tai42_contract.tools import RunDelivery, run_delivery
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 from tai42_kit.interactions.park_wait import give_up, unbound_failure
 
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.interactions.bound_raise import log_raise_and_go_on_at_bound
 from tai42_skeleton.interactions.continuation import giveup_drive_value
 from tai42_skeleton.interactions.continuation_due import clear_due, ticket_stands

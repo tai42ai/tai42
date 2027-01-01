@@ -43,7 +43,7 @@ from tai42_skeleton.app.facets import (
     VersioningFacet,
     WebhookVerifiersFacet,
 )
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
+from tai42_skeleton.app.lifecycle.mixin import TaiMCPLifecycleMixin
 from tai42_skeleton.app.media_facet import MediaFacet
 from tai42_skeleton.app.ownership_facet import OwnershipFacet
 from tai42_skeleton.app.serving_core import ServingCore, record_sse_surface, record_streamable_http_surface

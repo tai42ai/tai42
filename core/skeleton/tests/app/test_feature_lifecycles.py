@@ -21,7 +21,7 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.conversations import delivery_sweep as delivery_sweep_module
-from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME
+from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace import advisories
 

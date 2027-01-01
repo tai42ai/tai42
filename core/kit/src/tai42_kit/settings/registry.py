@@ -2,23 +2,16 @@
 
 A UI can list the env-configurable groups from this data without importing live model classes.
 
-A subclass self-registers through ``TaiBaseSettings.__pydantic_init_subclass__``
-(base.py). This module holds the storage and the extraction that turns a model's
-``model_fields`` into JSON-safe field metadata.
-
-The groups are one part of what :mod:`~tai42_kit.settings.registrations` takes and puts back. A group
-such a restore took out registers again with :func:`register_settings_again`.
+This module holds the storage and the extraction that turns a model's ``model_fields`` into
+JSON-safe field metadata.
 """
 
 import enum
 import inspect
 import json
-import sys
 import types
-from collections.abc import Callable, Collection, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from datetime import timedelta
-from operator import attrgetter
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, Union, cast, get_args, get_origin
 
@@ -26,8 +19,8 @@ from pydantic import AliasChoices, BaseModel, PrivateAttr, TypeAdapter
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from tai42_kit.settings.base import ReloadClass
 from tai42_kit.settings.default_namespace import TAI_DEFAULT_ENV_PREFIX
+from tai42_kit.settings.field_values import ReloadClass
 from tai42_kit.typed_stored_refs import field_annotation, names_stored_refs, refused_position
 
 if TYPE_CHECKING:
@@ -86,7 +79,7 @@ class SettingsClassInfo(BaseModel):
     env_prefix: str
     # Whether the group declares its ``env_prefix`` owned (``TaiBaseSettings.env_prefix_owned``).
     env_prefix_owned: bool
-    # The group's env-reader description, made at the extraction; never part of the plain data.
+    # The group's env-reader description, set by what extracted the class; never part of the plain data.
     _env_reader: "EnvReader | None" = PrivateAttr(default=None)
     # The class itself, set at the extraction; never part of the plain data.
     _settings_class: type[BaseSettings] | None = PrivateAttr(default=None)
@@ -487,17 +480,12 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
         env_prefix=env_prefix,
         env_prefix_owned=prefix_owned,
     )
-    # Imported here: the env-reader module reads this module's helpers at load.
-    from tai42_kit.settings.reader_descriptions import _describe
-
-    types_by_name = {field.name: field.type for field in fields if field.nested_group is None}
-    info._env_reader = _describe(cls, lambda name, _field_info: types_by_name[name])
     info._settings_class = cls
     return info
 
 
 def _env_reader_of(info: SettingsClassInfo) -> "EnvReader":
-    """The env-reader description of an extracted class; raises for an info no extraction made."""
+    """The env-reader description of an extracted class; raises for an info none was set on."""
     if info._env_reader is None:
         raise RuntimeError(f"settings group {info.qualname} carries no env-reader description")
     return info._env_reader
@@ -510,29 +498,12 @@ def _settings_class_of(info: SettingsClassInfo) -> type[BaseSettings]:
     return info._settings_class
 
 
-def _register(cls: type[BaseSettings]) -> None:
-    """Register (or replace) a settings class in the registry by qualified name.
-
-    Every :func:`on_settings_registered` listener is then called with the registration, and every
-    :func:`~tai42_kit.settings.on_env_reader_described` listener with the group's env-reader
-    description, before the respawn-class bind below reads the env, so a listener that edits the
-    process env edits what the bind reads. A listener's exception propagates out of the class
-    definition.
-    While the respawn-class env is bound, each respawn-class field of ``cls`` whose env var is not
-    yet bound is bound under the process env as it is now; a var already bound (a re-import's
-    re-registration, a second class naming the same var) keeps its first binding.
-    """
-    info = _extract(cls)
-    _REGISTRY[_qualname(cls)] = info
-    _TAKEN_OUT.pop(_qualname(cls), None)
+def _enter(info: SettingsClassInfo) -> None:
+    """Put the group in the table, replacing the one of its qualified name, then call every listener with a copy."""
+    _REGISTRY[info.qualname] = info
+    _TAKEN_OUT.pop(info.qualname, None)
     for listener in _REGISTRATION_LISTENERS:
         listener(info.model_copy(deep=True))
-    from tai42_kit.settings.reader_descriptions import _notify
-
-    _notify(_env_reader_of(info))
-    from tai42_kit.settings.respawn_class_env import _bind_registered
-
-    _bind_registered(info)
 
 
 def on_settings_registered(listener: Callable[[SettingsClassInfo], None]) -> Callable[[SettingsClassInfo], None]:
@@ -547,15 +518,6 @@ def on_settings_registered(listener: Callable[[SettingsClassInfo], None]) -> Cal
     return listener
 
 
-def _clear_registry() -> None:
-    """Drop every registration and the bound respawn-class env — for tests only."""
-    from tai42_kit.settings.respawn_class_env import unbind_respawn_class_env
-
-    _REGISTRY.clear()
-    _TAKEN_OUT.clear()
-    unbind_respawn_class_env()
-
-
 def _group_registrations() -> dict[str, SettingsClassInfo]:
     """The settings groups registered now, keyed as the registry."""
     return dict(_REGISTRY)
@@ -566,63 +528,6 @@ def _restore_group_registrations(before: Mapping[str, SettingsClassInfo]) -> Non
     _TAKEN_OUT.update({name: _settings_class_of(info) for name, info in _REGISTRY.items() if name not in before})
     _REGISTRY.clear()
     _REGISTRY.update(before)
-
-
-def register_settings_again(packages: Collection[str]) -> None:
-    """Register every group a restore took out whose module lies in one of ``packages`` and is still imported.
-
-    ``packages`` are top-level package names. A module that stays cached defines its classes once, so an
-    import of it registers nothing. Each registration is a definition's own: the listeners are called
-    and the respawn-class fields bound. A class its module holds no more, or whose module is
-    imported no more, is let go of unregistered.
-    """
-    for name, cls in list(_TAKEN_OUT.items()):
-        if cls.__module__.partition(".")[0] not in packages:
-            continue
-        del _TAKEN_OUT[name]
-        module = sys.modules.get(cls.__module__)
-        try:
-            held = attrgetter(cls.__qualname__)(module)
-        except AttributeError:
-            continue
-        if held is cls:
-            _register(cls)
-
-
-@contextmanager
-def registrations_kept() -> Iterator[None]:
-    """Run the block; on exit the settings package's registrations are again those of entry — for tests only.
-
-    The entry registrations come back without a listener being called.
-    """
-    from tai42_kit.settings.registrations import restore_settings_registrations, settings_registrations
-
-    saved, taken_out = settings_registrations(), dict(_TAKEN_OUT)
-    try:
-        yield
-    finally:
-        restore_settings_registrations(saved)
-        _TAKEN_OUT.clear()
-        _TAKEN_OUT.update(taken_out)
-
-
-@contextmanager
-def registered_only(*settings_classes: type[BaseSettings]) -> Iterator[None]:
-    """Hold a registry of ``settings_classes`` alone for the block, then put the earlier one back — for tests only.
-
-    The bound respawn-class env is dropped before the block and after it; the earlier registrations
-    come back without a listener being called.
-    """
-    from tai42_kit.settings.respawn_class_env import unbind_respawn_class_env
-
-    try:
-        with registrations_kept():
-            _clear_registry()
-            for cls in settings_classes:
-                _register(cls)
-            yield
-    finally:
-        unbind_respawn_class_env()
 
 
 def _registered_infos() -> list[SettingsClassInfo]:

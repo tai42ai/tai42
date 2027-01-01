@@ -223,7 +223,6 @@ def admitted_job() -> Iterator[None]:
     the serving generation's work, and its own loop's end releases what it kept. Every job holds
     one monitoring backend for its run.
     """
-    # The epoch and the app instance import this module as they load, so both are imported at call time.
     from tai42_skeleton.app.epoch import current_epoch
     from tai42_skeleton.app.instance import bound_serving_loop
 

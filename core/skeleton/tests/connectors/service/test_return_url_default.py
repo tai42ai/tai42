@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 from tai42_contract.connectors.service import StartConnectResult
 
-from tai42_skeleton.connectors.service.connection_service import patch_sub_services, start_connect, start_reconnect
+from tai42_skeleton.connectors.service.connection_service.patch import patch_sub_services
+from tai42_skeleton.connectors.service.connection_service.start import start_connect, start_reconnect
 from tai42_skeleton.connectors.service.connection_service.validation import _validate_return_url
 
 from ..conftest import CID, OWNER, make_oauth_record
@@ -23,7 +24,7 @@ def test_an_omitted_return_url_resolves_to_the_declared_connectors_path():
 
 
 async def test_start_connect_without_return_url_lands_on_the_declared_page(harness):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     result = await start_connect(
         owner=OWNER,
         connector_id="acme",
@@ -37,7 +38,7 @@ async def test_start_connect_without_return_url_lands_on_the_declared_page(harne
 
 
 async def test_start_reconnect_without_return_url_lands_on_the_declared_page(harness):
-    _, records, _, flows, _, _ = harness
+    records, _, flows, _, _ = harness
     records[CID] = make_oauth_record()
     result = await start_reconnect(connection_id=CID, way=None, fields={}, return_url=None, origin=ORIGIN)
     assert isinstance(result, StartConnectResult)
@@ -45,7 +46,7 @@ async def test_start_reconnect_without_return_url_lands_on_the_declared_page(har
 
 
 async def test_patch_consent_without_return_url_lands_on_the_declared_page(harness):
-    _, records, _, flows, _, _ = harness
+    records, _, flows, _, _ = harness
     records[CID] = make_oauth_record(
         connection_id=CID, enabled_sub_services=["mail"], granted_scopes=["mail.read", "mail.send"]
     )

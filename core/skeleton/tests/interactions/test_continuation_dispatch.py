@@ -160,10 +160,10 @@ async def test_reaper_emits_ask_expired_unanswered_with_payload(wired, captured,
     # ``interactions_ask_expired_unanswered`` event carrying the interaction/group ids,
     # the delivery channel + recipient, and an ISO8601 UTC ``expired_at`` — alongside
     # the continuation the reaper still fires.
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     past = datetime.now(UTC) - timedelta(seconds=1)
     req = InteractionRequest(
         interaction_id="x1",
@@ -203,10 +203,10 @@ async def test_reaper_emits_ask_expired_unanswered_with_payload(wired, captured,
 async def test_reaper_emits_null_channel_recipient_when_unset(wired, captured, monkeypatch):
     # A studio-inbox-only park (no channel/recipient) still emits — the two fields ride
     # as ``None`` rather than being dropped.
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     past = datetime.now(UTC) - timedelta(seconds=1)
     await wired.store.add(
         wired.fake, async_req(wired.store, iid="n1", expiry_at=past), idle_ttl=86400, continuation_fingerprint="fp-1"
@@ -223,9 +223,9 @@ async def test_reaper_emits_null_channel_recipient_when_unset(wired, captured, m
 async def test_reaper_hooks_failure_does_not_break_continuation_fire(wired, captured, monkeypatch):
     # A hooks-manager failure on the expiry event is swallowed: the reaper still claims
     # the park and fires its continuation, and the pass reports the fire.
-    from tai42_skeleton.hooks import cache as hooks_cache
+    from tai42_skeleton.hooks import manager_reach
 
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", FailingHooksManager)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", FailingHooksManager)
     past = datetime.now(UTC) - timedelta(seconds=1)
     await wired.store.add(
         wired.fake, async_req(wired.store, iid="h1", expiry_at=past), idle_ttl=86400, continuation_fingerprint="fp-1"

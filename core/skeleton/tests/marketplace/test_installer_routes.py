@@ -18,10 +18,10 @@ import pytest
 from tai42_contract.plugins import PluginSpec
 
 from tai42_skeleton.app.mount_map import MountMapError
-from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
+from tai42_skeleton.app.route_registry.metadata import CrossOwnerRouteCollisionError
 from tai42_skeleton.app.route_shapes import parse_shape
 from tai42_skeleton.config.errors import UnstartableConfigError
-from tai42_skeleton.config.service import PersistedChange
+from tai42_skeleton.config.service.results import PersistedChange
 from tai42_skeleton.marketplace import candidate as candidate_module
 from tai42_skeleton.marketplace.errors import (
     ConnectorDeclarationError,

@@ -34,8 +34,12 @@ from tai42_skeleton.app import server as server_module
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.interactions import visit as visit_module
-from tai42_skeleton.operations import tool_runs as ops
-from tai42_skeleton.operations.tool_runs import ToolRunStore
+from tai42_skeleton.operations.tool_runs import capacity
+from tai42_skeleton.operations.tool_runs.doors import list_tool_runs
+from tai42_skeleton.operations.tool_runs.in_flight import _SUPERVISORS
+from tai42_skeleton.operations.tool_runs.reconcile import _reconcile_lost_with_liveness
+from tai42_skeleton.operations.tool_runs.store import ToolRunStore
+from tai42_skeleton.operations.tool_runs.supervisor import _drain_supervisors, _refresh_liveness_loop
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers import tool_runs as router
 from tai42_skeleton.routers import tools as tools_router
@@ -47,6 +51,7 @@ from .._fakes.client_ctx import client_ctx_raising
 from .._fakes.function_tool import function_tool_running
 from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
+from .._fakes.tool_runs_wiring import wire_tool_runs
 from .._http_requests import http_request, path_params_request
 from .._http_responses import response_data, response_error, response_json
 from ._json_body_stand_in import json_body_stand_in
@@ -112,11 +117,9 @@ def wired(monkeypatch):
 
     clock = {"t": datetime(2026, 1, 1, tzinfo=UTC)}
 
-    monkeypatch.setattr(ops, "client_ctx", ctx)
-    monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
-    monkeypatch.setattr(ops, "_now", lambda: clock["t"])
+    wire_tool_runs(monkeypatch, client_ctx=ctx, settings=settings, now=lambda: clock["t"])
     # Isolate the per-worker concurrency counter per test (auto-restored).
-    monkeypatch.setattr(ops, "_ACTIVE_RUNS", 0)
+    monkeypatch.setattr(capacity, "_ACTIVE_RUNS", 0)
 
     def install_tools(registered: set[str] | None = None) -> RunnableTools:
         # The submit door resolves the name against the registry up front; the default set
@@ -139,13 +142,13 @@ def wired(monkeypatch):
     )
 
     # No supervisor may outlive the test — cancel any that gated open.
-    for task in list(ops._SUPERVISORS):
+    for task in list(_SUPERVISORS):
         task.cancel()
 
 
 async def _drain() -> None:
     """Run every spawned supervisor to completion (they self-remove on done)."""
-    tasks = list(ops._SUPERVISORS)
+    tasks = list(_SUPERVISORS)
     if tasks:
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), WAIT_TIMEOUT_S)
 
@@ -181,7 +184,7 @@ async def test_a_submit_with_a_retry_choice_it_does_not_know_is_400_and_records_
     resp = await router.submit_run(_post(b'{"tool_name": "alpha", "retry": "always"}'))
     assert resp.status_code == 400
     assert response_error(resp) == "'retry' must be one of: never, never_reached, not_known, returned_failure"
-    assert await ops.list_tool_runs("alpha") == []
+    assert await list_tool_runs("alpha") == []
 
 
 async def test_submit_poll_succeeded_round_trip(wired):
@@ -355,7 +358,7 @@ async def test_unknown_tool_is_rejected_404_before_a_record_is_created(wired):
     resp = await router.submit_run(_post(b'{"tool_name": "nope", "arguments": {}}'))
     assert resp.status_code == 404
     assert "unknown tool" in response_error(resp)
-    assert list(ops._SUPERVISORS) == []
+    assert list(_SUPERVISORS) == []
 
 
 # -- supervisor task failure surfaces at completion time ---------------------
@@ -372,7 +375,7 @@ async def test_supervisor_setup_failure_is_logged_loudly(wired, caplog):
 
     resp = await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}'))
     assert resp.status_code == 202  # the record was created before the supervisor ran
-    wired.monkeypatch.setattr(ops, "client_ctx", boom_ctx)
+    wire_tool_runs(wired.monkeypatch, client_ctx=boom_ctx)
     with caplog.at_level("ERROR"):
         await _drain()
     assert "supervisor task failed" in caplog.text
@@ -389,7 +392,7 @@ async def test_concurrency_cap_returns_503_then_frees_slot(wired):
     tools = wired.install_tools(registered={"slow"})
     tools.result = "ok"
     tools.gate = asyncio.Event()
-    wired.monkeypatch.setattr(ops, "tool_runs_settings", lambda: ToolRunsSettings(max_concurrent_runs=1))
+    wire_tool_runs(wired.monkeypatch, settings=ToolRunsSettings(max_concurrent_runs=1))
 
     first = await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}'))
     assert first.status_code == 202
@@ -402,7 +405,7 @@ async def test_concurrency_cap_returns_503_then_frees_slot(wired):
     # Release the first run and drain it; its done-callback returns the slot.
     tools.gate.set()
     await _drain()
-    assert ops._ACTIVE_RUNS == 0
+    assert capacity._ACTIVE_RUNS == 0
 
     third = await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}'))
     assert third.status_code == 202
@@ -415,13 +418,13 @@ async def test_create_run_failure_returns_the_concurrency_slot(wired):
     # refused.
     wired.install_tools(registered={"alpha"})
 
-    wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_raising(RuntimeError, "redis down"))
+    wire_tool_runs(wired.monkeypatch, client_ctx=client_ctx_raising(RuntimeError, "redis down"))
     with pytest.raises(RuntimeError, match="redis down"):
         await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}'))
-    assert ops._ACTIVE_RUNS == 0
+    assert capacity._ACTIVE_RUNS == 0
 
     # A follow-up submit against a working store is accepted, proving the slot came back.
-    wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(wired.fake))
+    wire_tool_runs(wired.monkeypatch, client_ctx=client_ctx_yielding(wired.fake))
     resp = await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}'))
     assert resp.status_code == 202
     await _drain()
@@ -438,16 +441,16 @@ async def test_drain_supervisors_records_failed_shutdown_and_drains(wired):
     tools.gate = asyncio.Event()  # never set — the run is in flight at drain
     run_id = response_data(await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}')))["run_id"]
     await asyncio.sleep(0)  # let the supervisor reach the gate
-    assert [t for t in ops._SUPERVISORS if not t.done()]
+    assert [t for t in _SUPERVISORS if not t.done()]
 
-    await ops._drain_supervisors()
+    await _drain_supervisors()
     await asyncio.sleep(0)  # let the done-callbacks settle
 
     record = await wired.store.get_run(wired.fake, run_id)
     assert record["status"] == "failed"
     assert record["error"] == "the server is shutting down before the tool-run completed"
     assert record["finished_at"]
-    assert set() == ops._SUPERVISORS
+    assert set() == _SUPERVISORS
 
 
 async def test_drain_supervisors_does_not_overwrite_a_pre_lost_record(wired, caplog):
@@ -464,13 +467,13 @@ async def test_drain_supervisors_does_not_overwrite_a_pre_lost_record(wired, cap
     assert response_data(await router.get_run(path_params_request(run_id=run_id)))["status"] == "lost"
 
     with caplog.at_level("WARNING"):
-        await ops._drain_supervisors()
+        await _drain_supervisors()
         await asyncio.sleep(0)
 
     record = await wired.store.get_run(wired.fake, run_id)
     assert record["status"] == "lost"  # not overwritten
     assert "one-way lost" in caplog.text
-    assert set() == ops._SUPERVISORS
+    assert set() == _SUPERVISORS
 
 
 # -- request-validation parity with the sync route --------------------------
@@ -607,7 +610,7 @@ async def test_reconcile_reflects_real_terminal_when_cas_loses_the_race(wired):
         wired.settings.result_ttl_seconds,
     )
     stale = {"tool_name": "alpha", "status": "running", "started_at": wired.clock["t"].isoformat()}
-    reconciled = await ops._reconcile_lost_with_liveness(
+    reconciled = await _reconcile_lost_with_liveness(
         wired.fake, wired.store, "r1", stale, False, wired.settings.result_ttl_seconds
     )
     assert reconciled["status"] == "succeeded"
@@ -632,7 +635,7 @@ async def test_liveness_refresher_survives_a_transient_refresh_error():
     redis = _FlakyOnceRedis()
     settings = ToolRunsSettings(liveness_ttl_seconds=1)  # cadence ~0.33s
     task = asyncio.create_task(
-        ops._refresh_liveness_loop(
+        _refresh_liveness_loop(
             redis,
             store,
             "r1",
@@ -666,8 +669,8 @@ async def test_list_missing_tool_name_400(wired):
 
 
 async def test_list_order_and_trim_to_limit(wired):
-    wired.monkeypatch.setattr(ops, "tool_runs_settings", lambda: ToolRunsSettings(recent_runs_limit=3))
-    settings = ops.tool_runs_settings()
+    settings = ToolRunsSettings(recent_runs_limit=3)
+    wire_tool_runs(wired.monkeypatch, settings=settings)
     store = ToolRunStore(settings.key_prefix)
     base = wired.clock["t"]
     for i in range(5):
@@ -860,8 +863,8 @@ async def test_restricted_list_stays_complete_when_shared_window_saturated(wired
     # would evict it once other identities flood past the cap. Its per-key index
     # keeps it, so its list stays complete — proving a per-key index, not a
     # post-filter over the shared window.
-    wired.monkeypatch.setattr(ops, "tool_runs_settings", lambda: ToolRunsSettings(recent_runs_limit=3))
-    settings = ops.tool_runs_settings()
+    settings = ToolRunsSettings(recent_runs_limit=3)
+    wire_tool_runs(wired.monkeypatch, settings=settings)
     store = ToolRunStore(settings.key_prefix)
 
     async def seed(run_id: str, own_id: str, score: float) -> None:
@@ -941,8 +944,7 @@ async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
     fake = FakeRedis(clock=time.monotonic)
     settings = ToolRunsSettings(liveness_ttl_seconds=1)
 
-    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
+    wire_tool_runs(monkeypatch, client_ctx=client_ctx_yielding(fake), settings=settings)
 
     def slow_sync(x: int) -> dict:
         # Block the worker thread well past the 1s liveness TTL, then echo so the
@@ -973,7 +975,7 @@ async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
         assert data["result"] == {"echo": 9}
     finally:
         # No supervisor may outlive the test.
-        for task in list(ops._SUPERVISORS):
+        for task in list(_SUPERVISORS):
             task.cancel()
 
 

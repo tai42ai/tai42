@@ -19,7 +19,7 @@ from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import PATH_COVERAGE_VECTORS, PATTERN_OPEN_PREFIX_VECTORS, JqAuthContext
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tests._route_generations import ProbeRoute, commit_generation
 
 from tai42_skeleton.access_control import policy as policy_module
@@ -32,7 +32,7 @@ from tai42_skeleton.access_control.role_gate import resolve_route_meta
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
 
 from .._fakes.caller_identity import bound_caller_identity
@@ -591,7 +591,7 @@ async def test_a_preset_shared_or_unshared_after_a_warm_projection_counts_at_onc
     async def usable_preset_names() -> set[str]:
         return set(usable)
 
-    env.mp.setattr("tai42_skeleton.operations.presets.ownership.usable_preset_names", usable_preset_names)
+    env.mp.setattr("tai42_skeleton.presets.usable.usable_preset_names", usable_preset_names)
     env.mp.setattr(instance.app.preset_manager, "preset_origin", lambda name: name if name == "saved" else None)
     env.pg.add_policy("u1", scopes=["s"])
     if through == "door":
@@ -614,7 +614,7 @@ async def test_sub_mcp_restore_invalidates_a_warm_projection(env: _Env, bound_ap
     # chokepoint, whose wired listener invalidates the policy cache: the next projection
     # reads the restored mount instead of the warm one.
 
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import _invalidate_policy_cache
     from tai42_skeleton.backup.sections import _import_sub_mcp
     from tai42_skeleton.sub_mcp import service as sub_mcp_service
     from tai42_skeleton.sub_mcp import store as sub_mcp_store
@@ -630,7 +630,7 @@ async def test_sub_mcp_restore_invalidates_a_warm_projection(env: _Env, bound_ap
     env.mp.setattr(projection, "_sub_mcp_routes", sub_mcp_store.get_sub_mcp_store().list_routes)
     env.mp.setattr(bound_app, "sub_app", SimpleNamespace(mcp_sub_app_router=_Router()), raising=False)
     env.mp.setattr(sub_mcp_service, "_mount_change_listeners", [])
-    sub_mcp_service.on_mount_changed(instance._invalidate_policy_cache)
+    sub_mcp_service.on_mount_changed(_invalidate_policy_cache)
 
     env.pg.add_policy("u1", scopes=["mcp-app"])
     env.pg.add_route(sub_mcp_mount_url("relay"), "mcp-app")
@@ -890,8 +890,8 @@ async def test_a_storage_or_templates_grant_reaches_its_row_of_doors(env: _Env, 
     import tai42_skeleton.routers.storage_presence
     import tai42_skeleton.routers.templates  # noqa: F401
     from tai42_skeleton.access_control import role_grants as role_grants_module
+    from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
     from tai42_skeleton.access_control.role_gate import reset_route_index
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 
     async def _grants(role_name: str, version: int) -> dict[str, str]:
         return {tag: level}
@@ -912,8 +912,8 @@ async def test_a_role_granting_hooks_and_not_doors_projects_the_door_registry(en
     import tai42_skeleton.routers.doors
     import tai42_skeleton.routers.hooks  # noqa: F401
     from tai42_skeleton.access_control import role_grants as role_grants_module
+    from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
     from tai42_skeleton.access_control.role_gate import reset_route_index
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 
     async def _grants(role_name: str, version: int) -> dict[str, str]:
         return {"hooks": "read"}
@@ -933,7 +933,7 @@ async def test_a_role_granting_hooks_and_not_doors_projects_the_door_registry(en
 def test_the_projection_walks_the_api_routes_the_committed_generation_serves() -> None:
     # A reload dropped a route: the map keeps it, the projection's walk leaves it out.
     from tai42_skeleton.access_control import projection
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     commit_generation(route_registry, ProbeRoute("/api/probe-kept"), ProbeRoute("/api/probe-dropped"))
     commit_generation(route_registry, ProbeRoute("/api/probe-kept"), ProbeRoute("/probe-outside-api"))

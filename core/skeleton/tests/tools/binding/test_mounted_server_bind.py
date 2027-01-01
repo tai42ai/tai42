@@ -32,9 +32,9 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 import tai42_skeleton.connectors.managed_listing as listing_module
 from tai42_skeleton.app.applied_env import applied_env_keys
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.lifecycle import component_import, mcp_probe, mcp_reload
+from tai42_skeleton.app.lifecycle import mcp_probe, mcp_reload
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.connectors import entry_settings
+from tai42_skeleton.connectors import entry_settings, mounted_servers
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.connectors.store.mounted_settings_store import MountedServerSettings
@@ -96,13 +96,13 @@ class _Deployment:
             self.kept[title] = tools
             return KeptListing(title, connector_id, tools, datetime.now(UTC))
 
-        for module in (component_import, listing_module, mcp_probe, mcp_reload):
+        for module in (mounted_servers, listing_module, mcp_probe, mcp_reload):
             monkeypatch.setattr(module, "listing_store_configured", lambda: True)
         for module in (listing_module, mcp_probe):
             monkeypatch.setattr(module, "read_kept_listing", read_kept)
-        monkeypatch.setattr(component_import, "read_all_listings", read_all)
-        monkeypatch.setattr(component_import, "read_connector_listings", read_connectors)
-        monkeypatch.setattr(component_import, "read_mounted_settings", read_settings)
+        monkeypatch.setattr(mounted_servers, "read_all_listings", read_all)
+        monkeypatch.setattr(mounted_servers, "read_connector_listings", read_connectors)
+        monkeypatch.setattr(mounted_servers, "read_mounted_settings", read_settings)
         monkeypatch.setattr(listing_module, "keep_listing", keep)
         monkeypatch.setattr(app.clients, "client_ctx", self._client)
 
@@ -180,7 +180,7 @@ def test_a_server_serves_its_tools_under_its_connectors_name_and_is_known_by_its
     deployment.kept["acme"] = _tools("send")
     listed = registry.list_installed_connectors_staged
     monkeypatch.setattr(
-        component_import,
+        mounted_servers,
         "list_installed_connectors_staged",
         lambda: [replace(entry, name="notes") for entry in listed()],
     )
@@ -199,7 +199,7 @@ def test_a_call_of_a_servers_tool_acts_by_the_servers_connector(deployment, monk
     deployment.kept["acme"] = _tools("send")
     listed = registry.list_installed_connectors_staged
     monkeypatch.setattr(
-        component_import,
+        mounted_servers,
         "list_installed_connectors_staged",
         lambda: [replace(entry, name="notes") for entry in listed()],
     )
@@ -373,8 +373,8 @@ def test_a_custom_record_is_served_from_the_start_and_follows_its_own_change(dep
     async def one(connector_id: str) -> CustomConnectorRecord | None:
         return next((record for record in records if record.connector_id == connector_id), None)
 
-    monkeypatch.setattr(component_import, "list_custom_connectors", every)
-    monkeypatch.setattr(component_import, "read_custom_connector", one)
+    monkeypatch.setattr(mounted_servers, "list_custom_connectors", every)
+    monkeypatch.setattr(mounted_servers, "read_custom_connector", one)
     deployment.kept["acme"] = _tools("send")
     deployment.kept[relay] = _tools("send")
 

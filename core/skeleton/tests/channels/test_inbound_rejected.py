@@ -27,7 +27,7 @@ from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOP
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 
 from .._fakes.hooks_manager import FailingHooksManager, RecordingHooksManager
 
@@ -81,7 +81,7 @@ def route_table(monkeypatch):
 async def test_notify_failure_is_swallowed_and_the_event_still_fires(register_channel, monkeypatch):
     channel = register_channel("fakechan", FailingNotifyChannel())
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
 
     # Best-effort: the notify fault never propagates out of the chokepoint.
     await notify_inbound_rejected(
@@ -102,7 +102,7 @@ async def test_notify_failure_is_swallowed_and_the_event_still_fires(register_ch
 async def test_emit_failure_is_swallowed_after_the_notice_is_sent(register_channel, monkeypatch):
     channel = register_channel("fakechan", NotifyRecordingChannel())
     hooks = FailingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
 
     # Best-effort: the hooks-manager fault never propagates out of the chokepoint.
     await notify_inbound_rejected(
@@ -125,7 +125,7 @@ async def test_emit_failure_is_swallowed_after_the_notice_is_sent(register_chann
 async def test_unknown_channel_raises_before_any_emit(register_channel, monkeypatch):
     register_channel("fakechan", NotifyRecordingChannel())
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
 
     with pytest.raises(KeyError):
         await notify_inbound_rejected(
@@ -160,7 +160,7 @@ _ROUTE_WORDS = reply_texts_in(
 )
 async def test_each_refusal_notice_draws_the_route_words(register_channel, monkeypatch, route_table, reason, member):
     channel = register_channel("fakechan", NotifyRecordingChannel())
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: RecordingHooksManager())
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: RecordingHooksManager())
     # The identity arrives padded; the route is keyed by its canonical form.
     route_table.routes = {"line-a": _line(_ROUTE_WORDS)}
 
@@ -190,7 +190,7 @@ async def test_the_notice_is_in_the_message_s_language_then_the_route_s(
     register_channel, monkeypatch, route_table, hint, route_locale, notice
 ):
     channel = register_channel("fakechan", NotifyRecordingChannel())
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: RecordingHooksManager())
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: RecordingHooksManager())
     texts = ReplyTexts.model_validate({"rejected_too_large": {"it": "Troppo grande.", "es": "Demasiado grande."}})
     route_table.routes = {"line-a": _line(texts, locale=route_locale)}
 
@@ -209,7 +209,7 @@ async def test_the_notice_is_in_the_message_s_language_then_the_route_s(
 
 async def test_a_route_without_the_member_sends_the_built_in_notice(register_channel, monkeypatch, route_table):
     channel = register_channel("fakechan", NotifyRecordingChannel())
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: RecordingHooksManager())
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: RecordingHooksManager())
     route_table.routes = {"line-a": _line(reply_texts_in("es", rejected_too_large="Ese archivo es demasiado grande."))}
 
     await notify_inbound_rejected(
@@ -229,7 +229,7 @@ async def test_an_identity_with_no_route_warns_and_sends_the_built_in_notice(
 ):
     channel = register_channel("fakechan", NotifyRecordingChannel())
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     route_table.routes = {"line-a": _line(_ROUTE_WORDS, our_identity="op-2")}
 
     with caplog.at_level("WARNING", logger="tai42_skeleton.channels.inbound_rejection"):
@@ -253,7 +253,7 @@ async def test_a_deployment_without_a_routing_store_warns_and_sends_the_built_in
 ):
     channel = register_channel("fakechan", NotifyRecordingChannel())
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     manager = InMemoryConversationsManager(ConversationsSettings())
     monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: manager)
 
@@ -282,7 +282,7 @@ async def test_a_deployment_without_a_routing_store_warns_and_sends_the_built_in
 async def test_a_route_resolution_fault_propagates_before_any_send(register_channel, monkeypatch):
     channel = register_channel("fakechan", NotifyRecordingChannel())
     hooks = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: hooks)
     monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: _BrokenRoutesManager())
 
     with pytest.raises(RuntimeError, match="route store down"):
@@ -302,7 +302,7 @@ async def test_the_notice_names_the_route_that_serves_the_identity(
     register_channel, monkeypatch, route_table, identity, route_name
 ):
     register_channel("fakechan", NotifyRecordingChannel())
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", RecordingHooksManager)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", RecordingHooksManager)
     sent = []
 
     async def _notice(channel, channel_id, notification, *, route_name=None):

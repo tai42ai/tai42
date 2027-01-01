@@ -40,7 +40,7 @@ from mcp.types import ToolAnnotations
 from tai42_contract.tools import TOOL_META_PAUSES, TOOL_META_RUN_KIND
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
 from tai42_skeleton.manifest.curated_operation import CuratedOperation, KeptOut
 from tai42_skeleton.operations.registry import OperationRegistry, operation_registry
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 
     from tai42_contract.manifest import ApiToolsConfig
 
-    from tai42_skeleton.app.route_registry import RouteRegistry
+    from tai42_skeleton.app.route_registry.registry import RouteRegistry
     from tai42_skeleton.operations.registry import OperationMetadata
 
 logger = logging.getLogger(__name__)

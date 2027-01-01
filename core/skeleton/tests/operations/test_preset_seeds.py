@@ -38,12 +38,12 @@ from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.presets.create import PresetSeedRefusedError
 from tai42_skeleton.presets.seeds import PresetSeedRegistry
 from tai42_skeleton.presets.store import PresetStoreView
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
 from .._fakes.advisory_locks import FakeAdvisoryLocks
 from .._fakes.mcp_surface import presets_and_tools_removed_after
+from .._fakes.states_gate import set_states_service_gate
 from ..states.fake_service_store import FakeStatesStore
 from ..tools._binding_save_fixtures import TEMPLATE, binding
 
@@ -633,7 +633,7 @@ def test_a_seed_whose_fixed_kwargs_hold_the_mask_is_refused_by_name(versioning_p
 def test_a_seed_bound_to_a_state_that_does_not_exist_is_refused_by_name(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+            set_states_service_gate(monkeypatch, configured=True)
             service = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
             monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
             bound = binding(state="no-such-state", templates=[TEMPLATE])

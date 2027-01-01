@@ -40,6 +40,7 @@ from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.access_control import management, principal_lifecycle, roles
 from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path
+from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError, DeploymentPrincipalRemovalError
 from tai42_skeleton.operations import (
@@ -206,7 +207,7 @@ async def _write_role(user_id: str, role: str, *, disabled_too: bool) -> None:
         change += ", its disabled state left as it was"
     with _guarded_act_refusals_answered(user_id):
         try:
-            await roles.apply_role(user_id, role, change=change)
+            await apply_role(user_id, role, change=change)
         except KeyError as exc:
             raise BadRequestError(f"unknown role: {role!r}") from exc
 
@@ -337,7 +338,6 @@ async def read_principal_end(user_id: str) -> PrincipalEndView:
     require_admin(caller)
     if await access_control_store().get_principal(user_id) is None:
         raise NotFoundError(f"principal not found: {user_id!r}")
-    # The end's modules read the ownership registry off the app, whose server imports this module.
     from tai42_skeleton.ownership import principal_end
 
     reading = await principal_end.read_principal_end(user_id)

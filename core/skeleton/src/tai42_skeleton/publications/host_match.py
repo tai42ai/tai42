@@ -8,7 +8,7 @@ from typing import Final
 from tai42_contract.publications import PublicationVersionBody
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.publications.bodies import APP_KIND, read_body
 from tai42_skeleton.publications.kinds import PLATFORM_KINDS
 from tai42_skeleton.publications.names import can_be_custom_domain

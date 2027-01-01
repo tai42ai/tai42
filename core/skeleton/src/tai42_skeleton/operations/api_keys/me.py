@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import tai42_skeleton.operations.api_keys as _pkg
-from tai42_skeleton.access_control.projection import ProjectionResult, synthetic_full_projection
+from tai42_skeleton.access_control.projection import ProjectionResult, build_projection, synthetic_full_projection
 from tai42_skeleton.operations import operation
 
 
@@ -37,4 +36,4 @@ async def get_me(
     """
     if user_id is None:
         return synthetic_full_projection()
-    return await _pkg.build_projection(user_id, effective_scopes or [], claims or {})
+    return await build_projection(user_id, effective_scopes or [], claims or {})

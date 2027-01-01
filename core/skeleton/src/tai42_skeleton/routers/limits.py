@@ -2,7 +2,7 @@
 
 ``GET /api/me/limits`` is the caller's own read, reached by any authenticated identity;
 the two ``/api/limits/{person}`` doors are admin-only ``fenced``. Thin adapters over
-:mod:`tai42_skeleton.operations.limits`; the write's body is forwarded as sent, so a field's
+:mod:`tai42_skeleton.operations.limits.doors`; the write's body is forwarded as sent, so a field's
 absence (unchanged) is told apart from a present ``null`` (clear), and the operation checks it.
 """
 
@@ -17,9 +17,9 @@ from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
-from tai42_skeleton.operations.limits import get_my_limits as _get_my_limits_op
-from tai42_skeleton.operations.limits import get_person_limits as _get_person_limits_op
-from tai42_skeleton.operations.limits import set_person_limits as _set_person_limits_op
+from tai42_skeleton.operations.limits.doors import get_my_limits as _get_my_limits_op
+from tai42_skeleton.operations.limits.doors import get_person_limits as _get_person_limits_op
+from tai42_skeleton.operations.limits.doors import set_person_limits as _set_person_limits_op
 
 #: The limits family's door.
 API_LIMITS_DOOR = DoorDeclaration(

@@ -26,7 +26,8 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from tai42_skeleton.app.lifecycle.config_reload import stored_env
-from tai42_skeleton.config.service import ApplyResult, ConfigService
+from tai42_skeleton.config.service.results import ApplyResult
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace import env_apply
 from tai42_skeleton.marketplace.environments.change import OperationChange
 from tai42_skeleton.marketplace.errors import ENVIRONMENT_PARTIALLY_CHANGED, InstallUnwindError

@@ -39,10 +39,10 @@ import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import management, policy_version, principal_lifecycle, role_surface
 from tai42_skeleton.access_control import roles as roles_module
 from tai42_skeleton.access_control import setup_gate as setup_gate_mod
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.policy_store import AcPolicyStore, ac_policy_store
 from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenError, NotSupportedError
 from tai42_skeleton.operations import setup as setup_ops
 from tai42_skeleton.operations.setup import setup_deployment
@@ -154,7 +154,7 @@ def role_spy(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     async def _apply(user_id: str, role: str) -> None:
         calls.append((user_id, role))
 
-    monkeypatch.setattr(roles_module, "apply_role", _apply)
+    monkeypatch.setattr(setup_ops, "apply_role", _apply)
     return calls
 
 
@@ -552,7 +552,7 @@ async def test_setup_compensates_a_failure_past_the_owner_create(
     async def _boom(user_id: str, role: str) -> None:
         raise RuntimeError("role apply failed")
 
-    monkeypatch.setattr(roles_module, "apply_role", _boom)
+    monkeypatch.setattr(setup_ops, "apply_role", _boom)
     with pytest.raises(RuntimeError, match="role apply failed"):
         await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner")
     # The owner principal is torn down, so setup stays retriable.
@@ -694,7 +694,7 @@ async def test_setup_naming_a_key_of_the_deployment_s_own_principal_as_owner_is_
     async def refuse_a_key(user_id: str, role: str) -> None:
         raise ValueError(f"user id {user_id!r} is an api key's id")
 
-    monkeypatch.setattr(roles_module, "apply_role", refuse_a_key)
+    monkeypatch.setattr(setup_ops, "apply_role", refuse_a_key)
     pg.add_policy(
         "ops-key",
         scopes=["*"],

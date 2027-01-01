@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_util import compile_check
 from tai42_kit.utils.render import resolve_text_body
 

@@ -18,7 +18,10 @@ import logging
 import os
 import socket
 import uuid
-from collections.abc import Awaitable, Coroutine
+import weakref
+from collections.abc import Awaitable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import monotonic
@@ -50,29 +53,10 @@ logger = logging.getLogger(__name__)
 
 _TRANSIENT_KINDS = frozenset({ErrorKind.TIMED_OUT, ErrorKind.UNAVAILABLE, ErrorKind.DELIVERY_FAILED})
 
-# The fast-path, calls-round and failure-emit tasks this process spawned on its serving loop; shutdown awaits them.
-_in_flight: set[asyncio.Task[Any]] = set()
-
 
 def is_transient(exc: BaseException) -> bool:
     """Whether a failure may pass on a retry: a timeout, an unavailable dependency, a lost connection."""
     return error_kind(exc) in _TRANSIENT_KINDS
-
-
-def spawn_tracked(coro: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Task[Any]:
-    """Spawn ``coro`` as a root task tracked for shutdown."""
-    # The app package imports the states service; it is reached at call time.
-    from tai42_skeleton.app.root_task import spawn_root_task
-
-    task = spawn_root_task(coro, name=name)
-    _in_flight.add(task)
-    task.add_done_callback(_in_flight.discard)
-    return task
-
-
-def in_flight_tasks() -> set[asyncio.Task[Any]]:
-    """The tracked tasks still running."""
-    return {task for task in _in_flight if not task.done()}
 
 
 # -- the record part --------------------------------------------------------
@@ -289,6 +273,56 @@ async def _attempt_failed(
     return RowApply("failed", held_by=row_id, error=exc)
 
 
+# -- the scope of a save's calls --------------------------------------------
+@dataclass(frozen=True, slots=True)
+class _EntryMark:
+    """The subjects one task has drained at its run entries.
+
+    The task is held weakly: every snapshot of a context carrying the mark keeps it.
+    """
+
+    task: weakref.ref[asyncio.Task[Any]]
+    subjects: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
+class _ApplyingSave:
+    """The pending save whose deferred calls the current execution runs, under one claim."""
+
+    save_id: int
+    subject_keys: frozenset[str]
+    claim: str
+
+
+_run_entry_mark: ContextVar[_EntryMark | None] = ContextVar("tai42_states_run_entry_mark", default=None)
+# Inherited by every task a deferred call starts; a drain honours it only while the save still runs under the claim.
+_applying_save: ContextVar[_ApplyingSave | None] = ContextVar("tai42_states_applying_save", default=None)
+
+
+@contextmanager
+def outbox_apply_scope(save_id: int, subject_keys: frozenset[str], claim: str) -> Iterator[None]:
+    """Bind the execution of save ``save_id``'s deferred calls under ``claim``.
+
+    The binding task's own run entries skip the drain of the save's subjects (its claim ordered them); a drain beneath
+    it, in any task, skips only the saves whose calls wait on this one.
+    """
+    task = asyncio.current_task()
+    if task is None:
+        raise RuntimeError("outbox_apply_scope must run inside an asyncio task")
+    mark_token = _run_entry_mark.set(_EntryMark(task=weakref.ref(task), subjects=subject_keys))
+    save_token = _applying_save.set(_ApplyingSave(save_id=save_id, subject_keys=subject_keys, claim=claim))
+    try:
+        yield
+    finally:
+        _applying_save.reset(save_token)
+        _run_entry_mark.reset(mark_token)
+
+
+def current_applying_save() -> _ApplyingSave | None:
+    """The deferred-call scope bound to the current execution, or ``None``."""
+    return _applying_save.get()
+
+
 # -- the calls part ---------------------------------------------------------
 class DeferredCallCancelledError(Exception):
     """A deferred call raised ``CancelledError`` itself, while nothing cancelled the save's run."""
@@ -398,8 +432,6 @@ async def _run_under_claim(store: PostgresStatesStore, row: OutboxRow, previous:
 
 async def _run_claimed(store: PostgresStatesStore, row: OutboxRow, previous: str, claim: str, at: _RunningCall) -> None:
     """Run the claimed row's remaining calls in order, ``at`` naming the current one, then delete the row."""
-    from .drain import outbox_apply_scope
-
     subject_keys = frozenset(row.subject_keys)
     for index in range(row.calls_done, len(row.calls)):
         call = row.calls[index]

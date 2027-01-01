@@ -8,7 +8,6 @@ thread-index reclamation), and the single answer-record read.
 from __future__ import annotations
 
 import asyncio
-import sys
 from collections.abc import Sequence
 from functools import partial
 from typing import Any
@@ -39,6 +38,7 @@ from tai42_contract.ownership import (
 from tai42_contract.tools import RetryLevel, ToolRetry
 from tai42_kit.ownership import records_to_remove, whole_store_registration
 
+from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.managers.base_conversations_manager import DoorFlipRefusedError
 from tai42_skeleton.conversations.route_connection import RouteConnectionRefusedError, read_route_connection
 from tai42_skeleton.conversations.route_connection_referee import routes_naming_connections, tell_connection_gone
@@ -55,6 +55,7 @@ from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.conversations.turn.completion_delivery import asked_on_route
 from tai42_skeleton.media_formats.places import ConversionPlaceKind, ConversionPlaceRecord
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
+from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import NotSupportedError, ValidationRejectedError
@@ -80,14 +81,6 @@ from tai42_skeleton.ownership import acting_owns, check_act, owners_write, recor
 from .backend import _record_not_found, _require_backend, _route_record
 from .record_reach import reads_route, record_view
 from .target_reference import assert_session_target_owned, conversation_target_reference
-
-# The ``operations.conversations`` package instance THIS submodule belongs to, captured from
-# ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
-# generation's submodules bind to their OWN package object here — a stale-but-orphaned handler
-# then still reads (and a test still patches) the same generation it was built with. This is the
-# package-alias test-double seam for ``get_conversations_manager``/``resolve_caller``/
-# ``assert_runs_as_bindable``.
-_pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
 async def _public_route_view(route: ConversationRoute) -> dict[str, Any]:
@@ -240,7 +233,7 @@ async def _stored_routes() -> list[tuple[str, ConversationRoute]]:
     A deployment with no durable conversations backend stores no route (every route write is
     refused), so there are none there.
     """
-    manager = _pkg.get_conversations_manager()
+    manager = get_conversations_manager()
     if not manager.durable:
         return []
     routes, unreadable = await manager.list_routes()
@@ -461,11 +454,11 @@ async def create_conversation_route(
     if channel is not None:
         refs.append(RegistryReference("route channel", channel, "channel"))
     await assert_references_resolve(refs)
-    caller = await _pkg.resolve_caller()
+    caller = await resolve_caller()
     async with upserted_ownership(
         ROUTE_KIND, create.route_name, read=lambda: manager.route_ownership(create.route_name)
     ) as ownership:
-        runs_as_fingerprint = await _pkg.assert_runs_as_bindable(
+        runs_as_fingerprint = await assert_runs_as_bindable(
             caller, ROUTE_KIND.noun.one, create.runs_as, owner=ownership["owner"]
         )
         await assert_session_target_owned(create.target_kind, create.target_name, ownership["owner"])

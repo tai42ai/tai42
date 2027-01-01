@@ -1,34 +1,24 @@
 """Import the manifest's plugin modules into the serving surface under the compat gate."""
 
-import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from tai42_contract.app import tai42_app
-from tai42_contract.connectors.types import CustomConnectorRecord
 from tai42_kit.settings import register_settings_again
 
-from tai42_skeleton.app import lifecycle as _lifecycle
+from tai42_skeleton.app.importer import drop_package_modules, import_package_modules
 from tai42_skeleton.app.lifecycle.manifest_row import ManifestRow
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.manifest_modules import CORE_SLOT_KINDS, manifest_modules_by_kind
 from tai42_skeleton.app.mount_map import MountBinding, bind_module, route_item_modules
-from tai42_skeleton.connectors.custom import command_record  # noqa: F401 registers a record's read
-from tai42_skeleton.connectors.custom.entry import custom_connector_entry
-from tai42_skeleton.connectors.custom.store import list_custom_connectors, read_custom_connector
-from tai42_skeleton.connectors.managed_listing import MountedServer, mounted_servers_of
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.connectors.managed_listing import MountedServer
+from tai42_skeleton.connectors.mounted_servers import read_mounted_servers
 from tai42_skeleton.connectors.providers.registry import (
     CustomSource,
     hold_custom_connectors,
-    list_installed_connectors_staged,
 )
-from tai42_skeleton.connectors.store.listing_store import (
-    listing_store_configured,
-    read_all_listings,
-    read_connector_listings,
-)
-from tai42_skeleton.connectors.store.mounted_settings_store import read_mounted_settings
 from tai42_skeleton.operations import reregister_operations
 from tai42_skeleton.operations.projection import project_operations
 from tai42_skeleton.tools import mcp_health
@@ -36,49 +26,8 @@ from tai42_skeleton.tools import mcp_health
 if TYPE_CHECKING:
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 
-logger = logging.getLogger(__name__)
-
 # The packages the server itself is made of: part of every config, whatever rows its manifest names.
 _OWN_PACKAGES = frozenset({"tai42_kit", "tai42_skeleton"})
-
-
-async def _custom_records(connector_id: str | None) -> list[CustomConnectorRecord]:
-    if connector_id is None:
-        return await list_custom_connectors()
-    record = await read_custom_connector(connector_id)
-    return [] if record is None else [record]
-
-
-async def read_mounted_servers(connector_id: str | None = None) -> dict[str, MountedServer]:
-    """The connectors' mounted servers, or connector ``connector_id``'s, by title, read now.
-
-    The installed items' connectors are those of the generation the caller's work belongs to; the custom
-    ones, the settings and the kept listings are the stored ones. A store that cannot be read raises; with
-    none configured there is no custom connector and no server has either of the others. A custom record
-    its type cannot make a connector of is left out, logged at ERROR: every other connector is served.
-    """
-    installed = [
-        connector for connector in list_installed_connectors_staged() if connector_id in (None, connector.descriptor.id)
-    ]
-    records = await _custom_records(connector_id)
-    if not installed and not records:
-        return {}
-    settings, listings = [], []
-    if listing_store_configured():
-        settings = await read_mounted_settings(connector_id)
-        listings = await (read_all_listings() if connector_id is None else read_connector_listings(connector_id))
-    settings_of = {(row.connector_id, row.sub_service): row for row in settings}
-    kept_of = {(kept.connector_id, kept.title): kept for kept in listings}
-
-    servers: dict[str, MountedServer] = {}
-    for connector in installed:
-        servers |= mounted_servers_of(connector, settings_of, kept_of)
-    for record in records:
-        try:
-            servers |= mounted_servers_of(custom_connector_entry(record), settings_of, kept_of)
-        except Exception:
-            logger.exception("custom connector %s is not served", record.connector_id)
-    return servers
 
 
 async def take_up_connectors(connector_id: str | None = None) -> dict[str, MountedServer]:
@@ -101,7 +50,7 @@ def _module_failure_aborts_boot(module: str, kind: str) -> Iterator[None]:
     answers it; at boot it still propagates and aborts boot. Imports are function-local to keep the
     app import chain free of the marketplace package.
     """
-    from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
+    from tai42_skeleton.app.route_registry.metadata import CrossOwnerRouteCollisionError
     from tai42_skeleton.marketplace.compat import CorePluginBootError, load_failure_text
 
     try:
@@ -129,7 +78,7 @@ class ComponentImportMixin(LifecycleState):
 
         # Declare the core's doors whose owners this pass does not re-import, into the generation
         # under construction, before any module of the pass imports: every door a route names
-        # exists before the route registers. Imported here: its declarers import the app instance.
+        # exists before the route registers.
         from tai42_skeleton.app.core_doors import declare_core_doors
 
         declare_core_doors()
@@ -320,7 +269,7 @@ class ComponentImportMixin(LifecycleState):
 
         if binding is None:
             return frozenset()
-        return _lifecycle.route_registry.owner_route_modules(plugin_owner(binding)) - {module}
+        return route_registry.owner_route_modules(plugin_owner(binding)) - {module}
 
     def _refuse_incompatible_manifest_module(self, module: str, kind: str, installed: "InstalledPackages") -> None:
         """Refuse the ``kind`` ``module`` when it is incompatible against the pass's ``installed`` snapshot.
@@ -338,7 +287,7 @@ class ComponentImportMixin(LifecycleState):
         ``routers_modules``/``channel_modules`` row alone.
         """
         with _module_failure_aborts_boot(row.module, row.kind):
-            _lifecycle.drop_package_modules(row.module, row.route_siblings, modules_left_out=row.left_out)
+            drop_package_modules(row.module, row.route_siblings, modules_left_out=row.left_out)
 
     def _import_manifest_module(self, row: ManifestRow) -> None:
         """Import one manifest row once its pass dropped it — the shared boot-abort seam.
@@ -358,4 +307,4 @@ class ComponentImportMixin(LifecycleState):
         # imported by its own ``routers_modules``/``channel_modules`` row under its binding, and
         # by nothing else.
         with _module_failure_aborts_boot(row.module, row.kind), bind_module(row.binding):
-            _lifecycle.import_package_modules(row.module, row.route_siblings, modules_left_out=row.left_out)
+            import_package_modules(row.module, row.route_siblings, modules_left_out=row.left_out)

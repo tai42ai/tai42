@@ -19,7 +19,6 @@ from tai42_contract.backend import PROCESS_PRELUDE_ENV
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
-import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import (
     FleetResult,
     LocalApplyResult,
@@ -30,12 +29,14 @@ from tai42_skeleton.app.bus import (
     WorkerKind,
     WorkerState,
 )
+from tai42_skeleton.app.bus import publish as bus_publish
 from tai42_skeleton.app.bus.models import heartbeat_interval
 from tai42_skeleton.app.bus.ops import DeploymentKeysChanged, EvictTemplate, FleetOp, ReloadConfig, ReloadTool
 from tai42_skeleton.app.bus.replies import _ReplyLink
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 
 from ..._deployment_env import recapture_deployment_env
+from ..._fakes.client_ctx import serve_bus
 from ..._fakes.kit_redis import KitFakeRedis
 from ..._worker_bus import another_skeleton_major
 from .conftest import (
@@ -220,7 +221,7 @@ async def test_census_reads_the_index_never_a_keyspace_scan(recording_bus_client
     await bus.census()
     await bus.expected_at_start()
     await bus.validate_targets(["serve-1"])
-    async with bus_module.client_ctx(RedisClient, settings.redis) as r:
+    async with bus_publish.client_ctx(RedisClient, settings.redis) as r:
         await bus._classify_workers(r, None)
 
     touched: set[str] = set().union(*(client.touched for client in recording_bus_client))
@@ -273,7 +274,7 @@ async def test_the_reply_collection_holds_a_dedicated_connection_outside_the_epo
         finally:
             await inner.aclose()
 
-    monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
+    serve_bus(monkeypatch, fake_ctx)
     publisher = make_bus()
     await publisher._establish_identity(KitFakeRedis(server=server, decode_responses=True))
 
@@ -737,7 +738,7 @@ async def test_a_target_absent_at_publish_is_expected_at_the_last_life_its_slot_
     # The last life the slot minted is the newest one the op can address; a slot never minted
     # holds no life (generation 0), and any life that takes it later is a newer one.
     publisher = make_bus()
-    async with bus_module.client_ctx(RedisClient, publisher._settings.redis) as r:
+    async with bus_publish.client_ctx(RedisClient, publisher._settings.redis) as r:
         await r.set(publisher._settings.gen_key("backend-1"), 3)
         assert await publisher._classify_workers(r, ["backend-1", "backend-2"]) == (
             {"backend-1": 3, "backend-2": 0},
@@ -882,7 +883,7 @@ async def test_an_op_awaited_mid_resync_expects_a_fresh_resyncing_row(
     by_name = {r.name: r for r in result.results}
     assert by_name["backend-1"].outcome == OpOutcome.missing
     assert "resyncing at publish" in (by_name["backend-1"].detail or "")
-    async with bus_module.client_ctx(RedisClient, publisher._settings.redis) as r:
+    async with bus_publish.client_ctx(RedisClient, publisher._settings.redis) as r:
         for targets in (None, ["backend-1"]):
             assert await publisher._classify_workers(r, targets, await_resyncing=True) == (
                 {"backend-1": 1},
@@ -1395,7 +1396,7 @@ async def test_live_but_slow_apply_is_timed_out(wire_bus_client: None) -> None:
 async def test_a_worker_draining_inside_the_drain_floor_answers_applied(wire_bus_client: None) -> None:
     # A window at the retire's drain floor covers a worker whose reload drains real work
     # for 2.5 drain budgets: it answers inside the window and is reported applied.
-    from tai42_skeleton.app.epoch_retire import retire_drain_floor_seconds
+    from tai42_skeleton.app.retire_drain import retire_drain_floor_seconds
 
     budget = 1.0
     window = retire_drain_floor_seconds(budget)

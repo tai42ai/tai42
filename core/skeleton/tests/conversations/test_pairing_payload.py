@@ -11,9 +11,10 @@ from tai42_contract.conversations import (
 from tai42_contract.template import TemplatedText
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.drawn_replies import built_in_text
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 
 from .conftest import (
@@ -47,7 +48,7 @@ async def test_tool_payload_off_carries_no_person_keys(conversations_env, monkey
     seen: list[dict] = []
     wire_pairing(monkeypatch, FakeManager(pairing_tool_route(start_expr=".")), FakeChannel())
     _wire_tool(monkeypatch, lambda kw: seen.append(kw) or "pong")
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+2000",
@@ -69,7 +70,7 @@ async def test_tool_payload_on_carries_a_stable_person_id(conversations_env, mon
     seen: list[dict] = []
     wire_pairing(monkeypatch, FakeManager(pairing_tool_route(start_expr=".")), FakeChannel())
     _wire_tool(monkeypatch, lambda kw: seen.append(kw) or "pong")
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+2000",
@@ -80,7 +81,7 @@ async def test_tool_payload_on_carries_a_stable_person_id(conversations_env, mon
         reply_to_medium_message_id=None,
     )
     await _settle()
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+2000",
@@ -108,7 +109,7 @@ async def test_start_expr_can_read_person_id_and_addresses(conversations_env, mo
     route = pairing_tool_route(start_expr="{who: .person_id, addrs: .person_addresses}")
     wire_pairing(monkeypatch, FakeManager(route), FakeChannel())
     _wire_tool(monkeypatch, lambda kw: seen.append(kw) or "pong")
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+2000",
@@ -136,7 +137,7 @@ async def test_tool_route_thread_keys_route_then_person_when_linked(conversation
     _wire_tool(monkeypatch, lambda kw: "pong")
 
     # First contact from a single-address person → the route thread.
-    solo_mid = await turn_module.accept(
+    solo_mid = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+1000",
@@ -152,7 +153,7 @@ async def test_tool_route_thread_keys_route_then_person_when_linked(conversation
     assert solo_record.thread_id == "bridge:tool-a:+1000"
 
     # addrA mints a link code (the pairing turn intercepts before any dispatch).
-    link_mid = await turn_module.accept(
+    link_mid = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+1000",
@@ -168,7 +169,7 @@ async def test_tool_route_thread_keys_route_then_person_when_linked(conversation
     code = match.group(0)
 
     # addrB redeems on route B → the two addresses merge into one person.
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550009999",
         "+2000",
@@ -186,7 +187,7 @@ async def test_tool_route_thread_keys_route_then_person_when_linked(conversation
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
 
     # The NEXT plain message from addrB keys the aggregated person thread.
-    next_mid = await turn_module.accept(
+    next_mid = await intake_module.accept(
         "twilio",
         "+15550009999",
         "+2000",
@@ -221,10 +222,10 @@ async def test_tool_payload_on_the_api_door_carries_the_person_and_composed_addr
     seen: list[dict] = []
     wire_pairing(monkeypatch, FakeManager(api_tool_route))
     _wire_tool(monkeypatch, lambda kw: seen.append(kw) or "pong")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
     client_address = keys_module._api_client_address("alice", "u7")
-    await turn_module.submit_api_message("tool-api", "u7", "hi", "alice", 5, client_connected=_connected)
+    await api_door_module.submit_api_message("tool-api", "u7", "hi", "alice", 5, client_connected=_connected)
     await _settle()
 
     person = await person_store().get_person(
@@ -250,10 +251,10 @@ async def test_api_door_join_discovers_the_person_thread_key(conversations_env, 
     code = await mint_via_link(monkeypatch, conversations_env, channel_route, address="+1000", provider="PID-A")
 
     wire_pairing(monkeypatch, FakeManager(channel_route, api_route))
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
     # The redeem submit's OWN response carries the PRE-merge route key (fixed at accept).
-    redeem = await turn_module.submit_api_message(
+    redeem = await api_door_module.submit_api_message(
         "chat", "u7", code, "alice", WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
@@ -269,7 +270,7 @@ async def test_api_door_join_discovers_the_person_thread_key(conversations_env, 
     assert {a.door for a in person.addresses} == {"channel:twilio", "api:conversations-messages"}
 
     # The NEXT submit RETURNS the person thread key — the discovery vehicle at the door.
-    nxt = await turn_module.submit_api_message("chat", "u7", "hi", "alice", 5, client_connected=_connected)
+    nxt = await api_door_module.submit_api_message("chat", "u7", "hi", "alice", 5, client_connected=_connected)
     await _settle()
     assert nxt.thread_id == f"bridge:@person:{person.person_id}"
 
@@ -280,13 +281,13 @@ async def test_api_door_concurrent_double_redeem_has_exactly_one_winner(conversa
     api_route = pairing_api_route("chat")
     code = await mint_via_link(monkeypatch, conversations_env, channel_route, address="+1000", provider="PID-A")
     wire_pairing(monkeypatch, FakeManager(channel_route, api_route))
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
 
     # Two callers redeem the SAME code at once: the atomic GETDEL admits exactly one winner
     # (the api door has no claim_inbound dedupe of its own).
     first, second = await asyncio.gather(
-        turn_module.submit_api_message("chat", "u-a", code, "alice", WAIT_TIMEOUT_S, client_connected=_connected),
-        turn_module.submit_api_message("chat", "u-b", code, "bob", WAIT_TIMEOUT_S, client_connected=_connected),
+        api_door_module.submit_api_message("chat", "u-a", code, "alice", WAIT_TIMEOUT_S, client_connected=_connected),
+        api_door_module.submit_api_message("chat", "u-b", code, "bob", WAIT_TIMEOUT_S, client_connected=_connected),
     )
     await _settle()
     answers = sorted(

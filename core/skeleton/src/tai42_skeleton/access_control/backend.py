@@ -40,7 +40,7 @@ from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
 from tai42_skeleton.app.mcp_endpoints import mcp_endpoint_for
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
-from tai42_skeleton.app.route_registry import RouteMetadata
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 from tai42_skeleton.authz.condition_view import bound_conditions_view
 
 logger = logging.getLogger(__name__)

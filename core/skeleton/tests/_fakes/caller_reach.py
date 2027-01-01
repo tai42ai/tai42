@@ -23,10 +23,10 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
 import tai42_skeleton.access_control.role_grants as role_grants
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.role_gate import reset_route_index
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.standing import Standing
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 
 CALLER = "caller-1"
 ROLE = "caller-role"

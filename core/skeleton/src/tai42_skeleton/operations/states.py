@@ -47,7 +47,7 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations._paging import page_limit
 from tai42_skeleton.operations.adapter import validate_body
-from tai42_skeleton.operations.holders import detach_holders, holders_preview, holders_refusal, holders_view
+from tai42_skeleton.operations.holders import detach_holders, holders_preview
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS, USE_ERRORS
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
 from tai42_skeleton.operations.response_models.states import (
@@ -76,6 +76,7 @@ from tai42_skeleton.operations.response_models.states import (
     StateWritesQuery,
 )
 from tai42_skeleton.operations.states_door import parse_migration, states_door, states_facet
+from tai42_skeleton.ownership.holders import holders_refusal, holders_view
 from tai42_skeleton.states.service.records import FoldMode
 from tai42_skeleton.states.views import with_owner_name, with_owner_names
 

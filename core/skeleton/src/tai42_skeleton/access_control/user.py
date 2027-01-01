@@ -5,22 +5,12 @@ from typing import TYPE_CHECKING
 from fastmcp.server.auth import AccessToken
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
 from tai42_contract.access_control import UNIVERSAL_SCOPE
-from tai42_contract.access_control.models import AccessPolicy, PrincipalKind
+from tai42_contract.access_control.models import AccessPolicy
+
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL, PLATFORM_PROVENANCE_PREFIX
 
 if TYPE_CHECKING:
     from tai42_skeleton.authz.identity import CallerIdentity
-
-# The deployment's own principal, in both modes: the one principal with access control off; with it on, a
-# principal row the platform seeds at boot.
-DEPLOYMENT_PRINCIPAL = "deployment"
-DEPLOYMENT_KIND: PrincipalKind = "deployment"
-
-# Every id the platform itself writes into a field that otherwise holds a principal's or a key's id lies in this
-# namespace, and no principal or key id does.
-PLATFORM_PROVENANCE_PREFIX = "system:"
-
-# The creator the platform writes on the deployment's own principal row.
-DEPLOYMENT_CREATED_BY = f"{PLATFORM_PROVENANCE_PREFIX}boot"
 
 
 class ReservedPrincipalIdError(ValueError):

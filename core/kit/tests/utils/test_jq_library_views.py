@@ -11,7 +11,8 @@ from tai42_kit.compute.testing import one_compute_worker
 from tai42_kit.states.template_jq import STATES_VARIABLE_NAME, attachment_functions
 from tai42_kit.utils.data import jq_util, jq_worker
 from tai42_kit.utils.data.jq_errors import JqCompileError, JqLibraryError, JqLibraryFileError
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library, pinned, spelled_files
+from tai42_kit.utils.data.jq_library import NO_LIBRARY, JqLibrary, build_library, spelled_files
+from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.data.jq_names import read_names
 from tai42_kit.utils.data.jq_util import (
     compile_check,
@@ -20,6 +21,7 @@ from tai42_kit.utils.data.jq_util import (
     run_jq_first,
     undefined_calls,
 )
+from tai42_kit.utils.data.jq_worker import library_job
 
 _FILES = {
     "alice/private.jq": "def helper: 20;",
@@ -214,6 +216,30 @@ async def test_the_views_of_one_library_are_handed_to_a_worker_once(monkeypatch:
     for principal, undefined in (("alice", frozenset()), ("bob", {"helper/0"}), ("alice", frozenset())):
         with pinned(library.view_of(principal)):
             assert await undefined_calls(["helper"]) == [undefined]
+    assert sent == [library.digest, library, library.digest, library.digest]
+
+
+async def test_a_functions_values_travel_once_with_the_library_and_are_bound_in_each_view_it_is_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[object] = []
+
+    class _Here:
+        async def run(self, job, *args, timeout):
+            if job is library_job:
+                sent.append(args[0])
+            return pickle.loads(pickle.dumps(job))(*pickle.loads(pickle.dumps(args)))  # noqa: S301 - its own bytes
+
+    monkeypatch.setattr(jq_worker, "_library", None)
+    monkeypatch.setattr(jq_util, "compute_pool", _Here)
+    function = FunctionText("held", 0, "def held: $held_value;", _SOURCE, "alice", {"held_value": {"n": 5}})
+    library = build_library(
+        _FILES, [function], owners=_OWNERS, readers={**_READERS, _SOURCE: frozenset({"alice", "bob"})}
+    )
+    for principal in ("alice", "bob"):
+        assert await _run_as(principal, "held.n", library) == 5
+    with pytest.raises(JqCompileError, match=r"^held/0 is not defined$"):
+        await _run_as("carol", "held.n", library)
     assert sent == [library.digest, library, library.digest, library.digest]
 
 

@@ -15,9 +15,10 @@ from tai42_contract.presets import PresetBody
 from tai42_skeleton.app import instance
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry
-from tai42_skeleton.operations.presets.ownership import PresetUses, preset_tools
 from tai42_skeleton.operations.reference_graph import ExtractorFaultError, ReferenceShapeError, body_references
 from tai42_skeleton.ownership import records_permitting_principal
+from tai42_skeleton.presets.held_tools import preset_tools
+from tai42_skeleton.presets.usable import PresetUses
 from tai42_skeleton.sessions.template_reach import named_tools
 from tai42_skeleton.sessions.template_store import agent_template_store
 from tai42_skeleton.tools.held_names import with_origins

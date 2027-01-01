@@ -178,7 +178,7 @@ def test_a_preset_the_caller_may_not_use_is_left_out_of_the_listing(monkeypatch:
     async def none_usable() -> set[str]:
         return set()
 
-    monkeypatch.setattr("tai42_skeleton.operations.presets.ownership.usable_preset_names", none_usable)
+    monkeypatch.setattr("tai42_skeleton.presets.usable.usable_preset_names", none_usable)
 
     async def run() -> set[str]:
         async with app.app_context(_manifest()):

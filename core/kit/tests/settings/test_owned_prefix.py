@@ -21,7 +21,7 @@ from tai42_kit.settings import (
     refuse_unknown_owned_env,
     unknown_owned_env_keys,
 )
-from tai42_kit.settings.registry import registered_only
+from tai42_kit.settings.testing import registered_only
 
 from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
 

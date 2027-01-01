@@ -13,8 +13,7 @@ from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
 from tai42_skeleton.app.recycle import RecycleReport
 from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.config.recycle_roll import RollFailedError, RollOutcome
-from tai42_skeleton.config.service import DeferredRolls
-from tai42_skeleton.config.service.deferred_roll import DeferredReload, active_deferral
+from tai42_skeleton.config.service.deferred_roll import DeferredReload, DeferredRolls, active_deferral
 from tai42_skeleton.marketplace import locks
 from tai42_skeleton.marketplace.errors import LocalStateError, UnrunRollError
 from tai42_skeleton.marketplace.operation_roll import guarded_operation

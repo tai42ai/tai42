@@ -26,7 +26,8 @@ from tai42_kit.compute.testing import (
     wait_exit,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
-from tai42_kit.utils.data.jq_library import NO_LIBRARY, pinned
+from tai42_kit.utils.data.jq_library import NO_LIBRARY
+from tai42_kit.utils.data.jq_library_provider import pinned
 from tai42_kit.utils.data.jq_util import run_jq_first
 
 from tai42_backend_rq import worker_pools

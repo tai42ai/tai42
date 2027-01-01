@@ -1,6 +1,6 @@
 """Unit oracles for the shared env-write boundary validator
 (:mod:`tai42_skeleton.config.boundary`) and its wiring into
-:class:`~tai42_skeleton.config.service.ConfigService`.
+:class:`~tai42_skeleton.config.service.service.ConfigService`.
 
 Three refusals guard every env / manifest writer:
 
@@ -55,7 +55,7 @@ from tai42_skeleton.config.boundary import (
 )
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.recycle_policy import X_CLASSIFIED_DEPLOYMENT_BARE_READS
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 
 from .._deployment_env import recapture_deployment_env
 from .._worker_bus import enable_bus

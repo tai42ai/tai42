@@ -13,7 +13,7 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
-from tai42_kit.settings import ReloadClass, TaiBaseSettings, cache_registry, registry
+from tai42_kit.settings import ReloadClass, TaiBaseSettings, cache_registry
 from tai42_kit.settings.cache_registry import (
     _EPOCH_STAMP_ATTR,
     keyed_settings_cache,
@@ -24,6 +24,7 @@ from tai42_kit.settings.cache_registry import (
     settings_cache,
     sweep_stale_settings,
 )
+from tai42_kit.settings.testing import registrations_kept
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 
@@ -39,7 +40,7 @@ def _isolated_registry():
     cache_registry._CACHE_CLEARS = dict(saved[0])
     cache_registry._RESET_HOOKS = dict(saved[1])
     cache_registry._stamp_roster = list(saved[2])
-    with registry.registrations_kept():
+    with registrations_kept():
         yield
     cache_registry._CACHE_CLEARS, cache_registry._RESET_HOOKS, cache_registry._stamp_roster = saved
 

@@ -18,7 +18,7 @@ from tai42_contract.connectors.store import ConnectionSlot, slot_of
 
 from tai42_skeleton.connectors.connection_steps import connection_steps
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry, usable_connector
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.store.persistence import load_record
 
 from .flow import Flow, start_external_flow, start_oauth_flow
 from .listing import list_the_acts_entries
@@ -115,7 +115,7 @@ async def start_reconnect(
     :func:`~tai42_skeleton.connectors.service.connection_service.complete.complete_connect`
     finishes on the same record. An ``external`` way given no field runs on the record's own values.
     """
-    record = await _svc.load_record(connection_id)
+    record = await load_record(connection_id)
     entry = await usable_connector(record.connector_id, record.owner)
     descriptor = entry.descriptor
     chosen = resolve_way(descriptor, record.way if way is None else way)

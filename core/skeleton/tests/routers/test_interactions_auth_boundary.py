@@ -22,7 +22,9 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.app.route_registry import CORE_OWNER, RouteAction, RouteRegistry
+from tai42_skeleton.app.route_registry.metadata import CORE_OWNER
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.route_action import RouteAction
 from tai42_skeleton.interactions import callback_claim, served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
@@ -33,6 +35,7 @@ from tai42_skeleton.webhooks.verify import VERIFY_FAILED
 from .._deployment_settings import set_public_base_url
 from .._fakes.interactions_redis import FakeRedis as InteractionsFake
 from .._fakes.webhook_verifier import RecordingVerifier
+from .._interaction_doors import wire_door_client, wire_door_settings
 from .._interactions_store import configure_interactions_store
 from ._auth_boundary import boundary_client
 
@@ -107,9 +110,10 @@ def interactions_seam(monkeypatch) -> _InteractionsSeam:
 
     interactions_ctx = client_ctx_yielding(interactions_fake)
 
-    for module in (router, callback_claim):
-        monkeypatch.setattr(module, "client_ctx", interactions_ctx)
-        monkeypatch.setattr(module, "interactions_settings", lambda: isettings)
+    wire_door_client(monkeypatch, interactions_ctx)
+    wire_door_settings(monkeypatch, isettings)
+    monkeypatch.setattr(callback_claim, "client_ctx", interactions_ctx)
+    monkeypatch.setattr(callback_claim, "interactions_settings", lambda: isettings)
     monkeypatch.setattr(served_media, "client_ctx", interactions_ctx)
     monkeypatch.setattr(served_media, "interactions_settings", lambda: isettings)
     return _InteractionsSeam(fake=interactions_fake, settings=isettings)

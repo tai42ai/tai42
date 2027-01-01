@@ -222,11 +222,11 @@ def gated(monkeypatch: pytest.MonkeyPatch):
     """The app's real template manager and use check, access control on, records in memory."""
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
 
     from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
 
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         records = stage_gated_stored_files(monkeypatch)
         stage_stored_file(records, "x/schema", '{"type": "object"}', owner="x")
         stage_stored_file(records, "x/map", ".", owner="x")

@@ -41,7 +41,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocki
 import tai42_skeleton.connectors.managed_listing as listing_mod
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 import tai42_skeleton.connectors.runtime.resolver as resolver_mod
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity

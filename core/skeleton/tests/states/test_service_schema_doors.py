@@ -25,12 +25,12 @@ from tai42_contract.states.pending import HeldPendingSave
 from tai42_contract.template import TemplatedText
 from tai42_kit.states.schema_change_rules import SchemaChange
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.outbox.models import HeldRecord
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.schema_change import change_decision
 from tai42_skeleton.states.store.held_saves import HeldUnderLock
 
+from .._fakes.states_gate import set_states_service_gate
 from . import fake_service_store
 from .fake_service_store import FakeStatesStore, _FakeApp, _subject, _template_doc
 
@@ -46,7 +46,7 @@ def store() -> FakeStatesStore:
 def service(
     monkeypatch: pytest.MonkeyPatch, store: FakeStatesStore, check_resources_held: None
 ) -> Iterator[StatesService]:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     with tai42_app.bound(_FakeApp()):
         yield StatesService(store=store)  # type: ignore[arg-type]
 

@@ -58,7 +58,8 @@ from tai42_kit.states.templates.attach_rules import (
 from tai42_kit.states.templates.programs import ProgramRender, compile_programs_reading_no_stored_text
 from tai42_kit.states.templates.validate import validate_template_document, validate_template_fragment
 from tai42_kit.template.stored_names import reads_stored_text, stored_ids_named
-from tai42_kit.utils.data.jq_library import JqLibrary, pinned
+from tai42_kit.utils.data.jq_library import JqLibrary
+from tai42_kit.utils.data.jq_library_provider import pinned
 
 from tai42_skeleton.jq_library.holder import view_for
 from tai42_skeleton.ownership.owner_write import records_held

@@ -9,9 +9,9 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.access_control import acting_principal
 from tai42_contract.ownership import OwnedKind, OwnerEndedError, OwnerUnboundError
 
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
 if TYPE_CHECKING:
     from tai42_skeleton.access_control.principals_mixin import SharedPrincipalGuard

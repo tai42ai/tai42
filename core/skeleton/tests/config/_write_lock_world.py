@@ -14,7 +14,7 @@ from tai42_contract.presets import PresetBody
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 
 from .._fakes.bus import FakeBus
 from .._worker_bus import disable_bus

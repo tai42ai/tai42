@@ -22,6 +22,7 @@ from tai42_contract.states.models import AttachBody
 from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
 from tai42_skeleton.access_control import feature_reach
+from tai42_skeleton.app import attach_validators
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools import binding_save, programs_attach_guard
 from tai42_skeleton.tools.programs_attach_guard import (
@@ -247,7 +248,7 @@ async def test_the_stored_door_bindings_are_read_from_every_holder_family(
 
     schedule_store.records = [record("nightly", {SCHEDULE_STATE_BINDING_ARG: raw}), record("unbound", {})]
 
-    assert await programs_attach_guard._stored_door_bindings() == [
+    assert await attach_validators._stored_door_bindings() == [
         (preset_holder("echo-run"), binding),
         (conversation_config_holder("tool", "lookup"), binding),
         (hook_holder("status-hook"), binding),
@@ -261,5 +262,5 @@ def test_the_platform_validator_registers_on_the_states_facet(monkeypatch: pytes
     registered: list[object] = []
     states = SimpleNamespace(register_attach_validator=registered.append)
     monkeypatch.setattr(instance, "app", SimpleNamespace(states=states), raising=False)
-    programs_attach_guard.register_platform_attach_validators()
-    assert registered == [programs_attach_guard.refuse_custom_slots_on_programs_attach]
+    attach_validators.register_platform_attach_validators()
+    assert registered == [attach_validators.refuse_custom_slots_on_programs_attach]

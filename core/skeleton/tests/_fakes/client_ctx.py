@@ -12,6 +12,11 @@ from fakeredis import aioredis
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.testing import client_ctx_by_class
 
+from tai42_skeleton.app.bus import env_readers as bus_env_readers
+from tai42_skeleton.app.bus import life as bus_life
+from tai42_skeleton.app.bus import publish as bus_publish
+from tai42_skeleton.app.bus import subscribe as bus_subscribe
+
 from .._deployment_settings import turn_default_database_on
 from .kit_redis import KitFakeRedis
 
@@ -63,3 +68,9 @@ def serve_fake_postgres(monkeypatch: pytest.MonkeyPatch, store_module: object, p
     The store resolves its bound database through the registry, so the default database is turned on."""
     turn_default_database_on(monkeypatch)
     monkeypatch.setattr(store_module, "client_ctx", client_ctx_by_class({PostgresClient: pool}))
+
+
+def serve_bus(monkeypatch: pytest.MonkeyPatch, client_ctx: Callable[..., Any]) -> None:
+    """Open every worker bus connection through ``client_ctx``."""
+    for module in (bus_env_readers, bus_life, bus_publish, bus_subscribe):
+        monkeypatch.setattr(module, "client_ctx", client_ctx)

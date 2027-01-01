@@ -5,9 +5,9 @@ A redelivery fast path reads them and concurrent accepts arbitrate through them.
 
 from __future__ import annotations
 
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.record_scripts import _CLAIM_INBOUND_LUA
 from tai42_skeleton.conversations.record_store_base import RecordStoreBase
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
@@ -22,7 +22,7 @@ class RecordDedupeMixin(RecordStoreBase):
         The shared read behind every door's redelivery fast path. It claims nothing, so
         :meth:`_claim_dedupe` stays the authority concurrent accepts arbitrate through.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             owner = await awaited(r.get(key))
         if owner is None:
             return None
@@ -37,7 +37,7 @@ class RecordDedupeMixin(RecordStoreBase):
         byte-identical. The claim has no release path, so the caller must take it only once
         its record is durably persisted, and discard that record on a loss.
         """
-        async with _records.client_ctx(RedisClient, self.settings.redis) as r:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
             owner = await eval_script(
                 r, _CLAIM_INBOUND_LUA, 1, key, message_id, self.settings.inbound_dedupe_ttl_seconds
             )

@@ -24,9 +24,10 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.tools import RunDelivery, get_run_delivery, get_run_delivery_id, run_delivery
 from tai42_kit.utils.state_context import current_state_context
 
-from tai42_skeleton.authz.execution import IdentityBindError, execution_identity_scope
+from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.execution_identity import capture_fire_identity, get_execution_identity
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY, CallerIdentity
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.interactions import InteractionStore, continuation_frame
 from tai42_skeleton.interactions import waiter_frame as waiter_frame_module
 from tai42_skeleton.interactions.waiter_frame import door_frame, waiter_frame

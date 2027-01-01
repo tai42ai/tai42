@@ -18,7 +18,7 @@ from pydantic_settings import SettingsConfigDict
 
 from tai42_kit.clients.settings import RedisConnectionSettings
 from tai42_kit.settings import DefaultNamespaceMixin, TaiBaseSettings
-from tai42_kit.settings.registry import registered_only
+from tai42_kit.settings.testing import registered_only
 
 from ..registered_groups import registered_fields, registered_group  # noqa: TID252 shared across the suite's packages
 

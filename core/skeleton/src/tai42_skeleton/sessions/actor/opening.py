@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from tai42_contract.agent_kinds import Acknowledged, AcknowledgedAsk, AcknowledgedTurn, EngineState, ResolvedInput
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.interactions.session_ask import session_ask_held
 from tai42_skeleton.runs.nested_calls import arguments_digest
 from tai42_skeleton.sessions.actor.ask_ends import withdraw_call_asks, withdraw_unheld_asks

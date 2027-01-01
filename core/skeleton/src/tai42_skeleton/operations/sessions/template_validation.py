@@ -30,7 +30,8 @@ from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.media_formats.lines import ConversionLinesRefusedError, check_lines
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
-from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS, effective_limits
+from tai42_skeleton.operations.limits.effective import effective_limits
+from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS
 from tai42_skeleton.operations.reference_check import tools_a_write_may_name
 from tai42_skeleton.operations.sessions.template_folder_pins import pinned_template
 from tai42_skeleton.ownership.standing import creating_owner

@@ -57,7 +57,8 @@ from tai42_kit.interactions.park_wait import give_up, raised_failure, unbound_fa
 from tai42_kit.presets import PresetOutputError
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
-from tai42_skeleton.authz.execution import IdentityBindError, bind_internal_identity
+from tai42_skeleton.authz.execution import bind_internal_identity
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
 from tai42_skeleton.interactions.continuation_due import (

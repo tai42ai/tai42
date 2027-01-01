@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import AnswerPart, ConversationRoute, door_channel
 from tai42_kit.utils.data import run_jq_bounded
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.conversations.models import ConversationRecord

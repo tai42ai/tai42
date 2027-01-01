@@ -27,9 +27,8 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations import persons as persons_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.caps import AddressAdmission
 from tai42_skeleton.conversations.drawn_replies import built_in_text
 from tai42_skeleton.conversations.models import DeliveryStatus
@@ -38,6 +37,10 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
 from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import admission as admission_module
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import errors as errors_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import keys as keys_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 from tai42_skeleton.conversations.turn import target as target_module
@@ -50,6 +53,7 @@ from .conftest import (
     FakeManager,
     _accepting_callback,
     _connected,
+    _mode_store,
     _settle,
     _store,
     _tool_api_route,
@@ -93,7 +97,7 @@ async def test_the_event_door_turn_runs_in_its_own_run_context(conversations_env
     with tool_call_frame(name="caller_run"):
         caller_run_id = get_run_delivery_id()
         caller_delivery = get_run_delivery()
-        await turn_module.submit_event(
+        await event_door_module.submit_event(
             "tool-line",
             _event_submission(address="+15550002222", event=_event()),
             "svc-int",
@@ -132,7 +136,7 @@ async def _seed_channel_thread(
     conversations manager plants at route create)."""
     fake.seed_route("tool-line")
     _wire_tool(monkeypatch, lambda kw: seed_result)
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -155,7 +159,7 @@ async def test_turn_block_on_the_event_door(conversations_env, monkeypatch):
 
     tools = _wire_tool(monkeypatch, lambda kw: "handled")
     submission = _event_submission(address="+15550002222", event=_event(payload={"amount": 5}))
-    result = await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+    result = await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
     await _settle()
 
     kwargs = tools.calls[-1]["arguments"]
@@ -196,7 +200,7 @@ async def test_event_door_start_expr_reads_the_route_name(conversations_env, mon
 
     tools = _wire_tool(monkeypatch, lambda kw: "handled")
     submission = _event_submission(address="+15550002222", event=_event(payload={"amount": 5}))
-    await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+    await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
     await _settle()
 
     assert tools.calls[-1]["arguments"] == {"r": "tool-line"}
@@ -210,7 +214,7 @@ async def test_event_channel_thread_delivers_the_reply_to_the_address(conversati
 
     _wire_tool(monkeypatch, lambda kw: f"event {kw['event']['kind']} handled")
     submission = _event_submission(address="+15550002222", event=_event())
-    result = await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+    result = await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
     await _settle()
 
     record = await _store().get_record(result.message_id)
@@ -230,7 +234,7 @@ async def test_event_channel_record_carries_no_caller_principal_and_a_submitted_
     await _seed_channel_thread(monkeypatch, conversations_env, channel)
     _wire_tool(monkeypatch, lambda kw: "ok")
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -250,9 +254,9 @@ async def test_event_redelivery_returns_the_original_id_and_runs_one_turn(conver
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
     submission = _event_submission(address="+15550002222", event=_event(event_id="evt-42"))
-    first = await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+    first = await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
     await _settle()
-    second = await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+    second = await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
     await _settle()
 
     assert first.message_id == second.message_id
@@ -262,21 +266,23 @@ async def test_event_redelivery_returns_the_original_id_and_runs_one_turn(conver
 async def test_event_api_thread_posts_a_signed_callback(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     conversations_env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     # Open the api thread with an ordinary api message.
     _wire_tool(monkeypatch, lambda kw: "seed")
-    await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)
+    await api_door_module.submit_api_message(
+        "tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected
+    )
     await _settle()
 
     posted: list = []
 
     monkeypatch.setattr(
-        delivery_module,
+        delivery_api_module,
         "_post_callback",
         _accepting_callback(posted, record=lambda url, body, signature: (url, signature, json.loads(body))),
     )
     _wire_tool(monkeypatch, lambda kw: "event answer")
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-api", _event_submission(address="alice/u-7", event=_event()), "alice", client_connected=_connected
     )
     assert result.answer is None  # 202: the answer is delivered out of band
@@ -299,15 +305,17 @@ async def test_event_api_thread_inline_wait_returns_the_answer_and_suppresses_th
 ):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     conversations_env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "seed")
-    await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)
+    await api_door_module.submit_api_message(
+        "tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected
+    )
     await _settle()
 
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
     _wire_tool(monkeypatch, lambda kw: "inline answer")
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-api",
         _event_submission(address="alice/u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
         "alice",
@@ -323,9 +331,11 @@ async def test_event_api_thread_inline_wait_returns_the_answer_and_suppresses_th
 async def test_an_event_s_sync_wait_ends_at_the_route_s_own_max(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_api_route().model_copy(update={"sync_wait_max_seconds": 1})))
     conversations_env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "seed")
-    await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)
+    await api_door_module.submit_api_message(
+        "tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected
+    )
     await _settle()
 
     release = asyncio.Event()
@@ -339,7 +349,7 @@ async def test_an_event_s_sync_wait_ends_at_the_route_s_own_max(conversations_en
 
     serve_tool(monkeypatch, _HeldTool())
     async with asyncio.timeout(WAIT_TIMEOUT_S):
-        result = await turn_module.submit_event(
+        result = await event_door_module.submit_event(
             "tool-api",
             _event_submission(address="alice/u-7", event=_event(), wait_seconds=99999),
             "alice",
@@ -357,15 +367,17 @@ async def test_event_api_thread_gone_client_falls_to_the_callback(conversations_
     # exactly one signed callback — the same precondition the message door applies.
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     conversations_env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "seed")
-    await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)
+    await api_door_module.submit_api_message(
+        "tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected
+    )
     await _settle()
 
     posted: list = []
 
     monkeypatch.setattr(
-        delivery_module,
+        delivery_api_module,
         "_post_callback",
         _accepting_callback(posted, record=lambda url, body, signature: (url, signature)),
     )
@@ -374,7 +386,7 @@ async def test_event_api_thread_gone_client_falls_to_the_callback(conversations_
     async def _gone() -> bool:
         return False
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-api",
         _event_submission(address="alice/u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
         "alice",
@@ -393,8 +405,8 @@ async def test_event_channel_thread_never_posts_a_callback(conversations_env, mo
     await _seed_channel_thread(monkeypatch, conversations_env, channel)
     _wire_tool(monkeypatch, lambda kw: "ok")
     posted: list = []
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
-    await turn_module.submit_event(
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback(posted))
+    await event_door_module.submit_event(
         "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -405,8 +417,8 @@ async def test_event_channel_thread_never_posts_a_callback(conversations_env, mo
 async def test_event_unknown_thread_raises_thread_not_found(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()))
     _wire_tool(monkeypatch, lambda kw: "ok")
-    with pytest.raises(turn_module.ThreadNotFoundError):
-        await turn_module.submit_event(
+    with pytest.raises(errors_module.ThreadNotFoundError):
+        await event_door_module.submit_event(
             "tool-line",
             _event_submission(address="+15559998888", event=_event()),
             "svc-int",
@@ -417,8 +429,8 @@ async def test_event_unknown_thread_raises_thread_not_found(conversations_env, m
 async def test_event_unknown_thread_id_raises_thread_not_found(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()))
     _wire_tool(monkeypatch, lambda kw: "ok")
-    with pytest.raises(turn_module.ThreadNotFoundError):
-        await turn_module.submit_event(
+    with pytest.raises(errors_module.ThreadNotFoundError):
+        await event_door_module.submit_event(
             "tool-line",
             _event_submission(thread_id="bridge:tool-line:nobody", event=_event()),
             "svc-int",
@@ -464,7 +476,7 @@ async def test_event_on_a_linked_person_thread_carries_the_person_fields_like_a_
 
     # A message turn on the linked address aggregates to the @person thread and carries the
     # person fields in its payload.
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -481,7 +493,7 @@ async def test_event_on_a_linked_person_thread_carries_the_person_fields_like_a_
     assert len(message_kwargs["person_addresses"]) == 2
 
     # An event to the SAME thread carries identical person fields.
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -498,7 +510,7 @@ async def test_a_pairing_code_in_an_event_turns_reply_is_stored_masked_and_sent_
     _seed_multichannel_linked_person(monkeypatch, conversations_env)
     _wire_tool(monkeypatch, lambda kw: "send LINK-ABCD1234")
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -547,7 +559,7 @@ async def test_event_on_a_linked_person_thread_never_writes_greets_or_classifies
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
     # A message turn establishes the @person thread AND runs the person-write path.
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -566,7 +578,7 @@ async def test_event_on_a_linked_person_thread_never_writes_greets_or_classifies
 
     # The event turn resolves the SAME person READ-ONLY: no provisional write, no greeting, no
     # classify — a structured event has no human sender to admit.
-    await turn_module.submit_event(
+    await event_door_module.submit_event(
         "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -584,7 +596,7 @@ async def test_event_on_a_plain_thread_carries_no_person_fields(conversations_en
     await _seed_channel_thread(monkeypatch, conversations_env, channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    await turn_module.submit_event(
+    await event_door_module.submit_event(
         "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -622,7 +634,7 @@ async def test_event_runs_after_an_in_flight_message_turn_on_the_thread(conversa
     monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
 
     # The message turn creates the thread and holds the per-thread lease inside run_tool.
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -635,7 +647,7 @@ async def test_event_runs_after_an_in_flight_message_turn_on_the_thread(conversa
     await asyncio.wait_for(tools.first_entered.wait(), timeout=WAIT_TIMEOUT_S)
 
     # The event submits behind the FIFO while the message turn holds the lease.
-    await turn_module.submit_event(
+    await event_door_module.submit_event(
         "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
     )
     # The event turn cannot have run yet — it is queued behind the in-flight message.
@@ -653,7 +665,7 @@ async def test_start_expr_sees_turn_and_event(conversations_env, monkeypatch):
     await _seed_channel_thread(monkeypatch, conversations_env, channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-line",
         _event_submission(address="+15550002222", event=_event(payload={"n": 1})),
         "svc-int",
@@ -737,7 +749,7 @@ async def test_preset_target_sees_turn_and_event_under_its_payload_arg(conversat
     tool = await _payload_arg_preset_tool(received)
     monkeypatch.setattr(accessors_module, "_tools", lambda: _PresetTools(tool))
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-line",
         _event_submission(address="+15550002222", event=_event(payload={"n": 1})),
         "svc-int",
@@ -782,14 +794,14 @@ async def test_a_rate_capped_event_never_burns_the_idempotency_key(conversations
     assert caps.admit_address(keys_module._api_bucket_key("tool-line", "svc-int")) is AddressAdmission.ADMIT
     submission = _event_submission(address="+15550002222", event=_event(event_id="evt-99"))
     with pytest.raises(caps_module.AddressRateLimitedError):
-        await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+        await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
 
     # The refused admission wrote nothing — the key is unclaimed.
     assert await _store().get_event_owner("tool-line", "evt-99") is None
 
     # A retry with a fresh budget runs exactly one turn (the key was never burned).
     caps_module._CAPS_CACHE.clear()
-    result = await turn_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
+    result = await event_door_module.submit_event("tool-line", submission, "svc-int", client_connected=_connected)
     await _settle()
     assert len(tools.calls) == 1
     record = await _store().get_record(result.message_id)
@@ -803,17 +815,17 @@ async def test_an_api_thread_is_reached_as_listed_by_another_principal_and_never
 ):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
     conversations_env.seed_route("tool-api")
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "ok")
     # alice opens an api thread naming end user u-7.
-    seed = await turn_module.submit_api_message(
+    seed = await api_door_module.submit_api_message(
         "tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected
     )
     await _settle()
 
     # The end-user id alone is no address the listing shows: nothing is joined to it.
-    with pytest.raises(turn_module.ThreadNotFoundError):
-        await turn_module.submit_event(
+    with pytest.raises(errors_module.ThreadNotFoundError):
+        await event_door_module.submit_event(
             "tool-api", _event_submission(address="u-7", event=_event()), "bob", client_connected=_connected
         )
 
@@ -821,7 +833,7 @@ async def test_an_api_thread_is_reached_as_listed_by_another_principal_and_never
         listed = _event_submission(address="alice/u-7", event=_event())
     else:
         listed = _event_submission(thread_id=seed.thread_id, event=_event())
-    result = await turn_module.submit_event("tool-api", listed, "bob", client_connected=_connected)
+    result = await event_door_module.submit_event("tool-api", listed, "bob", client_connected=_connected)
     await _settle()
     record = await _store().get_record(result.message_id)
     assert record is not None
@@ -832,15 +844,14 @@ async def test_an_api_thread_is_reached_as_listed_by_another_principal_and_never
 
 
 async def test_event_in_manual_mode_is_recorded_and_runs_no_turn(conversations_env, monkeypatch):
-    from tai42_skeleton.conversations.mode import ConversationModeStore
 
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     await _seed_channel_thread(monkeypatch, conversations_env, channel)
-    await ConversationModeStore(ConversationsSettings()).set_mode("bridge:tool-line:+15550002222", "manual")
+    await _mode_store().set_mode("bridge:tool-line:+15550002222", "manual")
     tools = _wire_tool(monkeypatch, lambda kw: "should not run")
 
-    result = await turn_module.submit_event(
+    result = await event_door_module.submit_event(
         "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
     )
     await _settle()
@@ -855,16 +866,16 @@ async def test_event_in_manual_mode_is_recorded_and_runs_no_turn(conversations_e
 
 async def test_event_on_an_unknown_route_is_refused(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()))
-    with pytest.raises(turn_module.ConversationRouteResolutionError):
-        await turn_module.submit_event(
+    with pytest.raises(errors_module.ConversationRouteResolutionError):
+        await event_door_module.submit_event(
             "no-such-route", _event_submission(address="x", event=_event()), "svc-int", client_connected=_connected
         )
 
 
 async def test_event_with_no_caller_principal_is_refused(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()))
-    with pytest.raises(turn_module.UnauthenticatedApiCallerError):
-        await turn_module.submit_event(
+    with pytest.raises(errors_module.UnauthenticatedApiCallerError):
+        await event_door_module.submit_event(
             "tool-line", _event_submission(address="x", event=_event()), None, client_connected=_connected
         )
 
@@ -879,11 +890,11 @@ def _reaction(
 
 
 async def _react(reaction: MessageReactionIn, *, address: str = "+15550002222", cap_key: str = "+15550002222") -> None:
-    await turn_module.accept_reaction("twilio", "+15550001111", address, cap_key, reaction)
+    await event_door_module.accept_reaction("twilio", "+15550001111", address, cap_key, reaction)
 
 
 async def _message(text: str, provider_message_id: str) -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",
@@ -928,7 +939,7 @@ async def reaction_thread(conversations_env, monkeypatch) -> SimpleNamespace:
 
 
 async def test_a_reaction_is_an_event_turn_on_the_participants_thread(reaction_thread):
-    await turn_module.accept_reaction("twilio", " +15550001111 ", " +15550002222 ", " +15550002222 ", _reaction())
+    await event_door_module.accept_reaction("twilio", " +15550001111 ", " +15550002222 ", " +15550002222 ", _reaction())
     await _settle()
 
     payload = {
@@ -1062,7 +1073,7 @@ async def test_a_reaction_on_a_full_thread_queue_leaves_its_event_id_free(conver
 
 
 async def test_a_reaction_from_an_address_with_no_thread_makes_none(reaction_thread):
-    with pytest.raises(turn_module.ThreadNotFoundError):
+    with pytest.raises(errors_module.ThreadNotFoundError):
         await _react(_reaction(), address="+15559998888")
 
     assert not await _store().thread_exists("tool-line", "bridge:tool-line:+15559998888")
@@ -1083,8 +1094,8 @@ async def test_a_linked_persons_reaction_enters_the_person_thread_with_no_record
 
 
 async def test_a_reaction_to_an_identity_no_route_serves_is_refused(reaction_thread):
-    with pytest.raises(turn_module.ConversationRouteResolutionError):
-        await turn_module.accept_reaction("twilio", "+15550009999", "+15550002222", "+15550002222", _reaction())
+    with pytest.raises(errors_module.ConversationRouteResolutionError):
+        await event_door_module.accept_reaction("twilio", "+15550009999", "+15550002222", "+15550002222", _reaction())
 
 
 async def test_a_reaction_is_refused_while_a_config_reload_holds_the_gate(reaction_thread, monkeypatch):

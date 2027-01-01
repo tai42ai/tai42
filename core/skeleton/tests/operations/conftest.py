@@ -37,8 +37,9 @@ from __future__ import annotations
 import pytest
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.app import instance
-from tai42_skeleton.app.route_registry import load_api_routes, route_registry
+from tai42_skeleton.app.build import build_app
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.scan import load_api_routes
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.operations import hooks as hooks_ops
@@ -50,7 +51,7 @@ from tai42_skeleton.operations.registry import operation_registry
 def _isolate_registries():
     # The app singleton is bound for the whole test; scoped, so another suite's binding
     # is restored on teardown rather than erased.
-    with tai42_app.bound(instance.build_app()):
+    with tai42_app.bound(build_app()):
         # Rebuild the operation registry from its leaf snapshot before every test, as
         # ``start()`` does at boot, so each test opens on the primed surface. ``clear()``
         # keeps the replay off the duplicate-name guard.

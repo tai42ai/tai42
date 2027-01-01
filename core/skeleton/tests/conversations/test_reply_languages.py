@@ -13,10 +13,12 @@ from tai42_contract.interactions import PARK_COMPLETION_FAILED
 
 from tai42_skeleton.channels import inbound_rejection
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.channel_refusal import notify_refusal
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.session_replies import send_session_reply
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import intake as intake_module
+from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.sessions.address_reply import SessionReply
 
@@ -58,7 +60,7 @@ def _message(message_id: str, locale: str, **fields: object) -> ConversationReco
 
 
 async def _accept(text: str, provider_message_id: str, locale: str | None) -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio",
         _IDENTITY,
         _ADDRESS,
@@ -126,7 +128,7 @@ async def test_a_turn_left_stranded_is_ended_in_its_message_s_language(conversat
     fields = await conversations_env.hgetall(key)
     conversations_env.seed_hash(key, fields | {"intake_claim": f"dead-worker:{time.time() - 1}"})
 
-    await turn_module.redrive_accepted()
+    await redrive_module.redrive_accepted()
     await _settle()
 
     assert [sent.message for sent in channel.sends] == ["Qualcosa è andato storto."]
@@ -180,7 +182,7 @@ async def test_a_resumed_turn_s_line_is_in_the_language_of_its_message(conversat
     await create_record(_store(), parked)
 
     with delivery_fire("done"):
-        await turn_module.deliver_tool_completion(
+        await completion_delivery_module.deliver_tool_completion(
             thread_id=parked.thread_id,
             completion_id="done",
             result={},

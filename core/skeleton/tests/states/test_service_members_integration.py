@@ -36,11 +36,11 @@ from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.service import StatesService
 
 from .._env_gated_tiers import require_real_pg
+from .._fakes.states_gate import set_states_service_gate
 from .._platform_chains import apply_platform_chains
 from .conftest import REAL_POSTGRES_FIXTURES
 from .fake_service_store import counted_begins
@@ -128,7 +128,7 @@ async def real_service(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[S
     require_real_pg("jsonb + row locking")
     reset_all_settings()
     await apply_platform_chains()
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     state = f"st_{uuid.uuid4().hex[:12]}"
     template = f"tpl{uuid.uuid4().hex[:10]}"
     svc = StatesService()
@@ -151,7 +151,7 @@ async def real_reconciler(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tupl
     require_real_pg("jsonb + row locking")
     reset_all_settings()
     await apply_platform_chains()
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     state = f"st_{uuid.uuid4().hex[:12]}"
     template = f"tpl{uuid.uuid4().hex[:10]}"
     svc = StatesService()
@@ -349,7 +349,7 @@ async def real_plain(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Sta
     require_real_pg("jsonb + row locking")
     reset_all_settings()
     await apply_platform_chains()
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     state_a = f"st_{uuid.uuid4().hex[:12]}"
     state_b = f"st_{uuid.uuid4().hex[:12]}"
     svc = StatesService()

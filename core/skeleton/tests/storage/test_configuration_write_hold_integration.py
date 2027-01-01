@@ -35,9 +35,10 @@ import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.access_control import management, policy_version
 from tai42_skeleton.access_control.principal_lifecycle import create_principal
 from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
-from tai42_skeleton.access_control.roles import apply_role
+from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.app import instance
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.ownership.standing import owned_writes
@@ -83,7 +84,7 @@ async def records(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PostgresStor
     reset_all_settings()
     await apply_platform_chains()
     set_ownership_gate(monkeypatch, enable=True)
-    app = instance.build_app()
+    app = build_app()
     monkeypatch.setattr(app._storage_registry, "_provider", InMemoryBytesStorage())
     monkeypatch.setattr(app, "_resource_manager_cache", None)
     store = install_stored_file_ownership(monkeypatch, PostgresStoredFileOwnership())

@@ -17,10 +17,11 @@ from tai42_contract.presets import PresetBody
 
 import tai42_skeleton.connectors.managed_listing as listing_module
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.lifecycle import component_import, mcp_probe, mcp_reload
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.app.lifecycle import mcp_probe, mcp_reload
 from tai42_skeleton.config.service import mounted_settings as service_module
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.config.service.serving_side import ServingSideChecks
+from tai42_skeleton.connectors import mounted_servers
 from tai42_skeleton.connectors.custom import ownership, reach
 from tai42_skeleton.connectors.custom.record import CustomConnectorOwnership
 from tai42_skeleton.connectors.providers import registry
@@ -83,18 +84,18 @@ class MountedDeployment:
         async def list_active_bodies(_facet: Any) -> dict[str, PresetBody]:
             return dict(self.presets)
 
-        for module in (component_import, listing_module, mcp_probe, mcp_reload):
+        for module in (mounted_servers, listing_module, mcp_probe, mcp_reload):
             monkeypatch.setattr(module, "listing_store_configured", lambda: True)
         for module in (listing_module, mcp_probe):
             monkeypatch.setattr(module, "read_kept_listing", read_kept)
-        monkeypatch.setattr(component_import, "read_all_listings", read_listings)
-        monkeypatch.setattr(component_import, "read_connector_listings", read_listings)
-        monkeypatch.setattr(component_import, "list_custom_connectors", list_custom)
-        for module in (component_import, ownership):
+        monkeypatch.setattr(mounted_servers, "read_all_listings", read_listings)
+        monkeypatch.setattr(mounted_servers, "read_connector_listings", read_listings)
+        monkeypatch.setattr(mounted_servers, "list_custom_connectors", list_custom)
+        for module in (mounted_servers, ownership):
             monkeypatch.setattr(module, "read_custom_connector", read_custom)
         for module in (reach, owned_tools):
             monkeypatch.setattr(module, "custom_connectors_ownership", custom_ownership)
-        monkeypatch.setattr(component_import, "read_mounted_settings", read_settings)
+        monkeypatch.setattr(mounted_servers, "read_mounted_settings", read_settings)
         monkeypatch.setattr(service_module, "write_mounted_settings", write_settings)
         monkeypatch.setattr(type(app.presets), "list_active_bodies", list_active_bodies)
         monkeypatch.setattr(

@@ -38,7 +38,6 @@ from tai42_kit.states.template_jq import input_order
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.rendered import rendered_digest
 from tai42_skeleton.states.store import PostgresStatesStore
@@ -48,6 +47,7 @@ from tai42_skeleton.template.stored_uses import TextHolder
 
 from .._fakes.memory_storage import InMemoryTextStorage
 from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import install_held_stored_files
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import app_held_templates
@@ -106,7 +106,7 @@ def manager() -> FakeTemplateRenderer:
 
 @pytest.fixture
 def svc(states_pg: FakeStatesPg, manager: FakeTemplateRenderer, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         yield StatesService(store=PostgresStatesStore())
 
@@ -259,7 +259,7 @@ async def test_a_generation_bump_rerenders_once_and_changes_the_token(
 async def test_a_disabled_manager_cache_disables_this_one(
     states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     manager = FakeTemplateRenderer(_STORED, cache_enabled=False)
     with tai42_app.bound(_App(manager)):  # type: ignore[arg-type]
         svc = StatesService(store=PostgresStatesStore())
@@ -298,7 +298,7 @@ async def test_a_rerender_with_new_text_changes_the_token(
     from tai42_skeleton.states.service import rendered as rendered_mod
     from tai42_skeleton.states.service import templates as templates_mod
 
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     monkeypatch.setattr(templates_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=60))
     clock = [1000.0]
     monkeypatch.setattr(rendered_mod.time, "monotonic", lambda: clock[0])
@@ -365,7 +365,7 @@ async def test_a_failed_render_is_not_cached_and_the_next_call_renders_again(
 async def test_a_real_manager_eviction_seam_each_rerender_once(
     states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     manager = ResourceManager(
         None,
         on_evicted=lambda _eviction: None,
@@ -401,7 +401,7 @@ async def test_a_real_manager_eviction_seam_each_rerender_once(
 def test_a_reload_rerenders_through_the_rebuilt_manager(
     states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     renders: list[int] = []
     real_render = ResourceManager.render_held_text
 

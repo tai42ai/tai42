@@ -28,9 +28,8 @@ from tai42_skeleton.connectors.oauth import authorization, state
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth.discovery import same_issuer
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry, usable_connector
-from tai42_skeleton.connectors.service import connection_service as _svc
 from tai42_skeleton.connectors.store import client_store
-from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection
 from tai42_skeleton.ownership import owned_writes, owners_write
 
 from .connect_ask import complete_connect_ask
@@ -108,7 +107,7 @@ async def _exchanged(
     values = flow.fields()
     account = None
     if flow.reconnect_connection_id is not None:
-        facts = (await _svc.load_connection(flow.reconnect_connection_id, durable=True)).facts
+        facts = (await load_connection(flow.reconnect_connection_id, durable=True)).facts
         account = Account(identity=facts.account_identity, details=facts.details)
     try:
         yielded = await exchange_step(entry.descriptor.id)(code, extras, values, account)
@@ -310,7 +309,7 @@ async def _written_over(
 
     async def read() -> ConnectionFacts:
         nonlocal read_facts
-        read_facts = (await _svc.load_connection(connection_id, durable=True)).facts
+        read_facts = (await load_connection(connection_id, durable=True)).facts
         return read_facts
 
     try:

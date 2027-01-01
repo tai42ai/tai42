@@ -7,8 +7,6 @@ chokepoint and returns the validated form update. STATELESS — nothing durable 
 
 from __future__ import annotations
 
-import logging
-import sys
 from typing import Any
 
 from pydantic import BaseModel
@@ -18,23 +16,17 @@ from tai42_contract.interactions import FormReactionClosedError, FormReactionHan
 from tai42_contract.locale import accept_language_locale
 
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.conversations.drawn_replies import question_replies
 from tai42_skeleton.interactions.callback_claim import resolve_claim
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import react
+from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
 
 from .callback_envelope import callback_json, callback_post
-
-logger = logging.getLogger(__name__)
-
-# This submodule's OWN package object, captured at import time from ``sys.modules`` — NOT
-# ``from tai42_skeleton.routers import interactions``, whose parent-attribute read is stale
-# mid-reload. ``interactions_settings`` is read through it at call time.
-_pkg = sys.modules["tai42_skeleton.routers.interactions"]
 
 
 def _parse_react_body(raw: bytes) -> Response | tuple[Any, Any]:
@@ -79,7 +71,6 @@ async def _callback_react(request: Request, raw: bytes) -> Response:
     except FormReactionRequestError as exc:
         return callback_json({"error": exc.reason}, 400)
     except FormReactionHandlerError:
-        logger.exception("reaction callback: handler failed for interaction %s", interaction_id)
         replies = question_replies(interaction_id, state, inbound_locale=locale)
         return callback_json({"error": await replies.text("form_update_failed", reason="")}, 502)
     return callback_json({"data": {"update": update}}, 200)
@@ -109,4 +100,4 @@ class InteractionReactionAck(BaseModel):
 )
 async def callback_react(request: Request) -> Response:
     """Serve the unauthenticated mid-form reaction route (POST only), under the ticket capability."""
-    return await callback_post(request, _pkg.interactions_settings(), _callback_react)
+    return await callback_post(request, interactions_settings(), _callback_react)

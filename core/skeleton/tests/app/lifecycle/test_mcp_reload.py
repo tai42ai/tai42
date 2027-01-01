@@ -18,7 +18,7 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app import lifecycle as lifecycle_module
+from tai42_skeleton.app.lifecycle import mcp_reload
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import mcp_health
@@ -100,7 +100,7 @@ class _RecordingPool:
 
 
 def _install_recording_pool(monkeypatch, sink):
-    monkeypatch.setattr(lifecycle_module, "FastMCPClient", lambda: _RecordingPool(sink))
+    monkeypatch.setattr(mcp_reload, "FastMCPClient", lambda: _RecordingPool(sink))
 
 
 async def test_reload_evicts_every_pooled_session_of_the_title(monkeypatch):
@@ -150,7 +150,7 @@ async def test_reload_eviction_failure_surfaces(monkeypatch):
         async def close_where(self, match: Callable[[dict], bool]) -> int:
             raise RuntimeError("pool close boom")
 
-    monkeypatch.setattr(lifecycle_module, "FastMCPClient", _BoomPool)
+    monkeypatch.setattr(mcp_reload, "FastMCPClient", _BoomPool)
 
     with pytest.raises(RuntimeError, match="pool close boom"):
         await m._reload_mcp("svc")
@@ -172,7 +172,7 @@ async def test_reload_eviction_failure_is_recorded_with_its_cause(monkeypatch):
 
     async with _DeadSessionClient().current(config={"title": "svc"}):
         pass
-    monkeypatch.setattr(lifecycle_module, "FastMCPClient", _DeadSessionClient)
+    monkeypatch.setattr(mcp_reload, "FastMCPClient", _DeadSessionClient)
 
     with pytest.raises(ExceptionGroup):
         await m._reload_mcp("svc")
@@ -229,7 +229,7 @@ async def test_deregister_closes_every_pooled_session_of_the_title_and_no_others
     m._mcp_bound_tools = {"svc": {"svc__t"}}
     closed: list[dict[str, Any]] = []
     client = _recording_client(closed)
-    monkeypatch.setattr(lifecycle_module, "FastMCPClient", client)
+    monkeypatch.setattr(mcp_reload, "FastMCPClient", client)
     alice, bob = ({"title": "svc", "config": {"headers": {"authorization": caller}}} for caller in ("alice", "bob"))
     other = {"title": "other"}
     for config in (alice, bob, other):
@@ -281,7 +281,7 @@ async def test_deregister_raises_a_failed_close_with_the_tools_already_gone(monk
     unregistered: list[str] = []
     m._tool_registry.unregister_tool_base = lambda name: (unregistered.append(name), [])[1]  # type: ignore[method-assign]
     client = _recording_client([], httpx.ConnectError("no route to host"))
-    monkeypatch.setattr(lifecycle_module, "FastMCPClient", client)
+    monkeypatch.setattr(mcp_reload, "FastMCPClient", client)
     async with client().current(config={"title": "svc"}):
         pass
 

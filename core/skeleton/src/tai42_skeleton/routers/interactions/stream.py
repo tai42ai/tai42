@@ -6,23 +6,25 @@ import asyncio
 import json
 import logging
 import re
-import sys
 from typing import TYPE_CHECKING, Any
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient, blocking_read_settings
 from tai42_kit.doors import register_door
 from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.app.admission import mark_current_request_drain_exempt
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.interactions.caller_ask import is_caller_ask
 from tai42_skeleton.interactions.readers import AskReader, current_reader
 from tai42_skeleton.interactions.settings import (
     INTERACTIONS_NOT_CONFIGURED_CODE,
     INTERACTIONS_NOT_CONFIGURED_MESSAGE,
+    interactions_settings,
+    interactions_store_configured,
 )
 from tai42_skeleton.interactions.store import (
     ADD_EVENT,
@@ -43,12 +45,9 @@ register_door(API_INTERACTIONS_DOOR)
 
 logger = logging.getLogger(__name__)
 
-# This submodule's OWN package object (the one it was imported as part of), captured at
-# import time from ``sys.modules`` — NOT ``from tai42_skeleton.routers import interactions``,
-# whose parent-attribute read is stale mid-reload. The seam symbols
-# (``client_ctx``/``interactions_settings``/``interactions_store_configured``/
-# ``_KEEPALIVE_SECONDS``/``_now``) are read through it at call time.
-_pkg = sys.modules["tai42_skeleton.routers.interactions"]
+
+# The SSE keepalive cadence, in seconds.
+_KEEPALIVE_SECONDS = 15
 
 # The first SSE frame every stream flushes at connect, BEFORE the tail's first
 # (blocking) XREAD. An SSE comment (leading ``:``) is a no-op to EventSource and to a
@@ -236,7 +235,7 @@ async def _stream_events(request: Request, store: InteractionStore, cursor: str)
 
     # The tail's XREAD blocks for the keepalive window; the outer wait_for below bounds a
     # black-holed redis.
-    tail_redis = blocking_read_settings(_pkg.interactions_settings().redis)
+    tail_redis = blocking_read_settings(interactions_settings().redis)
     # Keepalive cadence is governed by a monotonic loop-clock DEADLINE, not by
     # whether a given XREAD returned events. Any global-stream event (including one
     # filtered out for this caller) makes XREAD return early; tying the
@@ -245,13 +244,13 @@ async def _stream_events(request: Request, store: InteractionStore, cursor: str)
     # next deadline, the keepalive fires when the deadline passes, and the deadline
     # resets only on a frame actually yielded to THIS caller — so the cadence is
     # identical whether or not other identities are active.
-    next_keepalive = _pkg._now() + _pkg._KEEPALIVE_SECONDS
-    async with _pkg.client_ctx(RedisClient, tail_redis, fresh=True) as tail_conn:
+    next_keepalive = _now() + _KEEPALIVE_SECONDS
+    async with client_ctx(RedisClient, tail_redis, fresh=True) as tail_conn:
         while True:
             if await request.is_disconnected():
                 break
-            block_seconds = max(0.0, next_keepalive - _pkg._now())
-            grace_seconds = _pkg.interactions_settings().blocking_grace_seconds
+            block_seconds = max(0.0, next_keepalive - _now())
+            grace_seconds = interactions_settings().blocking_grace_seconds
             try:
                 result = await asyncio.wait_for(
                     tail_conn.xread({store.events_key: cursor}, block=max(1, int(block_seconds * 1000))),
@@ -279,10 +278,10 @@ async def _stream_events(request: Request, store: InteractionStore, cursor: str)
             # deadline untouched, so the caller's cadence stays independent of other
             # identities' volume and the connection never goes silent.
             if yielded:
-                next_keepalive = _pkg._now() + _pkg._KEEPALIVE_SECONDS
-            elif _pkg._now() >= next_keepalive:
+                next_keepalive = _now() + _KEEPALIVE_SECONDS
+            elif _now() >= next_keepalive:
                 yield ": keepalive\n\n"
-                next_keepalive = _pkg._now() + _pkg._KEEPALIVE_SECONDS
+                next_keepalive = _now() + _KEEPALIVE_SECONDS
 
 
 @http_surface().custom_route(
@@ -313,12 +312,12 @@ async def stream(request: Request) -> Response:
     # OFF gate — BEFORE the StreamingResponse is constructed: an unconfigured store
     # answers a plain 501+code up front rather than sending 200 + SSE headers and
     # then dying mid-body when the generator reaches for an absent Redis.
-    if not _pkg.interactions_store_configured():
+    if not interactions_store_configured():
         return JSONResponse(
             {"error": INTERACTIONS_NOT_CONFIGURED_MESSAGE, "code": INTERACTIONS_NOT_CONFIGURED_CODE},
             status_code=501,
         )
-    store = InteractionStore(_pkg.interactions_settings().key_prefix)
+    store = InteractionStore(interactions_settings().key_prefix)
     # SSE resume: a reconnecting client echoes the last-delivered stream id back as the
     # ``Last-Event-ID`` header (a ``?last_event_id=`` query param is the fallback for
     # transports that cannot set the header). With it the cursor resumes AFTER the gap;
@@ -331,7 +330,7 @@ async def stream(request: Request) -> Response:
     # released here — the never-completing tail below runs on its own dedicated
     # connection and must never pin the shared pool.
     try:
-        async with _pkg.client_ctx(RedisClient, _pkg.interactions_settings().redis) as r:
+        async with client_ctx(RedisClient, interactions_settings().redis) as r:
             cursor = await _resume_cursor(r, store, last_event_id)
     except ResumeRefusedError as exc:
         return JSONResponse({"error": exc.message, "code": exc.code}, status_code=exc.status)

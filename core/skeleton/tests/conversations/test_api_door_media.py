@@ -14,11 +14,11 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
 from tai42_skeleton.conversations import caps as caps_module
-from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations import delivery_api as delivery_api_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMeta
 from tai42_skeleton.conversations.record_write import RecordWriteMixin
 from tai42_skeleton.conversations.settings import conversations_settings
+from tai42_skeleton.conversations.turn import api_door as api_door_module
 from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND
 from tai42_skeleton.interactions import media_claims
 from tai42_skeleton.operations.errors import BadRequestError
@@ -61,7 +61,7 @@ async def _media(conversations_env: Any, monkeypatch: pytest.MonkeyPatch) -> Asy
     set_public_base_url(monkeypatch, _BASE)
     monkeypatch.setattr(media_claims, "_KINDS", {})
     register_platform_claiming_kinds()
-    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
+    monkeypatch.setattr(delivery_api_module, "_post_callback", _accepting_callback())
     async with media_meta_on_fakeredis(monkeypatch):
         yield
 
@@ -102,7 +102,7 @@ async def _pending_unclaimed(manager: FakeManager, media_id: str) -> bool:
 
 
 async def _send(attachments: list[MediaItem] | None, route: str = "tool-api", principal: str = "alice") -> str:
-    result = await turn_module.submit_api_message(
+    result = await api_door_module.submit_api_message(
         route, "user-7", "see", principal, WAIT_TIMEOUT_S, attachments=attachments, client_connected=_connected
     )
     await _settle()

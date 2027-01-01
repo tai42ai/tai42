@@ -20,8 +20,8 @@ from tai42_contract.errors import UnavailableError
 from tai42_kit.settings import reset_all_settings
 from tests._fakes.person_limits import MemoryPersonLimits
 
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAdminServices
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, OperationFailedError
 from tai42_skeleton.operations.limits import doors as doors_module

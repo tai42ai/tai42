@@ -8,7 +8,7 @@ from typing import Any
 from tai42_contract.publications import PUBLICATION_KIND, PublicationSettings
 
 from tai42_skeleton.authz.execution import live_fingerprint
-from tai42_skeleton.interactions.session_ask import current_session_asker
+from tai42_skeleton.interactions.asker_context import current_session_asker
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.publications.bodies import APP_KIND

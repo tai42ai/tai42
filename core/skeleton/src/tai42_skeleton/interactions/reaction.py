@@ -71,7 +71,7 @@ from tai42_kit.interactions import (
     options_with_times_written,
     with_times_written,
 )
-from tai42_kit.model_refusals import refusals_text
+from tai42_kit.model_refusals import refusals_text, refused_fields_text
 from tai42_kit.utils.run_bound import RunBound, bounded_run
 
 from tai42_skeleton.conversations.drawn_replies import built_in_text, question_replies
@@ -103,6 +103,13 @@ class SubmittedCheckRejectedError(FormReactionError):
 
 class _ReactionDeadlineError(FormReactionHandlerError):
     """The handler passed the reaction deadline."""
+
+
+class _InvalidUpdateError(FormReactionHandlerError):
+    """The form update the handler returned does not fit the form.
+
+    The message names what did not fit: fields, slots and keys and the kind of fault, never a value.
+    """
 
 
 def _types_only_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -167,63 +174,67 @@ def _normalize_event(event: Any, reactions: FormReactions) -> dict[str, Any]:
 
 def _validate_update_values(values: Any, schema: dict[str, Any], declared: set[str]) -> None:
     if not isinstance(values, dict):
-        raise FormReactionHandlerError("reaction update 'values' must be an object")
+        raise _InvalidUpdateError("reaction update 'values' must be an object")
     unknown = set(values) - declared
     if unknown:
-        raise FormReactionHandlerError(f"reaction update values name undeclared fields {sorted(unknown)}")
+        raise _InvalidUpdateError(f"reaction update values name undeclared fields {sorted(unknown)}")
     # A ``None`` member clears its field, so only the members that set a value are type-checked.
     filled = {name: value for name, value in values.items() if value is not None}
-    mismatch = schema_mismatch(filled, _types_only_schema(schema))
-    if mismatch is not None:
-        raise FormReactionHandlerError(f"reaction update values do not fit the schema: {mismatch[0]}")
+    types = _types_only_schema(schema)
+    if schema_mismatch(filled, types) is not None:
+        mistyped = sorted(name for name in filled if schema_mismatch({name: filled[name]}, types) is not None)
+        raise _InvalidUpdateError(f"reaction update values are not of the type of fields {mistyped}")
 
 
 def _validate_update_options(options: Any, properties: dict[str, Any]) -> None:
     if not isinstance(options, dict):
-        raise FormReactionHandlerError("reaction update 'options' must be an object")
+        raise _InvalidUpdateError("reaction update 'options' must be an object")
     for name, option_list in options.items():
         prop = properties.get(name)
         if not isinstance(prop, dict) or not takes_choice_list(prop):
-            raise FormReactionHandlerError(
+            raise _InvalidUpdateError(
                 f"reaction update options for {name!r} require a choice field: a string "
                 f"with a declared list or a choice control, or an array of strings"
             )
         if not isinstance(option_list, list) or not option_list:
-            raise FormReactionHandlerError(f"reaction update options for {name!r} must be a non-empty list")
+            raise _InvalidUpdateError(f"reaction update options for {name!r} must be a non-empty list")
         try:
             for option in option_list:
                 FormOption.model_validate(option)
-        except Exception as exc:
-            raise FormReactionHandlerError(f"reaction update options for {name!r} are malformed: {exc}") from exc
+        except ValidationError as exc:
+            raise _InvalidUpdateError(
+                f"reaction update options for {name!r} are malformed: {refused_fields_text(exc)}"
+            ) from None
 
 
 def _refuse_unsent_choices(options: dict[str, Any], payload: dict[str, Any], time_zone: str | None) -> None:
     question = QuestionFormat(answer_format=AnswerFormat.FORM, format_payload=payload, time_zone=time_zone)
     unsent = unsent_choices(question, options)
     if unsent:
-        raise FormReactionHandlerError(
+        raise _InvalidUpdateError(
             f"reaction update options add choices the form was not sent with "
-            f"to fields not named in reactions.choices: {unsent}"
+            f"to fields not named in reactions.choices: {sorted(unsent)}"
         )
 
 
 def _validate_update_errors(errors: Any, declared: set[str]) -> None:
     if not isinstance(errors, dict):
-        raise FormReactionHandlerError("reaction update 'errors' must be an object")
+        raise _InvalidUpdateError("reaction update 'errors' must be an object")
     unknown = set(errors) - declared
     if unknown:
-        raise FormReactionHandlerError(f"reaction update errors name undeclared fields {sorted(unknown)}")
-    if not all(isinstance(message, str) for message in errors.values()):
-        raise FormReactionHandlerError("reaction update error messages must be strings")
+        raise _InvalidUpdateError(f"reaction update errors name undeclared fields {sorted(unknown)}")
+    wordless = sorted(name for name, message in errors.items() if not isinstance(message, str))
+    if wordless:
+        raise _InvalidUpdateError(f"reaction update error messages must be strings: {wordless}")
 
 
 def _validate_update_display(display: Any, payload: dict[str, Any]) -> None:
     if not isinstance(display, dict):
-        raise FormReactionHandlerError("reaction update 'display' must be an object")
+        raise _InvalidUpdateError("reaction update 'display' must be an object")
     slots = _declared_slots(payload)
     unknown = set(display) - set(slots)
     if unknown:
-        raise FormReactionHandlerError(f"reaction update display names undeclared slots {sorted(unknown)}")
+        raise _InvalidUpdateError(f"reaction update display names undeclared slots {sorted(unknown)}")
     for name, value in display.items():
         # A text slot shows its value as text, so it takes a scalar that has slot text
         # (display_slot_text: a number only when finite); an image slot takes an image source, which each
@@ -232,20 +243,14 @@ def _validate_update_display(display: Any, payload: dict[str, Any]) -> None:
             continue
         if slots[name] == "image":
             if not isinstance(value, str):
-                raise FormReactionHandlerError(
-                    f"reaction update display slot {name!r} takes an image source string or null"
-                )
+                raise _InvalidUpdateError(f"reaction update display slot {name!r} takes an image source string or null")
         elif not isinstance(value, str | int | float | bool):
-            raise FormReactionHandlerError(
-                f"reaction update display slot {name!r} takes a string, number, boolean or null"
-            )
+            raise _InvalidUpdateError(f"reaction update display slot {name!r} takes a string, number, boolean or null")
         else:
             try:
                 display_slot_text(value)
-            except ValueError as exc:
-                raise FormReactionHandlerError(
-                    f"reaction update display slot {name!r} takes a finite number: {exc}"
-                ) from exc
+            except ValueError:
+                raise _InvalidUpdateError(f"reaction update display slot {name!r} takes a finite number") from None
 
 
 def _validate_update(
@@ -258,10 +263,10 @@ def _validate_update(
     # ``choices`` names it; display only for declared display slots. A violation is a handler bug,
     # surfaced loudly. The times are returned in the one spelling a control takes.
     if not isinstance(update, dict):
-        raise FormReactionHandlerError("reaction handler must return a form update object")
+        raise _InvalidUpdateError("reaction handler must return a form update object")
     extra = set(update) - {"values", "options", "errors", "display"}
     if extra:
-        raise FormReactionHandlerError(f"reaction update carries unknown keys {sorted(extra)}")
+        raise _InvalidUpdateError(f"reaction update carries unknown keys {sorted(extra)}")
     properties = schema.get("properties")
     properties = properties if isinstance(properties, dict) else {}
     declared = set(properties)
@@ -348,7 +353,6 @@ async def enforce_submitted_check(
         SubmittedEvent(),
         answer if isinstance(answer, dict) else {},
         extra_fields=True,
-        log_invalid_update=True,
         locale=None,
     )
     errors = update.get("errors")
@@ -362,25 +366,21 @@ async def react(
     partial_values: Any,
     *,
     locale: str | None,
-    log_invalid_update: bool = False,
 ) -> dict[str, Any]:
     """Run the open form's reaction for ``event`` with the values filled so far; return its FORM UPDATE.
 
     Raises :class:`FormReactionClosedError` when the interaction is not an open reacting form,
     :class:`FormReactionRequestError` for a malformed event / partial values, and
-    :class:`FormReactionHandlerError` when the handler raises, times out, or returns an invalid
-    update. STATELESS — the durable record is never touched.
+    :class:`FormReactionHandlerError`, which is logged here, when the handler raises, times out, or
+    returns an invalid update. STATELESS — the durable record is never touched.
 
-    ``log_invalid_update`` logs an invalid update here, for a door that does not log the error itself; a
-    handler that raises or times out is always logged. ``locale`` is the language hint of the person's
-    request, by which a refused one is told.
+    ``locale`` is the language hint of the person's request, by which a refused one is told.
     """
     return await _react(
         interaction_id,
         event,
         partial_values,
         extra_fields=False,
-        log_invalid_update=log_invalid_update,
         locale=locale,
     )
 
@@ -398,7 +398,6 @@ async def _react(
     partial_values: Any,
     *,
     extra_fields: bool,
-    log_invalid_update: bool,
     locale: str | None,
 ) -> dict[str, Any]:
     # ``extra_fields`` admits values under names the form does not declare: a submitted answer already
@@ -437,7 +436,6 @@ async def _react(
         asked_by = list(request.asked_by)
         time_zone = request.time_zone
     values = with_times_written(schema, partial_values, time_zone)
-    failure_kind: ReactionFailureKind = "failed"
     try:
         # The handler runs OUTSIDE the store connection: a reaction touches no durable state.
         update = await _run_reaction(
@@ -452,17 +450,22 @@ async def _react(
             values=values,
             deadline=reaction_deadline_seconds(reactions),
         )
-        failure_kind = "invalid_update"
         return _validate_update(update, schema, payload, time_zone)
     except FormReactionHandlerError as exc:
-        if log_invalid_update and failure_kind == "invalid_update":
-            logger.error(  # noqa: TRY400 the error's text can repeat what a person typed, so no traceback
-                "reaction handler %r for interaction %s failed: %s", reaction_tool, interaction_id, failure_kind
+        failure_kind: ReactionFailureKind = "timed_out" if isinstance(exc, _ReactionDeadlineError) else "failed"
+        if isinstance(exc, _InvalidUpdateError):
+            failure_kind = "invalid_update"
+            logger.error(  # noqa: TRY400 the error's text says what did not fit, a traceback adds nothing
+                "reaction handler %r for interaction %s failed: %s: %s",
+                reaction_tool,
+                interaction_id,
+                failure_kind,
+                exc,
             )
         await tell_reaction_failed(
             reaction_tool=reaction_tool,
             interaction_id=interaction_id,
             trigger=normalized_event["kind"],
-            failure_kind="timed_out" if isinstance(exc, _ReactionDeadlineError) else failure_kind,
+            failure_kind=failure_kind,
         )
         raise

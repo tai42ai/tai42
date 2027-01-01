@@ -1,4 +1,4 @@
-"""Shared fakes and helpers for the :class:`~tai42_skeleton.config.service.ConfigService`
+"""Shared fakes and helpers for the :class:`~tai42_skeleton.config.service.service.ConfigService`
 pipeline oracles — an in-memory config store (the transactional seams), a fake reload admin
 and the failure a reload raises when its epoch build is discarded,
 a recording worker bus, a bus whose siblings report a moved env (and a forked job child's),
@@ -28,8 +28,8 @@ from tai42_skeleton.app.bus.ops import FleetOp, fleet_op_wire
 from tai42_skeleton.app.recycle import RECYCLED, FreshLife, RecycleError, RecycleReport, RecycleRow, orchestrate_recycle
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 from tai42_skeleton.config.recycle_policy import RecycleDecision
-from tai42_skeleton.config.service import ConfigService
 from tai42_skeleton.config.service.resolution import _environ
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.manifest.curated_operation import CuratedOperation
 from tai42_skeleton.operations.projection import refuse_curation_naming_no_face
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
@@ -449,7 +449,7 @@ async def discarded_build_failure(error: Exception) -> Exception:
     after the discard (:func:`~tai42_skeleton.app.discarded_build.state_discarded_build`).
     """
     from tai42_skeleton.app.discarded_build import state_discarded_build
-    from tai42_skeleton.app.epoch import build_and_discard_epoch
+    from tai42_skeleton.app.epoch_build import build_and_discard_epoch
     from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
 

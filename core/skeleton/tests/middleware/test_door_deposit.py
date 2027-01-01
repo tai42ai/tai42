@@ -20,7 +20,7 @@ from tests._route_door import TEST_ROUTES_DOOR
 from tests._route_generations import ProbeRoute, commit_generation, record_route
 
 from tai42_skeleton.app.raw_path_route import RawPathRoute
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.serving_core import MCP_DOOR, record_streamable_http_surface
 from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity

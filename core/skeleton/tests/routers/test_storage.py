@@ -26,7 +26,6 @@ from tai42_skeleton.app.template_delete_referees import agent_holders_of
 from tai42_skeleton.operations.storage import _content_disposition
 from tai42_skeleton.routers import storage as router
 from tai42_skeleton.states import db as states_db
-from tai42_skeleton.states import service as states_service
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.storage.ownership import stored_ids_starting_with
 from tai42_skeleton.template import ResourceManager
@@ -46,6 +45,7 @@ from .._fakes.content_fixtures import (
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.served_references import no_media_of_this_deployment, unread_served_media
+from .._fakes.states_gate import set_states_service_gate
 from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
 from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import (
@@ -599,8 +599,8 @@ _STATES_TEMPLATE = {
 
 def _states_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Turn the states feature on over a store holding one template whose program body reads ``jq/body``."""
-    for module in (states_db, states_service):
-        monkeypatch.setattr(module, "states_store_configured", lambda: True)
+    monkeypatch.setattr(states_db, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     store = FakeStatesStore()
     store.templates["tee"] = {"name": "tee", "body": _STATES_TEMPLATE, "shipped_hash": None, "updated_at": 1}
     monkeypatch.setattr(instance.app._serving_core, "_states_service", StatesService(store=store))  # type: ignore[arg-type]

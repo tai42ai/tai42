@@ -23,7 +23,8 @@ from tai42_contract.tools import FailureState, failure_state, failure_state_scop
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.interactions.ask.errors import InteractionTimeoutError
-from tai42_skeleton.interactions.continuation_dispatch import CANCEL_ANSWERED_BY, EXPIRY_ANSWERED_BY
+from tai42_skeleton.interactions.cancel_response import CANCEL_ANSWERED_BY
+from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWERED_BY
 from tai42_skeleton.sessions.actor import ask_ends
 from tai42_skeleton.sessions.actor.ask_ends import (
     answer_outcome,

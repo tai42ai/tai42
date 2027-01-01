@@ -15,12 +15,13 @@ from tai42_contract.tools import TOOL_META_PAUSES, RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, wait_reached
 
-from tai42_skeleton.operations import tool_runs
 from tai42_skeleton.operations.model_call import thread_lease
 from tai42_skeleton.operations.tool_runs import supervisor
+from tai42_skeleton.operations.tool_runs.in_flight import _SUPERVISORS
 
 from ..._fakes.scripted_chat import answer
 from ..._fakes.tool_runs_redis import FakeRedis as ToolRunsRedis
+from ..._fakes.tool_runs_wiring import wire_tool_runs
 from ._asking_platform import AskingPlatform, ask_call, asking_platform, step, tool_call
 from ._rig import DURABLE, HeldTool, drive_key
 
@@ -89,7 +90,7 @@ async def test_a_job_a_call_started_and_does_not_wait_for_waits_for_its_turn_on_
 ) -> None:
     await _on_the_same_thread(platform)
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
-    monkeypatch.setattr(tool_runs, "client_ctx", client_ctx_yielding(ToolRunsRedis()))
+    wire_tool_runs(monkeypatch, client_ctx=client_ctx_yielding(ToolRunsRedis()))
     held, started = HeldTool(), []
 
     @platform.app.tools.tool(force=True, name="submit")
@@ -99,7 +100,7 @@ async def test_a_job_a_call_started_and_does_not_wait_for_waits_for_its_turn_on_
         supervisor._spawn_supervisor(
             "job-1", "inner", {"input": {"text": "from the job"}}, door, RetryLevel.NEVER_REACHED
         )
-        started.extend(supervisor._SUPERVISORS)
+        started.extend(_SUPERVISORS)
         return "submitted"
 
     platform.app.tools.tool(force=True, name="slow")(held.tool.run)

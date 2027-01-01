@@ -13,7 +13,7 @@ from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz import execution
 from tai42_skeleton.authz.execution import RunsAsWriteError
-from tai42_skeleton.hooks.managers.base_hooks_manager import hook_fire_scope
+from tai42_skeleton.hooks.firing import hook_fire_scope
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import hooks as hooks_ops

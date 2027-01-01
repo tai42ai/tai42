@@ -17,12 +17,13 @@ from tai42_kit.time_testing import in_virtual_time, park_until, poll_until
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import session_replies as session_replies_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.caps import ThreadBusyError, get_turn_caps
 from tai42_skeleton.conversations.ledger import ChannelSendLedger
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.thread_ids import thread_address
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import route_identity as route_identity_module
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import thread_sessions as thread_sessions_module
@@ -31,6 +32,7 @@ from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.sessions.address_reply import SessionReply
 
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.conversation_delivery import serve_delivery_app
 from .conftest import (
     FakeChannel,
     _connected,
@@ -148,7 +150,7 @@ def sessions(world, monkeypatch) -> _Sessions:
 
 async def _accepted(address: str, text: str, provider_id: str) -> str:
     """A message of ``address`` accepted on ``line``; its id."""
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio",
         LINE_IDENTITY,
         address,
@@ -389,7 +391,7 @@ def _deliver_for_real(monkeypatch, channel: FakeChannel) -> list[bool]:
         returned.append(await delivery_module.deliver(reply_id))
         return returned[-1]
 
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    serve_delivery_app(monkeypatch, _FakeApp(channel))
     monkeypatch.setattr(session_replies_module, "deliver", delivered)
     return returned
 
@@ -531,7 +533,7 @@ async def test_an_attempt_counted_on_a_record_that_is_gone_makes_no_row(world):
 async def _waiting_event() -> str:
     """An event on the thread of ``_STRANGER`` that its session took, the turn on it waiting; its id."""
     with bound_caller_identity(LINE.owner):
-        result = await turn_module.submit_event(
+        result = await event_door_module.submit_event(
             LINE.route_name,
             ConversationEventSubmission(
                 event=ConversationEvent(event_id="evt-1", kind="provider.update", payload={"n": 1}),

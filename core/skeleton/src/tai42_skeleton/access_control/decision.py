@@ -19,7 +19,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.middleware import deny_request
 from tai42_skeleton.access_control.request_binding import request_identity_scope
-from tai42_skeleton.authz.execution import IdentityBindError, rebuild_execution_identity
+from tai42_skeleton.authz.execution import rebuild_execution_identity
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.middleware.door_deposit import route_door
 
 logger = logging.getLogger(__name__)

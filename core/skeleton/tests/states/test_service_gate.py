@@ -31,16 +31,16 @@ from tai42_contract.tools import ReferenceHolder
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService, state_context
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.states_gate import set_states_service_gate
 from .fake_service_store import _STATE, FakeStatesStore, _subject, serve_only_the_known_person
 
 
 async def test_gate_refuses_501_when_unbound(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: False)
+    set_states_service_gate(monkeypatch, configured=False)
     unbound_svc = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
     with pytest.raises(StatesNotConfiguredError):
         await unbound_svc.list_declarations()

@@ -22,10 +22,12 @@ from tai42_contract.template import TemplatedText
 
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, management, principal_lifecycle, roles
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
+from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.role_surface import seed_default_roles
-from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE, ROLE_POINTER_KEY
-from tai42_skeleton.operations import api_keys as api_keys_ops
+from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE
 from tai42_skeleton.operations._authority import Caller
+from tai42_skeleton.operations.api_keys import keys, policy_history
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
@@ -60,7 +62,7 @@ async def test_demoting_the_last_admin_through_apply_role_is_refused(pg: FakeAcc
     await seed_default_roles()
     _admin(pg, "a")
     with pytest.raises(LastAdminError, match="last enabled admin"):
-        await roles.apply_role("a", "viewer")
+        await apply_role("a", "viewer")
     assert pg.policy_body("a") == _ADMIN_BODY
 
 
@@ -68,14 +70,14 @@ async def test_demoting_an_admin_while_another_remains_is_allowed(pg: FakeAccess
     await seed_default_roles()
     _admin(pg, "a")
     _admin(pg, "b")
-    await roles.apply_role("a", "viewer")
+    await apply_role("a", "viewer")
     assert pg.policy_body("a")["policy_data"][ROLE_POINTER_KEY] == "viewer"
 
 
 async def test_reapplying_the_admin_role_to_the_last_admin_is_allowed(pg: FakeAccessControlPg) -> None:
     await seed_default_roles()
     _admin(pg, "a")
-    await roles.apply_role("a", RESERVED_ADMIN_ROLE)
+    await apply_role("a", RESERVED_ADMIN_ROLE)
     assert pg.policy_body("a")["scopes"] == ["*"]
 
 
@@ -88,21 +90,21 @@ async def test_promoting_a_principal_needs_no_count(pg: FakeAccessControlPg) -> 
         policy_data={ROLE_POINTER_KEY: "viewer"},
         condition={"content": "true", "id": None, "kwargs": {}},
     )
-    await roles.apply_role("v", RESERVED_ADMIN_ROLE)
+    await apply_role("v", RESERVED_ADMIN_ROLE)
     assert ROLE_POINTER_KEY not in pg.policy_body("v")["policy_data"]
 
 
 async def test_demoting_a_disabled_admin_is_allowed(pg: FakeAccessControlPg) -> None:
     await seed_default_roles()
     _admin(pg, "a", disabled=True)
-    await roles.apply_role("a", "viewer")
+    await apply_role("a", "viewer")
     assert pg.policy_body("a")["policy_data"] == {"disabled": True, ROLE_POINTER_KEY: "viewer"}
 
 
 async def test_apply_role_creates_the_policy_row_when_absent(pg: FakeAccessControlPg) -> None:
     await seed_default_roles()
     pg.add_principal("fresh", kind="human", display_name="fresh")
-    await roles.apply_role("fresh", "editor")
+    await apply_role("fresh", "editor")
     assert pg.policy_body("fresh")["policy_data"] == {ROLE_POINTER_KEY: "editor"}
 
 
@@ -110,7 +112,7 @@ async def test_apply_role_unknown_role_is_a_key_error(pg: FakeAccessControlPg) -
     await seed_default_roles()
     _admin(pg, "a")
     with pytest.raises(KeyError, match="unknown role"):
-        await roles.apply_role("a", "no-such-role")
+        await apply_role("a", "no-such-role")
 
 
 # -- disable and delete ----------------------------------------------------------
@@ -395,7 +397,8 @@ def _admin_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _resolve() -> Caller:
         return caller
 
-    monkeypatch.setattr(api_keys_ops, "resolve_caller", _resolve)
+    for doors in (keys, policy_history):
+        monkeypatch.setattr(doors, "resolve_caller", _resolve)
 
 
 async def test_edit_api_key_door_maps_the_refusal_to_409(
@@ -403,11 +406,11 @@ async def test_edit_api_key_door_maps_the_refusal_to_409(
 ) -> None:
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
-    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    monkeypatch.setattr(keys, "access_control_settings", lambda: AccessControlSettings(enable=True))
     _admin_caller(monkeypatch)
     _admin(pg, "a")
     with pytest.raises(ConflictError, match="last enabled admin"):
-        await api_keys_ops.edit_api_key("a", {"condition": TemplatedText(content="true")})
+        await keys.edit_api_key("a", {"condition": TemplatedText(content="true")})
     assert pg.policy_body("a") == _ADMIN_BODY
 
 
@@ -417,13 +420,13 @@ async def test_edit_api_key_door_refuses_the_disabled_marker_with_400(
 ) -> None:
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
-    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    monkeypatch.setattr(keys, "access_control_settings", lambda: AccessControlSettings(enable=True))
     _admin_caller(monkeypatch)
     _admin(pg, "a")
     if other_admin:
         _admin(pg, "b")
     with pytest.raises(BadRequestError, match=_NOT_POLICY_CONTENT):
-        await api_keys_ops.edit_api_key("a", {"policy_data": {"disabled": True}})
+        await keys.edit_api_key("a", {"policy_data": {"disabled": True}})
     assert pg.policy_body("a") == _ADMIN_BODY
     assert pg.principal("a")["disabled"] is False
 
@@ -433,11 +436,11 @@ async def test_create_api_key_door_refuses_a_disabled_claim_with_400(
 ) -> None:
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
-    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    monkeypatch.setattr(keys, "access_control_settings", lambda: AccessControlSettings(enable=True))
     _admin_caller(monkeypatch)
     _admin(pg, "root")
     with pytest.raises(BadRequestError, match=_NOT_POLICY_CONTENT):
-        await api_keys_ops.create_api_key("k2", "d", [], {"disabled": True}, None, None)
+        await keys.create_api_key("k2", "d", [], {"disabled": True}, None, None)
     assert pg.policy("k2") is None
     assert "k2" not in provider.identities
 
@@ -447,12 +450,12 @@ async def test_modify_scopes_door_maps_the_refusal_to_409(
 ) -> None:
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
-    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    monkeypatch.setattr(keys, "access_control_settings", lambda: AccessControlSettings(enable=True))
     _admin_caller(monkeypatch)
     _admin(pg, "a")
     pg.add_route("/x", "things")
     with pytest.raises(ConflictError, match="last enabled admin"):
-        await api_keys_ops.modify_api_key_scopes("a", add=["things"], remove=["*"])
+        await keys.modify_api_key_scopes("a", add=["things"], remove=["*"])
     assert pg.policy_body("a") == _ADMIN_BODY
 
 
@@ -469,13 +472,13 @@ async def test_edit_api_key_door_emptying_the_last_admin_principal_is_409(
     # admin cannot lose its grant, not a policy-shape error.
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
-    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    monkeypatch.setattr(keys, "access_control_settings", lambda: AccessControlSettings(enable=True))
     _admin_caller(monkeypatch)
     _admin(pg, "a")
     with pytest.raises(ConflictError, match="last enabled admin"):
-        await api_keys_ops.edit_api_key("a", {"scopes": []})
+        await keys.edit_api_key("a", {"scopes": []})
     with pytest.raises(ConflictError, match="last enabled admin"):
-        await api_keys_ops.modify_api_key_scopes("a", remove=["*"])
+        await keys.modify_api_key_scopes("a", remove=["*"])
     assert pg.policy_body("a") == _ADMIN_BODY
 
 
@@ -486,15 +489,15 @@ async def test_edit_api_key_door_emptying_a_principal_is_400_naming_the_principa
     # never a key revoke (which answers 404 for a principal).
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
-    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    monkeypatch.setattr(keys, "access_control_settings", lambda: AccessControlSettings(enable=True))
     _admin_caller(monkeypatch)
     _admin(pg, "a")
     _admin(pg, "b")
     with pytest.raises(BadRequestError) as exc:
-        await api_keys_ops.edit_api_key("a", {"scopes": []})
+        await keys.edit_api_key("a", {"scopes": []})
     assert exc.value.message == _EMPTY_PRINCIPAL_POLICY_EDIT
     with pytest.raises(BadRequestError) as exc:
-        await api_keys_ops.modify_api_key_scopes("a", remove=["*"])
+        await keys.modify_api_key_scopes("a", remove=["*"])
     assert exc.value.message == _EMPTY_PRINCIPAL_POLICY_EDIT
     assert pg.policy_body("a") == _ADMIN_BODY
 
@@ -504,7 +507,7 @@ async def test_rollback_door_maps_the_refusal_to_409(pg: FakeAccessControlPg, mo
 
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
-    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    monkeypatch.setattr(policy_history, "access_control_settings", lambda: AccessControlSettings(enable=True))
     _admin_caller(monkeypatch)
 
     class _History:
@@ -514,10 +517,10 @@ async def test_rollback_door_maps_the_refusal_to_409(pg: FakeAccessControlPg, mo
         async def rollback(self, _user_id: str, _version: int) -> None:  # pragma: no cover - refused first
             raise AssertionError("the history pointer must not move on a refusal")
 
-    monkeypatch.setattr(api_keys_ops, "ac_policy_store", lambda: _History())
+    monkeypatch.setattr(policy_history, "ac_policy_store", lambda: _History())
     _admin(pg, "a")
     with pytest.raises(ConflictError, match="last enabled admin"):
-        await api_keys_ops.rollback_policy("a", 1)
+        await policy_history.rollback_policy("a", 1)
     assert pg.policy_body("a") == _ADMIN_BODY
 
 

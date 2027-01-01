@@ -17,6 +17,7 @@ from tai42_skeleton.tools.programs_attach_guard import conversation_config_holde
 
 from .._fakes.binding_save_seam import patch_saved_binding
 from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.conversation_operations import serve_operations_manager
 from .._fakes.session_target_owner import sessions_owned_by
 from .fake_config_redis import FakeConfigRedis
 
@@ -187,7 +188,7 @@ async def test_delete_removes_then_404s(wired):
 def gated_off(monkeypatch) -> None:
     """Backend OFF — the in-memory manager, so every config op refuses with the 501 the
     route ops give, before any store is touched."""
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: InMemoryConversationsManager(ConversationsSettings()))
+    serve_operations_manager(monkeypatch, lambda: InMemoryConversationsManager(ConversationsSettings()))
 
 
 async def test_list_gated_off_is_501(gated_off):

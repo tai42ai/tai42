@@ -23,7 +23,10 @@ from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton import asgi
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.route_registry import GenerationView, RouteMatcherTable, RouteRegistry, load_all_routes
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
+from tai42_skeleton.app.route_registry.registry import RouteRegistry
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcherTable
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.middleware import body_limit, rate_limit
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware

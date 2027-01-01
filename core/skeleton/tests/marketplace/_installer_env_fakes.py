@@ -19,8 +19,8 @@ from tests._fakes.plugin_environment_dists import lay_server_requirement
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.config.boundary import refuse_dangling_env_markers
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
-from tai42_skeleton.config.service import ApplyResult, OrphanEnvWriteError, PersistedChange
-from tai42_skeleton.config.service.results import BuiltGeneration
+from tai42_skeleton.config.errors import OrphanEnvWriteError
+from tai42_skeleton.config.service.results import ApplyResult, BuiltGeneration, PersistedChange
 from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.store import InstallRecord
 

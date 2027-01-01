@@ -82,6 +82,22 @@ def compiles(monkeypatch):
     return seen
 
 
+@pytest.fixture
+def bound(monkeypatch):
+    """The named arguments each ``jq.compile`` is given, in order."""
+    import jq
+
+    seen: list[object] = []
+    real = jq.compile
+
+    def _noting(source, args=None):
+        seen.append(args)
+        return real(source, args=args)
+
+    monkeypatch.setattr(jq, "compile", _noting)
+    return seen
+
+
 class TestCompileJq:
     def test_compiles_and_evaluates(self):
         assert _first(_compile(".a"), {"a": 42}) == 42
@@ -240,32 +256,34 @@ def _composed(expression: str, prelude: str = "", variables: tuple[str, ...] = (
     return JqSource(expression, composition.prelude, variables, composition.library, composition.own)
 
 
-class TestBareThenBoundedCompile:
-    """The author's text compiles bare, guarded, to be accepted or refused; an accepted one compiles again bounded."""
+class TestTheOneCompile:
+    """The author's text compiles bounded, which accepts or refuses it; a refused one compiles bare for its error."""
 
-    def test_an_accepted_program_compiles_bare_then_bounded(self, compiles):
+    def test_an_accepted_program_compiles_once_bounded(self, compiles):
         program = compile_jq(_composed("scaled($n; own)", "def own: 1;", ("n",)))
         assert _all(program, None, {"n": 2}) == [11]
-        assert len(compiles) == 2
-        bare, bounded = compiles
+        (bounded,) = compiles
         text = "def base: 5;\ndef scaled($by; f): base * $by + f;\ndef own: 1;\nscaled($n; own)"
-        assert bare.startswith("label $__halt | def halt:")
-        assert bare.endswith(f"| \n{text}")
-        assert "limit($__in.n; (" not in bare
         assert bounded.startswith("label $__halt | def halt:")
-        assert f"limit($__in.n; (\n{text}\n" in bounded
+        assert "limit(.n; (" in bounded
+        assert f"| \n{text}\n" in bounded
 
-    def test_a_refused_program_compiles_once(self, compiles):
-        with pytest.raises(JqCompileError, match="jq: 1 compile error"):
+    def test_a_refused_program_compiles_again_bare(self, compiles):
+        with pytest.raises(JqCompileError, match=r"\$nope is not defined at <top-level>, line 1, column 6\n"):
             _compile(".a + $nope", "def f: 1;", ("n",))
-        assert len(compiles) == 1
+        assert ["limit(" in text for text in compiles] == [True, False]
 
-    def test_text_that_compiles_only_inside_the_bounded_form_is_refused(self, compiles):
-        # Bounded, ``.a) | (.b`` would close the bound's paren early and compile; bare, it is refused.
+    @pytest.mark.parametrize("program", ["(base | .a) | (.b)) | (.c", "1)) , ((range(5)", "1)), 2, ((3", "1; 2"])
+    def test_text_that_closes_the_bound_is_refused(self, compiles, program):
         with pytest.raises(JqCompileError) as exc:
-            compile_jq(_composed("(base | .a) | (.b)) | (.c"))
+            compile_jq(_composed(program))
         assert "at <top-level>, line 1, column" in str(exc.value)
-        assert len(compiles) == 1
+        assert ["limit(" in text for text in compiles] == [True, False]
+
+    @pytest.mark.parametrize("program", [". as $x", "label $out", ". as [$a] ?//"])
+    def test_text_the_end_of_the_bound_would_complete_is_refused(self, program):
+        with pytest.raises(JqCompileError, match="syntax error"):
+            _compile(program)
 
     def test_a_program_of_more_defs_than_jq_takes_is_refused(self, compiles):
         chains = 5
@@ -284,7 +302,7 @@ class TestBareThenBoundedCompile:
             "too many function parameters or local function definitions (max 4095)\njq: 1 compile error"
         )
         assert "label $__halt" not in str(exc.value)
-        assert len(compiles) == 1
+        assert len(compiles) == 2
 
     def test_a_bounded_compile_that_fails_after_the_bare_one_is_a_fault_of_the_wrapping(self, monkeypatch):
         monkeypatch.setattr(jq_worker, "_BOUND_CLOSE", "\n\n) | tojson")
@@ -307,7 +325,7 @@ class TestBareThenBoundedCompile:
             match=r"missing/0 is not defined at jq library file 'lib/x\.jq', def broken/0, line 1, column",
         ):
             compile_jq(JqSource("fine, broken", prelude, (), library))
-        assert len(compiles) == 1
+        assert len(compiles) == 2
 
     @pytest.mark.parametrize(("body", "message"), [("$ENV", r"\$ENV is disabled"), ("$__in", r"\$__in is reserved")])
     def test_a_library_def_naming_a_sealed_variable_is_refused_before_any_compile(self, compiles, body, message):
@@ -491,7 +509,7 @@ class TestCompileErrorMessage:
     def test_an_error_text_of_another_shape_is_a_fault_that_holds_nothing_of_it(self, monkeypatch):
         import jq
 
-        def _refuse(source):
+        def _refuse(source, args):
             raise ValueError("jq: error: x at <top-level>, line 2, column 1:\n  marker 17\njq: 1 compile error")
 
         monkeypatch.setattr(jq, "compile", _refuse)
@@ -576,19 +594,19 @@ class TestJobs:
     def test_a_miss_compiles_caches_and_evaluates(self, compiles):
         assert _evaluate("k", JqProgram(".a", "", ()), _text({"a": 1})) == [1]
         assert _cached("k", _text({"a": 2})) == [2]
-        assert len(compiles) == 2
+        assert len(compiles) == 1
 
     def test_same_names_different_values_reuse_one_compile(self, compiles):
         source = JqProgram(".a + $bump", "", ("bump",))
         assert _evaluate("k", source, _text({"a": 1}, {"bump": 10})) == [11]
         assert _cached("k", _text({"a": 5}, {"bump": 100})) == [105]
-        assert len(compiles) == 2
+        assert len(compiles) == 1
 
     def test_a_cached_program_is_not_recompiled_when_its_source_arrives_again(self, compiles):
         _compile_job("k", JqProgram(".hit", "", ()))
         _compile_job("k", JqProgram(".hit", "", ()))
         assert _evaluate("k", JqProgram(".hit", "", ()), _text({"hit": 3})) == [3]
-        assert len(compiles) == 2
+        assert len(compiles) == 1
 
     def test_a_compile_job_raises_the_compile_error_and_caches_nothing(self):
         with pytest.raises(ValueError, match="syntax error"):
@@ -655,7 +673,7 @@ class TestCompiledCacheBound:
         assert _cached("b", _text(None)) == ["b"]
         compiles.clear()
         assert _evaluate("a", a, _text(None)) == ["a"]
-        assert len(compiles) == 2
+        assert len(compiles) == 1
         assert _cached("b", _text(None)) is None
 
     def test_a_hit_makes_a_program_the_most_recently_used(self, monkeypatch):
@@ -670,9 +688,7 @@ class TestCompiledCacheBound:
         assert _cached("c", _text(None)) == ["c"]
 
     @pytest.mark.parametrize("job", ["compile", "compile_and_evaluate"])
-    def test_a_program_heavier_than_the_whole_bound_is_refused_before_its_bounded_compile(
-        self, monkeypatch, compiles, job
-    ):
+    def test_a_program_heavier_than_the_whole_bound_is_refused_before_any_compile(self, monkeypatch, compiles, job):
         small, large = JqProgram('"s"', "", ()), JqProgram('"' + "x" * 4096 + '"', "", ())
         large_weight = _weight(large)
         bound = _weight(small) + 28 * 1024
@@ -690,8 +706,7 @@ class TestCompiledCacheBound:
             f"jq program takes about {large_weight} bytes of memory compiled, over JQ_COMPILED_CACHE_BYTES={bound}; "
             "raise the bound or shrink the program"
         )
-        assert len(compiles) == 1
-        assert "limit(" not in compiles[0]
+        assert compiles == []
         assert jq_worker._compiled_cache().currsize == held
         assert _cached("large", _text(None)) is None
         assert _cached("small", _text(None)) == ["s"]
@@ -723,6 +738,62 @@ class TestCompiledCacheBound:
             _compile_job("k", JqProgram("1", "", ()))
 
 
+def _reading(value: object) -> FunctionText:
+    """A function that gives the ``value`` it carries."""
+    return FunctionText("held", 0, "def held: $held_value;", "a text", values={"held_value": value})
+
+
+class TestTheValuesOfAFunction:
+    """A program that composes a function is bound the function's values, as jq binds a named argument."""
+
+    def test_the_compile_binds_them_and_an_evaluation_reads_them(self, bound):
+        program = JqProgram("held.a + .n + $by", "", ("by",), (_reading({"a": 1}),))
+        text = _text({"n": 10}, {"by": 100})
+        assert _evaluate("k", program, text) == [111]
+        assert _cached("k", text) == [111]
+        assert bound == [{"held_value": {"a": 1}}]
+
+    def test_a_refused_program_is_told_its_own_fault_with_them_bound(self, bound):
+        with pytest.raises(JqCompileError, match=r"\$nope is not defined at <top-level>, line 1, column 8\n"):
+            _compile_job("k", JqProgram("held + $nope", "", (), (_reading(1),)))
+        assert bound == [{"held_value": 1}] * 2
+
+    def test_a_program_that_reaches_no_function_with_values_is_compiled_with_no_argument(self, bound):
+        assert _evaluate("k", JqProgram(".n", "", (), (_reading(1),)), _text({"n": 10})) == [10]
+        assert bound == [None]
+
+    def test_a_program_that_binds_a_variable_of_a_values_name_is_refused_before_any_compile(self, bound):
+        program = JqProgram("held", "", ("held_value",), (_reading(1),))
+        with pytest.raises(JqCompileError) as exc:
+            _compile_job("k", program)
+        assert str(exc.value) == "jq: $held_value is bound by a library function; a program cannot bind it"
+        assert bound == []
+        assert _evaluate("k", JqProgram("$held_value", "", ("held_value",)), _text(None, {"held_value": 2})) == [2]
+
+    def test_a_binding_of_a_values_name_in_the_programs_text_leaves_the_function_its_value(self):
+        program = JqProgram("2 as $held_value | [held, $held_value]", "", (), (_reading(1),))
+        assert _evaluate("k", program, _text(None)) == [[1, 2]]
+
+    def test_they_weigh_twelve_bytes_for_each_byte_of_their_json(self, compiles):
+        value = {"b": "é", "a": [1, 2]}
+        _compile_job("k", JqProgram("held", "", (), (_reading(value),)))
+        weight = 4096 + 28 * len(compiles[-1].encode("utf-8")) + 12 * len('{"a":[1,2],"b":"é"}'.encode())
+        assert jq_worker._compiled_cache().currsize == weight
+
+    def test_a_program_they_put_over_the_bound_is_refused_with_the_cache_unchanged(self, monkeypatch, compiles):
+        light, heavy = (JqProgram("held", "", (), (_reading("x" * size),)) for size in (1, 1000))
+        bound = _weight(heavy) - 1
+        _bound_cache_to(monkeypatch, bound)
+        _compile_job("light", light)
+        held = jq_worker._compiled_cache().currsize
+        compiles.clear()
+        with pytest.raises(JqCacheBoundError, match=f"takes about {bound + 1} bytes"):
+            _compile_job("heavy", heavy)
+        assert compiles == []
+        assert jq_worker._compiled_cache().currsize == held
+        assert _cached("light", _text(None)) == ["x"]
+
+
 @pytest.fixture(scope="module")
 def sized():
     generated = sized_library()
@@ -737,7 +808,7 @@ class TestALargeLibrary:
         sources = {f"k{n}": JqProgram(program.text, "", ()) for n, program in enumerate(programs)}
         for key, source in sources.items():
             _compile_job(key, source, library)
-        assert len(compiles) == 2 * len(sources)
+        assert len(compiles) == len(sources)
         compiles.clear()
         for key, source in sources.items():
             _compile_job(key, source, library)
@@ -782,3 +853,15 @@ def test_other_functions_and_another_library_are_read_for_themselves(texts_read:
     assert library_job(library.digest, compile_and_evaluate_job, "b", changed, text)[0] == [12]
     assert library_job(other, compile_and_evaluate_job, "c", changed, text)[0] == [22]
     assert texts_read.count("def one: 1;") == 1
+
+
+def test_functions_that_differ_in_a_value_alone_are_different_functions_to_a_worker() -> None:
+    library = build_library({})
+    library_job(library, compile_job, "k", JqProgram("1", "", ()))
+    values = (1, True, 1.0)
+    held = [
+        library_job(library.digest, compile_and_evaluate_job, f"k{n}", JqProgram("held", "", (), (one,)), _text(None))
+        for n, one in enumerate(map(_reading, values))
+    ]
+    assert [repr(run[0]) for run in held] == ["[1]", "[True]", "[1]"]
+    assert len({jq_worker._with_functions(library, (_reading(value),)).digest for value in values}) == 3

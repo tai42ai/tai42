@@ -26,8 +26,11 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import interactions_settings
-from tai42_skeleton.operations import tool_runs as ops
-from tai42_skeleton.operations.tool_runs import ToolRunStore
+from tai42_skeleton.operations.tool_runs import capacity
+from tai42_skeleton.operations.tool_runs.doors import get_run, list_tool_runs, submit_run
+from tai42_skeleton.operations.tool_runs.in_flight import _SUPERVISORS
+from tai42_skeleton.operations.tool_runs.store import ToolRunStore
+from tai42_skeleton.operations.tool_runs.supervisor import run_recorded
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_settings
 from tai42_skeleton.states.context import state_context
@@ -36,6 +39,7 @@ from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.configuration_race import Pause
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.tool_runs_redis import FakeRedis, _FakePipeline
+from .._fakes.tool_runs_wiring import wire_tool_runs
 from .._interactions_store import configure_interactions_store
 from .._settings_hold import held_while_parked
 
@@ -92,9 +96,9 @@ def tools(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tools]:
 
     interactions_ctx = client_ctx_yielding(interactions_fake)
 
-    monkeypatch.setattr(ops, "client_ctx", runs_ctx)
+    wire_tool_runs(monkeypatch, client_ctx=runs_ctx)
     monkeypatch.setattr(visit_module, "client_ctx", interactions_ctx)
-    monkeypatch.setattr(ops, "_ACTIVE_RUNS", 0)
+    monkeypatch.setattr(capacity, "_ACTIVE_RUNS", 0)
     bound = _Tools()
     monkeypatch.setattr(
         tai42_app,
@@ -110,7 +114,7 @@ def tools(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tools]:
         ),
     )
     yield bound
-    for task in list(ops._SUPERVISORS):
+    for task in list(_SUPERVISORS):
         task.cancel()
 
 
@@ -129,7 +133,7 @@ def parked_at(monkeypatch: pytest.MonkeyPatch, gate: Pause) -> Callable[..., Non
 
 
 async def _drain_supervisors() -> None:
-    tasks = list(ops._SUPERVISORS)
+    tasks = list(_SUPERVISORS)
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -147,13 +151,13 @@ def _entered_through(door: str) -> AbstractContextManager[None]:
 
 async def _submit_and_wait() -> None:
     with _entered_through(API_TOOLS_DOOR.name), bound_caller_identity("alice"):
-        await ops.submit_run("alpha", {"x": 1})
+        await submit_run("alpha", {"x": 1})
     await _drain_supervisors()
 
 
 async def _fire() -> None:
     with _entered_through(HOOK_DOOR.name):
-        await ops.run_recorded("alpha", {"x": 1}, retry=RetryLevel.NEVER_REACHED)
+        await run_recorded("alpha", {"x": 1}, retry=RetryLevel.NEVER_REACHED)
 
 
 @pytest.mark.parametrize("door", [_submit_and_wait, _fire], ids=["background_submit", "hook_fire"])
@@ -201,8 +205,8 @@ async def test_a_run_suspended_creating_its_record_holds_no_retired_settings(
 @pytest.mark.parametrize(
     ("door", "first_await", "value"),
     [
-        (lambda: ops.get_run("r-1"), "get_run", None),
-        (lambda: ops.list_tool_runs("alpha"), "recent_run_ids", []),
+        (lambda: get_run("r-1"), "get_run", None),
+        (lambda: list_tool_runs("alpha"), "recent_run_ids", []),
     ],
     ids=["get_run", "list_tool_runs"],
 )

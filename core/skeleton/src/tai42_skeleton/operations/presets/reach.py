@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from tai42_contract.presets import PresetBody, PresetOwnership
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations.presets.ownership import presets_in_reach
+from tai42_skeleton.presets.ownership import presets_in_reach
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,8 +9,8 @@ from typing import Any, cast
 import pytest
 from tai42_contract.sessions import AgentTemplate, AgentTemplateOwnership, StoredFolder
 
-from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.sessions import template_reach
 from tai42_skeleton.sessions.actor import turn_binds
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources

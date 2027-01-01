@@ -651,12 +651,12 @@ def test_an_over_the_wire_over_cap_413_audits_the_matched_template(caplog, monke
 def test_enabled_by_default_the_middleware_is_registered(monkeypatch):
     # Registration, not behavior: the audit middleware is IN the base-app stack, and
     # OUTSIDE the body cap so an over-cap 413 is audited like any other outcome.
-    from tai42_skeleton.app import instance, server
+    from tai42_skeleton.app import server
+    from tai42_skeleton.app.build import build_app
 
     monkeypatch.setattr(server, "audit_log_settings", lambda: AuditLogSettings())
     classes: list[object] = [
-        middleware.cls
-        for middleware in instance.build_app()._base_middleware(None, stream_path="/mcp", carries_replies=False)
+        middleware.cls for middleware in build_app()._base_middleware(None, stream_path="/mcp", carries_replies=False)
     ]
 
     assert classes.index(AuditLogMiddleware) < classes.index(BodyLimitMiddleware)
@@ -664,12 +664,12 @@ def test_enabled_by_default_the_middleware_is_registered(monkeypatch):
 
 def test_disabled_toggle_leaves_the_middleware_unregistered(monkeypatch):
     # Off means ABSENT from the stack — zero overhead — never a registered no-op.
-    from tai42_skeleton.app import instance, server
+    from tai42_skeleton.app import server
+    from tai42_skeleton.app.build import build_app
 
     monkeypatch.setattr(server, "audit_log_settings", lambda: AuditLogSettings(enable=False))
     classes = [
-        middleware.cls
-        for middleware in instance.build_app()._base_middleware(None, stream_path="/mcp", carries_replies=False)
+        middleware.cls for middleware in build_app()._base_middleware(None, stream_path="/mcp", carries_replies=False)
     ]
 
     assert AuditLogMiddleware not in classes

@@ -16,6 +16,8 @@ import tai42_skeleton.operations.roles as roles_ops
 import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
+from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
+from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.role_gate import DenialCause, reset_route_index, resolve_route_meta
 from tai42_skeleton.access_control.role_grants import resolve_role_grants
 from tai42_skeleton.access_control.role_surface import (
@@ -25,8 +27,8 @@ from tai42_skeleton.access_control.role_surface import (
     seed_default_roles,
     served_grants,
 )
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, StoredRole, apply_role, role_store
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.access_control.roles import StoredRole, role_store
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
@@ -344,7 +346,7 @@ async def test_missing_role_denies_fail_closed(mem, pg, redis, monkeypatch):
 
 def _a_grantable_read_route():
     from tai42_skeleton.access_control.role_gate import role_reach
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     for meta in load_all_routes():
         if role_reach(meta) == "level" and meta.action == "read" and "GET" in meta.methods and "{" not in meta.path:
@@ -354,7 +356,7 @@ def _a_grantable_read_route():
 
 def _a_grantable_write_route():
     from tai42_skeleton.access_control.role_gate import role_reach
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     for meta in load_all_routes():
         if role_reach(meta) == "level" and meta.action == "write" and "{" not in meta.path:
@@ -427,10 +429,10 @@ async def _served_map(role_name: str) -> dict[str, str]:
 
 async def _listed_roles(monkeypatch) -> dict[str, dict]:
     """The roles the listing operation answers an administrator, by name."""
-    import tai42_skeleton.operations.api_keys as api_keys_ops
+    from tai42_skeleton.operations.api_keys import capabilities
 
-    monkeypatch.setattr(api_keys_ops, "resolve_caller", roles_ops.resolve_caller)
-    return {role["name"]: role for role in await api_keys_ops.list_roles()}
+    monkeypatch.setattr(capabilities, "resolve_caller", roles_ops.resolve_caller)
+    return {role["name"]: role for role in await capabilities.list_roles()}
 
 
 async def test_the_seed_stores_no_map_for_editor_and_viewer(mem, pg, redis):
@@ -878,7 +880,7 @@ def test_grantable_tags_exclude_self_service_and_control_plane_routes() -> None:
 @pytest.mark.usefixtures("route_registry_restored")
 def test_only_the_control_plane_prefix_is_fenced_not_an_address_that_begins_alike(path: str, reach: str) -> None:
     from tai42_skeleton.access_control.role_gate import role_reach
-    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.app.route_registry.registry import route_registry
 
     record_route(route_registry, ProbeRoute(path, tags=("probe",)))
     (meta,) = [meta for meta in route_registry.pending_routes() if meta.path == path and meta.tags == ("probe",)]
@@ -900,7 +902,7 @@ def test_scope_and_public_route_mutations_keep_the_write_class() -> None:
     # fence. A seeded editor/viewer is denied them by the base-tier /api/auth jq ceiling
     # (pinned in the editor/viewer jq matrices), not the fence. Pin the write class +
     # authed=True here so a re-fence regression is caught.
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.app.route_registry.scan import load_all_routes
 
     write_mutations = {
         ("/api/auth/scopes", "POST"),
@@ -1035,17 +1037,17 @@ async def test_rollback_and_delete_audit_before_after(mem, pg, redis, monkeypatc
 
 
 async def test_list_roles_op_requires_admin(mem, pg, redis, monkeypatch):
-    import tai42_skeleton.operations.api_keys as api_keys_ops
     from tai42_skeleton.operations._authority import Caller
+    from tai42_skeleton.operations.api_keys import capabilities
 
     caller = Caller(caller_id="ed", policy=AccessPolicy(scopes=["*"]), is_admin=False, owner_claim=None)
 
     async def _resolve():
         return caller
 
-    monkeypatch.setattr(api_keys_ops, "resolve_caller", _resolve)
+    monkeypatch.setattr(capabilities, "resolve_caller", _resolve)
     with pytest.raises(ForbiddenError):
-        await api_keys_ops.list_roles()
+        await capabilities.list_roles()
 
 
 # -- atomic role mutation + audit (the unit of work) -------------------------
@@ -1290,7 +1292,7 @@ async def test_modify_grants_records_edit_audit(mem, pg, redis, monkeypatch):
 
 
 async def test_role_write_transaction_bumps_once_after_commit(mem, pg, redis):
-    from tai42_skeleton.access_control.roles import role_write_transaction
+    from tai42_skeleton.access_control.role_apply import role_write_transaction
 
     before = redis.policy_version()
     async with role_write_transaction() as tx:
@@ -1301,7 +1303,7 @@ async def test_role_write_transaction_bumps_once_after_commit(mem, pg, redis):
 
 
 async def test_role_write_transaction_does_not_bump_on_rollback(mem, pg, redis):
-    from tai42_skeleton.access_control.roles import role_write_transaction
+    from tai42_skeleton.access_control.role_apply import role_write_transaction
 
     before = redis.policy_version()
     with pytest.raises(RuntimeError, match="body failed"):
@@ -1329,7 +1331,7 @@ async def test_every_role_definition_writer_bumps_exactly_once(mem, pg, redis, m
 
 
 async def test_role_write_transaction_closes_its_stack_after_the_commit_s_bump(mem, pg, redis):
-    from tai42_skeleton.access_control.roles import role_write_transaction
+    from tai42_skeleton.access_control.role_apply import role_write_transaction
 
     before = redis.policy_version()
     at_release: list[int] = []
@@ -1343,7 +1345,7 @@ async def test_role_write_transaction_closes_its_stack_after_the_commit_s_bump(m
 
 
 async def test_a_release_that_raises_after_the_commit_raises_after_the_bump(mem, pg, redis):
-    from tai42_skeleton.access_control.roles import role_write_transaction
+    from tai42_skeleton.access_control.role_apply import role_write_transaction
 
     before = redis.policy_version()
 
@@ -1357,7 +1359,7 @@ async def test_a_release_that_raises_after_the_commit_raises_after_the_bump(mem,
 
 
 async def test_a_release_that_raises_after_the_body_raised_raises_chained_to_it_and_bumps_nothing(mem, pg, redis):
-    from tai42_skeleton.access_control.roles import role_write_transaction
+    from tai42_skeleton.access_control.role_apply import role_write_transaction
 
     before = redis.policy_version()
 
@@ -1374,7 +1376,7 @@ async def test_a_release_that_raises_after_the_body_raised_raises_chained_to_it_
 
 
 async def test_a_bump_that_raises_after_the_commit_raises_and_closes_the_stack(mem, pg, redis, monkeypatch):
-    from tai42_skeleton.access_control.roles import role_write_transaction
+    from tai42_skeleton.access_control.role_apply import role_write_transaction
 
     released: list[bool] = []
 

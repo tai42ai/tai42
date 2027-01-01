@@ -18,7 +18,8 @@ from tai42_kit.utils.data import run_jq_first
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
 from tai42_skeleton.access_control.role_gate import role_reach
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ
-from tai42_skeleton.app.route_registry import RouteMetadata, load_all_routes
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.scan import load_all_routes
 from tai42_skeleton.app.route_registry.serving_order import served_methods
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 

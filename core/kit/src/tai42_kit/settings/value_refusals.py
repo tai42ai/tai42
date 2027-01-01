@@ -25,9 +25,10 @@ from pydantic_core import ErrorDetails
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsError
 
 from tai42_kit.model_refusals import _declared_path, _refusal
-from tai42_kit.settings.base import TaiBaseSettings, fold_env_name, present_env_value
+from tai42_kit.settings.base import TaiBaseSettings
 from tai42_kit.settings.default_namespace import default_wins_unlogged
 from tai42_kit.settings.env_file import TaiDotEnvSettingsSource, env_file_in_effect
+from tai42_kit.settings.field_values import fold_env_name, present_env_value
 from tai42_kit.settings.judged_env import reading_settings_env, settings_env
 from tai42_kit.settings.reader_descriptions import _declared_infos
 from tai42_kit.settings.registry import (

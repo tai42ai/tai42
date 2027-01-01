@@ -4,7 +4,7 @@ These pin ``submit_run`` / ``get_run`` / ``list_tool_runs`` behavior DIRECTLY
 through the operation functions (flat params, typed raises) — independent of the
 route adapter that the router tests drive — and pin the declared metadata
 (destructive, the tier-1 meta-executor block, reload gate, error classes). Redis
-is the focused in-memory fake wired at the operation module's ``client_ctx`` seam.
+is the focused in-memory fake wired at the ``client_ctx`` seam of each tool-run module.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_kit.utils.state_context import state_context
 
+from tai42_skeleton.access_control.user import request_identity
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets import MonitoringFacet
 from tai42_skeleton.connectors.structured_errors import CONNECTOR_ERROR_PREFIX
@@ -40,10 +41,13 @@ from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundError, NotSupportedError
-from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.operations.tool_runs import ToolRunStore, doors
+from tai42_skeleton.operations.tool_runs import capacity, doors, supervisor
+from tai42_skeleton.operations.tool_runs.doors import get_run, list_tool_runs, submit_run
+from tai42_skeleton.operations.tool_runs.in_flight import _SUPERVISORS
+from tai42_skeleton.operations.tool_runs.store import ToolRunStore
+from tai42_skeleton.operations.tool_runs.supervisor import drain_supervisors, run_recorded
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 from tai42_skeleton.runs.chokepoint import note_resumed_interaction, record_outermost_run
 
@@ -53,6 +57,7 @@ from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 from .._fakes.run_index_store import RecordingRunIndexStore, install_run_index_store
 from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
+from .._fakes.tool_runs_wiring import wire_tool_runs
 from .._refused_characters import refused_characters
 from .._textless_errors import textless_errors
 
@@ -143,10 +148,13 @@ def wired_with_no_caller(monkeypatch):
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
-    monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
-    monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
-    monkeypatch.setattr(ops, "_ACTIVE_RUNS", 0)
+    wire_tool_runs(
+        monkeypatch,
+        client_ctx=client_ctx_yielding(fake),
+        settings=settings,
+        now=lambda: datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    monkeypatch.setattr(capacity, "_ACTIVE_RUNS", 0)
 
     def install(registered: set[str] | None = None) -> RunnableTools:
         tools = RunnableTools(registered if registered is not None else {"alpha"})
@@ -157,7 +165,7 @@ def wired_with_no_caller(monkeypatch):
         fake=fake, settings=settings, install=install, monkeypatch=monkeypatch, store=ToolRunStore(settings.key_prefix)
     )
 
-    for task in list(ops._SUPERVISORS):
+    for task in list(_SUPERVISORS):
         task.cancel()
 
 
@@ -168,7 +176,7 @@ def wired(wired_with_no_caller, a_logged_in_caller):
 
 
 async def _drain() -> None:
-    tasks = list(ops._SUPERVISORS)
+    tasks = list(_SUPERVISORS)
     if tasks:
         await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), WAIT_TIMEOUT_S)
 
@@ -176,7 +184,7 @@ async def _drain() -> None:
 async def test_submit_returns_run_id_and_runs_through_the_offload_seam(wired):
     tools = wired.install()
     tools.result = {"ok": 1}
-    out = await ops.submit_run("alpha", {"x": 2})
+    out = await submit_run("alpha", {"x": 2})
     assert isinstance(out["run_id"], str)
     await _drain()
     # Background path runs through the same seam with the sync offload gate on.
@@ -187,21 +195,21 @@ async def test_submit_returns_run_id_and_runs_through_the_offload_seam(wired):
 
 async def test_a_submitted_run_whose_worker_died_is_lost_and_runs_nothing_again(wired):
     tools = wired.install()
-    wired.monkeypatch.setattr(ops.supervisor, "_spawn_supervisor", lambda *a, **k: None)
-    run_id = (await ops.submit_run("alpha", {"x": 1}))["run_id"]
+    wired.monkeypatch.setattr(supervisor, "_spawn_supervisor", lambda *a, **k: None)
+    run_id = (await submit_run("alpha", {"x": 1}))["run_id"]
     wired.fake.advance(wired.settings.liveness_ttl_seconds + 1)
 
-    assert (await ops.get_run(run_id))["status"] == "lost"
+    assert (await get_run(run_id))["status"] == "lost"
     await _drain()
 
     assert tools.calls == []
-    assert [entry["status"] for entry in await ops.list_tool_runs("alpha")] == ["lost"]
+    assert [entry["status"] for entry in await list_tool_runs("alpha")] == ["lost"]
 
 
 @pytest.mark.parametrize("level", list(RetryLevel))
 async def test_a_recorded_run_runs_at_the_choice_its_door_gives(wired, level):
     tools = wired.install()
-    await ops.run_recorded("alpha", {}, retry=level)
+    await run_recorded("alpha", {}, retry=level)
     assert tools.retries == [level]
 
 
@@ -240,7 +248,7 @@ async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_co
         seen["secret"] = caller_may_read_secrets()
         attribution = get_run_attribution()
         seen["attribution"] = attribution.user_id if attribution else None
-        seen["acting"] = ops.request_identity()
+        seen["acting"] = request_identity()
         return {"ok": 1}
 
     tools.run_tool = _run_tool
@@ -251,7 +259,7 @@ async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_co
     attribution_token = set_run_attribution(RunAttribution(user_id="svc-key"))
     probe_token = probe.set("submitter-value")
     try:
-        out = await ops.submit_run("alpha", {"x": 1})
+        out = await submit_run("alpha", {"x": 1})
     finally:
         probe.reset(probe_token)
         reset_run_attribution(attribution_token)
@@ -286,7 +294,7 @@ async def test_a_background_submit_has_the_acting_value_of_its_submitter(wired):
     for name in ("alice", "bob"):
         with execution_identity_scope(CallerIdentity(user_id=name, principal=name, key_fingerprint="")):
             submitted_as.append(acting_identity())
-            await ops.submit_run("alpha", {"x": 1})
+            await submit_run("alpha", {"x": 1})
         await _drain()
 
     assert seen == submitted_as
@@ -300,7 +308,7 @@ async def test_background_submit_of_a_user_parking_tool_records_the_suspended_se
     # door, never a succeeded record over an unfinished run. GENERIC: any parking tool.
     tools = wired.install()
     tools.result = SuspendedInteraction(interaction_id="i-detached")
-    out = await ops.submit_run("alpha", {"x": 1})
+    out = await submit_run("alpha", {"x": 1})
     await _drain()
 
     record = await wired.store.get_run(wired.fake, out["run_id"])
@@ -327,7 +335,7 @@ async def test_background_submit_of_a_caller_asking_tool_records_the_ask_entries
     await _seed_caller_ask(istore, ifake, "c1")
     tools = wired.install()
     tools.result = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
-    out = await ops.submit_run("alpha", {}, subject=_SUBJECT)
+    out = await submit_run("alpha", {}, subject=_SUBJECT)
     await _drain()
 
     record = await wired.store.get_run(wired.fake, out["run_id"])
@@ -347,7 +355,7 @@ async def test_background_parked_ask_entries_carry_no_null_keys(wired):
     await _seed_caller_ask(istore, ifake, "c1")
     tools = wired.install()
     tools.result = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
-    out = await ops.submit_run("alpha", {}, subject=_SUBJECT)
+    out = await submit_run("alpha", {}, subject=_SUBJECT)
     await _drain()
 
     record = await wired.store.get_run(wired.fake, out["run_id"])
@@ -368,9 +376,9 @@ async def test_hook_run_recorded_of_a_caller_asking_tool_records_the_ask_entries
     with state_context(
         StateContext(door="api:conversations-messages", candidates=_CANDIDATES, thread=None, actor="u-1")
     ):
-        await ops.run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
+        await run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
 
-    entries = await ops.list_tool_runs("alpha")
+    entries = await list_tool_runs("alpha")
     assert [entry["status"] for entry in entries] == ["parked"]
     record = await wired.store.get_run(wired.fake, entries[0]["run_id"])
     answer = json.loads(record["result"])
@@ -389,9 +397,9 @@ async def test_hook_run_recorded_of_a_user_parking_tool_records_the_suspended_se
     with state_context(
         StateContext(door="api:conversations-messages", candidates=_CANDIDATES, thread=None, actor="u-1")
     ):
-        await ops.run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
+        await run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
 
-    entries = await ops.list_tool_runs("alpha")
+    entries = await list_tool_runs("alpha")
     assert [entry["status"] for entry in entries] == ["parked"]
     record = await wired.store.get_run(wired.fake, entries[0]["run_id"])
     assert json.loads(record["result"]) == {
@@ -418,12 +426,12 @@ async def test_hook_run_recorded_of_a_failed_terminal_records_the_outcome_and_re
 
     tools.run_tool = _raise
     with pytest.raises(RunTerminalFailed) as raised:
-        await ops.run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
+        await run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
     assert raised.value is failure
 
-    entries = await ops.list_tool_runs("alpha")
+    entries = await list_tool_runs("alpha")
     assert [entry["status"] for entry in entries] == ["failed"]
-    view = await ops.get_run(entries[0]["run_id"])
+    view = await get_run(entries[0]["run_id"])
     assert view["status"] == "failed"
     assert view["error"] == "tool run failed"
     assert view["outcome"] == {"reason": "stopped", "items": [1, 2]}
@@ -446,21 +454,21 @@ async def refusing_tool(wired):
 
 
 async def test_a_submitted_tool_that_answers_an_error_result_is_recorded_failed_with_its_text(wired, refusing_tool):
-    out = await ops.submit_run(refusing_tool, {})
+    out = await submit_run(refusing_tool, {})
     await _drain()
 
-    view = await ops.get_run(out["run_id"])
+    view = await get_run(out["run_id"])
     assert (view["status"], view.get("error")) == ("failed", "the relay is down")
     assert "result" not in view
 
 
 async def test_a_recorded_run_whose_tool_answers_an_error_result_fails_and_raises_the_failure(wired, refusing_tool):
     with pytest.raises(FailedCallResultError, match=r"^the relay is down$") as raised:
-        await ops.run_recorded(refusing_tool, {}, retry=RetryLevel.NEVER_REACHED)
+        await run_recorded(refusing_tool, {}, retry=RetryLevel.NEVER_REACHED)
     assert error_kind(raised.value) is ErrorKind.UNAVAILABLE
 
-    [entry] = await ops.list_tool_runs(refusing_tool)
-    view = await ops.get_run(entry["run_id"])
+    [entry] = await list_tool_runs(refusing_tool)
+    view = await get_run(entry["run_id"])
     assert (view["status"], view.get("error")) == ("failed", "the relay is down")
     assert "result" not in view
 
@@ -468,7 +476,7 @@ async def test_a_recorded_run_whose_tool_answers_an_error_result_fails_and_raise
 async def test_an_unrecorded_run_whose_tool_answers_an_error_result_raises_the_failure(wired, refusing_tool):
     wired.monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL")
     with pytest.raises(FailedCallResultError, match=r"^the relay is down$") as raised:
-        await ops.run_recorded(refusing_tool, {}, retry=RetryLevel.NEVER_REACHED)
+        await run_recorded(refusing_tool, {}, retry=RetryLevel.NEVER_REACHED)
     assert error_kind(raised.value) is ErrorKind.UNAVAILABLE
     assert await wired.store.recent_run_ids(wired.fake, refusing_tool, 10) == []
 
@@ -481,13 +489,13 @@ async def test_a_background_run_without_a_subject_records_its_caller_ask_with_th
     tools.result = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
     fire_context = StateContext(door="hook", candidates=None, thread=None, actor="svc-key")
     if started_by == "submit":
-        await ops.submit_run("alpha", {})
+        await submit_run("alpha", {})
         await _drain()
     else:
         with state_context(fire_context):
-            await ops.run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
+            await run_recorded("alpha", {}, retry=RetryLevel.NEVER_REACHED)
 
-    [entry] = await ops.list_tool_runs("alpha")
+    [entry] = await list_tool_runs("alpha")
     assert entry["status"] == "parked"
     answer = json.loads((await wired.store.get_run(wired.fake, entry["run_id"]))["result"])
     assert answer["kind"] == "asks"
@@ -503,8 +511,8 @@ async def test_a_failed_run_is_recorded_with_the_characters_a_store_refuses_repl
 
     tools.run_tool = _fails
     async with aioredis.FakeRedis(decode_responses=True) as redis:
-        wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(redis))
-        out = await ops.submit_run("alpha", {})
+        wire_tool_runs(wired.monkeypatch, client_ctx=client_ctx_yielding(redis))
+        out = await submit_run("alpha", {})
         await _drain()
         record = await wired.store.get_run(redis, out["run_id"])
     assert (record["status"], record["error"]) == ("failed", held)
@@ -518,7 +526,7 @@ async def test_a_run_that_failed_with_an_error_that_gives_no_text_ends_failed(wi
         raise error
 
     tools.run_tool = _fails
-    out = await ops.submit_run("alpha", {})
+    out = await submit_run("alpha", {})
     await _drain()
     record = await wired.store.get_run(wired.fake, out["run_id"])
     assert (record["status"], record["error"]) == ("failed", type(error).__name__)
@@ -536,7 +544,7 @@ async def test_background_submit_of_an_unencodable_result_records_failed_read_at
         raise ToolResultEncodingError(key, "$.token")
 
     tools.run_tool = _raise
-    out = await ops.submit_run("alpha", {})
+    out = await submit_run("alpha", {})
     await _drain()
 
     record = await wired.store.get_run(wired.fake, out["run_id"])
@@ -550,7 +558,7 @@ async def test_background_run_masks_wrapped_secrets_in_the_stored_record(wired):
     # masked to the placeholder before it lands in the durable record.
     tools = wired.install()
     tools.result = {"token": SecretValue("tok-4242-xyzzy")}
-    out = await ops.submit_run("alpha", {})
+    out = await submit_run("alpha", {})
     await _drain()
 
     record = await wired.store.get_run(wired.fake, out["run_id"])
@@ -572,7 +580,7 @@ async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_re
     async with app.app_context(manifest):
         await app.preset_manager.register("acme_vault", "vault", {"account": "acme"}, [], "Acme vault")
         try:
-            out = await ops.submit_run("acme_vault", {})
+            out = await submit_run("acme_vault", {})
             await _drain()
 
             record = await wired.store.get_run(wired.fake, out["run_id"])
@@ -606,7 +614,7 @@ async def test_background_run_of_an_env_reference_preset_masks_the_resolved_secr
             "Ref payload",
         )
         try:
-            out = await ops.submit_run("ref_payload", {})
+            out = await submit_run("ref_payload", {})
             await _drain()
 
             record = await wired.store.get_run(wired.fake, out["run_id"])
@@ -637,7 +645,7 @@ async def test_background_run_of_a_secret_preset_schema_failure_redacts_the_reco
     async with app.app_context(manifest):
         await app.preset_manager.register("x_vault", "vault", {"account": "x"}, [], "Short vault", output_schema=schema)
         try:
-            out = await ops.submit_run("x_vault", {})
+            out = await submit_run("x_vault", {})
             await _drain()
 
             record = await wired.store.get_run(wired.fake, out["run_id"])
@@ -664,7 +672,7 @@ async def test_run_binds_its_run_id_as_interaction_origin(wired):
         return {"ok": 1}
 
     tools.run_tool = _run_tool
-    out = await ops.submit_run("alpha", {})
+    out = await submit_run("alpha", {})
     await _drain()
     assert seen["origin"] == out["run_id"]
     assert get_interaction_origin() is None
@@ -679,8 +687,8 @@ async def test_submit_authorizes_the_submitted_tool_before_recording(wired):
     async def _spy(tool_name, arguments):
         seen.append((tool_name, dict(arguments)))
 
-    wired.monkeypatch.setattr(ops, "authorize_submitted_tool", _spy)
-    await ops.submit_run("alpha", {"x": 2})
+    wired.monkeypatch.setattr(doors, "authorize_submitted_tool", _spy)
+    await submit_run("alpha", {"x": 2})
     assert seen == [("alpha", {"x": 2})]
     await _drain()
 
@@ -693,18 +701,18 @@ async def test_submit_denied_tool_is_refused_before_any_record(wired):
     async def _deny(tool_name, arguments):
         raise PermissionDeniedError("access denied: POST /api/config/env is not permitted")
 
-    wired.monkeypatch.setattr(ops, "authorize_submitted_tool", _deny)
+    wired.monkeypatch.setattr(doors, "authorize_submitted_tool", _deny)
     with pytest.raises(PermissionDeniedError, match="not permitted"):
-        await ops.submit_run("write_env", {"k": "v"})
-    assert list(ops._SUPERVISORS) == []
-    assert ops._ACTIVE_RUNS == 0
+        await submit_run("write_env", {"k": "v"})
+    assert list(_SUPERVISORS) == []
+    assert capacity._ACTIVE_RUNS == 0
 
 
 async def test_submit_unknown_tool_raises_not_found_before_any_record(wired):
     wired.install(registered={"alpha"})
     with pytest.raises(NotFoundError, match="unknown tool: nope"):
-        await ops.submit_run("nope", {})
-    assert list(ops._SUPERVISORS) == []
+        await submit_run("nope", {})
+    assert list(_SUPERVISORS) == []
 
 
 async def test_a_submit_of_a_tool_out_of_the_caller_s_view_is_answered_as_an_unknown_one(wired):
@@ -718,26 +726,26 @@ async def test_a_submit_of_a_tool_out_of_the_caller_s_view_is_answered_as_an_unk
     async def _own_view(_app, names):
         return set(names) - {"hers"}
 
-    wired.monkeypatch.setattr(ops, "authorize_submitted_tool", _asked)
+    wired.monkeypatch.setattr(doors, "authorize_submitted_tool", _asked)
     wired.monkeypatch.setattr(doors, "own_view", _own_view)
     with pytest.raises(NotFoundError, match=r"^unknown tool: hers$"):
-        await ops.submit_run("hers", {})
+        await submit_run("hers", {})
     assert asked == []
-    assert list(ops._SUPERVISORS) == []
-    assert await ops.list_tool_runs("hers") == []
+    assert list(_SUPERVISORS) == []
+    assert await list_tool_runs("hers") == []
 
 
 async def test_submit_at_capacity_raises_unavailable(wired):
     wired.install(registered={"slow"})
-    wired.monkeypatch.setattr(ops, "tool_runs_settings", lambda: ToolRunsSettings(max_concurrent_runs=1))
-    wired.monkeypatch.setattr(ops, "_ACTIVE_RUNS", 1)  # the only slot is taken
+    wire_tool_runs(wired.monkeypatch, settings=ToolRunsSettings(max_concurrent_runs=1))
+    wired.monkeypatch.setattr(capacity, "_ACTIVE_RUNS", 1)  # the only slot is taken
     with pytest.raises(UnavailableError, match="tool-run capacity reached"):
-        await ops.submit_run("slow", {})
+        await submit_run("slow", {})
 
 
 async def test_get_run_unknown_raises_not_found(wired):
     with pytest.raises(NotFoundError, match="not found"):
-        await ops.get_run("does-not-exist")
+        await get_run("does-not-exist")
 
 
 async def test_get_run_returns_running_view(wired):
@@ -751,12 +759,12 @@ async def test_get_run_returns_running_view(wired):
         liveness_ttl_seconds=wired.settings.liveness_ttl_seconds,
         recent_runs_limit=wired.settings.recent_runs_limit,
     )
-    view = await ops.get_run("r1")
+    view = await get_run("r1")
     assert view == {"run_id": "r1", "tool_name": "alpha", "status": "running", "started_at": "2026-01-01T00:00:00"}
 
 
 async def test_list_tool_runs_empty_for_unknown_tool(wired):
-    assert await ops.list_tool_runs("alpha") == []
+    assert await list_tool_runs("alpha") == []
 
 
 async def test_list_tool_runs_returns_present_records(wired):
@@ -770,7 +778,7 @@ async def test_list_tool_runs_returns_present_records(wired):
         liveness_ttl_seconds=wired.settings.liveness_ttl_seconds,
         recent_runs_limit=wired.settings.recent_runs_limit,
     )
-    entries = await ops.list_tool_runs("alpha")
+    entries = await list_tool_runs("alpha")
     assert [e["run_id"] for e in entries] == ["r1"]
     assert "result" not in entries[0]
     assert "error" not in entries[0]
@@ -800,7 +808,7 @@ async def test_full_view_carries_the_parsed_resumed_interactions(wired):
         },
         wired.settings.result_ttl_seconds,
     )
-    view = await ops.get_run("r1")
+    view = await get_run("r1")
     assert view["resumed_interactions"] == ["i-a", "i-b"]
 
 
@@ -827,7 +835,7 @@ async def test_list_view_omits_resumed_interactions(wired):
         },
         wired.settings.result_ttl_seconds,
     )
-    entries = await ops.list_tool_runs("alpha")
+    entries = await list_tool_runs("alpha")
     assert "resumed_interactions" not in entries[0]
 
 
@@ -849,18 +857,18 @@ class _HeldWriteRedis(FakeRedis):
 def held_write(wired) -> _HeldWriteRedis:
     """The wired surface over a store whose terminal write is held."""
     held = _HeldWriteRedis()
-    wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(held))
+    wire_tool_runs(wired.monkeypatch, client_ctx=client_ctx_yielding(held))
     return held
 
 
 async def test_a_run_that_finished_as_the_server_stops_keeps_its_result(wired, held_write):
     tools = wired.install()
     tools.result = {"ok": True}
-    run_id = (await ops.submit_run("alpha", {}))["run_id"]
+    run_id = (await submit_run("alpha", {}))["run_id"]
     await asyncio.wait_for(held_write.writing.wait(), WAIT_TIMEOUT_S)
-    (supervisor,) = ops._SUPERVISORS
+    (supervisor,) = _SUPERVISORS
 
-    stopping = asyncio.create_task(ops.drain_supervisors(reason="the server is stopping"))
+    stopping = asyncio.create_task(drain_supervisors(reason="the server is stopping"))
     await asyncio.sleep(0)
     supervisor.cancel("a second stop")
     await asyncio.sleep(0)
@@ -868,18 +876,18 @@ async def test_a_run_that_finished_as_the_server_stops_keeps_its_result(wired, h
     await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
 
     assert supervisor.cancelled()
-    view = await ops.get_run(run_id)
+    view = await get_run(run_id)
     assert (view["status"], view["result"]) == ("succeeded", {"ok": True})
 
 
 async def test_a_run_stopped_midway_records_why_whatever_cancels_it_again(wired, held_write):
     tools = wired.install()
     tools.gate = asyncio.Event()
-    run_id = (await ops.submit_run("alpha", {}))["run_id"]
+    run_id = (await submit_run("alpha", {}))["run_id"]
     await asyncio.sleep(0)
-    (supervisor,) = ops._SUPERVISORS
+    (supervisor,) = _SUPERVISORS
 
-    stopping = asyncio.create_task(ops.drain_supervisors(reason="the server is stopping"))
+    stopping = asyncio.create_task(drain_supervisors(reason="the server is stopping"))
     await asyncio.wait_for(held_write.writing.wait(), WAIT_TIMEOUT_S)
     supervisor.cancel("a second stop")
     await asyncio.sleep(0)
@@ -887,7 +895,7 @@ async def test_a_run_stopped_midway_records_why_whatever_cancels_it_again(wired,
     await asyncio.wait_for(stopping, WAIT_TIMEOUT_S)
 
     assert supervisor.cancelled()
-    view = await ops.get_run(run_id)
+    view = await get_run(run_id)
     assert (view["status"], view["error"]) == ("failed", "the server is stopping")
 
 
@@ -900,9 +908,9 @@ async def test_a_terminal_write_that_fails_under_a_stop_is_logged(wired, held_wr
         raise ConnectionError("the store is gone")
 
     held_write.eval = _refused
-    run_id = (await ops.submit_run("alpha", {}))["run_id"]
+    run_id = (await submit_run("alpha", {}))["run_id"]
     await asyncio.wait_for(held_write.writing.wait(), WAIT_TIMEOUT_S)
-    stopping = asyncio.create_task(ops.drain_supervisors(reason="the server is stopping"))
+    stopping = asyncio.create_task(drain_supervisors(reason="the server is stopping"))
     await asyncio.sleep(0)
     with caplog.at_level(logging.ERROR):
         held_write.release.set()
@@ -914,20 +922,19 @@ async def test_a_run_longer_than_its_records_life_keeps_its_result_and_its_place
     # Real time: the refresher keeps its cadence by ``asyncio.sleep``.
     settings = ToolRunsSettings(result_ttl_seconds=1, liveness_ttl_seconds=1)
     fake = FakeRedis(clock=time.monotonic)
-    wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
-    wired.monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
+    wire_tool_runs(wired.monkeypatch, client_ctx=client_ctx_yielding(fake), settings=settings)
     tools = wired.install()
     tools.result = {"ok": True}
     tools.gate = asyncio.Event()
     with bound_caller_identity("svc-key", owner="alice"):
-        run_id = (await ops.submit_run("alpha", {}))["run_id"]
+        run_id = (await submit_run("alpha", {}))["run_id"]
         await asyncio.sleep(2.5)
-        assert (await ops.get_run(run_id))["status"] == "running"
+        assert (await get_run(run_id))["status"] == "running"
         tools.gate.set()
         await _drain()
-        view = await ops.get_run(run_id)
+        view = await get_run(run_id)
         assert (view["status"], view["result"]) == ("succeeded", {"ok": True})
-        assert [entry["run_id"] for entry in await ops.list_tool_runs("alpha")] == [run_id]
+        assert [entry["run_id"] for entry in await list_tool_runs("alpha")] == [run_id]
     assert await fake.zrevrange(wired.store.recent_key("alpha"), 0, -1) == [run_id]
 
 
@@ -951,15 +958,15 @@ async def test_a_runs_status_names_the_question_it_resumed_with_the_runs_list_on
         return "done"
 
     tools.run_tool = _resumes
-    run_id = (await ops.submit_run("alpha", {}))["run_id"]
+    run_id = (await submit_run("alpha", {}))["run_id"]
     await _drain()
 
-    assert (await ops.get_run(run_id))["resumed_interactions"] == ["i-1"]
+    assert (await get_run(run_id))["resumed_interactions"] == ["i-1"]
     assert index.terminals[0]["resumed_interactions"] == ["i-1"]
 
 
 def test_metadata_declares_the_tier1_destructive_submit_and_read_ops():
-    submit = operation_metadata_of(ops.submit_run)
+    submit = operation_metadata_of(submit_run)
     assert submit.destructive is True
     assert submit.meta_executor is True  # a "run any tool by name" door — never MCP-projected
     assert submit.reload_gated is True
@@ -967,12 +974,12 @@ def test_metadata_declares_the_tier1_destructive_submit_and_read_ops():
     # capacity UnavailableError (503).
     assert set(submit.error_classes) == {BadRequestError, NotFoundError, NotSupportedError, UnavailableError}
 
-    get = operation_metadata_of(ops.get_run)
+    get = operation_metadata_of(get_run)
     assert get.destructive is False
     assert get.meta_executor is False
     assert set(get.error_classes) == {ForbiddenError, NotFoundError}
 
-    listing = operation_metadata_of(ops.list_tool_runs)
+    listing = operation_metadata_of(list_tool_runs)
     assert listing.destructive is False
     assert listing.meta_executor is False
     assert set(listing.error_classes) == {BadRequestError}
@@ -990,7 +997,7 @@ async def test_submit_off_when_store_unconfigured_raises_not_supported(monkeypat
     monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     with pytest.raises(NotSupportedError) as exc_info:
-        await ops.submit_run("alpha", {"x": 1})
+        await submit_run("alpha", {"x": 1})
     assert exc_info.value.extra["code"] == "tool-runs-not-configured"
 
 
@@ -1000,14 +1007,14 @@ async def test_get_run_off_when_store_unconfigured_raises_not_found(monkeypatch)
     monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     with pytest.raises(NotFoundError, match="run 'abc' not found"):
-        await ops.get_run("abc")
+        await get_run("abc")
 
 
 async def test_list_tool_runs_off_when_store_unconfigured_returns_empty(monkeypatch):
     # With no store the honest answer to "my runs of this tool" is the empty list.
     monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
-    assert await ops.list_tool_runs("alpha") == []
+    assert await list_tool_runs("alpha") == []
 
 
 # -- submit binds the caller's own execution identity ------------------------
@@ -1043,7 +1050,7 @@ async def test_submit_carries_the_bound_identity_into_the_detached_run(wired):
 
     outer = get_execution_identity()
     with execution_identity_scope(bound):
-        out = await ops.submit_run("alpha", {"x": 1})
+        out = await submit_run("alpha", {"x": 1})
     await _drain()
 
     assert tools.seen_identities == [bound]
@@ -1056,10 +1063,9 @@ async def test_submit_carries_the_bound_identity_into_the_detached_run(wired):
 async def test_a_submit_with_no_caller_logged_in_is_refused_and_starts_no_run(wired_with_no_caller):
     tools = _IdentityReadingTools()
     _bind_impl(wired_with_no_caller.monkeypatch, tools)
-    wired_with_no_caller.monkeypatch.setattr(ops, "request_identity", lambda: (None, False))
 
     with pytest.raises(PermissionDeniedError, match="no caller identity"):
-        await ops.submit_run("alpha", {"x": 1})
+        await submit_run("alpha", {"x": 1})
     await _drain()
 
     assert tools.seen_identities == []
@@ -1072,7 +1078,7 @@ async def test_a_background_submit_drains_its_subject_once_in_its_supervised_run
     tools = wired.install()
     tools.result = {"ok": 1}
     subject = StateSubject(target_kind="tool", target_name="alpha", kind="thread", key="t-1")
-    out = await ops.submit_run("alpha", {"x": 2}, subject=subject)
+    out = await submit_run("alpha", {"x": 2}, subject=subject)
     await _drain()
     record = await wired.store.get_run(wired.fake, out["run_id"])
     assert record["status"] == "succeeded"
@@ -1109,7 +1115,7 @@ async def test_a_background_run_of_a_turn_door_during_a_reload_records_the_refus
             raise
 
     tools.run_tool = _turn_door_tool
-    out = await ops.submit_run("alpha", {})
+    out = await submit_run("alpha", {})
     await _drain()
 
     (exc,) = raised

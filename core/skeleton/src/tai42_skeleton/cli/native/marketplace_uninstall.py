@@ -5,7 +5,7 @@ reading the boot log. In the deployment block
 (:func:`~tai42_skeleton.cli.native.host_boot.deployment`: the one boot read, which bridges the
 stored env and builds the worker bus, and the process app bound as a server binds it) it runs the one uninstall flow
 (:meth:`~tai42_skeleton.marketplace.installer.Installer.uninstall`) under the fleet lock with the
-host-side config pipeline (:meth:`~tai42_skeleton.config.service.ConfigService.host_side`): the
+host-side config pipeline (:meth:`~tai42_skeleton.config.service.service.ConfigService.host_side`): the
 install-store row, the plugin environments and the manifest change exactly as a running server's
 uninstall changes them. The command is first handed how many connections of each connector the
 plugin shipped that revokes, and may end it there. Those connections are revoked, and the command
@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from tai42_skeleton.cli.native.host_boot import deployment, run_host_command
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.marketplace import manifest_apply
 from tai42_skeleton.marketplace.installer import Installer
 

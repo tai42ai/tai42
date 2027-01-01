@@ -208,7 +208,6 @@ def _completing(
     is recorded in the list returned beside it.
     """
     from tai42_skeleton.connectors.providers import registry
-    from tai42_skeleton.connectors.service import connection_service as service
     from tai42_skeleton.connectors.service.connection_service import complete, making
 
     from ..connectors.conftest import installed, make_oauth_descriptor, make_oauth_record
@@ -241,10 +240,10 @@ def _completing(
     async def let_go_of_the_fresh_grant() -> None:
         fresh_grants_revoked.append(_CID)
 
-    monkeypatch.setattr(service, "load_connection", load)
-    monkeypatch.setattr(service, "load_record_with_blob", load_with_blob)
-    monkeypatch.setattr(service, "connection_lock", unlocked)
-    monkeypatch.setattr(service, "clear_refresh_cooldown", nothing)
+    monkeypatch.setattr(complete, "load_connection", load)
+    monkeypatch.setattr(making, "load_record_with_blob", load_with_blob)
+    monkeypatch.setattr(making, "connection_lock", unlocked)
+    monkeypatch.setattr(making, "clear_refresh_cooldown", nothing)
     held = Held(persist, when=lambda *_args, **_kwargs: held_at_the_write)
     monkeypatch.setattr(making, "persist_claiming_its_slot", held)
     flow = _flow(operation=FlowOperation.RECONNECT, reconnect_cid=_CID).model_copy(update={"owner": world.maker})

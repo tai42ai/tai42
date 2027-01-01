@@ -35,7 +35,7 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.errors import OperationFailedError
-from tai42_skeleton.operations.holders import dropped_branch_holders, holders_refusal
+from tai42_skeleton.operations.holders import dropped_branch_holders
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.activation import ActivationNotAnnouncedError, announce_activation
@@ -53,7 +53,6 @@ from tai42_skeleton.operations.presets.bound_route_gate import (
 from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
 from tai42_skeleton.operations.presets.delete import clear_overlay_rows
 from tai42_skeleton.operations.presets.models import PresetRollback, PresetVersionSave, PresetVersionTags
-from tai42_skeleton.operations.presets.ownership import preset_owner_write, reached_preset
 from tai42_skeleton.operations.presets.taken_name import (
     LOST_NAME_ERRORS,
     claimed_names,
@@ -69,6 +68,8 @@ from tai42_skeleton.operations.response_models.presets import (
     PresetVersionTagsResult,
 )
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
+from tai42_skeleton.ownership.holders import holders_refusal
+from tai42_skeleton.presets.ownership import preset_owner_write, reached_preset
 from tai42_skeleton.presets.store import stored_preset_body
 from tai42_skeleton.presets.version_draft import VersionDraft
 from tai42_skeleton.tools.binding.branch import added_branch_names, branch_names

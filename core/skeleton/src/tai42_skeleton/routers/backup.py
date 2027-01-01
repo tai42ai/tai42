@@ -43,7 +43,7 @@ from tai42_kit.settings import NotConfiguredError
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app.http import http_surface
-from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
 from tai42_skeleton.backup.publication_files_archive import (
     PublicationFilesReport,
     import_publication_files,

@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_kit.utils.data import jq_library
+from tai42_kit.utils.data import jq_library_provider
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES, agent_holders_of
@@ -26,7 +26,6 @@ from tai42_skeleton.ownership.registry import OwnershipRegistry
 from tai42_skeleton.states import backup as states_backup
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import ownership as states_ownership
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.storage.ownership import StoredFileOwnership, stored_ids_starting_with
 from tai42_skeleton.template import ResourceManager
@@ -38,6 +37,7 @@ from .jq_library_archive import archived_library
 from .jq_library_rows import install_library_rows
 from .memory_storage import InMemoryBytesStorage
 from .served_references import no_media_of_this_deployment, unread_served_media
+from .states_gate import set_states_service_gate
 from .stored_file_ownership import install_held_stored_files
 from .stored_use import EveryStoredIdUsable
 from .template_holders import app_held_templates, fresh_referees
@@ -71,8 +71,9 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
     monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)
     monkeypatch.setattr(instance.app, "_bus", bus)
     monkeypatch.setattr(tai42_app, "_impl", instance.app)
-    for module in (states_db, service_mod, states_backup, states_ownership):
+    for module in (states_db, states_backup, states_ownership):
         monkeypatch.setattr(module, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     states_store = FakeStatesStore()
     service = StatesService(store=states_store)  # type: ignore[arg-type]
     monkeypatch.setattr(instance.app._serving_core, "_states_service", service)
@@ -81,7 +82,7 @@ def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, st
     kinds.register(states_ownership.state_registration())
     kinds.register(states_ownership.state_template_registration())
     monkeypatch.setattr(instance.app._serving_core, "_ownership_registry", kinds)
-    monkeypatch.setattr(jq_library, "_provider", instance.app._jq_library)
+    monkeypatch.setattr(jq_library_provider, "_provider", instance.app._jq_library)
     referees = fresh_referees(monkeypatch)
     for referee in PLATFORM_TEMPLATE_DELETE_REFEREES:
         referees.register(referee)

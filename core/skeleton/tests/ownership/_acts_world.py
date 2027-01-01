@@ -29,8 +29,8 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tests._store_sql import execute_store_sql, fetch_store_value, lock_waiters
 
-from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_surface, roles
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control import policy_version, principal_lifecycle, role_apply, role_surface, roles
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution import execution_identity_scope
@@ -249,7 +249,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, world: ActsWorld) -> TaiMCP:
     monkeypatch.setattr(principal_end, "load_connection", load_link)
     monkeypatch.setattr(end_steps, "hold_and_serve", serve)
     monkeypatch.setattr(tells, "record_notification", notify)
-    monkeypatch.setattr(roles, "ac_policy_store", lambda: SimpleNamespace(write=history_written))
+    monkeypatch.setattr(role_apply, "ac_policy_store", lambda: SimpleNamespace(write=history_written))
     monkeypatch.setattr(principal_lifecycle, "ac_policy_store", lambda: SimpleNamespace(write=history_written))
     monkeypatch.setattr(principal_lifecycle, "revoke_owned_keys", step_done)
     monkeypatch.setattr(policy_version, "bump_policy_version", step_done)

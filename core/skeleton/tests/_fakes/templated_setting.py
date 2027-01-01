@@ -11,7 +11,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ToolKwargsOf
 from tai42_kit.settings import TaiBaseSettings
-from tai42_kit.settings import registry as settings_registry
+from tai42_kit.settings.testing import registrations_kept
 
 PROMPT_ENV = "PROMPTED_PROMPT"
 OTHER_PROMPT_ENV = "PROMPTED_OTHER_PROMPT"
@@ -50,7 +50,7 @@ def prompted_settings_registered() -> Iterator[None]:
     ``HandledSettings.handler`` holds a templated text and the kwargs of a call of the tool its ``tool`` names,
     ``HandledSettings.nullable_handler`` such kwargs that may be ``null``.
     """
-    with settings_registry.registrations_kept():
+    with registrations_kept():
 
         class PromptedSettings(TaiBaseSettings):
             model_config = SettingsConfigDict(env_prefix="PROMPTED_")

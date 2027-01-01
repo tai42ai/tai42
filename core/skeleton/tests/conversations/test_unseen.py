@@ -28,8 +28,6 @@ from tai42_contract.interactions import (
     VisitOutcome,
 )
 
-from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import (
     ConversationRecord,
     DeliveryStatus,
@@ -37,6 +35,7 @@ from tai42_skeleton.conversations.models import (
 )
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.thread_ids import person_thread_id
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import redrive as redrive_module
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.interactions import hand_over as hand_over_module
@@ -381,7 +380,7 @@ async def test_a_thread_naming_no_person_fails_the_read(thread):
 
 
 async def test_a_walk_past_the_budget_is_truncated_and_warned(thread, monkeypatch, caplog):
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 3)
+    monkeypatch.setattr(unseen_module, "_FILTER_RECORD_SCAN", 3)
     await seed(*(_client(f"c{n}", THREAD_BASE_EPOCH + n, status="error") for n in range(5)))
     with caplog.at_level(logging.WARNING):
         unseen = await _read()
@@ -393,7 +392,7 @@ async def test_a_walk_past_the_budget_is_truncated_and_warned(thread, monkeypatc
 
 
 async def test_a_reread_past_the_budget_warns_with_the_unseen_records_handed(thread, monkeypatch, caplog):
-    monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 3)
+    monkeypatch.setattr(unseen_module, "_FILTER_RECORD_SCAN", 3)
     await seed(
         *(_client(f"a{n}", THREAD_BASE_EPOCH + n, status="pending", target_action=None) for n in range(1, 4)),
         _client("s", THREAD_BASE_EPOCH + 4, unseen_pending=["a1", "a2", "a3"]),
@@ -471,7 +470,7 @@ async def test_an_entry_is_what_the_participant_saw_and_never_the_error_detail(t
 
 
 async def _accept(text: str, provider_message_id: str, *, our_identity: str = "+15550001111") -> str:
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio",
         our_identity,
         "+15550002222",

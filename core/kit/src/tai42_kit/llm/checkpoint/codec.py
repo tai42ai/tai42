@@ -2,10 +2,11 @@
 
 The Redis checkpoint saver stores checkpoints as JSON. JSON has no encoding for most Python values a
 graph state holds (a ``Decimal``, a ``timedelta``, an int-keyed dict, a tuple, a pydantic model, an
-exception, ...), and the saver's own serializer degrades them silently. :class:`RedisFaithfulCodec`
-rewrites every such value into a kit-owned envelope before the saver's JSON encoding, and
-:class:`FaithfulRedisSerializer` decodes those envelopes on every read path. A value the codec cannot
-store faithfully is refused at write; an envelope that cannot be decoded raises at read.
+exception, ...), and the saver's own serializer degrades them silently. The faithful walk rewrites
+every such value into a kit-owned envelope before the saver's JSON encoding —
+:class:`~tai42_kit.llm.checkpoint.redis_codec.RedisFaithfulCodec` drives it for a value the saver hands
+its serializer — and :class:`FaithfulRedisSerializer` decodes those envelopes on every read path. A value
+the codec cannot store faithfully is refused at write; an envelope that cannot be decoded raises at read.
 
 A ``datetime`` or ``time`` is stored as its fields: the wall-clock text, its ``tzinfo`` and its
 ``fold``. A ``tzinfo`` is kept when it is a fixed offset (``datetime.timezone`` or the
@@ -55,9 +56,9 @@ from langgraph.checkpoint.serde.types import _DeltaSnapshot
 from langgraph.types import Interrupt, Send
 from pydantic_core import TzInfo
 
-from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
-from tai42_kit.llm.checkpoint.chunking import RedisSnapshot, SharedValue, ValueChunker
+from tai42_kit.llm.checkpoint.chunking import RedisSnapshot, SharedValue
 from tai42_kit.llm.checkpoint.envelope import envelope, is_kit_envelope, reference_from_payload
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
 from tai42_kit.llm.checkpoint.reads import record_failure, record_reference
 
 CODEC_KINDS: Final[frozenset[str]] = frozenset(
@@ -380,39 +381,6 @@ def _walk(value: Any, path: str) -> Any:  # noqa: C901, PLR0912 -- one ordered d
     if isinstance(value, float):
         return _finite(value, path)
     raise _refuse(value, path)
-
-
-def _is_checkpoint(obj: Any) -> bool:
-    return isinstance(obj, dict) and "channel_values" in obj and "channel_versions" in obj
-
-
-class RedisFaithfulCodec:
-    """The Redis saver serializer's write side for a value the kit saver did not encode first.
-
-    ``encode`` receives a whole checkpoint or one pending-write value, never checkpoint metadata. It
-    shares no value (it has no thread and no store): a value above the threshold is compressed inline.
-    """
-
-    def __init__(self, threshold: int | None) -> None:
-        """``threshold``: the encoded size in bytes above which a value is compressed; ``None`` never compresses."""
-        from tai42_kit.llm.checkpoint.redis_values import RedisCheckpointEncoder, RedisJsonValueEncoding
-
-        self._encoder = RedisCheckpointEncoder(RedisJsonValueEncoding(FaithfulRedisSerializer(), threshold))
-
-    def dumps_typed(self, inner: FaithfulRedisSerializer, obj: Any) -> tuple[str, bytes]:
-        """Rewrite ``obj`` into JSON-faithful form and encode it once."""
-        chunker = ValueChunker(self._encoder.encoding, None)
-        if _is_checkpoint(obj):
-            return "json", self._encoder.encode_checkpoint(obj, {}, chunker)
-        return self._encoder.encode_write(obj, chunker)
-
-    def inline_form(self, inner: FaithfulRedisSerializer, encoded: tuple[str, bytes]) -> tuple[str, bytes]:
-        """The JSON text as it is: the Redis document holds it inline."""
-        return encoded
-
-    def loads_typed(self, inner: FaithfulRedisSerializer, data: tuple[str, bytes]) -> Any:
-        """Decode through the Redis serializer, whose reviver decodes every kit envelope."""
-        return inner.loads_typed(data)
 
 
 # --------------------------------------------------------------------------- #

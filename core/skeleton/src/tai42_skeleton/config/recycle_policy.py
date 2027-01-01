@@ -34,6 +34,7 @@ from tai42_kit.settings import fold_env_name
 from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.app.bus_settings import fleet_env_names
 from tai42_skeleton.app.discarded_build import states_discarded_build
+from tai42_skeleton.app.instance import running_app
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -92,9 +93,7 @@ def recycle_step_timeout() -> float:
 
     A recycled worker's replacement gets the app's declared drain window to boot and rejoin the census.
     """
-    from tai42_skeleton.app import instance
-
-    return instance.build_app().drain_budgets.budget()
+    return running_app().drain_budgets.budget()
 
 
 NO_REPORT_ROW = "no reload report row"

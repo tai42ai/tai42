@@ -14,22 +14,20 @@ from tai42_contract.ownership import OwnerRewrite, RecordOutOfReachError
 
 from tai42_skeleton.connectors.connection_steps import register_connection_steps
 from tai42_skeleton.connectors.oauth import client as oauth_client
-from tai42_skeleton.connectors.service.connection_service import (
-    complete_connect,
-    disconnect,
-    patch_sub_services,
-    replacement,
-    start_reconnect,
-    write_error,
-    write_sharing,
-)
+from tai42_skeleton.connectors.service.connection_service import replacement
+from tai42_skeleton.connectors.service.connection_service.complete import complete_connect
+from tai42_skeleton.connectors.service.connection_service.disconnect import disconnect
 from tai42_skeleton.connectors.service.connection_service.ownership import connection_registration
+from tai42_skeleton.connectors.service.connection_service.patch import patch_sub_services
 from tai42_skeleton.connectors.service.connection_service.persist import ConcurrentConnectionUpdateError
 from tai42_skeleton.connectors.service.connection_service.revocation import (
     remove_revoked_connection,
     revoke_connection,
     revoked_record,
 )
+from tai42_skeleton.connectors.service.connection_service.share import write_sharing
+from tai42_skeleton.connectors.service.connection_service.start import start_reconnect
+from tai42_skeleton.connectors.service.connection_service.write_error import write_error
 from tai42_skeleton.connectors.store.persistence import sealed_connection
 
 from ..._fakes.caller_identity import bound_caller_identity
@@ -42,7 +40,7 @@ BOB = "user:bob"
 
 
 async def test_a_connection_revoked_already_is_served_revoked(harness):
-    _, _, store, _, _, _ = harness
+    _, store, _, _, _ = harness
     record = make_form_record()
     await hold_older_entry(store.pg, store, record, record.rewritten({"state": "revoked", "config_values": {}}))
     await revoke_connection(CID)
@@ -50,7 +48,7 @@ async def test_a_connection_revoked_already_is_served_revoked(harness):
 
 
 async def test_a_connection_shared_as_it_was_is_served_as_its_row(harness):
-    _, _, store, _, _, _ = harness
+    _, store, _, _, _ = harness
     record = make_form_record()
     row = record.rewritten({"details": {"since": "the entry"}})
     await hold_older_entry(store.pg, store, record, row)
@@ -59,7 +57,7 @@ async def test_a_connection_shared_as_it_was_is_served_as_its_row(harness):
 
 
 async def test_a_write_lost_to_a_peer_leaves_no_older_entry(harness, monkeypatch):
-    _, _, store, _, _, _ = harness
+    _, store, _, _, _ = harness
     record = make_form_record()
     await hold_older_entry(store.pg, store, record, record.rewritten({"details": {"since": "the entry"}}))
     put = store.put
@@ -78,7 +76,7 @@ async def test_a_write_lost_to_a_peer_leaves_no_older_entry(harness, monkeypatch
 
 
 async def test_a_connection_its_row_has_revoked_is_removed(harness):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     record = make_oauth_record()
     await hold_older_entry(store.pg, store, record, revoked_record(record.facts(), "revoked"))
     assert await remove_revoked_connection(CID) is True
@@ -86,7 +84,7 @@ async def test_a_connection_its_row_has_revoked_is_removed(harness):
 
 
 async def test_a_disconnect_revokes_the_grant_of_the_row(harness, monkeypatch):
-    _, _, store, _, _, _ = harness
+    _, store, _, _, _ = harness
     record = make_oauth_record()
     await hold_older_entry(store.pg, store, record, record.rewritten({"refresh_token": SecretStr("rotated")}))
     order = recording_order(monkeypatch, store)
@@ -95,7 +93,7 @@ async def test_a_disconnect_revokes_the_grant_of_the_row(harness, monkeypatch):
 
 
 async def test_a_reconnect_writes_over_the_row(harness):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     record = make_form_record()
     await hold_older_entry(store.pg, store, record, record.rewritten({"details": {"since": "the entry"}}))
     await start_reconnect(connection_id=CID, way=None, fields={"api_key": "k2"}, return_url=None, origin=ORIGIN)
@@ -105,7 +103,7 @@ async def test_a_reconnect_writes_over_the_row(harness):
 
 @pytest.mark.usefixtures("mounted")
 async def test_an_external_reconnect_hands_its_exchange_the_account_of_the_row(harness):
-    _, _, store, _, _, _ = harness
+    _, store, _, _, _ = harness
     way = ConnectorWay(id="page", label="Page", page="/connect", credential=WayCredential(kind="external"))
     install_in_place(make_form_http_descriptor().model_copy(update={"ways": [way]}))
     asked: list[Account | None] = []
@@ -127,7 +125,7 @@ async def test_an_external_reconnect_hands_its_exchange_the_account_of_the_row(h
 
 
 async def test_the_end_of_a_reconnect_is_refused_to_the_owner_the_row_has_no_more(harness, monkeypatch):
-    _, records, store, flows, _, _ = harness
+    records, store, flows, _, _ = harness
     access_control = FakeAccessControlPg()
     access_control.add_principal(OWNER)
     access_control.add_principal(BOB)
@@ -148,7 +146,7 @@ async def test_the_end_of_a_reconnect_is_refused_to_the_owner_the_row_has_no_mor
 
 
 async def test_a_change_of_the_sub_services_writes_over_the_row(harness):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     record = make_oauth_record(enabled_sub_services=["mail"], granted_scopes=["mail.read", "mail.send", "cal.read"])
     await hold_older_entry(store.pg, store, record, record.rewritten({"details": {"since": "the entry"}}))
     await patch_sub_services(connection_id=CID, desired=["mail", "cal"], return_url=None, origin=ORIGIN)
@@ -157,7 +155,7 @@ async def test_a_change_of_the_sub_services_writes_over_the_row(harness):
 
 
 async def test_a_share_replaces_the_shared_connection_as_its_row_has_it(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
 
     async def display_name(principal: str) -> str:
         return principal
@@ -174,7 +172,7 @@ async def test_a_share_replaces_the_shared_connection_as_its_row_has_it(harness,
 
 
 async def test_a_change_of_owner_moves_the_row(harness):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     record = make_form_record(visibility="shared")
     row = record.rewritten({"details": {"since": "the entry"}})
     await hold_older_entry(store.pg, store, record, row)

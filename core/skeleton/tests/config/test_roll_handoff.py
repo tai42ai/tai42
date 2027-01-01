@@ -29,9 +29,11 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 from tai42_kit.utils.run_bound import bounded_run
 
-# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
 import tai42_skeleton.app.bus_settings  # noqa: F401
 from tai42_skeleton.app import instance
+
+# ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.bus import (
     FleetResult,
     LocalApplyResult,
@@ -288,8 +290,8 @@ async def test_a_change_in_a_live_callers_turn_hands_its_roll_off_only_under_an_
         given.append(op)
         return {"carrying": op.change}
 
-    monkeypatch.setattr(instance.build_app(), "carry_roll", carry_roll)
-    monkeypatch.setattr(instance.build_app(), "release_carried_roll", lambda roll, _change: released.append(roll))
+    monkeypatch.setattr(build_app(), "carry_roll", carry_roll)
+    monkeypatch.setattr(build_app(), "release_carried_roll", lambda roll, _change: released.append(roll))
     seen: list[str] = []
 
     with writer_exit_scope():
@@ -357,8 +359,8 @@ async def test_a_bounded_member_hands_off_a_writer_only_roll_so_its_exit_never_w
         given.append(op)
         return {"carrying": op.change}
 
-    monkeypatch.setattr(instance.build_app(), "carry_roll", carry_roll)
-    monkeypatch.setattr(instance.build_app(), "release_carried_roll", lambda roll, _change: released.append(roll))
+    monkeypatch.setattr(build_app(), "carry_roll", carry_roll)
+    monkeypatch.setattr(build_app(), "release_carried_roll", lambda roll, _change: released.append(roll))
     other = bus.defer_exit("another change in flight")
     seen: list[str] = []
 

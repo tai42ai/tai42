@@ -8,13 +8,17 @@ principal and the deployment's own principal are no person's.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Final
 
 from tai42_contract.accounts import MemberEntry
 
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations.accounts_members import member_claiming, member_listed_as
 from tai42_skeleton.operations.errors import NotFoundError
+
+#: The sentence of every refusal that needs a person's settings where no principal acts.
+NO_PRINCIPAL_ACTS: Final = "no principal acts, so no person's limits apply"
 
 
 @dataclass(frozen=True)
@@ -81,4 +85,4 @@ async def person_named(person: str) -> Person:
     return resolved
 
 
-__all__ = ["Person", "PersonNotFoundError", "person_named", "person_of_principal"]
+__all__ = ["NO_PRINCIPAL_ACTS", "Person", "PersonNotFoundError", "person_named", "person_of_principal"]

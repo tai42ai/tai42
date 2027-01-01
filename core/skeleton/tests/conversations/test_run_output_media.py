@@ -19,11 +19,12 @@ from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, PARK_COMPLETION_SUCC
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.conversations import session_replies
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_write import RecordWriteMixin
 from tai42_skeleton.conversations.session_replies import send_session_reply
 from tai42_skeleton.conversations.settings import conversations_settings
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn.message_media import ROUTE_RECORD_MEDIA_KIND
 from tai42_skeleton.runs.chokepoint import delivery_fire
 from tai42_skeleton.sessions.address_reply import SessionReply
@@ -96,14 +97,14 @@ def _form(named: str) -> dict[str, Any]:
 
 async def _turn_answer(monkeypatch: pytest.MonkeyPatch, answer: list[dict[str, Any]]) -> str:
     _wire_tool(monkeypatch, lambda _kwargs: answer)
-    return await turn_module.accept(
+    return await intake_module.accept(
         "twilio", _IDENTITY, _ADDRESS, _ADDRESS, "hi", "P1", medium_message_id=None, reply_to_medium_message_id=None
     )
 
 
 async def _late_completion(monkeypatch: pytest.MonkeyPatch, answer: list[dict[str, Any]]) -> str:
     with executing_as(caller_identity("svc-key", owner=_RAN_AS)), delivery_fire("c-1"):
-        await turn_module.deliver_tool_completion(
+        await completion_delivery_module.deliver_tool_completion(
             f"bridge:tool-line:{_ADDRESS}",
             "c-1",
             answer,
@@ -278,7 +279,7 @@ async def test_a_refused_answer_still_carries_the_greeting_its_thread_is_owed(li
     wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), channel)
     _wire_tool(monkeypatch, lambda _kwargs: _parts({"media": [served(media_id("u")).model_dump(mode="json")]}))
 
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio", _IDENTITY, _ADDRESS, _ADDRESS, "hi", "P1", medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()

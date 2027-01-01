@@ -20,8 +20,9 @@ from tai42_skeleton.authz.execution_identity import reset_execution_identity, se
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.conversations import language as language_module
 from tai42_skeleton.conversations import run_identity as run_identity_module
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.run_identity import ConversationSender, conversation_sender_identity
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.interactions import ask, continuation_frame, parked_runs, visit
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import delivery_ladder as ladder_module
@@ -51,7 +52,7 @@ _NAMED = pytest.mark.parametrize("named", [{}, _BY_ADDRESS], ids=["current", "by
 
 
 async def _accept(address: str, text: str) -> None:
-    await turn_module.accept(
+    await intake_module.accept(
         "twilio",
         _US,
         address,
@@ -153,7 +154,7 @@ class _AskingTool:
 
     async def run_tool(self, name: str, arguments: dict[str, Any], **_: object) -> object:
         if name != "resume":
-            return await turn_module.deliver_tool_completion(**arguments)
+            return await completion_delivery_module.deliver_tool_completion(**arguments)
         self.resumed_on = _acting_on()
         if self._resumed is not None:
             await self._resumed()

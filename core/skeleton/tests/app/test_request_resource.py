@@ -22,7 +22,7 @@ from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend, AuthorizationError
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.app.http import record_sub_mcp_mount
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.serving_core import record_sse_surface
 from tai42_skeleton.app.sub_mcp_app import ROOT_PREFIX
 

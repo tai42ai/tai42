@@ -25,10 +25,10 @@ from tai42_contract.states.models import AttachBody, StateDeclaration, WriteOrig
 from tai42_kit.utils.data import JqBudgetExceededError
 
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import migration as migration_mod
 
+from .._fakes.states_gate import set_states_service_gate
 from .fake_service_store import FakeStatesStore, _FakeApp, _subject, _template_doc
 from .guarded_writes import guarded
 
@@ -48,7 +48,7 @@ def store() -> FakeStatesStore:
 
 @pytest.fixture
 def service(monkeypatch: pytest.MonkeyPatch, store: FakeStatesStore) -> StatesService:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     return StatesService(store=store)  # type: ignore[arg-type]
 
 

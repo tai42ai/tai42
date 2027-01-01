@@ -6,7 +6,8 @@ from tai42_contract.connectors.service import ConnectionConflictError
 
 from tai42_skeleton.access_control.write_audience import addressee_of
 from tai42_skeleton.channels.notifications_sink import record_notification
-from tai42_skeleton.connectors.service import connection_service as _svc
+from tai42_skeleton.connectors.runtime.locks import connection_lock
+from tai42_skeleton.connectors.store.persistence import load_record_with_blob
 
 from .ownership import connection_label
 from .persist import _persist
@@ -17,8 +18,8 @@ async def write_error(connection_id: str, text: str) -> None:
 
     A ``revoked`` connection takes no write. The owner is told by one notification per write.
     """
-    async with _svc.connection_lock(connection_id):
-        record, started_blob = await _svc.load_record_with_blob(connection_id, durable=True)
+    async with connection_lock(connection_id):
+        record, started_blob = await load_record_with_blob(connection_id, durable=True)
         if record.state == "revoked":
             raise ConnectionConflictError(f"connection {connection_id} is revoked")
         await _persist(record.rewritten({"state": "error", "state_text": text}), expected_blob=started_blob)

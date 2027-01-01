@@ -19,7 +19,7 @@ from tai42_contract.interactions import (
     InteractionRequest,
 )
 
-from tai42_skeleton.hooks import cache as hooks_cache
+from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.interactions import InteractionStore, continuation_frame, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions.reaction import SubmittedCheckRejectedError, enforce_submitted_check, react
@@ -41,7 +41,7 @@ _CHANGED = {"kind": "field_changed", "field": "name"}
 @pytest.fixture
 def hooks(monkeypatch: pytest.MonkeyPatch) -> RecordingHooksManager:
     manager = RecordingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: manager)
     return manager
 
 
@@ -183,7 +183,7 @@ async def test_failures_at_the_same_time_are_told_once(forms, hooks):
 
 async def test_a_hooks_manager_that_fails_leaves_the_door_its_error(forms, monkeypatch):
     manager = FailingHooksManager()
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: manager)
+    monkeypatch.setattr(manager_reach, "_hooks_manager_reader", lambda: manager)
     await forms.opened("r1")
     forms.program(_raises)
     with pytest.raises(FormReactionHandlerError, match="'react_tool' failed"):
@@ -210,7 +210,10 @@ def _errors_logged(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
     return [record for record in caplog.records if record.levelno >= logging.ERROR]
 
 
-_INVALID_UPDATE_LINE = "reaction handler 'react_tool' for interaction r1 failed: invalid_update"
+_INVALID_UPDATE_LINE = (
+    "reaction handler 'react_tool' for interaction r1 failed: invalid_update: "
+    "reaction update values are not of the type of fields ['n']"
+)
 
 
 async def test_an_invalid_update_at_the_submit_check_is_logged_at_every_failure_without_the_typed_value(
@@ -241,12 +244,3 @@ async def test_a_program_that_raises_or_times_out_at_the_submit_check_is_logged_
         await enforce_submitted_check("r1", AnswerFormat.FORM, _PAYLOAD, {"name": _TYPED})
 
     assert len(_errors_logged(caplog)) == 1
-
-
-async def test_an_invalid_update_is_left_to_a_door_that_logs_it(forms, hooks, caplog):
-    await forms.opened("r1")
-    forms.program(_misfits)
-
-    await _fails()
-
-    assert _errors_logged(caplog) == []

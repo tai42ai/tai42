@@ -1,6 +1,6 @@
 """Swap / drain behaviours of a profile apply's epoch build+swap.
 
-Three landed contracts of ``config/service.py::apply_replace_env`` + ``app/epoch.py``:
+Three landed contracts of ``config/service/profile_apply.py::apply_replace_env`` + ``app/epoch_build.py``:
 
 * FAILED BUILD (the env is written LAST): a build that fails leaves the old surface serving and
   the stored env byte-for-byte unchanged (STEP 4 ``replace_env`` never ran, the client epoch

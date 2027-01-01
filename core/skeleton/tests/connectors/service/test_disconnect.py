@@ -17,17 +17,15 @@ from tai42_kit.time_testing import park_until
 from tai42_skeleton.connectors.connection_steps import register_connection_steps
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.connectors.service.connection_service import (
-    ConnectionNotFoundError,
-    disconnect,
-    patch_sub_services,
-    start_connect,
-    start_reconnect,
-    write_sharing,
-)
+from tai42_skeleton.connectors.service.connection_service.disconnect import disconnect
+from tai42_skeleton.connectors.service.connection_service.patch import patch_sub_services
+from tai42_skeleton.connectors.service.connection_service.share import write_sharing
+from tai42_skeleton.connectors.service.connection_service.start import start_connect, start_reconnect
+from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_record
 
 from ..conftest import CID, CID2, OWNER, make_form_record, make_oauth_record
 from .conftest import (
+    LOCK_READERS,
     ORIGIN,
     PURGE_LOGGER,
     assert_one_purge_warning,
@@ -40,7 +38,7 @@ from .conftest import (
 
 
 async def test_disconnect_no_auth_skips_revoke(harness):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_form_record()
     result = await disconnect(connection_id=CID)
     assert result.vendor_revocation == "skipped"
@@ -48,7 +46,7 @@ async def test_disconnect_no_auth_skips_revoke(harness):
 
 
 async def test_disconnect_oauth_revokes(harness, monkeypatch):
-    _, records, store, _, _events, _ = harness
+    records, store, _, _events, _ = harness
     records[CID] = make_oauth_record(connection_id=CID)
 
     async def fake_revoke(*, descriptor, resolved, client, token):
@@ -61,7 +59,7 @@ async def test_disconnect_oauth_revokes(harness, monkeypatch):
 
 
 async def test_disconnect_of_a_revoked_oauth_record_holding_no_grant_sends_no_revoke(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID).rewritten(
         {"state": "revoked", "access_token": None, "refresh_token": None, "access_token_expires_at": None}
     )
@@ -75,7 +73,7 @@ async def test_disconnect_with_failed_revoke_still_purges_locally(harness, monke
     """A best-effort upstream revoke that reports failure (not a raise) must not
     block the local purge — the record is removed regardless,
     and the failed outcome is surfaced on the result."""
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID)
 
     async def fake_revoke(*, descriptor, resolved, client, token):
@@ -91,7 +89,7 @@ async def test_disconnect_with_failed_revoke_still_purges_locally(harness, monke
 async def test_disconnect_connector_uninstalled_purges_locally(harness, monkeypatch):
     """With the item that shipped the connector gone, no endpoint is known to revoke the grant at:
     the record is purged all the same."""
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID)
 
     registry.reset_registry()
@@ -109,7 +107,7 @@ async def test_disconnect_connector_uninstalled_purges_locally(harness, monkeypa
 async def test_a_connection_whose_secrets_cannot_be_opened_is_disconnected_and_its_owner_connects_again(
     harness, monkeypatch, caplog
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record()
     store.blobs[CID] = b"sealed by a key that is gone"
     order = recording_order(monkeypatch, store)
@@ -123,7 +121,7 @@ async def test_a_connection_whose_secrets_cannot_be_opened_is_disconnected_and_i
 
 
 async def test_a_connection_whose_sign_in_the_connector_no_longer_offers_is_disconnected(harness, monkeypatch, caplog):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(without_its_sign_in())
     records[CID] = make_oauth_record()
     order = recording_order(monkeypatch, store)
@@ -139,13 +137,13 @@ async def test_disconnect_purges_expired_connection(harness, monkeypatch):
     serving load reads it as missing), but disconnect loads with include_expired
     so the grant is still revoked and the record purged instead of
     stranded forever."""
-    cs_mod, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID)
     store.lapse(CID)
 
     # Sanity: the default serving load no longer surfaces the record.
     with pytest.raises(ConnectionNotFoundError):
-        await cs_mod.load_record(CID)
+        await load_record(CID)
 
     async def fake_revoke(*, descriptor, resolved, client, token):
         return oauth_client.RevokeOutcome(outcome="success", http_status=200)
@@ -159,7 +157,7 @@ async def test_disconnect_purges_expired_connection(harness, monkeypatch):
 async def test_disconnect_under_lock_blocks_patch_from_stranding(harness, monkeypatch):
     """Disconnect holds the connection lock across its revoke and record delete, so a patch
     queued behind the lock reloads a deleted record and raises — writing nothing back."""
-    cs_mod, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_oauth_record(
         connection_id=CID,
         enabled_sub_services=["mail"],
@@ -174,7 +172,8 @@ async def test_disconnect_under_lock_blocks_patch_from_stranding(harness, monkey
         async with real_lock:
             yield
 
-    monkeypatch.setattr(cs_mod, "connection_lock", serializing_lock)
+    for module in LOCK_READERS:
+        monkeypatch.setattr(module, "connection_lock", serializing_lock)
 
     async def fake_revoke(*, descriptor, resolved, client, token):
         await park_until(gate)  # park disconnect INSIDE the lock until released
@@ -218,7 +217,7 @@ async def _connect(connector_id: str = "acme") -> ConnectionRecord:
 async def test_a_connect_claiming_a_slot_its_owners_lapsed_record_holds_purges_it_then_revokes_its_grant(
     harness, monkeypatch
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
     order = recording_order(monkeypatch, store)
     record = await _connect()
@@ -229,7 +228,7 @@ async def test_a_connect_claiming_a_slot_its_owners_lapsed_record_holds_purges_i
 async def test_a_refused_revoke_on_the_purge_is_one_warning_naming_the_connection_and_its_connector(
     harness, monkeypatch, caplog
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
     order = recording_order(monkeypatch, store, outcome="failed")
     with caplog.at_level(logging.WARNING, logger=PURGE_LOGGER):
@@ -239,7 +238,7 @@ async def test_a_refused_revoke_on_the_purge_is_one_warning_naming_the_connectio
 
 
 async def test_a_lapsed_form_holder_is_purged_with_no_revoke(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_form_record(connection_id=CID2), lapsed=True)
     order = recording_order(monkeypatch, store)
     record = await _connect("widgets")
@@ -248,7 +247,7 @@ async def test_a_lapsed_form_holder_is_purged_with_no_revoke(harness, monkeypatc
 
 
 async def test_a_lapsed_holder_written_back_live_before_the_purge_keeps_its_slot(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
     purge = store.delete_lapsed_slot_holder
 
@@ -266,7 +265,7 @@ async def test_a_lapsed_holder_written_back_live_before_the_purge_keeps_its_slot
 
 
 async def test_another_owners_lapsed_private_holder_is_never_reached(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2, owner="user:bob"), lapsed=True)
     order = recording_order(monkeypatch, store)
     record = await _connect()
@@ -278,7 +277,7 @@ async def test_another_owners_lapsed_private_holder_is_never_reached(harness, mo
 async def test_an_unshare_claiming_a_slot_its_owners_lapsed_record_holds_purges_it_then_revokes_its_grant(
     harness, monkeypatch, caplog, outcome
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
     shared = make_oauth_record(connection_id=CID, visibility="shared")
     records[CID] = shared
@@ -293,7 +292,7 @@ async def test_an_unshare_claiming_a_slot_its_owners_lapsed_record_holds_purges_
 
 
 async def test_an_unshare_beside_a_live_private_holder_meets_the_409_and_purges_nothing(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2))
     shared = make_oauth_record(connection_id=CID, visibility="shared")
     records[CID] = shared
@@ -306,7 +305,7 @@ async def test_an_unshare_beside_a_live_private_holder_meets_the_409_and_purges_
 
 
 async def test_a_write_whose_own_record_lapsed_meanwhile_purges_nothing_and_takes_its_slot(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(two_way_descriptor())
     hold_the_private_slot(store, records, make_oauth_record(connection_id=CID))
     order = recording_order(monkeypatch, store)

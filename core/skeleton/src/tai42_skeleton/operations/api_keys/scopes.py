@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import management
+from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import KEEP_PATTERN, KeepPattern, RouteChange
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
 from tai42_skeleton.operations.response_models.api_keys import (
@@ -17,6 +17,7 @@ from tai42_skeleton.operations.response_models.api_keys import (
 )
 
 from .models import _DISABLED_CODE, _DISABLED_MESSAGE, ScopeUrlAdd, ScopeUrlRemove
+from .ownership import _record_policy_version
 
 
 def route_write_refusal(exc: ValueError) -> BadRequestError:
@@ -42,7 +43,7 @@ async def _record_rewritten(rewritten: Mapping[str, dict[str, Any]]) -> None:
     still listed the stripped scope would silently re-grant it.
     """
     for user_id, body in rewritten.items():
-        await _pkg._record_policy_version(user_id, body)
+        await _record_policy_version(user_id, body)
 
 
 async def recorded_route_change(change: RouteChange) -> dict[str, Any]:
@@ -55,7 +56,7 @@ async def recorded_route_change(change: RouteChange) -> dict[str, Any]:
 async def list_scopes() -> dict[str, str]:
     """Every non-public route mapping as ``{url: scope_id}``."""
     # OFF: access control disabled → the honest empty mapping, no store touched.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         return {}
     return await management.get_all_existing_scopes()
 
@@ -76,9 +77,9 @@ async def add_scope_url(scope_id: str, url: str, pattern: str | None, keep_patte
     """
     # OFF: access control disabled → refuse the write with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
-    marker = _pkg.access_control_settings().public_resource_id
+    marker = access_control_settings().public_resource_id
     if scope_id == marker:
         # The public marker is a column value, not a scope. Routing it through the
         # generic scope setter would write a public pin behind the scope machinery's
@@ -107,7 +108,7 @@ async def remove_scope_url(url: str) -> dict[str, Any]:
     """
     # OFF: access control disabled → refuse the write with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
     try:
         change = await management.remove_url_from_scope(url)
@@ -133,7 +134,7 @@ async def delete_scope(scope_id: str) -> dict[str, Any]:
     """
     # OFF: access control disabled → refuse the delete with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
-    if not _pkg.access_control_settings().enable:
+    if not access_control_settings().enable:
         raise NotSupportedError(_DISABLED_MESSAGE, extra={"code": _DISABLED_CODE})
     try:
         deleted, rewritten = await management.remove_scope(scope_id)

@@ -291,7 +291,7 @@ def _writer_moved_decision(writer_name: str, generation: int) -> Any:
 def _env_result(*, armed: bool) -> object:
     from tai42_skeleton.app.bus import FleetResult
     from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleRow, RecycleStop
-    from tai42_skeleton.config.service import ApplyResult
+    from tai42_skeleton.config.service.results import ApplyResult
 
     if armed:
         report = RecycleReport(
@@ -496,7 +496,7 @@ def test_the_env_door_reply_carries_the_operation_verdict_not_the_local_fact(mon
     from tai42_contract.app.responses import AwaitingWorker
 
     from tai42_skeleton.app.bus import FleetResult
-    from tai42_skeleton.config.service import ApplyResult
+    from tai42_skeleton.config.service.results import ApplyResult
     from tai42_skeleton.operations._broadcast import apply_response
 
     result = ApplyResult(
@@ -555,7 +555,7 @@ async def test_a_projected_profile_apply_runs_the_applier_self_exit_after_its_re
 
     from tai42_skeleton.app.bus import FleetResult
     from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
-    from tai42_skeleton.config.service import ProfileApplyOutcome
+    from tai42_skeleton.config.service.results import ProfileApplyOutcome
 
     bus = _install(monkeypatch, admin=_Admin({}))
     exits = bus.exit_requests

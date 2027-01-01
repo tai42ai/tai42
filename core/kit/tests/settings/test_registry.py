@@ -52,13 +52,14 @@ from tai42_kit.settings import (
     settings_registrations,
     unbind_respawn_class_env,
 )
+from tai42_kit.settings.registration import _register
 from tai42_kit.settings.registry import (
+    _TAKEN_OUT,
     _factory_needs_validated_data,
-    _register,
+    _registered_infos,
     _resolve_default,
-    registered_only,
-    registrations_kept,
 )
+from tai42_kit.settings.testing import registered_only, registrations_kept
 
 from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
 
@@ -1661,24 +1662,24 @@ _THIS_PACKAGE = __name__.partition(".")[0]
 def test_a_restore_takes_out_the_groups_registered_since_and_puts_back_the_replaced_one_without_a_listener():
     _bound_group()
     before = settings_registrations()
-    (first,) = registry._registered_infos()
+    (first,) = _registered_infos()
     calls: list[str] = []
     on_settings_registered(lambda info: calls.append(info.name))
     _bound_group()
-    registry._register(TakenOutSettings)
+    _register(TakenOutSettings)
 
     restore_settings_registrations(before)
 
     assert calls == ["BoundPoolSettings", "TakenOutSettings"]
-    assert registry._registered_infos() == [first]
-    assert registry._registered_infos()[0] is first
+    assert _registered_infos() == [first]
+    assert _registered_infos()[0] is first
 
 
 @pytest.mark.usefixtures("_no_registration_listeners")
 def test_a_group_taken_out_registers_again_and_binds_when_its_package_is_named(monkeypatch):
     bind_respawn_class_env()
     before = settings_registrations()
-    registry._register(TakenOutSettings)
+    _register(TakenOutSettings)
     restore_settings_registrations(before)
     monkeypatch.setenv("TAKENOUT_URL", "redis://b")
     calls: list[str] = []
@@ -1697,23 +1698,23 @@ def test_a_group_taken_out_registers_again_and_binds_when_its_package_is_named(m
 
 def test_a_group_taken_out_whose_module_holds_it_no_more_does_not_register_again(monkeypatch):
     before = settings_registrations()
-    registry._register(TakenOutSettings)
+    _register(TakenOutSettings)
     restore_settings_registrations(before)
     monkeypatch.delattr(sys.modules[__name__], "TakenOutSettings")
 
     register_settings_again({_THIS_PACKAGE})
 
     assert _registered_names() == set()
-    assert registry._TAKEN_OUT == {}
+    assert _TAKEN_OUT == {}
 
 
 def test_a_group_taken_out_whose_module_is_imported_no_more_is_let_go_of(monkeypatch):
     before = settings_registrations()
-    registry._register(TakenOutSettings)
+    _register(TakenOutSettings)
     restore_settings_registrations(before)
     monkeypatch.delitem(sys.modules, TakenOutSettings.__module__)
 
     register_settings_again({_THIS_PACKAGE})
 
     assert _registered_names() == set()
-    assert registry._TAKEN_OUT == {}
+    assert _TAKEN_OUT == {}

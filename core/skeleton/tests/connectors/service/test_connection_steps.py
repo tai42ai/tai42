@@ -27,13 +27,10 @@ from tai42_skeleton.connectors.oauth.redirect import RedirectUriNotAllowedError
 from tai42_skeleton.connectors.oauth.state import ExternalFlowState
 from tai42_skeleton.connectors.oauth.state import decode as decode_state
 from tai42_skeleton.connectors.runtime.resolver import resolved_of
-from tai42_skeleton.connectors.service.connection_service import (
-    complete_connect,
-    disconnect,
-    start_connect,
-    start_reconnect,
-)
+from tai42_skeleton.connectors.service.connection_service.complete import complete_connect
+from tai42_skeleton.connectors.service.connection_service.disconnect import disconnect
 from tai42_skeleton.connectors.service.connection_service.making import StepRefusedError
+from tai42_skeleton.connectors.service.connection_service.start import start_connect, start_reconnect
 from tai42_skeleton.connectors.token_injection import ManagedAuth, managed_auth_of
 
 from ..conftest import CID, CID2, OWNER, make_form_http_descriptor, make_form_record, make_oauth_record
@@ -77,7 +74,7 @@ async def test_a_form_connect_and_reconnect_are_verified_and_name_the_account(ha
 
 
 async def test_a_verify_refusal_is_said_in_the_service_s_name_and_nothing_is_written(harness):
-    _, _, store, _, events, _ = harness
+    _, store, _, events, _ = harness
     install_in_place(two_way_descriptor())
 
     async def verify(way, fields):
@@ -94,7 +91,7 @@ async def test_a_verify_refusal_is_said_in_the_service_s_name_and_nothing_is_wri
 
 
 async def test_after_connect_adds_to_the_details_of_every_way_s_connection(harness, monkeypatch):
-    _, records, _, flows, _, _ = harness
+    records, _, flows, _, _ = harness
     install_in_place(two_way_descriptor())
     seen: list[tuple[str, str]] = []
 
@@ -120,7 +117,7 @@ async def test_after_connect_adds_to_the_details_of_every_way_s_connection(harne
 
 @pytest.mark.parametrize("operation", [FlowOperation.CONNECT, FlowOperation.RECONNECT])
 async def test_an_after_connect_refusal_writes_nothing_and_revokes_the_fresh_grant(harness, monkeypatch, operation):
-    _, records, store, flows, _, _ = harness
+    records, store, flows, _, _ = harness
     reconnect = operation is FlowOperation.RECONNECT
     held = make_oauth_record()
     if reconnect:
@@ -150,7 +147,7 @@ async def test_an_after_connect_refusal_writes_nothing_and_revokes_the_fresh_gra
 async def test_a_disconnect_lets_go_of_a_connection_by_the_connector_s_own_step(
     harness, monkeypatch, answer, vendor_revocation
 ):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     records[CID] = make_form_record(connector_id="acme")
     order = recording_order(monkeypatch, store)
 
@@ -165,7 +162,7 @@ async def test_a_disconnect_lets_go_of_a_connection_by_the_connector_s_own_step(
 
 
 async def test_a_revoke_step_that_raises_is_a_failed_revocation_and_the_record_goes(harness, caplog):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     records[CID] = make_oauth_record()
 
     async def revoke(connection):
@@ -181,7 +178,7 @@ async def test_a_revoke_step_that_raises_is_a_failed_revocation_and_the_record_g
 
 
 async def test_a_reconnect_that_leaves_a_grant_runs_no_revoke_step(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(two_way_descriptor())
     records[CID] = make_oauth_record()
 
@@ -220,7 +217,7 @@ def _exchanging(asked: list, answer: ExternalCredential) -> ConnectionSteps:
 
 
 async def test_an_external_connect_sends_the_person_to_its_page_and_its_exchange_makes_the_connection(harness, mounted):
-    _, records, _, flows, events, _ = harness
+    records, _, flows, events, _ = harness
     _install_the_external_way()
     asked: list = []
     end = datetime.now(UTC) + timedelta(hours=1)
@@ -262,7 +259,7 @@ async def test_an_external_connect_sends_the_person_to_its_page_and_its_exchange
 
 
 async def test_a_field_an_exchange_yields_of_its_own_is_kept_and_not_sent_to_the_server(harness, mounted):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     _install_the_external_way()
     yielded = ExternalCredential(fields={"tenant": SecretStr("t-9")}, account=Account())
     register_connection_steps("httpsvc", _exchanging([], yielded))
@@ -275,7 +272,7 @@ async def test_a_field_an_exchange_yields_of_its_own_is_kept_and_not_sent_to_the
 
 
 async def test_an_external_reconnect_with_no_field_runs_on_the_record_s_own_values_and_account(harness, mounted):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     _install_the_external_way()
     asked: list = []
     register_connection_steps("httpsvc", _exchanging(asked, ExternalCredential(account=Account(identity="another"))))
@@ -296,7 +293,7 @@ async def test_an_external_reconnect_with_no_field_runs_on_the_record_s_own_valu
 
 
 async def test_an_exchange_refusal_fails_the_flow_in_the_step_s_words_and_writes_nothing(harness, mounted):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     _install_the_external_way()
 
     async def exchange(code, extras, values, account):
@@ -311,7 +308,7 @@ async def test_an_exchange_refusal_fails_the_flow_in_the_step_s_words_and_writes
 
 
 async def test_an_external_connect_from_an_off_list_origin_starts_nothing(harness, mounted):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     _install_the_external_way()
     register_connection_steps("httpsvc", _exchanging([], ExternalCredential(account=Account())))
     with pytest.raises(RedirectUriNotAllowedError):
@@ -327,7 +324,7 @@ async def test_an_external_connect_from_an_off_list_origin_starts_nothing(harnes
 
 
 async def test_an_external_way_whose_item_mounts_no_route_starts_nothing(harness, mounted):
-    _, _, _, flows, _, _ = harness
+    _, _, flows, _, _ = harness
     _install_the_external_way()
     register_connection_steps("httpsvc", _exchanging([], ExternalCredential(account=Account())))
     mounted.pop()
@@ -340,7 +337,7 @@ async def test_an_external_way_whose_item_mounts_no_route_starts_nothing(harness
 
 
 async def test_a_many_connector_s_account_is_connected_once_whoever_holds_it(harness):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(two_way_descriptor(), cardinality="many")
 
     async def verify(way, fields):
@@ -357,7 +354,7 @@ async def test_a_many_connector_s_account_is_connected_once_whoever_holds_it(har
 
 
 async def test_a_connection_s_own_account_does_not_refuse_its_reconnect(harness):
-    _, records, _, _, _, _ = harness
+    records, _, _, _, _ = harness
     install_in_place(two_way_descriptor(), cardinality="many")
     records[CID] = make_oauth_record(single=None)
     remade = await _reconnect("token", {"token": "t"})
@@ -366,7 +363,7 @@ async def test_a_connection_s_own_account_does_not_refuse_its_reconnect(harness)
 
 
 async def test_an_account_another_write_took_meanwhile_is_the_same_refusal(harness, monkeypatch):
-    _, records, store, _, _, _ = harness
+    records, store, _, _, _ = harness
     install_in_place(two_way_descriptor(), cardinality="many")
     records[CID2] = make_oauth_record(connection_id=CID2, owner=BOB, single=None)
 

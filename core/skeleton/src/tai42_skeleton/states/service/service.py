@@ -1,8 +1,7 @@
 """The concrete validate + apply service composed from its concern mixins.
 
 Holds the store and the consumer-owned registries; every method refuses loudly while the
-feature is off. The feature gate reads ``states_store_configured`` THROUGH the
-``states.service`` package so a test double bound at that alias drives it.
+feature is off.
 """
 
 from __future__ import annotations
@@ -11,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from tai42_contract.states.errors import StatesNotConfiguredError
 
+from tai42_skeleton.states.db import states_store_configured
 from tai42_skeleton.states.service.attachment_reads import _AttachmentReadsMixin
 from tai42_skeleton.states.service.attachments import _AttachmentMixin
 from tai42_skeleton.states.service.attachments_lock import _AttachmentsLockMixin
@@ -88,9 +88,7 @@ class StatesService(
 
     @staticmethod
     def _ensure_available() -> None:
-        from tai42_skeleton.states import service as _pkg
-
-        if not _pkg.states_store_configured():
+        if not states_store_configured():
             raise StatesNotConfiguredError(
                 "the states feature is off: bind the 'states' component's database (TAI_DB_BINDING_STATES / the "
                 "default database) to enable it"

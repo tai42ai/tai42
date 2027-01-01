@@ -31,6 +31,7 @@ from tai42_skeleton.conversations.send_models import SentMessage
 from tai42_skeleton.conversations.send_scope import current_send_scope, send_scope
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
+from .._fakes.conversation_delivery import serve_delivery_app
 from .conftest import RETENTION, LuaEnv, _channel_route, _FakeApp, create_record, install_send_channel, send_records
 from .delivery_harness import ScriptedSendChannel, answered_parts_record, drain_spawned_deliveries, no_grace_timers
 
@@ -157,7 +158,7 @@ def wire(monkeypatch) -> Callable[[ScriptedSendChannel], ScriptedSendChannel]:
     """Answer the delivery machine's and ``notify_user``'s channel lookups with one channel."""
 
     def _wire(channel: ScriptedSendChannel) -> ScriptedSendChannel:
-        monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+        serve_delivery_app(monkeypatch, _FakeApp(channel))
         return install_send_channel(monkeypatch, channel)
 
     return _wire

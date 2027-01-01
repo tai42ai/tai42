@@ -35,7 +35,7 @@ from tai42_contract.states.models import AttachBody, WriteOrigin
 from tai42_contract.tools import ReferenceHolder
 from tai42_contract.versioning.models import DocumentRecord
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.backup import schedules_section
@@ -83,7 +83,7 @@ _RECORD = {"title": "one"}
 @pytest.fixture
 def svc(monkeypatch: pytest.MonkeyPatch):
     with guarded_service(monkeypatch) as service:
-        monkeypatch.setattr(instance, "build_app", lambda: door_app(service))
+        monkeypatch.setattr(instance, "_app", door_app(service))
         yield service
 
 

@@ -5,7 +5,6 @@ A bad edit is a loud 400 that never persists a version that cannot bind.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
@@ -16,13 +15,13 @@ from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
 from tai42_contract.presets import PresetBody
 from tai42_contract.states.errors import StatesError
 from tai42_contract.template import TemplatedText
-from tai42_kit.utils.data.jq_library import bound_view
+from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.error_text import error_text
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.operations import BadRequestError
-from tai42_skeleton.operations._authority import require_admin
+from tai42_skeleton.operations._authority import require_admin, resolve_caller
 from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.reference_graph import (
@@ -43,12 +42,6 @@ from tai42_skeleton.presets.secret_refs import keep_masked_values
 from tai42_skeleton.tools.binding.branch import refuse_ambiguous_branches
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding_save import is_binding_refusal
-
-# This submodule's own package generation, captured at import time (a reload builds a
-# fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``resolve_caller`` is read through it at call time, so a test's
-# ``monkeypatch.setattr`` on the package attribute is honored.
-_pkg = sys.modules["tai42_skeleton.operations.presets"]
 
 
 def _combo_error(name: str, extensions: Sequence[Sequence[ExtensionElement]]) -> str | None:
@@ -305,7 +298,7 @@ async def _enforce_registration_tier(base_tool: str) -> None:
     """
     tier = instance.app.presets.registration_tier(base_tool)
     if tier in ("fenced", "secret"):
-        require_admin(await _pkg.resolve_caller())
+        require_admin(await resolve_caller())
 
 
 def _input_schema_authoring_error(body: PresetBody) -> str | None:

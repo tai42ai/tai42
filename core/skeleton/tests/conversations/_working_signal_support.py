@@ -15,9 +15,8 @@ from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import instance as instance_module
 from tai42_skeleton.conversations import cache as cache_module
-from tai42_skeleton.conversations import working_signal
+from tai42_skeleton.conversations import completion_target, working_signal
 from tai42_skeleton.conversations.models import ANSWERLESS_STATUSES, ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.turn import completion_delivery
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
 
 from .conftest import _channel_route, durable_manager
@@ -220,9 +219,9 @@ def install_run_target(
             await park_until(gate)
         if fail:
             raise CompletionDeliveryError(f"no route {route_name}")
-        return completion_delivery.CompletionTarget(route, USER_ADDRESS)
+        return completion_target.CompletionTarget(route, USER_ADDRESS)
 
-    monkeypatch.setattr(completion_delivery, "resolve_completion_target", _resolve)
+    monkeypatch.setattr(completion_target, "resolve_completion_target", _resolve)
 
 
 async def stop_all() -> None:

@@ -27,7 +27,7 @@ from tai42_skeleton.tools.turn_budget import _PARKED_QUESTION_ATTR, turn_budget
 
 from .._deployment_settings import set_public_base_url
 from .._fakes.undeclared_tool import declares_no_turn_timeout
-from .._interactions_store import await_add_event, configure_interactions_store
+from .._interactions_store import await_add_event, configure_interactions_store, wire_ask_client, wire_ask_settings
 
 
 @pytest.fixture(autouse=True)
@@ -40,8 +40,8 @@ def _wire(
 ) -> InteractionsSettings:
     set_public_base_url(monkeypatch, public_base_url)
     settings = InteractionsSettings(**settings_kw)
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setattr(helper_module, "interactions_settings", lambda: settings)
+    wire_ask_client(monkeypatch, fake_client_ctx)
+    wire_ask_settings(monkeypatch, settings)
     return settings
 
 

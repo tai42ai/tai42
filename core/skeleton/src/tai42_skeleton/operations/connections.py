@@ -70,12 +70,19 @@ from tai42_skeleton.connectors.providers.registry import (
 from tai42_skeleton.connectors.runtime.probe import is_probed, probe
 from tai42_skeleton.connectors.runtime.refresh import serve_record
 from tai42_skeleton.connectors.runtime.resolver import resolved_of
-from tai42_skeleton.connectors.service import connection_service
 from tai42_skeleton.connectors.service.connection_service.connect_ask import (
     complete_connect_ask,
     confirm_connect_ask,
     read_connect_ask,
 )
+from tai42_skeleton.connectors.service.connection_service.disconnect import disconnect as _service_disconnect
+from tai42_skeleton.connectors.service.connection_service.listing import list_tools_again
+from tai42_skeleton.connectors.service.connection_service.patch import patch_sub_services as _service_patch_sub_services
+from tai42_skeleton.connectors.service.connection_service.persist import ConcurrentConnectionUpdateError
+from tai42_skeleton.connectors.service.connection_service.settings import write_settings
+from tai42_skeleton.connectors.service.connection_service.share import write_sharing
+from tai42_skeleton.connectors.service.connection_service.start import start_connect as _service_start_connect
+from tai42_skeleton.connectors.service.connection_service.start import start_reconnect
 from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection, open_record
 from tai42_skeleton.connectors.store.reencrypt import reencrypt_connection_tokens
@@ -92,7 +99,7 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations.connection_views import record_view, stored_connection_view, stored_connection_views
 from tai42_skeleton.operations.connector_store_gate import connector_store_refusals, require_connector_store
-from tai42_skeleton.operations.limits import NO_PRINCIPAL_ACTS
+from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     SharedRecordView,
@@ -134,7 +141,7 @@ def service_refusals() -> Iterator[None]:
             yield
     except (
         ConnectionConflictError,
-        connection_service.ConcurrentConnectionUpdateError,
+        ConcurrentConnectionUpdateError,
         ConnectorBlobUnreadableError,
         ConnectionSealMismatchError,
     ) as exc:
@@ -353,7 +360,7 @@ async def start_connect(
         await read_connect_ask(ask, connector_id)
     async with owned_create(CONNECTION_KIND) as owner:
         with service_refusals():
-            result = await connection_service.start_connect(
+            result = await _service_start_connect(
                 owner=owner,
                 connector_id=connector_id,
                 way=way,
@@ -395,7 +402,7 @@ async def reconnect(
         if ask is not None:
             await read_connect_ask(ask, facts.connector_id)
         with service_refusals():
-            result = await connection_service.start_reconnect(
+            result = await start_reconnect(
                 connection_id=connection_id,
                 way=way,
                 fields=fields or {},
@@ -450,7 +457,7 @@ async def patch_sub_services(
         read=lambda: _facts_or_404(connection_id),
     ):
         with service_refusals():
-            result = await connection_service.patch_sub_services(
+            result = await _service_patch_sub_services(
                 connection_id=connection_id, desired=enabled_sub_services, return_url=return_url, origin=origin
             )
     return PatchSubServicesResponse(
@@ -483,7 +490,7 @@ async def set_connection_settings(connection_id: str, settings: dict[str, Any]) 
         read=lambda: _facts_or_404(connection_id),
     ):
         with service_refusals():
-            stored = await connection_service.write_settings(connection_id=connection_id, settings=settings)
+            stored = await write_settings(connection_id=connection_id, settings=settings)
     return ConnectionSettingsResponse(connection_id=connection_id, settings=stored).model_dump(mode="json")
 
 
@@ -504,7 +511,7 @@ async def list_connection_tools(connection_id: str) -> dict[str, Any]:
     if principal is None:
         raise OperationFailedError(NO_PRINCIPAL_ACTS)
     with service_refusals():
-        await connection_service.list_tools_again(connection_id, principal)
+        await list_tools_again(connection_id, principal)
         view = await stored_connection_view(await _connection_or_404(connection_id))
     return view.model_dump(mode="json")
 
@@ -527,7 +534,7 @@ async def disconnect(connection_id: str) -> dict[str, Any]:
 
     async with owners_write(CONNECTION_KIND, connection_id, OwnershipAct.DELETE, read=read):
         with service_refusals():
-            result = await connection_service.disconnect(connection_id=connection_id)
+            result = await _service_disconnect(connection_id=connection_id)
     return DisconnectResponse(
         connection_id=result.connection_id,
         vendor_revocation=result.vendor_revocation,
@@ -542,7 +549,7 @@ async def _share(connection_id: str, share_with: ShareWith | None) -> tuple[Shar
     async def write(updated: ConnectionFacts) -> None:
         nonlocal replaced
         with service_refusals():
-            replaced = await connection_service.write_sharing(updated)
+            replaced = await write_sharing(updated)
 
     view = await share_record(
         CONNECTION_KIND,

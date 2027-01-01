@@ -19,6 +19,7 @@ import json
 import pytest
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.app import epoch_build
 from tai42_skeleton.app.epoch import current_epoch
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -112,8 +113,6 @@ def test_request_path_resolves_live_provider_during_an_in_flight_build(monkeypat
     discard branch."""
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import epoch as epoch_mod
-
     good = {"default_routers": "none", "routers_modules": [_ROUTER]}
     auth_env = {"ACCESS_CONTROL_ENABLE": "true", "ACCESS_CONTROL_AUTH_PROVIDERS": f'["{PROVIDER_NAME}"]'}
 
@@ -142,7 +141,7 @@ def test_request_path_resolves_live_provider_during_an_in_flight_build(monkeypat
                 raise RuntimeError("totally_bogus_pkg_xyz: forced failure inside the build window")
 
             with pytest.raises(Exception, match="totally_bogus_pkg_xyz"):
-                await epoch_mod.build_and_swap_epoch(
+                await epoch_build.build_and_swap_epoch(
                     dict(auth_env),
                     build_serving_app=_capture_then_fail,
                     ownership=DeploymentOwnership(),

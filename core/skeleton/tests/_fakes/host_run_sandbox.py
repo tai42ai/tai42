@@ -37,7 +37,7 @@ from tai42_kit.sandbox.host_files import (
 from tai42_kit.sandbox.session import PathEntry
 from tai42_kit.time_testing import poll_until
 
-from tai42_skeleton.app.instance import build_app
+from tai42_skeleton.app.build import build_app
 
 from ..sandbox.in_memory_provider import InMemorySession
 from ..sessions.conftest import PreparingSandbox

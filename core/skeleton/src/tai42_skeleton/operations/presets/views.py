@@ -14,10 +14,14 @@ from tai42_contract.template import TemplatedText
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.operations._broadcast import fleet_fanout
-from tai42_skeleton.operations.presets.ownership import ownership_view
 
 if TYPE_CHECKING:
     from tai42_skeleton.operations.presets.create import CreateCrossReferences
+
+
+def ownership_view(ownership: PresetOwnership) -> dict[str, Any]:
+    """The ownership fields a preset row carries."""
+    return ownership.model_dump(mode="json")
 
 
 def _wire_body_field(value: Any) -> Any:

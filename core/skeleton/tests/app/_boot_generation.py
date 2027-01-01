@@ -11,8 +11,8 @@ from tai42_kit.clients.base import current_client_epoch
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app import retired_generations as retired_mod
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.epoch import Epoch
-from tai42_skeleton.app.instance import build_app
 
 # The process app ``install_boot`` builds each boot generation's serving core from.
 _APP = build_app()

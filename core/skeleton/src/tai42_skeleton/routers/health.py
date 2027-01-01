@@ -29,7 +29,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.app import instance
+from tai42_skeleton.app.instance import running_app
 from tai42_skeleton.routers.paths import HEALTH_PATH, READY_PATH
 
 #: The health family's door.
@@ -148,7 +148,7 @@ async def readiness_check(request: Request) -> JSONResponse:
     the probe passes the gate without reading the gate's own Redis, so that Redis is
     pinged here as one of the ``access_control`` row's targets.
     """
-    app = instance.build_app()
+    app = running_app()
     targets = app.readiness.wired_targets()
 
     # Dedupe by (client class, pool identity): the client's own pool-identity key is

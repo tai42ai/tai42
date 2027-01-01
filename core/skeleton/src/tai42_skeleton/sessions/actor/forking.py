@@ -20,8 +20,9 @@ from typing import TYPE_CHECKING
 from tai42_contract.sandbox import SandboxPutFileBoundError
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.authz.execution import IdentityBindError
-from tai42_skeleton.operations.limits import PersonNotFoundError, effective_limits
+from tai42_skeleton.authz.refusals import IdentityBindError
+from tai42_skeleton.operations.limits.effective import effective_limits
+from tai42_skeleton.operations.limits.person import PersonNotFoundError
 from tai42_skeleton.sessions.actor.build_sources import check_build_sources
 from tai42_skeleton.sessions.actor.compute import StepFailedError, bring_compute_up, running_handle, wake_compute
 from tai42_skeleton.sessions.actor.engine import engine_wanted_between_turns, start_engine

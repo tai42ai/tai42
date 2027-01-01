@@ -21,13 +21,13 @@ from tai42_kit.db import component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools.binding_save import BindingSaveUndoError, saved_binding
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
 from .._env_gated_tiers import require_real_pg
+from .._fakes.states_gate import set_states_service_gate
 from .._platform_chains import apply_platform_chains
 from ..states.fake_service_store import _FakeApp
 from ._binding_save_fixtures import Stored, binding, door_app
@@ -61,7 +61,7 @@ async def recorded(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[State
     require_real_pg("one transaction + row locking")
     reset_all_settings()
     await apply_platform_chains()
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    set_states_service_gate(monkeypatch, configured=True)
     Stored(monkeypatch, [])
     unique = uuid.uuid4().hex[:12]
     state, template = f"st_{unique}", f"tpl-{unique}"

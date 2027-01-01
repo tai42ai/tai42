@@ -1,5 +1,5 @@
 """Unit oracles for the two stages of a manifest write through
-:class:`~tai42_skeleton.config.service.ConfigService`: ``persist_change`` (the write stage) and
+:class:`~tai42_skeleton.config.service.service.ConfigService`: ``persist_change`` (the write stage) and
 ``converge`` (the live convergence of a persisted change), which ``apply_change`` composes.
 
 Each test drives the service against a fake config store, a fake reload admin and a recording

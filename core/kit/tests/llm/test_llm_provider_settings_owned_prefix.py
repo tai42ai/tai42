@@ -16,7 +16,7 @@ from tai42_kit.settings import (
     refuse_unknown_owned_env,
     reset_all_settings,
 )
-from tai42_kit.settings.registry import registered_only
+from tai42_kit.settings.testing import registered_only
 
 
 @pytest.fixture(autouse=True)

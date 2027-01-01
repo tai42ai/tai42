@@ -33,7 +33,7 @@ from tai42_skeleton.access_control.path_canon import canonicalize_path, under_pr
 from tai42_skeleton.marketplace.installed_specs import located_package_root
 
 if TYPE_CHECKING:
-    from tai42_skeleton.app.route_registry import RouteMetadata
+    from tai42_skeleton.app.route_registry.metadata import RouteMetadata
 
 # The item kinds whose module registers HTTP routes: a router always declares
 # routes, a channel optionally does. Every other kind never mounts a route.

@@ -14,8 +14,9 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import management
-from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsWriteError, bind_internal_identity
+from tai42_skeleton.authz.execution import RunsAsWriteError, bind_internal_identity
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.authz.refusals import IdentityAuthorityError
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, OperationFailedError
 

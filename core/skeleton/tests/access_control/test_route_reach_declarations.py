@@ -46,7 +46,8 @@ from tai42_skeleton.access_control.standing import live_contexts, resolve_standi
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.mount_map import bind_module
-from tai42_skeleton.app.route_registry import _SpecApp, load_api_routes, route_registry
+from tai42_skeleton.app.route_registry.registry import route_registry
+from tai42_skeleton.app.route_registry.scan import _SpecApp, load_api_routes
 from tai42_skeleton.authz import check
 from tai42_skeleton.authz.condition_view import bound_conditions_view
 from tai42_skeleton.authz.identity import CallerIdentity
@@ -413,7 +414,7 @@ async def test_asset_door_unserved_method_falls_to_resolution(monkeypatch) -> No
 @pytest.fixture
 def fresh_mount_registry(monkeypatch):
     from tai42_skeleton.app import raw_path_route, serving_core
-    from tai42_skeleton.app.route_registry import RouteRegistry
+    from tai42_skeleton.app.route_registry.registry import RouteRegistry
 
     registry = RouteRegistry()
     for module in (serving_core, verifier_module, raw_path_route):

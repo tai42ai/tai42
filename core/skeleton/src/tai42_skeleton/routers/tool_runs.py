@@ -27,9 +27,9 @@ from starlette.requests import Request
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.tool_runs import get_run as _get_run_op
-from tai42_skeleton.operations.tool_runs import list_tool_runs as _list_tool_runs_op
-from tai42_skeleton.operations.tool_runs import submit_run as _submit_run_op
+from tai42_skeleton.operations.tool_runs.doors import get_run as _get_run_op
+from tai42_skeleton.operations.tool_runs.doors import list_tool_runs as _list_tool_runs_op
+from tai42_skeleton.operations.tool_runs.doors import submit_run as _submit_run_op
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers._tool_call import read_tool_call
 from tai42_skeleton.routers.paths import TOOL_RUNS_PATH

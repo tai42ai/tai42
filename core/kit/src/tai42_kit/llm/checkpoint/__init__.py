@@ -12,9 +12,6 @@ from tai42_kit.llm.checkpoint import stores  # noqa: F401 -- the built-in stores
 from tai42_kit.llm.checkpoint.checkpoint import (
     REFERENCING_TYPE_SUFFIX,
     CheckpointResource,
-    CheckpointSerializationError,
-    PreEncodedCheckpoint,
-    PreEncodedValue,
     create_checkpoint_resource,
     create_saver_with_waiting,
     get_saver_from_resource,
@@ -30,24 +27,19 @@ from tai42_kit.llm.checkpoint.chunking import (
     resolve_tuple,
 )
 from tai42_kit.llm.checkpoint.envelope import CheckpointCodec, envelope_reference, reference_envelope
-from tai42_kit.llm.checkpoint.ledger import (
-    FinishedThreadLedger,
-    as_utc,
-    mark_threads_active,
-    mark_threads_finished,
-    stale_threads_by_walk,
-)
+from tai42_kit.llm.checkpoint.errors import CheckpointSerializationError
+from tai42_kit.llm.checkpoint.ledger import FinishedThreadLedger, as_utc, stale_threads_by_walk
 from tai42_kit.llm.checkpoint.liveness import (
     LiveThreadFilter,
     live_thread_filters,
     live_threads,
     register_live_thread_filter,
 )
+from tai42_kit.llm.checkpoint.pre_encoded import PreEncodedCheckpoint, PreEncodedValue
 from tai42_kit.llm.checkpoint.providers import (
     ChannelStorage,
     CheckpointProvider,
     CheckpointProviderFacts,
-    CheckpointWrite,
     RetentionMode,
     UnknownCheckpointProviderError,
     checkpoint_needed_until,
@@ -75,9 +67,11 @@ from tai42_kit.llm.checkpoint.thread_delete import (
     delete_checkpoint_thread,
 )
 from tai42_kit.llm.checkpoint.thread_keep import keep_checkpoint_thread
+from tai42_kit.llm.checkpoint.thread_marks import mark_threads_active, mark_threads_finished
 from tai42_kit.llm.checkpoint.thread_name import check_checkpoint_thread_name
 from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
 from tai42_kit.llm.checkpoint.value_store import CheckpointValueStore, StoredBlob
+from tai42_kit.llm.checkpoint.write import CheckpointWrite
 
 __all__ = [
     "CHECKPOINT_STORE_FORMAT_GENERATION",

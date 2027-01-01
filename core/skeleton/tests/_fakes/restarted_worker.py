@@ -12,13 +12,12 @@ import pytest
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-import tai42_skeleton.app.bus as bus_package
 from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState
 from tai42_skeleton.app.bus.models import heartbeat_interval
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from .client_ctx import client_ctx_on_server
+from .client_ctx import client_ctx_on_server, serve_bus
 
 # The seconds an ask is awaited for: far past the first read of the asked life.
 APPLY_TIMEOUT_S = 10.0 * WAIT_TIMEOUT_S
@@ -87,7 +86,7 @@ async def restarted_worker(monkeypatch: pytest.MonkeyPatch, kind: WorkerKind) ->
     The heartbeats run on the test's own loop, so a virtual clock moves them with everything else.
     """
     monkeypatch.setenv(PROCESS_PRELUDE_ENV, "gevent")
-    monkeypatch.setattr(bus_package, "client_ctx", client_ctx_on_server(fakeredis.FakeServer()))
+    serve_bus(monkeypatch, client_ctx_on_server(fakeredis.FakeServer()))
     worker = RestartedWorker(kind)
     try:
         await worker.join_fleet()

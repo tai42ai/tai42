@@ -20,7 +20,7 @@ from tai42_contract.connectors.providers import ConfigFieldSpec, ConnectorDescri
 from tai42_kit.time_testing import park_until
 
 import tai42_skeleton.connectors.runtime.refresh as refresh_mod
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import discovery
 from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorErroredError,

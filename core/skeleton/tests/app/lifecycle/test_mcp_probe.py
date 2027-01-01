@@ -17,8 +17,7 @@ from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
-from tai42_skeleton.app import lifecycle as lifecycle_module
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import mcp_probe as mcp_probe_module
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -258,7 +257,7 @@ def test_load_mcps_waits_the_short_reload_budget_during_a_rebuild(monkeypatch):
     m = _Mixin()
     m._manifest = _two_servers()
     seen = _captured_start(monkeypatch)
-    monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: True)
+    monkeypatch.setattr(mcp_probe_module, "is_epoch_rebuild_in_progress", lambda: True)
     with owner_loop() as serving:
         bind_as_serving(m, serving)
         asyncio.run(m._load_mcps())
@@ -277,7 +276,7 @@ def test_load_mcps_waits_the_whole_start_budget_at_cold_boot(monkeypatch):
     m = _Mixin()
     m._manifest = _two_servers()
     seen = _captured_start(monkeypatch)
-    monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: False)
+    monkeypatch.setattr(mcp_probe_module, "is_epoch_rebuild_in_progress", lambda: False)
     with owner_loop() as serving:
         bind_as_serving(m, serving)
         asyncio.run(m._load_mcps())
@@ -286,7 +285,7 @@ def test_load_mcps_waits_the_whole_start_budget_at_cold_boot(monkeypatch):
 
 def test_a_reload_lists_a_server_that_ignores_sigterm_without_waiting_for_its_end(monkeypatch, stdio_servers):
     m = _mixin(stdio_servers.entry("ignore-term"))
-    monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: True)
+    monkeypatch.setattr(mcp_probe_module, "is_epoch_rebuild_in_progress", lambda: True)
     with owner_loop() as serving:
         bind_as_serving(m, serving)
         successes, failures = on_loop(serving, m._load_mcps())
@@ -299,7 +298,7 @@ def test_a_reload_lists_a_server_that_ignores_sigterm_without_waiting_for_its_en
 def test_a_boot_lists_a_server_that_comes_up_later_than_the_clients_connect_bound(monkeypatch, stdio_servers):
     end_every_bounded_connect(monkeypatch)
     m = _mixin(stdio_servers.entry())
-    monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: False)
+    monkeypatch.setattr(mcp_probe_module, "is_epoch_rebuild_in_progress", lambda: False)
     with owner_loop() as serving:
         bind_as_serving(m, serving)
         successes, failures = on_loop(serving, m._load_mcps())

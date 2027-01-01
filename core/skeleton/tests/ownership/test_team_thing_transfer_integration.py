@@ -20,8 +20,8 @@ from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control import backup as ac_backup
 from tai42_skeleton.access_control import role_surface, roles, startup
+from tai42_skeleton.access_control.deployment import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -32,11 +32,11 @@ from tai42_skeleton.ownership.owner_write import owners_write
 from tai42_skeleton.ownership.team_thing_refusals import PrincipalMissingError
 from tai42_skeleton.ownership.team_thing_transfer import transfer_team_thing
 from tai42_skeleton.ownership.transfer_rows import TransferRow
+from tai42_skeleton.storage.kind_registration import stored_file_registration
 from tai42_skeleton.storage.ownership import (
     FILE_KIND,
     PostgresStoredFileOwnership,
     StoredFileOwnership,
-    stored_file_registration,
 )
 from tai42_skeleton.storage.stored_files import delete_stored_file
 

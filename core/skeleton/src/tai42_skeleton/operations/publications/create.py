@@ -21,7 +21,8 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations.adapter import validate_body
-from tai42_skeleton.operations.limits import EffectiveLimits, effective_limits, person_count_lock
+from tai42_skeleton.operations.limits.count_lock import person_count_lock
+from tai42_skeleton.operations.limits.effective import EffectiveLimits, effective_limits
 from tai42_skeleton.operations.presets.versions import LEFT_OUT
 from tai42_skeleton.operations.publications.name_taken import name_taken
 from tai42_skeleton.operations.publications.settings_checks import (

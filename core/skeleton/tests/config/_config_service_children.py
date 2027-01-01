@@ -49,12 +49,13 @@ def _worker_service(config_dir: str, manager: FileConfigManager, build: Any = No
 
     from tai42_skeleton.app import instance
     from tai42_skeleton.app.applied_env import apply_env_and_reset_settings
+    from tai42_skeleton.app.build import build_app
     from tai42_skeleton.config.deployment_env import DeploymentOwnership, capture_deployment_env
-    from tai42_skeleton.config.service import ConfigService
+    from tai42_skeleton.config.service.service import ConfigService
 
     capture_deployment_env()
     apply_env_and_reset_settings(manager.read_env(), DeploymentOwnership())
-    tai42_app.bind(instance.build_app())
+    tai42_app.bind(build_app())
 
     async def list_active_bodies(_facet: Any) -> dict[str, Any]:
         return {}

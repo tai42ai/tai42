@@ -52,7 +52,7 @@ async def _declare_every_door(modules: list[str]) -> None:
     from tai42_skeleton.app.core_doors import declare_core_doors
     from tai42_skeleton.app.importer import import_or_reload_package
     from tai42_skeleton.app.mount_map import bind_module, build_mount_map
-    from tai42_skeleton.app.route_registry import _import_all_router_modules
+    from tai42_skeleton.app.route_registry.scan import _import_all_router_modules
 
     async def _no_overrides() -> dict[str, dict[str, str]]:
         return {}
@@ -69,13 +69,13 @@ async def _export() -> str:
     from tai42_contract.app import tai42_app
     from tai42_kit.doors import declared_doors
 
-    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.build import build_app
     from tai42_skeleton.operations.response_models.doors import DoorListing
 
     specs, unlocatable = _installed_specs()
     if unlocatable:
         raise click.ClickException(_unlocatable_refusal(unlocatable))
-    with tai42_app.bound(instance.app):
+    with tai42_app.bound(build_app()):
         await _declare_every_door(_route_carrying_modules(specs))
     return DoorListing(doors=declared_doors()).model_dump_json(indent=2)
 

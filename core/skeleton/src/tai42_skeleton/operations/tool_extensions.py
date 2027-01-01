@@ -4,7 +4,7 @@ The ``extensions`` MAP on a ``tools``/``mcp`` config, or in the settings of a co
 mounted server, is the single source of truth for which clip-on powers
 (chain/batch/monitor/…) a tool carries, decoupled from ``include``/``exclude``
 (selection). These operations read and write that map through the single
-:class:`~tai42_skeleton.config.service.ConfigService` pipeline: the mutator upserts the
+:class:`~tai42_skeleton.config.service.service.ConfigService` pipeline: the mutator upserts the
 providing config's ``extensions`` entry on the PRESERVED document, then ConfigService
 validates, builds, persists, and broadcasts the reload — so the map, the bound
 branch tools, and the whole-fleet surface stay in sync automatically (every worker
@@ -33,7 +33,7 @@ from tai42_contract.ownership import OwnershipAct
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.config.marker_resolution import resolved_document
-from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.config.service.service import ConfigService
 from tai42_skeleton.connectors.custom.reach import permitted_connectors
 from tai42_skeleton.connectors.managed_listing import MountedServer
 from tai42_skeleton.connectors.providers.registry import CustomSource

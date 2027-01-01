@@ -5,7 +5,7 @@ from __future__ import annotations
 from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission
 from tai42_contract.interactions import RunTerminalFailed
 
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
 from .conftest import FakeChannel, _settle, _wire_tool
@@ -19,7 +19,7 @@ OUTCOME = {"status": "error", "error": "upstream 503: internal stack detail"}
 
 async def accept_turn() -> str:
     """Accept one twilio message on ``line`` and let its turn run; answers the record id."""
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         "+15550002222",

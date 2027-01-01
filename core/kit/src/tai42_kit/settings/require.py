@@ -20,8 +20,8 @@ from pydantic import SecretStr, ValidationError
 from pydantic_settings import BaseSettings
 from tai42_contract.errors import CallerFacingError
 
-from tai42_kit.settings.base import fold_env_name
 from tai42_kit.settings.default_namespace import default_wins_unlogged
+from tai42_kit.settings.field_values import fold_env_name
 from tai42_kit.settings.value_refusals import _described, _fields_by_place
 
 

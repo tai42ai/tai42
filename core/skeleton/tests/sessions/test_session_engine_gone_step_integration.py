@@ -17,7 +17,7 @@ from tai42_contract.sessions import SessionInput
 from tai42_kit.time_testing import poll_until
 from tai42_kit.utils.state_context import state_context
 
-from tai42_skeleton.authz.execution import IdentityBindError
+from tai42_skeleton.authz.refusals import IdentityBindError
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.sessions.actor import engine_turns, turns
 from tai42_skeleton.sessions.address_reply import SessionReply

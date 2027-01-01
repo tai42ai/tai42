@@ -13,7 +13,7 @@ import pytest
 from tai42_contract.interactions import MediaItem
 from tai42_contract.sessions import SessionInput
 
-from tai42_skeleton.conversations import turn as turn_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import session_turn as session_turn_module
 from tai42_skeleton.interactions import hand_over as hand_over_module
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
@@ -104,7 +104,7 @@ def serve_sessions(monkeypatch: pytest.MonkeyPatch, sessions: FakeSessions) -> F
 
 
 async def accept_message(text: str = "hi", *, attachments: list[MediaItem] | None = None) -> str:
-    message_id = await turn_module.accept(
+    message_id = await intake_module.accept(
         "twilio",
         "+15550001111",
         SENDER,

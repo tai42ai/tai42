@@ -61,8 +61,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount
 from starlette.types import ASGIApp
 
-from tai42_skeleton.app import epoch, instance
+from tai42_skeleton.app import epoch
 from tai42_skeleton.app.admission import EpochAdmissionApp
+from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.stream_shutdown_watch import start_stream_shutdown_watch
 from tai42_skeleton.app.sub_mcp_lifespan import SubAppLifespan
 from tai42_skeleton.config.config_mode import config_mode
@@ -204,7 +205,7 @@ async def _worker_lifespan(
     """
     saved_manifest_env = _claim_app_token(manifest_path)
     try:
-        app = instance.build_app()
+        app = build_app()
         logger.info("Configuration mode: %s", config_mode())
         # Build the worker bus, bridge the persisted env store into ``os.environ`` and
         # resolve the manifest under it in one seam, so a store-only ``!ENV ${VAR}``

@@ -27,6 +27,7 @@ from tai42_channel_whatsapp.correlation import (
     whatsapp_correlation_store,
 )
 from tai42_channel_whatsapp.flows_date_time import joined_schema
+from tai42_channel_whatsapp.inbound.form_recovery import recover_form_rejection
 
 logger = logging.getLogger(__name__)
 
@@ -78,10 +79,6 @@ async def resolve_answer(
     A failure of the ladder (:class:`AnswerForwardError`: the question's submit check failed; a
     store fault) propagates so Meta redelivers and re-runs it; the raise releases the wamid's claim.
     """
-    # Deferred import: ``forms`` depends on this module (the ladder + bridge), so the
-    # form-recovery back-edge is imported here to keep the package import graph acyclic.
-    from tai42_channel_whatsapp.inbound.forms import recover_form_rejection
-
     params = bound_entry_params(params, mode=OverBoundParamsMode.DROP, door=CHANNEL_DOOR_NAME)
     is_form = pending.schema is not None
     bridge_text = _render_answer_for_bridge(answer, pending)

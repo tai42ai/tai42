@@ -417,7 +417,7 @@ def _writer_moved_roll(*, armed: bool) -> RollOutcome:
 
 @pytest.mark.parametrize("armed", [True, False])
 def test_an_applied_result_and_its_reply_state_the_writers_exit_as_its_roll_armed_it(armed: bool) -> None:
-    from tai42_skeleton.config.service import ApplyResult
+    from tai42_skeleton.config.service.results import ApplyResult
     from tai42_skeleton.operations._broadcast import apply_response
 
     roll = _writer_moved_roll(armed=armed)
@@ -596,8 +596,7 @@ def _handed_off_roll() -> RollOutcome:
 
 
 def test_a_handed_off_roll_reads_deferred_to_its_member_on_every_reply() -> None:
-    from tai42_skeleton.config.service import ApplyResult
-    from tai42_skeleton.config.service.results import ProfileApplyOutcome
+    from tai42_skeleton.config.service.results import ApplyResult, ProfileApplyOutcome
     from tai42_skeleton.operations._broadcast import apply_response, profile_apply_response, roll_outcome_body
 
     roll = _handed_off_roll()

@@ -12,10 +12,10 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission, TargetConversationConfig
 
-from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.mode import effective_mode
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import operator_send as operator_send_module
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 from tai42_skeleton.conversations.turn.errors import ThreadNotFoundError
 from tai42_skeleton.conversations.turn.event_door import submit_event
@@ -24,6 +24,7 @@ from tai42_skeleton.operations import BadRequestError, NotFoundError
 from tai42_skeleton.operations import conversations as ops
 
 from .._fakes.access_control_gate import set_access_control
+from .._fakes.conversation_operations import resolve_operations_caller
 from .conftest import _connected
 from .linked_erase import (
     CHAT,
@@ -53,7 +54,7 @@ def _reader(monkeypatch):
     async def _caller():
         return SimpleNamespace(principal="op-1")
 
-    monkeypatch.setattr(ops, "resolve_caller", _caller)
+    resolve_operations_caller(monkeypatch, _caller)
 
 
 @pytest.fixture
@@ -65,7 +66,7 @@ def sent(monkeypatch) -> list[tuple[str, str, str]]:
         calls.append((route.route_name, thread_id, client_address))
         return "msg-1"
 
-    monkeypatch.setattr(turn_module, "operator_send", _send)
+    monkeypatch.setattr(operator_send_module, "operator_send", _send)
     return calls
 
 

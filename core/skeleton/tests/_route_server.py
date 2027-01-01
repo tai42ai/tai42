@@ -13,7 +13,8 @@ from starlette.types import Message
 from tai42_kit.doors import register_door
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.app.route_registry import RouteMetadata, route_registry
+from tai42_skeleton.app.route_registry.metadata import RouteMetadata
+from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.server import TaiMCP
 
 SPA = "/{spa_path:path}"
