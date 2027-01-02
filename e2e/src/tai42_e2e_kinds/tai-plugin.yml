@@ -5,7 +5,7 @@ package: tai42-e2e
 version: 0.0.0
 description: "The e2e suite's fake agent kinds, a scripted engine over the session runtime, fake channels and a fake tool."
 license: Apache-2.0
-contract: '>=47.0,<48'
+contract: '>=48.0,<49'
 categories: [dev]
 provides:
   - kind: agent-kind

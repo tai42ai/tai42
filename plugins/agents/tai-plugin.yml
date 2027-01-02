@@ -7,7 +7,7 @@ description: The long-running agent kinds of the platform, each the engine of a 
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/agents
-contract: '>=47.0,<48'
+contract: '>=48.0,<49'
 categories:
   - agents
 tags:
