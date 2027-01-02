@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import anyio
+import fastmcp
 import fastmcp.server.mixins.transport as fastmcp_transport
 import pytest
 from mcp import ClientSession
@@ -93,6 +94,8 @@ async def _stdio_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Client
             yield server_streams
 
         monkeypatch.setattr(fastmcp_transport, "stdio_server", _pipes)
+        # FastMCP asks PyPI for a newer version of itself as it logs its banner.
+        monkeypatch.setattr(fastmcp.settings, "check_for_updates", "off")
         async with anyio.create_task_group() as serving:
             serving.start_soon(mcp_app.serve_stdio, app, _manifest())
             async with ClientSession(*client_streams) as client:
