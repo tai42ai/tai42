@@ -11,7 +11,7 @@ from starlette.requests import Request
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.instance import app as skeleton_app
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 
 from .._http_requests import http_request
 

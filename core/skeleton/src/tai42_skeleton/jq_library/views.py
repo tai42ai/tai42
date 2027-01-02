@@ -12,7 +12,7 @@ from tai42_skeleton.access_control.management import principal_display_names
 from tai42_skeleton.jq_library.places import uploaded_file_id
 from tai42_skeleton.jq_library.reads import stored_text
 from tai42_skeleton.jq_library.store import list_library_files
-from tai42_skeleton.ownership import acting_owns, records_in_reach
+from tai42_skeleton.ownership.check import acting_owns, records_in_reach
 
 __all__ = ["library_file_views"]
 

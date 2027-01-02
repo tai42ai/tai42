@@ -31,13 +31,14 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, require_body_int
+from tai42_skeleton.operations.adapter import read_json_object, register_operation_route, require_body_int
 from tai42_skeleton.operations.config import read_env as _read_env_op
 from tai42_skeleton.operations.config import read_mode as _read_mode_op
 from tai42_skeleton.operations.config import read_settings_schema as _read_settings_schema_op
 from tai42_skeleton.operations.config import reload_config as _reload_config_op
 from tai42_skeleton.operations.config import write_env as _write_env_op
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.settings_profiles import apply_profile as _apply_profile_op
 from tai42_skeleton.operations.settings_profiles import delete_profile as _delete_profile_op
 from tai42_skeleton.operations.settings_profiles import diff_profile as _diff_profile_op

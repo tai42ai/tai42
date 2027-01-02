@@ -8,7 +8,8 @@ from typing import Any
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import KEEP_PATTERN, KeepPattern, RouteChange
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.response_models.api_keys import (
     RouteWriteAck,
     ScopeDeleteResult,

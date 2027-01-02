@@ -18,7 +18,6 @@ from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_C
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.check import check
@@ -26,11 +25,12 @@ from tai42_skeleton.authz.execution import RunsAsScan, assert_identity_carries_a
 from tai42_skeleton.authz.execution_evaluability import ExecutionConditionError, assert_runs_as_evaluable
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
-from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations.api_keys import keys
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.operations.registry import OperationRegistry
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.access_control_gate import set_caller_resolution_gate
 from .._fakes.caller_identity import caller_identity

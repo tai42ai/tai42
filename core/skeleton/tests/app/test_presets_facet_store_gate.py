@@ -10,7 +10,7 @@ import logging
 
 import pytest
 
-import tai42_skeleton.versioning.store as store_module
+import tai42_skeleton.db.pool as pool_module
 from tai42_skeleton.app import instance, template_detach_referees
 from tai42_skeleton.app.build import rehydrate_versioned_presets_if_store_in_use
 from tai42_skeleton.states import consumers
@@ -24,14 +24,14 @@ def no_skeleton_database(monkeypatch: pytest.MonkeyPatch) -> None:
 
     forbid_client_ctx = client_ctx_raising(AssertionError, "versioned store opened with no skeleton database")
 
-    monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
+    monkeypatch.setattr(pool_module, "client_ctx", forbid_client_ctx)
 
 
 @pytest.fixture
 def unreadable_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
 
-    monkeypatch.setattr(store_module, "client_ctx", client_ctx_raising(ConnectionRefusedError, "connection refused"))
+    monkeypatch.setattr(pool_module, "client_ctx", client_ctx_raising(ConnectionRefusedError, "connection refused"))
 
 
 async def test_population_reads_answer_empty_with_no_skeleton_database(no_skeleton_database) -> None:

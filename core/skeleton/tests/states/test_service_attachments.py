@@ -17,7 +17,7 @@ from tai42_contract.states.errors import (
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument
 from tai42_contract.tools import ReferenceHolder
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
 from ..tools._binding_save_fixtures import TEMPLATE, Stored, binding, guarded_service, template

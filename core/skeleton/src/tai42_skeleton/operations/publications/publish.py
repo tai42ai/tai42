@@ -24,7 +24,9 @@ from tai42_contract.versioning.models import DocumentVersion
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 from tai42_skeleton.interactions.asker_context import current_session_asker
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
@@ -33,9 +35,7 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     OperationFailedError,
     PayloadTooLargeError,
-    operation,
 )
-from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.limits.effective import effective_limits
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.publications.create import new_publication
@@ -48,7 +48,7 @@ from tai42_skeleton.operations.publications.views import (
     published_version_view,
 )
 from tai42_skeleton.operations.versioning_gate import require_versioned_store
-from tai42_skeleton.ownership import creating_owner
+from tai42_skeleton.ownership.standing import creating_owner
 from tai42_skeleton.publications.bodies import APP_KIND, content_body, empty_body
 from tai42_skeleton.publications.kinds import page_kind
 from tai42_skeleton.publications.ownership import publication_owner_write

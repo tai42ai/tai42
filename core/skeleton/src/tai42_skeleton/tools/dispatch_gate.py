@@ -13,7 +13,7 @@ out of it is refused with one answer whatever the cause, so it never says that a
 record holds that names something deleted says so.
 
 The gate is ONE function (:func:`enforce_dispatch_gate`) called at the one seam every door's
-tool call goes through, :meth:`~tai42_skeleton.tools.binding.ToolBinding.run_tool`; a tool listing
+tool call goes through, :meth:`~tai42_skeleton.tools.binding.facet.ToolBinding.run_tool`; a tool listing
 answers the same reach, asked once for the whole list (:func:`tools_in_reach`), and is empty where no
 caller is logged in. A run that names tools it dispatches later has them refused in the gate's words
 before it starts (:func:`refuse_unreached`).
@@ -33,8 +33,10 @@ from tai42_kit.ownership import held_name_gone
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.authz.check import refuse_a_dispatch_with_no_caller
 from tai42_skeleton.authz.execution_identity import get_execution_identity
+from tai42_skeleton.connectors.command_server.platform_calls import CODE_DOOR
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.providers.registry import ConnectorUse
+from tai42_skeleton.presets import usable
 from tai42_skeleton.tools.door_run import outermost_run
 from tai42_skeleton.tools.run_admission import entering_door_context
 from tai42_skeleton.tools.stage_frames import current_record_frames
@@ -58,13 +60,10 @@ async def enforce_dispatch_gate(app: TaiMCP, key: str) -> ConnectorUse | None:
     ``fenced``/``secret`` tool a non-administrator runs. Returns the use of the connector it read for
     a mounted server's tool, ``None`` where it read none.
     """
-    # Deferred: the presets package imports the tool binding, which imports this seam.
-    from tai42_skeleton.presets.usable import assert_dispatch_usable
-
     _refuse_a_caller_door_with_no_caller(key)
     if await app._tool_binding.resolve_door_target(key) is None:
         await _refuse_an_unbound_name(app, key)
-    await assert_dispatch_usable(key)
+    await usable.assert_dispatch_usable(key)
     admitted = await _admitted_connector_use(app, key)
     await enforce_run_tier(app, key)
     return admitted
@@ -117,9 +116,6 @@ def _fired_from_a_record(key: str) -> bool:
     A run carried to such a door under record frames dispatches a name its own run made, and a command server's
     call one its code made.
     """
-    # Imported here: the command server's calls run through this seam.
-    from tai42_skeleton.connectors.command_server.platform_calls import CODE_DOOR
-
     if not outermost_run() or current_record_frames():
         return False
     door = entering_door_context(key).door

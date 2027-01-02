@@ -35,7 +35,7 @@ from tai42_skeleton.states.service.subjects import _SubjectMixin
 from tai42_skeleton.states.service.template_jq import _TemplateJqMixin
 from tai42_skeleton.states.service.templates import _TemplateMixin
 from tai42_skeleton.states.service.unit import _UnitMixin
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 if TYPE_CHECKING:
     from tai42_skeleton.states.seeds import StateTemplateSeedRegistry

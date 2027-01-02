@@ -15,8 +15,8 @@ from tai42_kit.compute import compute_pool
 from tai42_kit.utils.data import jq_util
 from tai42_kit.utils.data.jq_worker import compile_job
 
-from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations import state_templates as state_templates_ops
+from tai42_skeleton.operations.errors import ValidationRejectedError
 
 from .._fakes.stored_programs import InstalledPrograms, install_stored_programs
 

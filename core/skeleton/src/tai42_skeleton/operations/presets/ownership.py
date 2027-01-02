@@ -12,7 +12,8 @@ from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     SharedRecordView,

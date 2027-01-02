@@ -26,12 +26,12 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_kit.utils.run_bound import bounded_run, run_bound
 
 from tai42_skeleton.conversations import manual_inbound
-from tai42_skeleton.interactions import InteractionStore, continuation_frame, reaction_failed
+from tai42_skeleton.interactions import continuation_frame, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
+from tai42_skeleton.interactions.declined_submit import SubmittedCheckRejectedError
 from tai42_skeleton.interactions.reaction import (
-    SubmittedCheckRejectedError,
     _declared_slots,
     _normalize_event,
     _types_only_schema,
@@ -44,6 +44,7 @@ from tai42_skeleton.interactions.reaction import (
     react,
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.states.context import current_state_context
 
 from .._interactions_store import configure_interactions_store
@@ -486,7 +487,7 @@ async def test_a_handler_that_raises_is_told_by_no_reason(monkeypatch):
 
 
 def test_submitted_check_rejection_is_a_contract_reaction_error_with_its_message_as_reason():
-    error = SubmittedCheckRejectedError({"name": "taken"})
+    error = SubmittedCheckRejectedError("r1", {"name": "taken"})
     assert isinstance(error, FormReactionError)
     assert error.errors == {"name": "taken"}
     assert error.reason == str(error)

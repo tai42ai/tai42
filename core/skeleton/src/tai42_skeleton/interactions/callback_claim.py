@@ -42,10 +42,11 @@ from tai42_skeleton.interactions.answer_check import (
 )
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
 from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
+from tai42_skeleton.interactions.declined_submit import SubmittedCheckRejectedError
 from tai42_skeleton.interactions.expiry import expired_refusal
 from tai42_skeleton.interactions.form_shape_words import row_labels
 from tai42_skeleton.interactions.question_format import stored_question
-from tai42_skeleton.interactions.reaction import SubmittedCheckRejectedError, enforce_submitted_check
+from tai42_skeleton.interactions.reaction import enforce_submitted_check
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore, ttl
 from tai42_skeleton.interactions.withdrawal import withdrawn_mark_refusal

@@ -30,9 +30,9 @@ from tai42_kit.utils.schedule_subject import (
 )
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations._authority import resolve_caller
 from tai42_skeleton.operations.definition_door import definition_door
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.record_target import checked_record_target, record_input_written
 from tai42_skeleton.operations.schedule_creation import (
     creator_fingerprint,
@@ -40,7 +40,7 @@ from tai42_skeleton.operations.schedule_creation import (
     dispatch_schedule_creation,
     recurring_door_stamps,
 )
-from tai42_skeleton.ownership import creating_owner
+from tai42_skeleton.ownership.standing import creating_owner
 from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.sessions.input_binding import InputBindingError
 from tai42_skeleton.sessions.input_step_refusal import step_failure_text

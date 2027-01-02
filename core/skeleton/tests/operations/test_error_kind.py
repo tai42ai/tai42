@@ -21,7 +21,7 @@ from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError, TurnTimeoutError
 from tai42_skeleton.interactions.helper import InteractionCancelledError, InteractionLimitError, InteractionTimeoutError
-from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
@@ -35,7 +35,8 @@ from tai42_skeleton.operations.errors import (
     ValidationRejectedError,
 )
 from tai42_skeleton.operations.projection import project_operations
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.operations.registry import OperationRegistry
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.projected_tools import ProjectedToolsRecorder
 

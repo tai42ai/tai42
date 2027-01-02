@@ -30,7 +30,7 @@ from tests._fakes.rebuild import empty_manifest, no_rebuild
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.admission import Admission
-from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind, WorkerRow, WorkerState
+from tai42_skeleton.app.bus.models import FleetResult, WorkerIdentity, WorkerKind, WorkerRow, WorkerState
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.epoch_build import build_and_swap_epoch
 from tai42_skeleton.app.recycle import (

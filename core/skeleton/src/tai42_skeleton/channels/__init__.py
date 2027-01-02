@@ -7,9 +7,3 @@ from the registry here at ask time. The package also hosts the ``notify_user``
 helper (``notify.py``): one fire-and-forget message to a human on a named
 channel, no reply expected.
 """
-
-from __future__ import annotations
-
-from tai42_skeleton.channels.registry import ChannelRegistry
-
-__all__ = ["ChannelRegistry"]

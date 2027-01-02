@@ -31,8 +31,9 @@ from tai42_contract.secrets import SecretText
 from tai42_skeleton.access_control import management
 from tai42_skeleton.access_control.claim_links import ClaimLinkError
 from tai42_skeleton.access_control.claim_links import exchange_claim_token as _exchange_claim_token
-from tai42_skeleton.operations import NotFoundError, operation
 from tai42_skeleton.operations.accounts_providers import active_accounts_providers, active_login_attaching_provider
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import NotFoundError
 from tai42_skeleton.operations.response_models.login import ClaimExchangeResult, LoginMethodsListing, LogoutResult
 from tai42_skeleton.plugins.settings import hosted_ui_settings
 

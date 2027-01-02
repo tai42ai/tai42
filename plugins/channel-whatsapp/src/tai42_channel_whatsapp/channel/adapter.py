@@ -6,7 +6,6 @@ import logging
 from collections.abc import Collection
 from typing import Any, ClassVar
 
-from pydantic import ValidationError
 from redis.exceptions import RedisError
 from tai42_contract.channels import (
     ChannelAddress,
@@ -30,7 +29,6 @@ from tai42_channel_whatsapp.channel.media import send_media_prelude
 from tai42_channel_whatsapp.channel.notifications import send_notification
 from tai42_channel_whatsapp.channel.recipients import canonical_wa_id, require_recipient, send_fenced_template
 from tai42_channel_whatsapp.channel.send_order import MESSAGE_MAX_CHARS, await_previous_delivery, send_pieces
-from tai42_channel_whatsapp.channel.template_params import parse_template_parameters
 from tai42_channel_whatsapp.client import SentMessage, mark_read_typing, send_outcome, send_reaction
 from tai42_channel_whatsapp.connection import CONNECTOR_ID, sending_identity, sending_number
 from tai42_channel_whatsapp.control_texts import CONTROL_REPLY_TEXTS
@@ -44,6 +42,7 @@ from tai42_channel_whatsapp.endpoint_form_sidecar import drop_endpoint_form
 from tai42_channel_whatsapp.flows import build_form_flow
 from tai42_channel_whatsapp.flows_date_time import with_split_date_times
 from tai42_channel_whatsapp.settings import whatsapp_settings
+from tai42_channel_whatsapp.template_params import parse_template_parameters
 
 logger = logging.getLogger(__name__)
 
@@ -98,8 +97,8 @@ class WhatsAppChannel:
         """
         try:
             parse_template_parameters(template.parameters)
-        except (ValidationError, ValueError) as exc:
-            raise ValueError(f"invalid WhatsApp template parameters: {exc}") from exc
+        except ValueError as exc:
+            raise ValueError(f"invalid WhatsApp template parameters for {template.name!r}: {exc}") from exc
 
     def validate_form_schema(self, schema: dict[str, Any], question: str, option_fields: Collection[str]) -> None:
         """Enforce this channel's form-schema limits at ask-time, before any state is written.

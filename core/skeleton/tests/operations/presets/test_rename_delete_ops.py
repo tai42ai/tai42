@@ -18,13 +18,15 @@ from tai42_kit.time_testing import poll_until
 
 import tai42_skeleton.db.locks as db_locks
 from tai42_skeleton.app import instance
-from tai42_skeleton.db import SKELETON_COMPONENT, advisory_names_lock
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.db.lock_keys import PRESET_LOCK_NAMESPACE
-from tai42_skeleton.operations import BadRequestError, ConflictError
-from tai42_skeleton.operations import presets as preset_ops
-from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.db.locks import advisory_names_lock
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, OperationFailedError
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets import rename as rename_door
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.read import preset_referees
+from tai42_skeleton.operations.presets.rename import rename_preset
 from tai42_skeleton.operations.reference_graph import STORED_SETTING_UNREADABLE
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
@@ -133,7 +135,7 @@ def test_rename_invalid_new_name_precedes_not_found_400(versioning_pg) -> None:
             # not a 404: new-name tool-name safety is validated FIRST, before the
             # existence check — name validity precedes not-found.
             with pytest.raises(BadRequestError, match="invalid preset name"):
-                await preset_ops.rename_preset(name="missing", new_name="a/b")
+                await rename_preset(name="missing", new_name="a/b")
 
     asyncio.run(run())
 
@@ -151,7 +153,7 @@ def test_rename_store_exists_maps_409(versioning_pg, monkeypatch) -> None:
 
             monkeypatch.setattr(type(instance.app.presets.store), "rename_preset", boom)
             with pytest.raises(ConflictError, match=r"^new is taken by preset new$"):
-                await preset_ops.rename_preset(name="old", new_name="new")
+                await rename_preset(name="old", new_name="new")
 
     asyncio.run(run())
 
@@ -166,7 +168,7 @@ def test_rename_store_name_conflict_maps_409(versioning_pg, monkeypatch) -> None
 
             monkeypatch.setattr(type(instance.app.presets.store), "rename_preset", boom)
             with pytest.raises(ConflictError, match=r"^new is taken by another tool$"):
-                await preset_ops.rename_preset(name="old", new_name="new")
+                await rename_preset(name="old", new_name="new")
 
     asyncio.run(run())
 
@@ -184,7 +186,7 @@ def test_rename_compensates_and_maps_exists_on_reload_failure(versioning_pg, mon
 
             monkeypatch.setattr(instance.app.preset_manager, "reload", reload_boom)
             with pytest.raises(ConflictError, match=r"^new is taken by preset new$"):
-                await preset_ops.rename_preset(name="old", new_name="new")
+                await rename_preset(name="old", new_name="new")
             # The store move was compensated: the preset stays live under its old name.
             assert (await instance.app.presets.store.get_preset("old")).name == "old"
             # The reload failed before the cascades' step, so no cascade ran.
@@ -206,7 +208,7 @@ def test_rename_compensates_and_maps_name_conflict_on_reload_failure(versioning_
 
             monkeypatch.setattr(instance.app.preset_manager, "reload", reload_boom)
             with pytest.raises(ConflictError, match=r"^new is taken by another tool$"):
-                await preset_ops.rename_preset(name="old", new_name="new")
+                await rename_preset(name="old", new_name="new")
             assert cascaded == []
 
     asyncio.run(run())
@@ -235,7 +237,7 @@ def test_a_rename_undone_is_moved_back_in_the_ends_of_the_owner_who_ended_meanwh
 
                 monkeypatch.setattr(instance.app.preset_manager, "reload", reload_boom)
                 with pytest.raises(RuntimeError, match="the bind failed"):
-                    await preset_ops.rename_preset(name="old", new_name="new")
+                    await rename_preset(name="old", new_name="new")
             assert await preset_stored("old")
 
     asyncio.run(run())
@@ -252,7 +254,7 @@ def test_rename_calls_every_cascade_once_per_tool_pair_after_the_new_name_binds(
             instance.app.tools.register_rename_cascade(_recording_cascade("c2", events))
             _record_rename_steps(monkeypatch, events)
 
-            result = await preset_ops.rename_preset(name="greet", new_name="v2")
+            result = await rename_preset(name="greet", new_name="v2")
 
             assert result["name"] == "v2"
             # Cascade outer, tool pair inner (the preset, then its branch), between the bind of
@@ -288,7 +290,7 @@ def test_rename_runs_no_cascade_when_a_referee_holds(versioning_pg, monkeypatch)
             _record_rename_steps(monkeypatch, events)
 
             with pytest.raises(ConflictError, match="cannot be renamed"):
-                await preset_ops.rename_preset(name="greet", new_name="v2")
+                await rename_preset(name="greet", new_name="v2")
 
             # Neither the store nor any cascade was touched.
             assert events == []
@@ -309,7 +311,7 @@ def test_rename_cascade_failure_unwinds_and_maps_500(versioning_pg, monkeypatch)
             _record_fanout(monkeypatch, events)
 
             with pytest.raises(OperationFailedError) as caught:
-                await preset_ops.rename_preset(name="greet", new_name="v2")
+                await rename_preset(name="greet", new_name="v2")
 
             assert caught.value.message == (
                 "preset 'greet' cannot be renamed — a rename cascade failed for 'greet_exta' -> 'v2_exta': store down"
@@ -349,7 +351,7 @@ def test_rename_cascade_undo_re_keys_every_applied_call_back_latest_first(versio
             _record_fanout(monkeypatch, events)
 
             with pytest.raises(OperationFailedError) as caught:
-                await preset_ops.rename_preset(name="greet", new_name="v2")
+                await rename_preset(name="greet", new_name="v2")
 
             assert caught.value.message == (
                 "preset 'greet' cannot be renamed — a rename cascade failed for 'greet' -> 'v2': store down"
@@ -390,7 +392,7 @@ def test_rename_cascade_undo_stopped_by_a_re_key_back_names_that_step(versioning
                 caplog.at_level(logging.ERROR, logger="tai42_skeleton.operations.presets.rename"),
                 pytest.raises(OperationFailedError) as caught,
             ):
-                await preset_ops.rename_preset(name="greet", new_name="v2")
+                await rename_preset(name="greet", new_name="v2")
 
             assert caught.value.message == (
                 "preset 'greet' cannot be renamed — a rename cascade failed for 'greet' -> 'v2': store down"
@@ -421,7 +423,7 @@ def test_rename_cascade_undo_stopped_by_the_unbind_names_that_step(versioning_pg
                 caplog.at_level(logging.ERROR, logger="tai42_skeleton.operations.presets.rename"),
                 pytest.raises(OperationFailedError) as caught,
             ):
-                await preset_ops.rename_preset(name="greet", new_name="v2")
+                await rename_preset(name="greet", new_name="v2")
 
             assert caught.value.message == (
                 "preset 'greet' cannot be renamed — a rename cascade failed for 'greet' -> 'v2': store down"
@@ -452,7 +454,7 @@ def test_rename_cascade_undo_failure_names_the_step(versioning_pg, monkeypatch, 
                 caplog.at_level(logging.ERROR, logger="tai42_skeleton.operations.presets.rename"),
                 pytest.raises(OperationFailedError) as caught,
             ):
-                await preset_ops.rename_preset(name="greet", new_name="v2")
+                await rename_preset(name="greet", new_name="v2")
 
             assert caught.value.message == (
                 "preset 'greet' cannot be renamed — a rename cascade failed for 'greet' -> 'v2': store down"
@@ -479,7 +481,7 @@ def test_rename_cascade_raising_before_any_applied_unbinds_and_re_points_only(ve
             _record_rename_steps(monkeypatch, events)
 
             with pytest.raises(OperationFailedError, match="a rename cascade failed for 'greet' -> 'v2': store down"):
-                await preset_ops.rename_preset(name="greet", new_name="v2")
+                await rename_preset(name="greet", new_name="v2")
 
             assert events == [
                 ("store", "greet", "v2"),
@@ -511,7 +513,7 @@ def test_delete_conflicted_hard_delete_failure_reraises(versioning_pg, monkeypat
 
             monkeypatch.setattr(type(instance.app.versioning.store), "delete", del_boom)
             with pytest.raises(RuntimeError, match="hard delete kaput"):
-                await preset_ops.delete_preset(name="weather")
+                await delete_preset(name="weather")
 
     asyncio.run(run())
 
@@ -523,9 +525,9 @@ def test_a_rename_refuses_a_branch_name_the_body_makes_that_is_taken(versioning_
             await _create("q_exta", fixed_kwargs={"units": "v"})
 
             with pytest.raises(ConflictError, match=r"^q_exta is taken by preset q_exta$"):
-                await preset_ops.rename_preset(name="p", new_name="q")
+                await rename_preset(name="p", new_name="q")
             with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p$"):
-                await preset_ops.rename_preset(name="p", new_name="p_exta")
+                await rename_preset(name="p", new_name="p_exta")
 
             assert instance.app.preset_manager.is_registered("p")
 
@@ -539,7 +541,7 @@ def test_a_rename_whose_branch_name_was_taken_since_its_check_is_a_conflict(vers
             take_after_the_check(monkeypatch, rename_door, "p_exta")
 
             with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
-                await preset_ops.rename_preset(name="o", new_name="p")
+                await rename_preset(name="o", new_name="p")
 
             assert await preset_stored("o")
             assert not await preset_stored("p")
@@ -562,7 +564,7 @@ def test_a_rename_whose_branch_name_another_worker_took_keeps_its_display_row(ve
             take_after_the_check(monkeypatch, rename_door, "p_exta", display_name="Taker", bound=False)
 
             with pytest.raises(ConflictError, match=r"^p_exta is taken by preset p_exta$"):
-                await preset_ops.rename_preset(name="o", new_name="p")
+                await rename_preset(name="o", new_name="p")
 
             assert await _display_name("p_exta") == "Taker"
             assert await _display_name("o_exta") == "Mine branch"
@@ -582,7 +584,7 @@ def test_a_rename_whose_body_another_worker_replaced_since_its_check_is_a_confli
             after_the_check(monkeypatch, rename_door, lambda: store.save_version("o", extensions=[["exta"]]))
 
             with pytest.raises(ConflictError, match=r"^version 1 of preset 'o' is no longer the active one$"):
-                await preset_ops.rename_preset(name="o", new_name="p")
+                await rename_preset(name="o", new_name="p")
 
             assert (await store.get_preset("o")).active_version == 2
             assert not await preset_stored("p")
@@ -601,7 +603,7 @@ def test_a_rename_moves_the_branches_its_stored_body_composes(versioning_pg) -> 
             await instance.app.presets.store.save_version("o", extensions=[["exta"]])
             await instance.app.tool_meta.store.merge_meta("o_exta", patch={"display_name": "Mine branch"})
 
-            await preset_ops.rename_preset(name="o", new_name="p")
+            await rename_preset(name="o", new_name="p")
 
             tools = instance.app.tools
             assert [await tools.has_tool(name) for name in ("p", "p_exta", "o", "o_exta")] == [True, True, False, False]
@@ -639,7 +641,7 @@ def test_a_rename_holds_the_names_it_leaves_until_its_rows_are_re_keyed(versioni
                 await poll_until(lambda: locks.contended.is_set() or creates[0].done())
 
             monkeypatch.setattr(mgr, "reload", reload_then_meet_the_create)
-            await preset_ops.rename_preset(name="o", new_name="p")
+            await rename_preset(name="o", new_name="p")
             await creates[0]
 
             assert await preset_stored("o_exta")
@@ -659,7 +661,7 @@ def test_a_failed_overlay_write_leaves_the_preset_undeleted(versioning_pg, monke
 
             monkeypatch.setattr(PostgresToolMetaStore, "delete_meta", database_gone)
             with pytest.raises(RuntimeError, match="the database is gone"):
-                await preset_ops.delete_preset(name="p")
+                await delete_preset(name="p")
 
             assert await preset_stored("p")
             assert instance.app.preset_manager.is_registered("p")
@@ -674,10 +676,10 @@ _BOTH_FORMS = {PROMPT_ENV: json.dumps({"id": "x/a", "content": "x/hidden"})}
 
 def _doors_judging_the_settings() -> list[Callable[[], Awaitable[object]]]:
     return [
-        lambda: preset_ops.preset_referees(name="ok", action="delete"),
-        lambda: preset_ops.delete_preset(name="ok"),
-        lambda: preset_ops.preset_referees(name="ok", action="rename"),
-        lambda: preset_ops.rename_preset(name="ok", new_name="ok2"),
+        lambda: preset_referees(name="ok", action="delete"),
+        lambda: delete_preset(name="ok"),
+        lambda: preset_referees(name="ok", action="rename"),
+        lambda: rename_preset(name="ok", new_name="ok2"),
     ]
 
 
@@ -725,7 +727,7 @@ def test_a_setting_whose_tool_s_extractor_breaks_is_named(versioning_pg, monkeyp
             await _create("ok")
             serve_stored_settings(monkeypatch, {HANDLER_ENV: json.dumps({"tool": "boom_tool", "tool_kwargs": {}})})
             with pytest.raises(OperationFailedError) as caught:
-                await preset_ops.delete_preset(name="ok")
+                await delete_preset(name="ok")
             assert caught.value.message == (
                 f"setting {HANDLER_ENV}: tool_refs extractor of base tool 'boom_tool' raised RuntimeError"
             )

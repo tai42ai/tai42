@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import pytest
 
-import tai42_skeleton.conversations as conversations_package
 from tai42_skeleton.app.instance import app as skeleton_app
-from tai42_skeleton.conversations import lifecycle
+from tai42_skeleton.conversations import delivery, delivery_sweep, lifecycle
+from tai42_skeleton.conversations.turn import redrive
 
 _KEYS = {
     name: f"tai42_skeleton.conversations.lifecycle.{name}"
@@ -70,10 +70,10 @@ def order(monkeypatch) -> list[str]:
     async def _stop_delivery_sweep() -> None:
         ran.append("stop_delivery_sweep")
 
-    monkeypatch.setattr(conversations_package, "redrive_accepted", _redrive_accepted)
-    monkeypatch.setattr(conversations_package, "redrive_pending", _redrive_pending)
-    monkeypatch.setattr(conversations_package, "start_delivery_sweep", _start_delivery_sweep)
-    monkeypatch.setattr(conversations_package, "stop_delivery_sweep", _stop_delivery_sweep)
+    monkeypatch.setattr(redrive, "redrive_accepted", _redrive_accepted)
+    monkeypatch.setattr(delivery, "redrive_pending", _redrive_pending)
+    monkeypatch.setattr(delivery_sweep, "start_delivery_sweep", _start_delivery_sweep)
+    monkeypatch.setattr(delivery_sweep, "stop_delivery_sweep", _stop_delivery_sweep)
     return ran
 
 

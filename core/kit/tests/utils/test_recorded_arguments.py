@@ -11,7 +11,7 @@ from fastmcp.tools import Tool
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretText, SecretValue, mask_secrets
 
 from tai42_kit.monitoring.encode import encode_payload
-from tai42_kit.utils.data.argument_schema import ArgumentSchema
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema
 from tai42_kit.utils.data.recorded_arguments import (
     recorded_arguments,
     recorded_arguments_text,

@@ -71,7 +71,7 @@ async def e2e_door_context_park(record_key: str) -> object:
     """
     from datetime import UTC, datetime, timedelta
 
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     observed = _observed_context()
     with driving_as(continuation="e2e_door_context_resume"):
@@ -117,7 +117,7 @@ async def e2e_door_context_park_model_call(record_key: str) -> object:
     """
     from datetime import UTC, datetime, timedelta
 
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     with driving_as(continuation="e2e_door_context_resume_model_call"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=_PARK_EXPIRY_SECONDS)

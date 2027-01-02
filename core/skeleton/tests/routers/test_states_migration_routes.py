@@ -14,7 +14,7 @@ from tai42_contract.app import tai42_app
 from tai42_skeleton.app.build import build_app
 from tai42_skeleton.operations import states as ops
 from tai42_skeleton.routers import states as router
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.states_gate import set_states_service_gate
 from ..states.fake_service_store import FakeStatesStore, states_facet_over

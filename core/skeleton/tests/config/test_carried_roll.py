@@ -35,7 +35,7 @@ from tai42_kit.time_testing import (
 from tai42_kit.utils.run_bound import bounded_run
 
 import tai42_skeleton.app.lifecycle.carried_roll as carried_roll_module
-from tai42_skeleton.app.bus import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
+from tai42_skeleton.app.bus.models import FleetResult, OpOutcome, WorkerIdentity, WorkerKind, WorkerResult
 from tai42_skeleton.app.bus.ops import CarryRoll
 from tai42_skeleton.app.graceful_exit import leave_when_settled
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleError, RecycleReport, RecycleRow, RecycleStop

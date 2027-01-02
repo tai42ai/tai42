@@ -20,11 +20,11 @@ from typing import Any
 import pytest
 from psycopg.errors import ForeignKeyViolation, UniqueViolation
 
-import tai42_skeleton.db.transactions as transactions_module
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 
-from .._fakes.client_ctx import serve_fake_postgres
-from .conftest import FakeToolMetaPg
+from .._deployment_settings import turn_default_database_on
+from .._fakes.skeleton_pg import serve_skeleton_pg
+from .conftest import TOOL_META_TABLES, FakeToolMetaPg
 
 
 def _between_the_reads(pg: FakeToolMetaPg) -> None:
@@ -162,7 +162,8 @@ class _Pool:
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
     fake = FakeToolMetaPg()
-    serve_fake_postgres(monkeypatch, transactions_module, _Pool(fake))
+    turn_default_database_on(monkeypatch)
+    serve_skeleton_pg(monkeypatch, _Pool(fake), *TOOL_META_TABLES, claims=("SET TRANSACTION",))
     return fake
 
 

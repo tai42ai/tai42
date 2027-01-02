@@ -9,10 +9,11 @@ import pytest
 from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.build import build_app
-from tai42_skeleton.interactions import InteractionStore, callback_claim
+from tai42_skeleton.interactions import callback_claim
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import served_media as served_media_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as ops
 
 from ..._deployment_settings import set_public_base_url

@@ -60,7 +60,8 @@ async def test_tool_route_park_binds_completion_and_delivers_via_reply_expr(conv
     # parks silently; when the tool's own resumer later fires deliver_tool_completion with the
     # terminal outcome, the route's reply_expr maps it and it is delivered back into the thread,
     # idempotent on completion_id.
-    from tai42_contract.interactions import SuspendedInteraction, get_park_completion
+    from tai42_contract.interactions import SuspendedInteraction
+    from tai42_contract.tools import get_park_completion
 
     channel = FakeChannel()
     route = _tool_channel_route(reply_expr=".result.reply // null")

@@ -18,15 +18,10 @@ from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.states import StateTemplateDocument, WriteOrigin
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 
-from tai42_skeleton.jq_library import template_library_file
-from tai42_skeleton.operations import (
-    ConflictError,
-    NotFoundError,
-    NotSupportedError,
-    ValidationRejectedError,
-    operation,
-)
+from tai42_skeleton.jq_library.writes import template_library_file
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import ConflictError, NotFoundError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.response_models.states import (
     StateDeleteResult,
@@ -38,7 +33,7 @@ from tai42_skeleton.operations.response_models.states import (
 )
 from tai42_skeleton.operations.states_door import parse_migration, states_door, states_facet
 from tai42_skeleton.operations.template_door import template_door
-from tai42_skeleton.ownership import acting_owns
+from tai42_skeleton.ownership.check import acting_owns
 from tai42_skeleton.states.views import with_owner_names
 from tai42_skeleton.template.errors import NoStorageProviderError
 

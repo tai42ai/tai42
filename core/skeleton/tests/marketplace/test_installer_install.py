@@ -28,8 +28,8 @@ from tai42_skeleton.marketplace.errors import (
     SkillPathEmptyError,
     VersionRefusedError,
 )
-from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.storage import ownership as ownership_module
 from tai42_skeleton.template import NoStorageProviderError
 

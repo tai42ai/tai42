@@ -26,12 +26,11 @@ from tai42_contract.interactions import (
     SuspendedInteraction,
     get_resume_continuation_tool,
     reset_chained_resume,
-    reset_park_completion,
     reset_resume_continuation_tool,
     set_chained_resume,
-    set_park_completion,
     set_resume_continuation_tool,
 )
+from tai42_contract.tools import reset_park_completion, set_park_completion
 
 from tai42_kit.interactions.park_adoption import (
     assert_park_adoptable,

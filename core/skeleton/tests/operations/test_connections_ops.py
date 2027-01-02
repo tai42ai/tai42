@@ -35,8 +35,8 @@ from tai42_skeleton.connectors.service.connection_service.persist import Concurr
 from tai42_skeleton.connectors.store.client_store import ConnectorStoreNotConfiguredError
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, open_record
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations import connections as conn_ops
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, NotSupportedError
 from tai42_skeleton.ownership import check as check_module
 
 from .._fakes.caller_identity import bound_caller_identity

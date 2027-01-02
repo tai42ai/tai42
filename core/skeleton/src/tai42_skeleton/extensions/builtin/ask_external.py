@@ -35,7 +35,7 @@ from tai42_kit.utils.off_loop_call import call_off_loop
 from tai42_kit.utils.render import resolve_schema_body
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
-from tai42_skeleton.interactions import ask
+from tai42_skeleton.interactions.helper import ask
 
 # Injected onto the composed signature — a tool param sharing one of these names
 # would be silently shadowed, so a collision is rejected at wrap time. ``verifier``

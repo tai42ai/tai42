@@ -26,7 +26,7 @@ from tai42_skeleton.interactions import helper as interactions_helper
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from ..states.conftest import FakeStatesPg
 from .conftest import LuaEnv, _channel_route, create_record, pause_call, standing_person

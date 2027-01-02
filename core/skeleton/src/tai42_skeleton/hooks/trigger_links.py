@@ -54,7 +54,7 @@ from tai42_skeleton.hooks.cache import get_hooks_manager
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.hooks.trigger_auth import TriggerAuth, link_trigger_auth
-from tai42_skeleton.ownership import check_act
+from tai42_skeleton.ownership.check import check_act
 from tai42_skeleton.utils.finite_json import (
     NonFiniteNumberError,
     UnstorableJsonError,

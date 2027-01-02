@@ -9,7 +9,7 @@ import logging
 
 import pytest
 from tai42_contract.conversations import ThreadQueueOverflowError
-from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch, current_client_epoch
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until, wait_reached

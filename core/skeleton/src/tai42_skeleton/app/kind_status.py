@@ -41,7 +41,7 @@ from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.config.config_mode import config_mode
 from tai42_skeleton.connectors.providers.registry import list_connectors_staged
 from tai42_skeleton.connectors.settings import connector_kek_configured
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.interactions.settings import interactions_store_configured
 from tai42_skeleton.monitoring.noop import NoOpMonitoring
 from tai42_skeleton.monitoring.registry import get_monitoring_staged

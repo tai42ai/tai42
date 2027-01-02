@@ -28,7 +28,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
 from tai42_skeleton.sessions.route_turn import OpenedRouteTurn
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .conftest import (
     DeclaresNoRunKind,

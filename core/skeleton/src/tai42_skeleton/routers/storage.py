@@ -50,8 +50,8 @@ from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry.metadata import DeclaredRouteMetadata
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, refuse_unknown_fields
+from tai42_skeleton.operations.adapter import read_json_object, refuse_unknown_fields, register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.storage import API_STORAGE_DOOR, StorageUpload, _content_disposition
 from tai42_skeleton.operations.storage import delete_dir as _delete_dir_op
 from tai42_skeleton.operations.storage import delete_resource as _delete_resource_op

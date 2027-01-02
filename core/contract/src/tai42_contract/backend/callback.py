@@ -6,6 +6,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.template import (
     EXPRESSION_ANNOTATION_KEY,
     ConditionMixin,
@@ -13,7 +14,6 @@ from tai42_contract.template import (
     TemplatedText,
     expression_annotation,
 )
-from tai42_contract.tools.retry import RetryLevel, ToolRetry
 
 
 class CallbackSchema(ConditionMixin, ExprMixin):

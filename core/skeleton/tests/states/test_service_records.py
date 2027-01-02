@@ -26,8 +26,8 @@ from tai42_contract.states.models import (
 from tai42_kit.states.record_validation import RecordValidator
 
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import records as records_mod
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.states_gate import set_states_service_gate
 from .conftest import FakeStatesPg

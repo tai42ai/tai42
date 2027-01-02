@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
     from tai42_contract.config.manager import ConfigManager
 
-    from tai42_skeleton.app.bus import WorkerBus
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.manifest import Manifest
 

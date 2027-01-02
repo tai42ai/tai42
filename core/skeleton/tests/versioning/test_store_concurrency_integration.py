@@ -25,12 +25,10 @@ from collections.abc import AsyncIterator
 
 import pytest
 from tai42_contract.versioning.errors import DocumentExistsError
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import poll_until, wait_reached
 from tests._store_sql import a_statement_waits_on_a_lock, execute_store_sql
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from .._env_gated_tiers import require_real_pg
@@ -40,12 +38,8 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresVersionedStore, str]]:
+async def real_store() -> AsyncIterator[tuple[PostgresVersionedStore, str]]:
     require_real_pg("real MVCC")
-    # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory
-    # versioning fake so the offline suite never opens Postgres; this test needs the REAL
-    # thing (a fake cannot exhibit the MVCC/EvalPlanQual hazard), so restore the genuine seam.
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     # Rebuild the cached settings so ``TAI_DATABASE_DEFAULT_PG_*`` from the environment is read
     # (a stale cached settings object would target the wrong database).
     reset_all_settings()

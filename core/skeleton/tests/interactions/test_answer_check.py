@@ -18,11 +18,12 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.conversations.drawn_replies import built_in_text
-from tai42_skeleton.interactions import InteractionStore, callback_claim
+from tai42_skeleton.interactions import callback_claim
 from tai42_skeleton.interactions.answer_check import check_answer, schema_mismatch
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as ops
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.routers import interactions as router
 
 from .._fakes.caller_identity import deployment_caller

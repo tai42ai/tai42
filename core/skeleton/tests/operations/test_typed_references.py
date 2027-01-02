@@ -9,7 +9,7 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall
 from tests._fakes.memory_storage import InMemoryTextStorage
 
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import (
     MAX_REFERENCE_DEPTH,

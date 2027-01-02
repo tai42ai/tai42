@@ -16,7 +16,7 @@ from tai42_contract.states.models import StateBatchWrite, StateDeclaration, Stat
 from tests._held_door import held_door
 
 from tai42_skeleton.states.context import state_context
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .conftest import FakeStatesPg
 

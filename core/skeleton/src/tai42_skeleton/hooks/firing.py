@@ -9,13 +9,14 @@ from typing import Any
 from tai42_contract.hooks.models import HookParams
 from tai42_contract.monitoring import SpanKind
 from tai42_contract.ownership import OwnershipAct
-from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, RetryLevel
+from tai42_contract.retry import RetryLevel
+from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.hooks.runs.models import OwnedRecordName
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.operations.record_reach import principal_names_in_reach
-from tai42_skeleton.ownership import check_act
+from tai42_skeleton.ownership.check import check_act
 
 
 async def owner_reads_record(hook: HookParams, about: OwnedRecordName) -> bool:

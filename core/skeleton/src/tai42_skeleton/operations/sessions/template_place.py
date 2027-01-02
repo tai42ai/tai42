@@ -10,7 +10,7 @@ from tai42_contract.sessions import AGENT_TEMPLATE_KIND
 from tai42_contract.versioning.errors import DocumentActiveVersionMovedError, DocumentNotFoundError
 
 from tai42_skeleton.media_formats.places import ConversionPlaceKind, ConversionPlaceRecord
-from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.sessions.template_ownership import template_owner_write
 from tai42_skeleton.operations.sessions.template_reads import list_agents, listed_templates
 from tai42_skeleton.operations.sessions.template_writes import save_agent_version

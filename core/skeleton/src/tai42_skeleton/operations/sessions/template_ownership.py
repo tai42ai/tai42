@@ -17,8 +17,9 @@ from tai42_contract.versioning.errors import DocumentNotFoundError
 from tai42_kit.db import component_store_configured
 from tai42_kit.ownership import records_to_remove, whole_store_registration
 
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import BadRequestError, operation
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.limits.usage import register_usage_count
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
@@ -27,7 +28,7 @@ from tai42_skeleton.operations.ownership_acts import (
     ShareWith,
     share_record,
 )
-from tai42_skeleton.ownership import owners_write
+from tai42_skeleton.ownership.owner_write import owners_write
 from tai42_skeleton.sessions.template_reach import stored_template_ownership
 from tai42_skeleton.sessions.template_store import agent_template_store
 

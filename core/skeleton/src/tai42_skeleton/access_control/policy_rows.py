@@ -9,7 +9,7 @@ store it is mixed into.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final, LiteralString
 from uuid import uuid4
 
 from psycopg import sql
@@ -20,7 +20,16 @@ if TYPE_CHECKING:
     from tai42_skeleton.access_control.store import PostgresAccessControlStore
 
 # The policy body shape enforcement reads and the management surface writes.
-POLICY_COLUMNS = sql.SQL("scopes, policy_data, condition")
+POLICY_COLUMN_NAMES: Final = ("scopes", "policy_data", "condition")
+
+#: The policy body's columns, in the order :func:`policy_body_from_row` reads them.
+POLICY_COLUMNS = sql.SQL(", ").join(sql.SQL(name) for name in POLICY_COLUMN_NAMES)
+
+
+def policy_columns(table: LiteralString) -> sql.Composed:
+    """:data:`POLICY_COLUMNS` under ``table``'s alias."""
+    return sql.SQL(", ").join(sql.SQL(f"{table}.{name}") for name in POLICY_COLUMN_NAMES)
+
 
 #: One user's policy row.
 POLICY_SQL = sql.SQL("SELECT {columns} FROM access_control_policies WHERE user_id = %s").format(columns=POLICY_COLUMNS)

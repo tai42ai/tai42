@@ -30,7 +30,7 @@ from tai42_contract.ownership import created_ownership
 from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS, SCHEDULE_TARGET_KIND_ARG
 
-from tai42_skeleton.ownership import creating_owner
+from tai42_skeleton.ownership.standing import creating_owner
 
 _BACKEND_MODULE = "tests.app._fixtures.schedule_tools"
 

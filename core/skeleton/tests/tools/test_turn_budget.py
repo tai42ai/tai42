@@ -9,13 +9,14 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
-from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS, RetryLevel
+from tai42_contract.retry import RetryLevel
+from tai42_contract.tools import TOOL_META_TURN_TIMEOUT_SECONDS
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 from tai42_kit.utils.run_bound import bounded_run, run_bound
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
 from tai42_skeleton.tools.retry import dispatch_with_retry
 from tai42_skeleton.tools.turn_budget import spent_budget_error, turn_budget

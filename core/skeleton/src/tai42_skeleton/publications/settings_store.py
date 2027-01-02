@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 from psycopg.errors import UniqueViolation
 from tai42_contract.publications import PublicationSettings
 from tai42_contract.versioning import VersionedStoreTransaction
-from tai42_kit.clients.impl.postgres import read_connection
 
-from tai42_skeleton.db.owned_rows import owned_rows_pool
+from tai42_skeleton.db.owned_rows import require_owned_rows
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.versioning.transaction import write_cursor
+
+_STORE: Final = "publication store"
 
 _DOMAIN_UNIQUE_CONSTRAINT: Final = "publication_settings_domain_unique"
 
@@ -41,10 +43,6 @@ class PublicationSettingsRow:
 
     settings: PublicationSettings = field(default_factory=PublicationSettings)
     test_token: str | None = None
-
-
-def _pool() -> AbstractAsyncContextManager[Any]:
-    return owned_rows_pool("publication store")
 
 
 def _row_of(columns: Sequence[Any]) -> PublicationSettingsRow:
@@ -86,14 +84,16 @@ class PublicationSettingsStore:
 
     async def get(self, document_id: int) -> PublicationSettingsRow:
         """The settings of the publication ``document_id``."""
-        async with _pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
+        require_owned_rows(_STORE)
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(_SELECT_ROW, (document_id,))
             columns = await cur.fetchone()
         return PublicationSettingsRow() if columns is None else _row_of(columns)
 
     async def all(self) -> dict[str, PublicationSettingsRow]:
         """Every row that stands, keyed by its publication's name, in name order."""
-        async with _pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
+        require_owned_rows(_STORE)
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(_SELECT_ROWS)
             return {name: _row_of(columns) for name, *columns in await cur.fetchall()}
 
@@ -106,7 +106,9 @@ class PublicationSettingsStore:
         The lock is the document row's, which every write of the publication takes first, so no two of
         them wait on each other. A block that raises lands nothing.
         """
-        async with write_cursor(tx, _pool) as cur:
+        if tx is None:
+            require_owned_rows(_STORE)
+        async with write_cursor(tx) as cur:
             await cur.execute(_LOCK_DOCUMENT, (document_id,))
             await cur.execute(_SELECT_ROW, (document_id,))
             columns = await cur.fetchone()

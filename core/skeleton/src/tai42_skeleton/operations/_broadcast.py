@@ -37,17 +37,18 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping, Set
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
-from tai42_contract.app.responses import AwaitingWorker
+from tai42_contract.responses import AwaitingWorker
 from tai42_kit.utils.error_text import error_text, named_error_text
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, UnknownFleetTargetsError
+from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult, OpOutcome, UnknownFleetTargetsError
 from tai42_skeleton.app.bus.ops import FleetOp, ListFailedMcps
 from tai42_skeleton.app.recycle import RECYCLED, SELF_DEFERRED
 from tai42_skeleton.operations.errors import BadRequestError
 
 if TYPE_CHECKING:
-    from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity
+    from tai42_skeleton.app.bus.models import WorkerIdentity
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
     from tai42_skeleton.app.recycle import RecycleReport
     from tai42_skeleton.config.recycle_policy import RecycleDecision
     from tai42_skeleton.config.recycle_roll import RollOutcome
@@ -458,7 +459,7 @@ class PublishedOp(NamedTuple):
 class CensusPublisher(Protocol):
     """The op-start census seam :func:`snapshot_membership` reads.
 
-    The one method of :class:`~tai42_skeleton.app.bus.WorkerBus` it needs, so a
+    The one method of :class:`~tai42_skeleton.app.bus.worker_bus.WorkerBus` it needs, so a
     publisher typed against a narrower bus protocol satisfies it structurally.
     """
 
@@ -490,7 +491,7 @@ async def snapshot_membership(bus: CensusPublisher, op_name: str) -> dict[str, i
     its op-start census.
 
     Whole-fleet only, by construction: an untargeted op's expected set IS the census,
-    and :meth:`~tai42_skeleton.app.bus.WorkerBus.publish` takes that census after the
+    and :meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.publish` takes that census after the
     caller has already applied locally. A TARGETED op needs no snapshot — its expected
     set is the caller's explicit list, each target at the life its caller addresses, so a
     named target stays expected whether or not its presence row is still there when
@@ -499,14 +500,14 @@ async def snapshot_membership(bus: CensusPublisher, op_name: str) -> dict[str, i
     ``None`` when the census does not answer (:func:`op_start_census`): the op then runs on
     exactly the post-apply membership this snapshot exists to correct.
 
-    The snapshot is :meth:`~tai42_skeleton.app.bus.WorkerBus.expected_at_start`, which owns the
+    The snapshot is :meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.expected_at_start`, which owns the
     ordering rule (read before the local side effect); this function reads it under the op-start
     failure rule (:func:`op_start_census`). :func:`broadcast` takes it itself (it owns the local
     apply), and a publisher whose local apply is separate and compensation-rolled-back upstream —
     the store-backed preset fan-outs — takes it at its OWN pre-apply point and passes it in. A
     publisher that needs more than the membership from its op-start census reads the census once
     and takes the snapshot from those rows
-    (:meth:`~tai42_skeleton.app.bus.WorkerBus.expected_from_census`), as the config service's
+    (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.expected_from_census`), as the config service's
     whole-fleet reloads do. Nothing enforces either from here; a new untargeted publisher that
     takes neither silently reports against its post-apply membership.
     """
@@ -530,7 +531,7 @@ async def broadcast(
     ``op`` is the typed fleet op; ``targets`` is ``None`` for
     the whole fleet or the explicit worker list; ``apply`` runs this worker's own
     apply and returns its result (rides the self entry as the payload). Returns the
-    :class:`~tai42_skeleton.app.bus.FleetResult` as a JSON-ready dict.
+    :class:`~tai42_skeleton.app.bus.models.FleetResult` as a JSON-ready dict.
 
     ``publish_on_local_failure`` names the local-failure types after which the op still
     publishes and then raises :class:`FleetBroadcastError` with the report attached. Empty
@@ -612,7 +613,7 @@ async def validate_fleet_targets(bus: WorkerBus, targets: list[str] | None) -> d
     """Check ``targets`` against the census BEFORE any local side effect, a name absent from it a 400.
 
     Returns the life of each named sibling, name → generation
-    (:meth:`~tai42_skeleton.app.bus.WorkerBus.validate_targets`).
+    (:meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.validate_targets`).
 
     A typo'd worker name is a loud caller mistake (:class:`BadRequestError`), never a silent
     narrowing and never a bare 500. ``None`` (the whole fleet) checks nothing.

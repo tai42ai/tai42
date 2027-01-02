@@ -10,8 +10,7 @@ from tai42_contract.conversations import ConversationRoute
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord
-from tai42_skeleton.operations import NotFoundError
-from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.operations.errors import NotFoundError, NotSupportedError
 
 # Surfaced before a create does any bind work it would then have to discard.
 _NO_BACKEND = "conversation routes require the redis conversations backend"

@@ -18,7 +18,8 @@ import pytest
 from tai42_kit.backend import private_loop
 from tai42_kit.backend.private_loop import Task
 from tai42_kit.backend.testing import sleep_then
-from tai42_kit.clients import PooledClient, advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
+from tai42_kit.clients import PooledClient
 from tai42_kit.loop_bound import release_loop_bound_resources
 
 from tai42_backend_celery.core.task_loops import PrivateLoops

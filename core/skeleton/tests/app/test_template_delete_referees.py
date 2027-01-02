@@ -27,8 +27,7 @@ import tai42_skeleton.hooks.cache as hooks_cache
 import tai42_skeleton.states.db as states_db
 from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.app.template_delete_referees import PLATFORM_TEMPLATE_DELETE_REFEREES, agent_holders_of
-from tai42_skeleton.operations import NotSupportedError
-from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
+from tai42_skeleton.operations.errors import ConflictError, NotSupportedError, OperationFailedError
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.sessions.template_store import AgentTemplateStore
 from tai42_skeleton.template import HolderUnreadableError, StoredObjectHeldError

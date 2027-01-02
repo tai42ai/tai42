@@ -22,7 +22,7 @@ from tai42_kit.utils.data.jq_library_provider import bound_view
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_bounded
 from tai42_kit.utils.data.json_schema_util import schema_validator
 
-from tai42_skeleton.ownership import acting_owner
+from tai42_skeleton.ownership.standing import acting_owner
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.store.cursors import subject_fields
 

@@ -76,9 +76,9 @@ from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.caller_questions import caller_questions, questions_behind_answer
 from tai42_skeleton.interactions.continuation import drive_and_deliver
 from tai42_skeleton.interactions.continuation_timing import continuation_due_timing
+from tai42_skeleton.interactions.declined_submit import SubmittedCheckRejectedError
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.reaction import (
-    SubmittedCheckRejectedError,
     enforce_submitted_check,
 )
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured

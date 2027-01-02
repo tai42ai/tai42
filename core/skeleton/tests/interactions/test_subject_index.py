@@ -18,11 +18,11 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from tai42_contract.interactions import AnswerFormat, DeliveryAddress, InteractionRequest, InteractionResponse
+from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_contract.tools import DeliveryAddress
 
-from tai42_skeleton.interactions import InteractionStore
-from tai42_skeleton.interactions.store import ContinuationDue, KillDue
+from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore, KillDue
 from tai42_skeleton.interactions.store.address import AskAddress
 
 

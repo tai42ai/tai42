@@ -10,8 +10,9 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
+from tai42_skeleton.operations.adapter import register_operation_route
 from tai42_skeleton.operations.checkpoints import sweep_checkpoints as _sweep_checkpoints_op
+from tai42_skeleton.operations.decorator import operation_metadata_of
 
 #: The checkpoints family's door.
 API_CHECKPOINTS_DOOR = DoorDeclaration(

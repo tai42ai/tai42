@@ -99,11 +99,27 @@ def _flow_ids(flows: list[FlowSummary]) -> str:
     return ", ".join(flow.flow_id for flow in flows)
 
 
+# The fields of a validation error that tell the fault; its ``message`` is left out, which can quote the form.
+_VALIDATION_ERROR_FIELDS = (
+    "error",
+    "error_type",
+    "line_start",
+    "line_end",
+    "column_start",
+    "column_end",
+    "pointers",
+)
+
+
 def _refuse_invalid_draft(draft: FlowCreateResult) -> None:
     if draft.validation_errors:
+        errors = [
+            {name: error[name] for name in _VALIDATION_ERROR_FIELDS if name in error}
+            for error in draft.validation_errors
+        ]
         raise ChannelDeliveryError(
             "WhatsApp created the flow draft with validation errors and it can never publish: "
-            + json.dumps(draft.validation_errors, sort_keys=True, separators=(",", ":"))[:1000]
+            + json.dumps(errors, sort_keys=True, separators=(",", ":"))[:1000]
         )
 
 
@@ -122,7 +138,7 @@ async def resolve_flow_id(
 
     Meta returns HTTP 200 for a create even when the Flow JSON is invalid: the draft
     IS created but carries ``validation_errors`` and can never publish. A non-empty
-    list is refused loudly with the full list rendered, BEFORE ``publish_flow``.
+    list is refused loudly with each error's code and place, BEFORE ``publish_flow``.
 
     That refusal — and a publish or cache failure AFTER a successful create — strands
     the draft on Meta, so the draft is best-effort deleted before re-raising the

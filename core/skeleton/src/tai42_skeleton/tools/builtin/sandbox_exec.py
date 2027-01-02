@@ -35,8 +35,8 @@ from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.byte_text import byte_count_text
 from tai42_contract.presets import PresetInputSchemaSupport
+from tai42_contract.retry import FailureState, note_failure_state
 from tai42_contract.sandbox import ExecResult, SandboxError, SandboxSessionSpec, SandboxSpecRejectedError
-from tai42_contract.tools import FailureState, note_failure_state
 
 # The base-tool argument a preset's validated structured input is delivered under.
 _PAYLOAD_ARG = "payload"

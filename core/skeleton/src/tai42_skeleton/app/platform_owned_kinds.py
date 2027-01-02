@@ -17,7 +17,7 @@ def register_platform_owned_kinds() -> None:
     from tai42_skeleton.jq_library.ownership import jq_library_file_registration
     from tai42_skeleton.operations.conversations import route_registration
     from tai42_skeleton.operations.hooks import hook_registration
-    from tai42_skeleton.operations.presets import preset_registration
+    from tai42_skeleton.operations.presets.ownership import preset_registration
     from tai42_skeleton.operations.sessions import agent_template_registration
     from tai42_skeleton.operations.trigger_links import trigger_link_registration
     from tai42_skeleton.publications.ownership import publication_registration

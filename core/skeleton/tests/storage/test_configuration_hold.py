@@ -31,9 +31,9 @@ from tai42_skeleton.access_control.role_apply import hold_role_condition_files
 from tai42_skeleton.app import instance, template_delete_referees
 from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
-from tai42_skeleton.operations import ConflictError, OperationFailedError
 from tai42_skeleton.operations import storage as storage_ops
 from tai42_skeleton.operations import templates as templates_ops
+from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
 from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.tools import holder_kinds
 

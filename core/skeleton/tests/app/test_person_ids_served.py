@@ -12,9 +12,9 @@ from urllib.parse import quote
 
 import pytest
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control.role_surface import seed_default_roles
 from tai42_skeleton.app.ownership_facet import OwnershipFacet
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._deployment_settings import turn_default_database_on
 from .._fakes.memory_versioned_store import MemoryVersionedStore

@@ -37,8 +37,7 @@ from tai42_skeleton.settings.public_base_url import public_base_url_settings
 
 if TYPE_CHECKING:
     from tai42_contract.app import DeclaredRouteMetadata
-
-    from tai42_skeleton.app.route_registry.route_action import RouteAction
+    from tai42_contract.app.facets.routing import RouteAction
 
 
 def _fastmcp_route_table(fast_mcp: object) -> list[BaseRoute] | None:

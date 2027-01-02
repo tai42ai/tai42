@@ -26,6 +26,7 @@ from tai42_skeleton.connectors.oauth.registration import RegisteredClient
 from tai42_skeleton.connectors.store.backup import export_connector_oauth_clients, import_connector_oauth_clients
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore, client_aad, open_row
 from tai42_skeleton.connectors.store.reencrypt import reencrypt_connection_tokens
+from tai42_skeleton.db.pool import skeleton_pool
 
 from .._env_gated_tiers import require_real_pg
 from .._platform_chains import apply_platform_chains
@@ -314,7 +315,7 @@ async def test_a_write_on_the_callers_connection_ends_with_its_transaction(conne
     async def ids() -> set[str]:
         return {row.client_id for row in await store.enumerate_rows() if row.connector_id == connector}
 
-    async with store._pool() as pool, pool.connection() as conn:
+    async with skeleton_pool() as pool, pool.connection() as conn:
         await store.put_manual(connector, ISSUER, "undone", "s", "client_secret_post", conn=conn)
         removed = await store.delete_manual(connector, conn=conn)
         assert removed is not None
@@ -323,7 +324,7 @@ async def test_a_write_on_the_callers_connection_ends_with_its_transaction(conne
         await conn.rollback()
     assert await ids() == {kept.client_id, dynamic.client_id}
 
-    async with store._pool() as pool, pool.connection() as conn:
+    async with skeleton_pool() as pool, pool.connection() as conn:
         assert await store.delete_for_connector(connector, conn=conn) == 2
     assert await ids() == set()
 

@@ -42,7 +42,7 @@ from tai42_kit.clients.impl.postgres import pinned_connection
 from tai42_kit.db import component_store_settings
 
 from tai42_skeleton.config.roll_holds import register_roll_hold
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.db.lock_keys import MARKETPLACE_LOCK_KEY
 from tai42_skeleton.marketplace.errors import OperationInProgressError
 

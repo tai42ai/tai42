@@ -21,9 +21,9 @@ from tai42_skeleton.conversations.thread_ids import (
     ThreadIdError,
     parse_thread_id,
 )
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations._paging import page_limit, read_cursor
-from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.conversations import (
     FailedConversationsEnvelope,
@@ -31,7 +31,7 @@ from tai42_skeleton.operations.response_models.conversations import (
     ThreadSummaryEnvelope,
     TranscriptEnvelope,
 )
-from tai42_skeleton.ownership import records_in_reach
+from tai42_skeleton.ownership.check import records_in_reach
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 from .backend import _require_backend, _thread_not_found

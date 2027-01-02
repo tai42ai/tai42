@@ -9,11 +9,11 @@ from typing import Final, Protocol
 from psycopg import AsyncConnection, AsyncCursor, sql
 from psycopg.rows import TupleRow
 from pydantic import BaseModel, ConfigDict, Field
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
-from tai42_kit.db import component_store_configured, component_store_settings
+from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.not_configured import not_configured_message
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.limits.defaults import LIFETIME_SECONDS_MAX, EnvironmentReach, NetworkReach
@@ -130,21 +130,13 @@ class PostgresPersonLimits:
 
     async def get(self, person: str) -> PersonLimitsOverride:
         """``person``'s override, in one read; empty where the person has none."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(_SELECT_ROW, (person,))
             return _override_of(await cur.fetchone())
 
     async def all_overrides(self) -> dict[str, PersonLimitsOverride]:
         """Every person's override, keyed by the person, in person order."""
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(_SELECT_ROWS)
             return {person: _override_of(columns) for person, *columns in await cur.fetchall()}
 
@@ -167,10 +159,7 @@ class PostgresPersonLimits:
         if conn is not None:
             await conn.execute(_DELETE_ROW, (person,))
             return
-        async with (
-            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-            pool.connection() as own,
-        ):
+        async with skeleton_transaction() as own:
             await own.execute(_DELETE_ROW, (person,))
 
 

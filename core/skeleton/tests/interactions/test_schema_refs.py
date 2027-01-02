@@ -26,12 +26,12 @@ from pydantic import BaseModel
 from tai42_contract.channels import Channel
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, FormShapeKind, QuestionFormat
 
-from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions.answer_check import check_answer, schema_mismatch
 from tai42_skeleton.interactions.ask.payload import normalize_schema
 from tai42_skeleton.interactions.ask.validate import _validate_channel_form
 from tai42_skeleton.interactions.form_schema import validate_channel_form_schema, validate_form_answer_schema
 from tai42_skeleton.interactions.form_shapes import scan_form_shapes
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.schema_rules import check_answer_schema_rules
 
 _REMOTE = "it names a schema outside this one, and no schema is fetched — inline it or move it under $defs"

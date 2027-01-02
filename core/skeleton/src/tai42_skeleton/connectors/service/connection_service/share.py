@@ -7,8 +7,8 @@ from tai42_contract.connectors.store import ConnectionSlotTakenError, slot_of
 
 from tai42_skeleton.connectors.providers.registry import get_connector, usable_connector
 from tai42_skeleton.connectors.runtime.locks import connection_lock
-from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.persistence import load_record_with_blob
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 from .making import slot_held
 from .persist import _persist, beside_the_private_one_text, persist_claiming_its_slot

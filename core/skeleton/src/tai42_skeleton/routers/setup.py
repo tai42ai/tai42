@@ -19,12 +19,9 @@ from tai42_contract.setup import SetupRequest
 from tai42_kit.doors import register_door
 from tai42_kit.utils.client_address import XFF_HEADER, client_bucket
 
-from tai42_skeleton.operations import (
-    ValidationRejectedError,
-    operation_metadata_of,
-    register_operation_route,
-)
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import read_json_object, register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import ValidationRejectedError
 from tai42_skeleton.operations.setup import setup_deployment as _setup_deployment_op
 
 #: The setup family's door.

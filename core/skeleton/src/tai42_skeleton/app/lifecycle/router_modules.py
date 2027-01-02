@@ -59,7 +59,7 @@ class RouterModulesMixin(LifecycleState):
         """
         from tai42_kit.db import component_store_configured
 
-        from tai42_skeleton.db import SKELETON_COMPONENT
+        from tai42_skeleton.db.discovery import SKELETON_COMPONENT
         from tai42_skeleton.marketplace.store import MarketplaceInstallStore
 
         if not component_store_configured(SKELETON_COMPONENT):

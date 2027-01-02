@@ -10,10 +10,8 @@ live Postgres. Selected without them, it fails."""
 from __future__ import annotations
 
 import pytest
-from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.connectors.store.catalog_store as catalog_store
 from tai42_skeleton.connectors.store.catalog_store import fetch_categories
 
 from .._env_gated_tiers import require_real_pg
@@ -23,12 +21,8 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def real_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+async def real_catalog() -> None:
     require_real_pg("the seeded rows")
-    # The suite-wide autouse fixture points the catalog store's ``client_ctx`` at an
-    # empty-returning fake so the offline suite never opens Postgres; this test needs the
-    # REAL seeded table, so restore the genuine pooled seam.
-    monkeypatch.setattr(catalog_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_platform_chains()
 

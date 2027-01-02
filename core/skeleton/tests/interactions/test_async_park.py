@@ -14,22 +14,20 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.interactions import (
     AnswerFormat,
-    DeliveryAddress,
     InteractionRequest,
     SuspendedInteraction,
-    reset_park_completion,
     reset_resume_continuation_tool,
-    set_park_completion,
     set_resume_continuation_tool,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_contract.tools import tool_call_frame
+from tai42_contract.tools import DeliveryAddress, reset_park_completion, set_park_completion, tool_call_frame
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import InteractionStore, ask
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 
 from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings
 

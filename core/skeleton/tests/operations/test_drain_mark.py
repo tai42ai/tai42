@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.time_testing import wait_reached
 

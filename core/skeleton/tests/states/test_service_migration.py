@@ -24,8 +24,8 @@ from tai42_contract.states.models import AttachBody, StateDeclaration, WriteOrig
 from tai42_kit.utils.data import JqBudgetExceededError
 
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import migration as migration_mod
+from tai42_skeleton.states.service.service import StatesService
 
 from .._fakes.states_gate import set_states_service_gate
 from .fake_service_store import FakeStatesStore, _FakeApp, _subject, _template_doc, states_facet_over

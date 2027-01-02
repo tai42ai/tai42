@@ -29,8 +29,10 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.operations import BadRequestError, OperationRegistry, operation_metadata_of
 from tai42_skeleton.operations import tool_extensions as tool_extension_ops
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.routers import tool_extensions as router
 
 from .._fakes.bus import FakeBus

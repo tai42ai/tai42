@@ -20,12 +20,14 @@ from tai42_contract.manifest import ApiToolsConfig
 from tai42_kit.settings import reset_all_settings
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
-from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.bus.models import LocalApplyResult, OpOutcome
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.operations import BadRequestError, NotFoundError, OperationRegistry, operation_metadata_of
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 from tai42_skeleton.operations.manifest import runtime as runtime_ops
 from tai42_skeleton.operations.manifest import sections as section_ops
 from tai42_skeleton.operations.projection import is_tier2, project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.operations.response_models.manifest import McpAdvertisedTools
 
 from ..._fakes.bus import FakeBus

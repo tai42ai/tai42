@@ -83,22 +83,22 @@ from tai42_skeleton.connectors.service.connection_service.settings import write_
 from tai42_skeleton.connectors.service.connection_service.share import write_sharing
 from tai42_skeleton.connectors.service.connection_service.start import start_connect as _service_start_connect
 from tai42_skeleton.connectors.service.connection_service.start import start_reconnect
-from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection, open_record
+from tai42_skeleton.connectors.store.redis_pg import token_store
 from tai42_skeleton.connectors.store.reencrypt import reencrypt_connection_tokens
 from tai42_skeleton.connectors.token_injection import managed_auth_of
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import (
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.operations.connection_views import record_view, stored_connection_view, stored_connection_views
+from tai42_skeleton.operations.connector_store_gate import connector_store_refusals, require_connector_store
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     NotSupportedError,
     OperationFailedError,
-    operation,
 )
-from tai42_skeleton.operations.connection_views import record_view, stored_connection_view, stored_connection_views
-from tai42_skeleton.operations.connector_store_gate import connector_store_refusals, require_connector_store
 from tai42_skeleton.operations.limits.person import NO_PRINCIPAL_ACTS
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
@@ -112,7 +112,9 @@ from tai42_skeleton.operations.response_models.connectors import (
     ConnectorReencryptResult,
     StartConnectOutcome,
 )
-from tai42_skeleton.ownership import acting_owns, check_act, owned_create, owners_write, records_permitting
+from tai42_skeleton.ownership.check import acting_owns, check_act, records_permitting
+from tai42_skeleton.ownership.owner_write import owners_write
+from tai42_skeleton.ownership.standing import owned_create
 
 logger = logging.getLogger(__name__)
 

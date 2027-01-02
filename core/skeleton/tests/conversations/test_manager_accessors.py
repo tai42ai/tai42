@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from tai42_kit.clients.base import advance_client_epoch, current_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch, current_client_epoch
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 
 from tai42_skeleton.app.retired_generations import certify_retired_generation

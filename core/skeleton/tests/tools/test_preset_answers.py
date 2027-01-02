@@ -20,8 +20,9 @@ from fastmcp.tools.base import ToolResult
 from fastmcp.utilities.types import Image
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel
+from tai42_contract.retry import RetryLevel
 from tai42_contract.secrets import SecretValue
-from tai42_contract.tools import ClientToolError, RetryLevel
+from tai42_contract.tools import ClientToolError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.instance import app

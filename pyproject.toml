@@ -144,8 +144,6 @@ ignore_names = [
     "wire_pooled_bus_client", "wired_composer_already_broken", "wired_composing",
     # Python calls a module's or a class's hook for a missing name.
     "__getattr__", "__dir__",
-    # A manifest may write the key, and one the contract's model does not name is refused.
-    "static_dir", "tools_module_title_map",
     # The manifest reads the map by a name it builds from the section's.
     "exclude_module_tools_map", "include_module_agents_map", "exclude_module_agents_map",
     # pydantic calls the method after a model is built.

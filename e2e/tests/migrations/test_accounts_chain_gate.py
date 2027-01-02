@@ -26,8 +26,8 @@ from tai42_kit.db import (
 )
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
-from tai42_skeleton.db import assert_deployment_schemas_applied, installed_plugin_entries
-from tai42_skeleton.db.discovery import platform_chains
+from tai42_skeleton.db.boot_gate import assert_deployment_schemas_applied
+from tai42_skeleton.db.discovery import discover_plugin_chains, platform_chains
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import distribution_map
 
@@ -68,7 +68,8 @@ def _manifest_loading_accounts() -> Manifest:
 @pytest.mark.usefixtures("scratch_store")
 async def test_the_schema_check_gates_the_accounts_chain_of_a_loaded_provider() -> None:
     manifest = _manifest_loading_accounts()
-    accounts_entry = next(entry for entry in installed_plugin_entries() if entry.component == _ACCOUNTS_DISTRIBUTION)
+    plugin_entries = discover_plugin_chains().entries
+    accounts_entry = next(entry for entry in plugin_entries if entry.component == _ACCOUNTS_DISTRIBUTION)
     assert Path(str(accounts_entry.migrations_dir)) == Path(tai42_accounts_postgres.__file__).parent / "migrations"
     try:
         platform = platform_chains(
@@ -85,7 +86,7 @@ async def test_the_schema_check_gates_the_accounts_chain_of_a_loaded_provider() 
         assert "skeleton:" not in message
         assert "states:" not in message
 
-        await apply_migrations(installed_plugin_entries())
+        await apply_migrations(discover_plugin_chains().entries)
         await assert_deployment_schemas_applied(manifest, distribution_map())
     finally:
         await release_loop_bound_resources()

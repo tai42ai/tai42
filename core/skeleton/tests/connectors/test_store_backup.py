@@ -1,7 +1,6 @@
 """Store-level connector backup: categories + connections SQL round-trips.
 
-Postgres is faked at the kit ``client_ctx`` seam (stateful in-memory models of
-the tables); no real database is touched.
+Postgres is faked (stateful in-memory models of the tables); no real database is touched.
 """
 
 from __future__ import annotations
@@ -18,13 +17,9 @@ from psycopg.errors import UniqueViolation
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.connectors.models import ConnectionGrant
 from tai42_contract.connectors.store import StoredConnection
-from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.postgres_testing import Query, statement_text
-from tai42_kit.clients.testing import client_ctx_by_class
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.connectors.store.backup as store_backup
-import tai42_skeleton.connectors.store.client_store as client_store
 from tai42_skeleton.backup.registry import BackupMode
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError
@@ -39,6 +34,7 @@ from tai42_skeleton.connectors.store.backup import (
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
 
+from .._fakes.skeleton_pg import serve_skeleton_pg
 from ._connections_pg import FakePg, FlakyRedis, _violation, stored, wire_store
 from .client_store_fake import FakeClientStore
 from .conftest import CID, CID2
@@ -101,6 +97,15 @@ class _FakeConn:
     async def set_autocommit(self, value: bool) -> None:
         self.autocommit = value
 
+    @asynccontextmanager
+    async def transaction(self):
+        before = dict(self._pg.categories)
+        try:
+            yield
+        except BaseException:
+            self._pg.categories = before
+            raise
+
     def cursor(self):
         return _FakeCursor(self._pg)
 
@@ -119,7 +124,7 @@ class _FakePg:
 @pytest.fixture
 def pg(monkeypatch):
     fake = _FakePg()
-    monkeypatch.setattr(store_backup, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
+    serve_skeleton_pg(monkeypatch, fake, "connector_category")
     return fake
 
 
@@ -458,7 +463,7 @@ async def test_a_restore_that_fails_midway_leaves_no_client_row(client_store_fak
         for name in ("a", "b", "c")
     ]
     table = _ClientsTable(fails_at=3)
-    monkeypatch.setattr(client_store, "client_ctx", client_ctx_by_class({PostgresClient: table}))
+    serve_skeleton_pg(monkeypatch, table, "connector_oauth_clients")
 
     with pytest.raises(ConnectionError, match="the database went away"):
         await ConnectorClientStore().restore(rows, overwrite=False)

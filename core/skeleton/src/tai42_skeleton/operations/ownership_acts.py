@@ -27,7 +27,8 @@ from tai42_contract.ownership import (
 )
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.ownership import check_share_with, owners_upsert, owners_write
+from tai42_skeleton.ownership.check import check_share_with
+from tai42_skeleton.ownership.owner_write import owners_upsert, owners_write
 
 #: Whom a record is shared with: named principals, or ``*``, the whole deployment.
 ShareWith = Annotated[list[PrincipalId], Field(min_length=1)] | Literal["*"]

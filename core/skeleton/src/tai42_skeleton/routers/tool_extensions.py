@@ -45,8 +45,9 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import read_json_object, register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.tool_extensions import get_tool_extensions as _get_tool_extensions_op
 from tai42_skeleton.operations.tool_extensions import modify_tool_extension_combos as _modify_tool_extension_combos_op
 from tai42_skeleton.operations.tool_extensions import set_tool_extensions as _set_tool_extensions_op

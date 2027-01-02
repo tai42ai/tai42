@@ -15,14 +15,14 @@ from tai42_contract.states.errors import StatesNotConfiguredError
 from tai42_contract.states.models import CompletedOrigin, StateBatchWrite, StateSubject, WriteOrigin
 from tai42_kit.utils.keyset_paging import pack_cursor
 
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations import states_outbox as ops
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     ValidationRejectedError,
 )
-from tai42_skeleton.operations import states_outbox as ops
 from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxRow, OutboxSubject, RowStatus
 from tai42_skeleton.states.service.pending_saves import RetryOutcome
 

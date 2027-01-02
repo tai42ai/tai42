@@ -12,7 +12,7 @@ from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.operations._broadcast import fleet_fanout
 
 if TYPE_CHECKING:

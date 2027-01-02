@@ -25,8 +25,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
-import tai42_skeleton.db.transactions as transactions_module
-import tai42_skeleton.tool_meta.store as tool_meta_store
+import tai42_skeleton.db.pool as pool_module
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
@@ -37,11 +36,8 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresToolMetaStore, str]]:
+async def real_store() -> AsyncIterator[tuple[PostgresToolMetaStore, str]]:
     require_real_pg("the FKs + composite unique")
-    # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory fake;
-    # seeding needs the REAL durable store, so restore the genuine pooled seam.
-    monkeypatch.setattr(tool_meta_store, "client_ctx", client_ctx)
     reset_all_settings()
     await apply_platform_chains()
     token = uuid.uuid4().hex[:12]
@@ -159,7 +155,7 @@ async def test_an_export_reads_folders_and_rows_as_one_snapshot(
 
         async def execute(self, query: Any, *args: Any, **kwargs: Any) -> Any:
             answered = await super().execute(query, *args, **kwargs)
-            if not made and "FROM tool_folders" in str(query):
+            if "created_at FROM tool_folders" in str(query):
                 folder = await store.create_folder(f"new-{token}")
                 await store.upsert_meta(f"{token}-filed", display_name=None, folder_id=folder.id, tags=[], hidden=None)
                 made.append(folder.id)
@@ -171,7 +167,7 @@ async def test_an_export_reads_folders_and_rows_as_one_snapshot(
             monkeypatch.setattr(conn, "cursor_factory", _FilingBetweenTheReads)
             yield _OneConnection(conn)
 
-    monkeypatch.setattr(transactions_module, "client_ctx", exporting_ctx)
+    monkeypatch.setattr(pool_module, "client_ctx", exporting_ctx)
 
     payload = await export_tool_meta()
 

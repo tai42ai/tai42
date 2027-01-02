@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue, mask_secrets
 
-from tai42_kit.utils.data.argument_schema import ArgumentSchema, PlaceReading
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema, PlaceReading
 
 if TYPE_CHECKING:
     from fastmcp.tools import Tool

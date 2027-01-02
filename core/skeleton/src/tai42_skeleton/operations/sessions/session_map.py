@@ -13,8 +13,9 @@ from typing import Final
 
 from tai42_contract.sessions import SessionOrigin, SessionOriginKind, SessionOriginRecord
 
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.sessions.ended import has_ended
-from tai42_skeleton.sessions.store import read_record, sessions_read
+from tai42_skeleton.sessions.store import read_record
 from tai42_skeleton.sessions.writes import SessionWrite
 
 _ENTRY_SQL: Final = "SELECT session_id FROM session_map WHERE kind = %s AND name = %s AND key = %s"
@@ -41,7 +42,7 @@ class RecordKeyClaim:
 
 async def map_entry(kind: SessionOriginKind, name: str, key: str) -> str | None:
     """The session the entry of ``(kind, name, key)`` names, or ``None`` where the map holds none."""
-    async with sessions_read() as conn:
+    async with skeleton_reading(None) as conn:
         cursor = await conn.execute(_ENTRY_SQL, (kind, name, key))
         row = await cursor.fetchone()
     return None if row is None else str(row[0])

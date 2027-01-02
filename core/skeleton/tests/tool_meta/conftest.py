@@ -2,8 +2,7 @@
 
 ``FakeToolMetaPg`` models the two tables the overlay store touches
 (``tool_folders`` — a tree of real folder entities, and ``tool_meta`` — a per-tool
-overlay row) and interprets the store's EXACT SQL by normalized text,
-monkeypatched in over the pooled ``client_ctx`` so the REAL
+overlay row) and interprets the store's EXACT SQL by normalized text, so the REAL
 :class:`~tai42_skeleton.tool_meta.store.PostgresToolMetaStore` runs against it with
 no live database. It is faithful to the Postgres semantics the store leans on:
 
@@ -32,25 +31,23 @@ from __future__ import annotations
 
 import copy
 import uuid
-from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from fastmcp.tools import Tool
 from psycopg.errors import InFailedSqlTransaction, InvalidTextRepresentation, UniqueViolation
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.clients.testing import client_ctx_by_class
 
-import tai42_skeleton.tool_meta.store as store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 from tai42_skeleton.tools.binding.surface import add_surface_tool
 
-from .._fakes.client_ctx import serve_fake_postgres
+from .._deployment_settings import turn_default_database_on
 from .._fakes.mcp_surface import clean_server
+from .._fakes.skeleton_pg import serve_skeleton_pg
 
 __all__ = ["clean_server"]
+
+TOOL_META_TABLES: Final = ("tool_folders", "tool_meta")
 
 
 def _uuid_param(value: str) -> str:
@@ -265,15 +262,6 @@ class _FakeConn:
         return _FakeCursor(self)
 
 
-class _FakePool:
-    def __init__(self, pg: FakeToolMetaPg) -> None:
-        self._pg = pg
-
-    @asynccontextmanager
-    async def connection(self):
-        yield _FakeConn(self._pg)
-
-
 class FakeToolMetaPg:
     """In-memory ``tool_folders`` + ``tool_meta`` the store's SQL runs against."""
 
@@ -281,7 +269,7 @@ class FakeToolMetaPg:
         self.folders: dict[str, dict[str, Any]] = {}
         self.meta: dict[str, dict[str, Any]] = {}
 
-    def new_connection(self) -> _FakeConn:
+    def connection(self) -> _FakeConn:
         return _FakeConn(self)
 
     def new_folder_id(self) -> str:
@@ -312,15 +300,11 @@ class FakeToolMetaPg:
         )
 
 
-def make_pg_ctx(pg: FakeToolMetaPg) -> Callable[..., AbstractAsyncContextManager[_FakePool]]:
-    """A ``client_ctx`` stand-in yielding a fake pool over ``pg`` for a ``PostgresClient``."""
-    return client_ctx_by_class({PostgresClient: _FakePool(pg)})
-
-
 def serve_fake_tool_meta_pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
-    """A fresh ``FakeToolMetaPg`` served as the tool-meta store's Postgres, the default database turned on."""
+    """A fresh ``FakeToolMetaPg`` served as the overlay's tables, the default database turned on."""
+    turn_default_database_on(monkeypatch)
     fake = FakeToolMetaPg()
-    serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
+    serve_skeleton_pg(monkeypatch, fake, *TOOL_META_TABLES)
     return fake
 
 

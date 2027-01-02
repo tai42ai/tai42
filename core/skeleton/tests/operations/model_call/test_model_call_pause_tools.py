@@ -19,7 +19,7 @@ from tai42_contract.interactions import (
 from tai42_contract.tools import TOOL_META_HIDDEN, TOOL_META_PAUSES, TOOL_META_RUN_KIND
 from tai42_kit.interactions.park_marker import suspended_interaction_marker
 
-from tai42_skeleton.operations import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.model_call.names import (
     MODEL_CALL_CHAIN_DELIVERY_TOOL,
     MODEL_CALL_RESUME_TOOL,

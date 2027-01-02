@@ -27,10 +27,13 @@ from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError, OperationFailedError
 from tai42_skeleton.operations import hooks as hooks_ops
-from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations import schedules as schedules_ops
+from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.read import list_versions
+from tai42_skeleton.operations.presets.validate import validate_preset, validate_version
+from tai42_skeleton.operations.presets.versions import rollback_preset, save_version
 from tai42_skeleton.operations.reference_graph import ExtractorFaultError, kwargs_references
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 
@@ -89,11 +92,11 @@ def store(monkeypatch: pytest.MonkeyPatch) -> StoredFilesStorage:
 
 
 async def _versions(name: str) -> list[int]:
-    return [row["version"] for row in await preset_ops.list_versions(name=name)]
+    return [row["version"] for row in await list_versions(name=name)]
 
 
 async def _save(name: str, **over: Any) -> dict[str, Any]:
-    return await preset_ops.save_version(
+    return await save_version(
         name=name,
         **over,
     )
@@ -112,7 +115,7 @@ def test_a_missing_schema_id_is_refused_before_the_render_at_create(versioning_p
     async def body() -> None:
         assert await _refused(_create("p", output_schema={"id": "schemas/missing"})) == _SCHEMA_MISS
         assert not await preset_stored("p")
-        verdict = await preset_ops.validate_preset(
+        verdict = await validate_preset(
             name="p",
             base_tool="weather",
             description="d",
@@ -130,7 +133,7 @@ def test_a_map_including_an_absent_file_under_ignore_missing_is_stored(versionin
             "input_schema": {"type": "object"},
             field: TemplatedText(content="{% include 'maps/absent' ignore missing %}."),
         }
-        await preset_ops.create_preset(
+        await create_preset(
             name="p",
             base_tool="payload_echo",
             description="d",
@@ -140,7 +143,7 @@ def test_a_map_including_an_absent_file_under_ignore_missing_is_stored(versionin
             **fields,
         )
         await _save("p", **fields)
-        await preset_ops.rollback_preset(name="p", version=1)
+        await rollback_preset(name="p", version=1)
         assert await _versions("p") == [1, 2]
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -159,7 +162,7 @@ def test_a_missing_schema_id_is_refused_at_save_version_and_validate(versioning_
         await _create("p", output_schema={"id": "schemas/out"})
         assert await _refused(_save("p", output_schema={"id": "schemas/missing"})) == _SCHEMA_MISS
         assert await _versions("p") == [1]
-        verdict = await preset_ops.validate_version(name="p", output_schema={"id": "schemas/missing"})
+        verdict = await validate_version(name="p", output_schema={"id": "schemas/missing"})
         assert verdict == {"valid": False, "error": _SCHEMA_MISS}
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -171,7 +174,7 @@ def test_a_rollback_to_a_version_whose_schema_id_is_gone_is_refused(versioning_p
         await _create("p", output_schema={"id": "schemas/missing"})
         await _save("p", output_schema=None)
         await store.delete("schemas/missing")
-        assert await _refused(preset_ops.rollback_preset(name="p", version=1)) == _SCHEMA_MISS
+        assert await _refused(rollback_preset(name="p", version=1)) == _SCHEMA_MISS
         assert (await instance.app.presets.store.get_preset("p")).active_version == 2
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -219,7 +222,7 @@ def test_the_hook_and_schedule_doors_read_a_declared_extractor(versioning_pg, st
 def test_a_template_extractor_value_error_is_a_400(versioning_pg, store) -> None:
     async def body() -> None:
         assert await _refused(_create("p", base_tool="jq_shape_tool")) == "graph must be an object"
-        verdict = await preset_ops.validate_preset(name="p", base_tool="jq_shape_tool", description="d")
+        verdict = await validate_preset(name="p", base_tool="jq_shape_tool", description="d")
         assert verdict == {"valid": False, "error": "graph must be an object"}
 
     run_within(instance.app.app_context(_manifest()), body)
@@ -256,9 +259,7 @@ def test_a_saved_model_call_naming_a_missing_prompt_is_refused(versioning_pg, st
         missing = {"instructions": {"id": "prompts/missing"}}
         assert await _refused(_create("p", base_tool="model_call", fixed_kwargs=missing)) == _PROMPT_MISS
         assert not await preset_stored("p")
-        verdict = await preset_ops.validate_preset(
-            name="p", base_tool="model_call", description="d", fixed_kwargs=missing
-        )
+        verdict = await validate_preset(name="p", base_tool="model_call", description="d", fixed_kwargs=missing)
         assert verdict == {"valid": False, "error": _PROMPT_MISS}
         await _create("p", base_tool="model_call")
         assert await _refused(_save("p", fixed_kwargs=missing)) == _PROMPT_MISS
@@ -273,7 +274,7 @@ def test_a_saved_model_call_rollback_to_a_gone_prompt_is_refused(versioning_pg, 
         await _create("p", base_tool="model_call", fixed_kwargs={"instructions": {"id": "prompts/missing"}})
         await _save("p", fixed_kwargs={})
         await store.delete("prompts/missing")
-        assert await _refused(preset_ops.rollback_preset(name="p", version=1)) == _PROMPT_MISS
+        assert await _refused(rollback_preset(name="p", version=1)) == _PROMPT_MISS
 
     run_within(instance.app.app_context(_manifest()), body)
 
@@ -332,9 +333,7 @@ def test_a_branch_tools_own_template_field_is_read_at_every_door(
         assert await hooks_manager.list_hooks() == {}
         assert scheduled == []
         assert await _refused(_create("p", base_tool="echo_jqpass", fixed_kwargs=blob)) == _JQ_MISS
-        verdict = await preset_ops.validate_preset(
-            name="p", base_tool="echo_jqpass", description="d", fixed_kwargs=blob
-        )
+        verdict = await validate_preset(name="p", base_tool="echo_jqpass", description="d", fixed_kwargs=blob)
         assert verdict == {"valid": False, "error": _JQ_MISS}
         store.stage_stored_file("jq/missing", b".")
         await hooks_ops.register_hook(
@@ -356,7 +355,7 @@ def test_a_branch_preset_save_version_and_rollback_read_its_own_field(versioning
         await _save("p", fixed_kwargs=blob)
         await _save("p", fixed_kwargs={})
         await store.delete("jq/missing")
-        assert await _refused(preset_ops.rollback_preset(name="p", version=2)) == _JQ_MISS
+        assert await _refused(rollback_preset(name="p", version=2)) == _JQ_MISS
 
     run_within(instance.app.app_context(_manifest()), body)
 
@@ -477,7 +476,7 @@ _CRON = CrontabCadence(minute="0", hour="9")
 
 
 async def _prompted(input_schema: dict[str, Any], input_map: str, extensions: list[list[ExtensionElement]]) -> None:
-    await preset_ops.create_preset(
+    await create_preset(
         name="prompted",
         base_tool="render_prompt",
         description="d",

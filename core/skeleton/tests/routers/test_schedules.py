@@ -18,9 +18,9 @@ from tai42_contract.app import tai42_app
 from tai42_contract.backend import CrontabCadence
 
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.routers import schedules as router
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from .._fakes.tool_hand_over import visit_handed_over
 from .._http_requests import http_request, path_params_request

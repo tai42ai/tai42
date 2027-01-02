@@ -7,7 +7,7 @@ import asyncio
 import pytest
 from tai42_contract.connectors.installed import InstalledConnector
 
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.manifest.refusals import InvalidManifestError

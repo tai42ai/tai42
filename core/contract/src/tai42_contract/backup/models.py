@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from tai42_contract.app.responses import AwaitingWorker, FanoutSummary, RecycleRoll
+from tai42_contract.responses import AwaitingWorker, FanoutSummary, RecycleRoll
 
 
 class BackupSectionInfo(BaseModel):

@@ -9,11 +9,13 @@ from tai42_contract.manifest import ApiToolsConfig
 
 from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.app.route_registry.scan import _SpecApp as SpecApp
-from tai42_skeleton.operations import OperationRegistry, operation, operation_metadata_of, project_operations
 from tai42_skeleton.operations.adapter import register_operation_route
 from tai42_skeleton.operations.backend import fleet_reload_config
 from tai42_skeleton.operations.config import reload_config, write_env
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.manifest.secret_env import set_mcp_secret_env
+from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.operations.settings_profiles import apply_profile
 
 from .._fakes.projected_tools import ProjectedToolsRecorder

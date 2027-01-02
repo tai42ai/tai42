@@ -61,7 +61,7 @@ from tai42_skeleton.conversations.turn.intake import accept
 from tai42_skeleton.conversations.turn.routing import _masks_reply, resolve_thread_id
 from tai42_skeleton.hooks import manager_reach
 from tai42_skeleton.hooks.runs.models import OwnedRecordName
-from tai42_skeleton.interactions import InteractionStore, callback_claim, continuation_due, continuation_frame
+from tai42_skeleton.interactions import callback_claim, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions import reaper as reaper_module
@@ -71,7 +71,8 @@ from tai42_skeleton.interactions.ask import wait as wait_module
 from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.shape import AskShape
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
-from tai42_skeleton.interactions.reaction import SubmittedCheckRejectedError, react
+from tai42_skeleton.interactions.declined_submit import SubmittedCheckRejectedError
+from tai42_skeleton.interactions.reaction import react
 from tai42_skeleton.interactions.session_ask import (
     AnsweredAddress,
     SessionAskPlace,
@@ -79,6 +80,7 @@ from tai42_skeleton.interactions.session_ask import (
     draft_session_ask,
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as interaction_ops
 
@@ -1571,7 +1573,7 @@ def _check_refuses(monkeypatch: pytest.MonkeyPatch, errors: dict[str, str]) -> N
     """Have the form's submit check refuse every submission with ``errors``."""
 
     async def refuse(*_args: Any) -> None:
-        raise SubmittedCheckRejectedError(errors)
+        raise SubmittedCheckRejectedError("i1", errors)
 
     monkeypatch.setattr(callback_claim, "enforce_submitted_check", refuse)
 

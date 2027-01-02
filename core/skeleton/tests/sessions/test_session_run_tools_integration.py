@@ -28,8 +28,8 @@ from tai42_skeleton.interactions.ask.prepared import AskDraft
 from tai42_skeleton.interactions.asker_context import session_asker
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.operations import OperationRegistry
 from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.operations.sessions import send_session_input, turn_wait
 from tai42_skeleton.operations.sessions.input_seam import deliver_input
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR

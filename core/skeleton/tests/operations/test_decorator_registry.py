@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.operations import OperationRegistry, operation
-from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.decorator import operation, operation_metadata_of
 from tai42_skeleton.operations.errors import NotFoundError
+from tai42_skeleton.operations.registry import OperationRegistry
 
 from .._operation_faces import faced_operation
 
@@ -125,7 +125,7 @@ def test_reregister_replays_a_stable_snapshot_without_reimporting_leaves():
     projection reads."""
     import sys
 
-    from tai42_skeleton.operations import operation_leaf_modules, reregister_operations
+    from tai42_skeleton.operations.registration import operation_leaf_modules, reregister_operations
     from tai42_skeleton.operations.registry import operation_registry
 
     # Prime the snapshot: the first call re-imports the leaves; every later call replays.

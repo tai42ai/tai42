@@ -85,6 +85,6 @@ class AcPolicyStore:
 
 def ac_policy_store() -> AcPolicyStore:
     """Build the active access-control-policy view over the generic store."""
-    from tai42_skeleton.versioning import versioned_store
+    from tai42_skeleton.versioning.store import versioned_store
 
     return AcPolicyStore(versioned_store())

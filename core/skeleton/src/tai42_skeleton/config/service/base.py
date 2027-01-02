@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from fastmcp.tools.base import Tool
     from tai42_contract.manifest import ExtensionElement
 
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
     from tai42_skeleton.config.service.results import (

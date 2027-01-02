@@ -33,7 +33,8 @@ from tai42_skeleton.app.sub_mcp_app import (
     sub_mcp_mount_url,
     validate_registration,
 )
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError
 from tai42_skeleton.operations.response_models.sub_mcp import (
     SubMcpMapListing,
     SubMcpRegistrationResult,

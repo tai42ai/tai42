@@ -27,7 +27,7 @@ class _FakeTools:
         self._names = names
 
     async def get_tool(self, key: str) -> object:
-        from tai42_skeleton.tools.binding import UnknownToolError
+        from tai42_skeleton.tools.binding.errors import UnknownToolError
 
         if key not in self._names:
             raise UnknownToolError(key)

@@ -15,8 +15,8 @@ from tai42_contract.presets import PresetBody
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body, target_bind_refusal_lines
-from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations.caller_view import NamedRecord, caller_view
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.reference_graph import composing_closure, routes_bound_to
 from tai42_skeleton.presets.candidate_scope import candidate_bodies
 from tai42_skeleton.tools.binding.branch import added_branch_names, branch_names

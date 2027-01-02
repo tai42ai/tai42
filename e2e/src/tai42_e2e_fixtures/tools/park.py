@@ -57,7 +57,7 @@ async def e2e_async_park_driver(
     from datetime import UTC, datetime, timedelta
 
     from tai42_skeleton.authz.execution_identity import get_execution_identity
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     bound = get_execution_identity()
     with driving_as(continuation="e2e_async_resume"):
@@ -169,7 +169,7 @@ async def e2e_async_multipark_driver(
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
     from tai42_skeleton.authz.execution_identity import get_execution_identity
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     bound = get_execution_identity()
     assert bound is not None  # the async park refuses a run with no bound identity
@@ -280,7 +280,7 @@ async def e2e_model_call_async_ask(question: str, expiry_seconds: float, on_expi
     from datetime import UTC, datetime, timedelta
 
     from tai42_skeleton.authz.execution_identity import get_execution_identity
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     bound = get_execution_identity()
     expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
@@ -305,7 +305,7 @@ async def e2e_undeclared_park(question: str, expiry_seconds: float) -> object:
     from datetime import UTC, datetime, timedelta
 
     from tai42_contract.interactions import get_resume_continuation_tool
-    from tai42_skeleton.interactions import ask
+    from tai42_skeleton.interactions.helper import ask
 
     binding: AbstractContextManager[None] = (
         driving_as(continuation="e2e_async_resume") if get_resume_continuation_tool() is None else nullcontext()
@@ -353,7 +353,8 @@ async def e2e_expire_park(interaction_id: str) -> dict:
 
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
-    from tai42_skeleton.interactions import InteractionStore, interactions_settings
+    from tai42_skeleton.interactions.settings import interactions_settings
+    from tai42_skeleton.interactions.store import InteractionStore
 
     settings = interactions_settings()
     store = InteractionStore(settings.key_prefix)
@@ -403,7 +404,8 @@ async def e2e_lapse_park(interaction_id: str) -> dict:
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
     from tai42_kit.clients.redis_text import redis_key_text, redis_text
-    from tai42_skeleton.interactions import InteractionStore, interactions_settings
+    from tai42_skeleton.interactions.settings import interactions_settings
+    from tai42_skeleton.interactions.store import InteractionStore
     from tai42_skeleton.interactions.store.records import iter_subject_keys
 
     settings = interactions_settings()

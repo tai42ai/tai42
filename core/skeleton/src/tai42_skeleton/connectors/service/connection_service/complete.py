@@ -30,7 +30,8 @@ from tai42_skeleton.connectors.oauth.discovery import same_issuer
 from tai42_skeleton.connectors.providers.registry import ConnectorEntry, usable_connector
 from tai42_skeleton.connectors.store import client_store
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_connection
-from tai42_skeleton.ownership import owned_writes, owners_write
+from tai42_skeleton.ownership.owner_write import owners_write
+from tai42_skeleton.ownership.standing import owned_writes
 
 from .connect_ask import complete_connect_ask
 from .listing import list_the_acts_entries

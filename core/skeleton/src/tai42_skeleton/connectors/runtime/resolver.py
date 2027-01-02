@@ -43,8 +43,8 @@ from tai42_skeleton.connectors.providers.registry import (
 )
 from tai42_skeleton.connectors.runtime.refresh import ConnectorStateRefusedError, serve_record
 from tai42_skeleton.connectors.shared_setting import missing_refusal, require_shared
-from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.persistence import ConnectionNotFoundError, load_as_stored, open_record
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 
 class SeveralConnectionsHeldError(ConnectionRefusedByResolverError):

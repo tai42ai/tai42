@@ -14,9 +14,12 @@ from tai42_skeleton.access_control import management
 from tai42_skeleton.app import instance
 from tai42_skeleton.config.service.selection_holders import unpick_holders
 from tai42_skeleton.media_formats.referees import media_conversion_referee
-from tai42_skeleton.operations import ConflictError
-from tai42_skeleton.operations import presets as preset_ops
+from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.holders import JudgedConfig, account_end_holders, served_names
+from tai42_skeleton.operations.presets.create import create_preset
+from tai42_skeleton.operations.presets.delete import delete_preset
+from tai42_skeleton.operations.presets.read import preset_referees
+from tai42_skeleton.operations.presets.rename import rename_preset
 from tai42_skeleton.operations.reference_graph import StoredPresets
 from tai42_skeleton.ownership.end_rows import RemovedNames
 
@@ -252,16 +255,16 @@ def test_a_preset_a_conversion_names_is_not_renamed_or_deleted_and_the_preview_s
 ) -> None:
     async def act() -> None:
         if action == "rename":
-            await preset_ops.rename_preset(name="p", new_name="p2")
+            await rename_preset(name="p", new_name="p2")
         else:
-            await preset_ops.delete_preset("p")
+            await delete_preset("p")
 
     async def body() -> None:
-        await preset_ops.create_preset(
+        await create_preset(
             name="p", base_tool="vault", description="d", fixed_kwargs={}, extensions=[["exta"]], output_schema=None
         )
         serve_conversions(monkeypatch, conversion(owner, held))
-        preview = await preset_ops.preset_referees(name="p", action=action)
+        preview = await preset_referees(name="p", action=action)
         assert [holder["summary"] for holder in preview["holders"]] == [told.format(held)]
         with pytest.raises(ConflictError) as caught:
             await act()

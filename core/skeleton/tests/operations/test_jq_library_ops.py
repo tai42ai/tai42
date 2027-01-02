@@ -19,7 +19,7 @@ from tai42_contract.tools import ReferenceHolder
 from tai42_kit.utils.data.jq_errors import JqProgramError
 
 import tai42_skeleton.operations.state_templates as template_ops
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotSupportedError, ValidationRejectedError
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotSupportedError, ValidationRejectedError
 from tai42_skeleton.operations.jq_library import put_jq_library_files
 from tai42_skeleton.operations.template_door import template_door
 

@@ -12,7 +12,8 @@ from pydantic import ValidationError
 from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse, MediaItem
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.interactions import InteractionStore, ask
+from tai42_skeleton.interactions.helper import ask
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.operations.response_models.interactions import InteractionWindow
@@ -117,7 +118,7 @@ async def test_list_add_carries_media(wired):
 
 
 async def test_list_pages_by_cursor_bounds_and_caps(wired):
-    from tai42_skeleton.operations import BadRequestError
+    from tai42_skeleton.operations.errors import BadRequestError
 
     for i in range(3):
         await _seed_addressed(wired, f"p{i}", f"g{i}", None)
@@ -190,7 +191,7 @@ async def test_a_question_added_to_a_listed_group_between_pages_repeats_none(wir
 
 
 async def test_list_off_store_answers_empty_page(wired, monkeypatch):
-    from tai42_skeleton.operations import BadRequestError
+    from tai42_skeleton.operations.errors import BadRequestError
 
     monkeypatch.setattr(ops, "interactions_store_configured", lambda: False)
     with _identity(user_id="op1", is_admin=True):

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from tai42_contract.secrets import mask_secrets
-from tai42_kit.utils.data.argument_schema import ArgumentSchema
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema
 
 from tai42_skeleton.app.instance import app
 

@@ -53,12 +53,8 @@ from tai42_skeleton.connectors.oauth import state
 from tai42_skeleton.connectors.oauth.authorization import OAuthAuthorizationCancelledError
 from tai42_skeleton.connectors.oauth.redirect import compute_deployment_origin
 from tai42_skeleton.connectors.service.connection_service.complete import FLOW_GONE, complete_connect
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import (
-    operation_metadata_of,
-    register_operation_route,
-)
-from tai42_skeleton.operations.adapter import read_body, read_query_int
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.operations.adapter import read_body, read_query_int, register_operation_route
 from tai42_skeleton.operations.connections import confirm_ask as _confirm_ask_op
 from tai42_skeleton.operations.connections import disconnect as _disconnect_op
 from tai42_skeleton.operations.connections import get_connection as _get_connection_op
@@ -72,6 +68,7 @@ from tai42_skeleton.operations.connections import set_connection_settings as _se
 from tai42_skeleton.operations.connections import share_connection as _share_connection_op
 from tai42_skeleton.operations.connections import start_connect as _start_connect_op
 from tai42_skeleton.operations.connections import unshare_connection as _unshare_connection_op
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import OperationError
 from tai42_skeleton.operations.ownership_acts import ShareRequest
 

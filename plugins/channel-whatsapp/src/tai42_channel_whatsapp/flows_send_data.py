@@ -220,17 +220,22 @@ def field_init_value(name: str, prop: dict[str, Any], values: dict[str, Any]) ->
     prop_type = prop.get("type") if isinstance(prop, dict) else None
     raw = values.get(name)
     if raw is not None:
-        if is_date_field(prop) and not is_iso_date(raw):
-            raise ChannelInputError(
-                f"form property {name!r}: a date field prefill must be a 'YYYY-MM-DD' string "
-                f"(the shape Meta's date picker sets and returns), got {raw!r}"
-            )
+        if is_date_field(prop):
+            _require_iso_date(name, raw)
         return _control_value(prop, raw)
     if chips_single_pick(prop):
         return []
     if draws_boolean_radio(prop):
         return ""
     return [] if prop_type == "array" else False if prop_type == "boolean" else ""
+
+
+def _require_iso_date(name: str, raw: Any) -> None:
+    if not is_iso_date(raw):
+        raise ChannelInputError(
+            f"form property {name!r}: a date field prefill must be a 'YYYY-MM-DD' string "
+            "(the shape Meta's date picker sets and returns)"
+        )
 
 
 def range_init_value(start: str, end: str, values: dict[str, Any]) -> dict[str, str]:
@@ -245,11 +250,7 @@ def range_init_value(start: str, end: str, values: dict[str, Any]) -> dict[str, 
         raw = values.get(name)
         if raw is None:
             return ""
-        if not is_iso_date(raw):
-            raise ChannelInputError(
-                f"form property {name!r}: a date field prefill must be a 'YYYY-MM-DD' string "
-                f"(the shape Meta's date picker sets and returns), got {raw!r}"
-            )
+        _require_iso_date(name, raw)
         return raw
 
     return {"start-date": _date_member(start), "end-date": _date_member(end)}

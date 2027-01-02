@@ -20,7 +20,7 @@ from ._credential_app import DOORS, AppHarness, bound
 def test_reload_config_refreshes_env_and_reinitializes(monkeypatch):
     import os
 
-    from tai42_kit.clients.base import current_client_epoch
+    from tai42_kit.client_epoch import current_client_epoch
 
     from tai42_skeleton.app.reload_gate import reload_gate
 
@@ -78,7 +78,7 @@ def test_reload_config_drops_env_keys_removed_from_source(monkeypatch):
 
 
 def test_reload_config_without_a_stored_env_builds_on_an_empty_one(monkeypatch):
-    from tai42_kit.clients.base import current_client_epoch
+    from tai42_kit.client_epoch import current_client_epoch
 
     from tai42_skeleton.app.reload_gate import reload_gate
 

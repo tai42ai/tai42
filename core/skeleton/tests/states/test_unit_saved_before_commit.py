@@ -26,7 +26,7 @@ from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .conftest import FakeStatesPg, ProbeKind
 

@@ -9,15 +9,15 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.app.responses import RecycleRoll
 from tai42_contract.backup import BackupSectionReport
+from tai42_contract.responses import RecycleRoll
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.bus.models import LocalApplyResult, OpOutcome
 from tai42_skeleton.backup.registry import BackupRegistry, _empty_report
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations import backup as backup_operations
 from tai42_skeleton.operations.backup import import_backup
+from tai42_skeleton.operations.errors import BadRequestError
 
 from .._fakes.bus import FakeBus
 from .._fakes.projected_tools import projected_operation_tools
@@ -320,7 +320,7 @@ def _writer_moved_decision(writer: Any) -> Any:
 async def test_the_env_section_restore_reports_the_recycle_roll_its_env_change_ran(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import FleetResult, WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
     from tai42_skeleton.backup import sections
     from tai42_skeleton.config.service.results import ApplyResult
@@ -356,9 +356,9 @@ async def test_the_env_section_restore_reports_the_recycle_roll_its_env_change_r
 async def test_the_env_section_restore_reports_the_workers_still_awaiting_a_respawn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tai42_contract.app.responses import AwaitingWorker
+    from tai42_contract.responses import AwaitingWorker
 
-    from tai42_skeleton.app.bus import FleetResult, WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import FleetResult, WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import TIMED_OUT, RecycleReport, RecycleRow, RecycleStop
     from tai42_skeleton.backup import sections
     from tai42_skeleton.config.service.results import ApplyResult
@@ -397,7 +397,7 @@ async def test_the_env_section_restore_reports_the_workers_still_awaiting_a_resp
 
 def _converged_roll() -> Any:
     """A roll that converged on ``backend-1`` with the writer ``serve-writer`` needing its own restart."""
-    from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerIdentity, WorkerKind
     from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
     from tai42_skeleton.config.recycle_roll import RollOutcome
 
@@ -433,7 +433,7 @@ def _owe_writer_exit(change: str) -> None:
 
 def _landed_but_unpropagated(op_name: str) -> Any:
     """The error of a change that landed, whose roll converged armed, and whose fleet propagation failed."""
-    from tai42_skeleton.app.bus import FleetResult
+    from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
     cause = ConnectionError("bus lost mid-broadcast")
@@ -492,7 +492,7 @@ async def test_an_env_section_whose_change_landed_but_did_not_propagate_reports_
 async def test_the_manifest_section_restore_reports_the_recycle_roll_its_change_ran(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tai42_skeleton.app.bus import FleetResult
+    from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.backup import sections
     from tai42_skeleton.config.service.results import ApplyResult
 
@@ -541,7 +541,8 @@ async def test_a_projected_env_restore_whose_roll_owes_the_writers_exit_runs_it_
     from tai42_contract.manifest import ApiToolsConfig
 
     from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON
-    from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
+    from tai42_skeleton.operations.decorator import operation_metadata_of
+    from tai42_skeleton.operations.registry import OperationRegistry
 
     roll = _roll("recycled", "self-deferred")
 

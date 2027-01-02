@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import pytest
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 
 from tai42_e2e import Infra, StackResources, wait_for, wait_for_async
 from tai42_e2e.booting import boot_stack

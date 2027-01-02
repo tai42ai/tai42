@@ -14,7 +14,7 @@ from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.monitoring import NoOpWriter
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 

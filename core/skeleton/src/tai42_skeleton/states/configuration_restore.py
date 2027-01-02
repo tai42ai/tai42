@@ -82,7 +82,7 @@ from tai42_skeleton.storage.references import assert_templates_recorded
 from tai42_skeleton.template.stored_uses import held_by
 
 if TYPE_CHECKING:
-    from tai42_skeleton.states.service import StatesService
+    from tai42_skeleton.states.service.service import StatesService
 
 # What a malformed or refused row raises: the state store's own error family plus the shape errors
 # a hand-edited payload produces.

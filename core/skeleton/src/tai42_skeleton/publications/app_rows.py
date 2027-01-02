@@ -9,20 +9,20 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final, Literal, LiteralString
+from typing import Final, Literal, LiteralString
 
 from psycopg import sql
 from psycopg.errors import ForeignKeyViolation
 from tai42_contract.errors import UnavailableError
 from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.publications import PUBLICATION_KIND
-from tai42_kit.clients.impl.postgres import read_connection
 from tai42_kit.template.concurrent_faults import faults_as_themselves
 
-from tai42_skeleton.db.owned_rows import owned_rows_pool, require_owned_rows
+from tai42_skeleton.db.owned_rows import require_owned_rows
+from tai42_skeleton.db.reads import skeleton_reading
 from tai42_skeleton.publications.settings import publications_settings
 from tai42_skeleton.versioning.transaction import write_cursor
 
@@ -94,10 +94,6 @@ _TAKE_HOLD: Final = sql.SQL(
 ).format(held=_HELD)
 
 
-def _pool() -> AbstractAsyncContextManager[Any]:
-    return owned_rows_pool(_STORE)
-
-
 class LaneHold:
     """One worker's hold of a lane, and the writes of the lane's row made under it.
 
@@ -157,7 +153,8 @@ class LaneHold:
         await self._write("starting_since = NULL")
 
     async def _write(self, assignments: LiteralString, *values: object) -> None:
-        async with self._writing, write_cursor(None, _pool) as cur:
+        require_owned_rows(_STORE)
+        async with self._writing, write_cursor(None) as cur:
             await cur.execute(
                 sql.SQL(
                     "UPDATE publication_apps SET {assignments} "
@@ -176,7 +173,8 @@ class AppRows:
 
     async def get(self, document_id: int, lane: Lane) -> AppRow | None:
         """The lane's row; ``None`` before the lane's first hold."""
-        async with _pool() as pool, read_connection(pool) as conn, conn.cursor() as cur:
+        require_owned_rows(_STORE)
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(_SELECT_ROW, (publications_settings().start_timeout_seconds, document_id, lane))
             row = await cur.fetchone()
         return None if row is None else AppRow(*row)
@@ -186,8 +184,9 @@ class AppRows:
 
         A publication that is gone is out of reach.
         """
+        require_owned_rows(_STORE)
         try:
-            async with write_cursor(None, _pool) as cur:
+            async with write_cursor(None) as cur:
                 await cur.execute(_TAKE_HOLD, (document_id, lane, publications_settings().start_timeout_seconds))
                 row = await cur.fetchone()
         except ForeignKeyViolation as exc:

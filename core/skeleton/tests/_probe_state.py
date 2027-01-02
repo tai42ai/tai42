@@ -8,8 +8,8 @@ from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.states.models import StateDeclaration
 
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from ._fakes.states_gate import set_states_service_gate
 from .states.fake_service_store import states_facet_over

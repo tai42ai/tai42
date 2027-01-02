@@ -27,7 +27,7 @@ worker and then broadcast to the fleet over the bus. All three are ``destructive
 honor the reload gate.
 
 What each ``run_tool`` branch records: the three 500 branches — an
-:class:`~tai42_skeleton.tools.binding.UnknownToolError` naming a DIFFERENT tool than the
+:class:`~tai42_skeleton.tools.binding.errors.UnknownToolError` naming a DIFFERENT tool than the
 one asked for (a dispatch failure inside the running tool's own body), a
 :class:`~tai42_contract.interactions.RunTerminalFailed` (a driver's FAILED terminal,
 whose opaque outcome this admin-fenced door delivers WHOLE to its caller as DATA under the
@@ -61,18 +61,22 @@ from tai42_contract.backend import SCHEDULE_BRANCH_SUFFIX
 from tai42_contract.doors import DoorDeclaration
 from tai42_contract.errors import CompletionOwedError, OperationError, UnavailableError
 from tai42_contract.interactions import RunAnswer, RunResultAnswer, RunTerminalFailed
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.states import StateSubject
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
-from tai42_contract.tools import TOOL_META_BADGES, TOOL_META_HIDDEN, RetryLevel, ToolRetry, UndeclaredPauseError
+from tai42_contract.tools import TOOL_META_BADGES, TOOL_META_HIDDEN, UndeclaredPauseError
 from tai42_kit.utils.error_text import error_text
 
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 from tai42_skeleton.app.bus.ops import ReloadTool, RemoveTool
 from tai42_skeleton.app.lifecycle.errors import UnknownToolKindError
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
+from tai42_skeleton.interactions.declined_submit import declined_submit_text
 from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._broadcast import broadcast
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
@@ -80,9 +84,7 @@ from tai42_skeleton.operations import (
     OperationFailedError,
     PermissionDeniedError,
     UpstreamError,
-    operation,
 )
-from tai42_skeleton.operations._broadcast import broadcast
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.shared import StringListResponse
 from tai42_skeleton.operations.response_models.tools import (
@@ -93,7 +95,7 @@ from tai42_skeleton.operations.response_models.tools import (
 )
 from tai42_skeleton.operations.tool_call_fields import ToolCallFields
 from tai42_skeleton.states import api_context
-from tai42_skeleton.tools.binding import UnknownToolError
+from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, typed_answer
 
@@ -382,7 +384,11 @@ def _dispatch_failure(tool_name: str, exc: Exception) -> OperationError:
     if isinstance(exc, (StatePendingSaveFailedError, StatePendingSaveTimeoutError)):
         # A subject of the run has a pending save (at the run entry, or a read inside the run).
         return _pending_save_refusal(exc)
-    logger.exception("run-tool %r raised during execution", tool_name)
+    declined = declined_submit_text(exc)
+    if declined is None:
+        logger.exception("run-tool %r raised during execution", tool_name)
+    else:
+        logger.error("run-tool %r raised during execution: %s", tool_name, declined)
     return OperationFailedError(error_text(exc))
 
 

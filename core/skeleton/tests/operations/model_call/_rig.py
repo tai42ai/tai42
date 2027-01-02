@@ -28,8 +28,9 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
+from tai42_contract.retry import RetryLevel
 from tai42_contract.states import StateContext, UnitCommitResult
-from tai42_contract.tools import RetryLevel, get_run_delivery_id
+from tai42_contract.tools import get_run_delivery_id
 from tai42_kit.interactions import park_drivers
 from tai42_kit.interactions.park_index import ParkIndex
 from tai42_kit.llm import call_model

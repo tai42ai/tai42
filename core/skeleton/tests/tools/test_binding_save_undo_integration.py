@@ -22,7 +22,7 @@ from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.states.db import STATES_COMPONENT
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tools.binding_save import BindingSaveUndoError, saved_binding
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
 

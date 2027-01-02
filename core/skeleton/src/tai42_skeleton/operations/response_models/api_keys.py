@@ -9,10 +9,10 @@ from typing import Any
 
 from pydantic import BaseModel, RootModel
 from tai42_contract.access_control.models import AccessCondition, RoleDefinition
+from tai42_contract.app.facets.routing import RouteAction
 
 from tai42_skeleton.access_control.projection import PrincipalRef
 from tai42_skeleton.access_control.role_gate import RoleReach
-from tai42_skeleton.app.route_registry.route_action import RouteAction
 
 
 class ScopeUrlMap(RootModel[dict[str, str]]):

@@ -7,7 +7,7 @@ from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.secrets import unwrap_secrets
 from tai42_kit.db import component_store_configured
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.presets.secret_refs import resolve_secret_refs
 
 

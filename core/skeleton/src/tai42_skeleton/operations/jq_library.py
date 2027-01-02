@@ -1,6 +1,6 @@
 """Operations over the uploaded files of the stored jq library, each file its owner's.
 
-The write is one checked jq library write (:func:`~tai42_skeleton.jq_library.checked_library_write`): under the
+The write is one checked jq library write (:func:`~tai42_skeleton.jq_library.writes.checked_library_write`): under the
 fleet's library lock, the defs of the set, each file rendered once as the writer, are compiled in the writer's view of
 the library the set makes, and every file it removes is checked deletable, before anything is written; a refusal is a
 ``422`` naming the file and def, with nothing written. The set then lands under one fleet eviction of the library.
@@ -16,19 +16,19 @@ from tai42_contract.states.ownership import JQ_LIBRARY_FILE_KIND, JqLibraryFileV
 from tai42_contract.storage import StoragePathConflictError
 from tai42_kit.utils.data.jq_errors import JqLibraryError
 
-from tai42_skeleton.jq_library import checked_library_files
 from tai42_skeleton.jq_library.own_set import write_own_set
 from tai42_skeleton.jq_library.ownership import rewrite_library_file_ownership, stored_library_file
 from tai42_skeleton.jq_library.views import library_file_views
-from tai42_skeleton.operations import (
+from tai42_skeleton.jq_library.writes import checked_library_files
+from tai42_skeleton.operations._broadcast import fleet_fanout
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotSupportedError,
     OperationFailedError,
     ValidationRejectedError,
-    operation,
 )
-from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     USE_ERRORS,

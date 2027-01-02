@@ -38,8 +38,8 @@ from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.publications.kinds import reset_page_kind_registry
 from tai42_skeleton.sessions.kind_registry import reset_kind_registry
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_applied_env
-from tai42_skeleton.tools import ToolRegistry
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
+from tai42_skeleton.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 

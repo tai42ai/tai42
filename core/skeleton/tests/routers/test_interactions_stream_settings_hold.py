@@ -17,7 +17,7 @@ from typing import Any, cast
 
 import pytest
 from starlette.requests import Request
-from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings, sweep_stale_settings
 from tests._fakes.rebuild import empty_manifest, no_rebuild
@@ -109,7 +109,7 @@ class _OpenRequestOn(_OpenRequest):
 @pytest.fixture
 def _serving_generation() -> Iterator[None]:
     """A boot generation with a fresh serving core and no dispatch slot; the process serving state dropped after."""
-    from tai42_kit.clients.base import current_client_epoch
+    from tai42_kit.client_epoch import current_client_epoch
 
     from tai42_skeleton.app import epoch as epoch_mod
     from tai42_skeleton.app import instance

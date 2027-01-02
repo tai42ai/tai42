@@ -9,7 +9,7 @@ read only at registration/startup and then held in the consumer's closure, not o
 a hot per-request path (a consumer that needs a hot read adds its own cache).
 
 The store is body-opaque: it NEVER inspects ``body`` (a typed view owns the shape).
-Every write runs inside one ``conn.transaction()`` so a partial failure rolls the
+Every write runs inside one transaction, so a partial failure rolls the
 whole write back — no orphan version, no half-bumped pointer. The partial-unique
 index ``versioned_documents_active_name_unique`` enforces one ACTIVE row per
 ``(kind, name)``; a live duplicate surfaces as :class:`DocumentExistsError` —
@@ -18,15 +18,12 @@ concurrent creator never aborts its transaction), while :meth:`rename` maps the
 raised violation (an ``UPDATE`` has no ``ON CONFLICT`` clause). The FK
 ``ON DELETE CASCADE`` drops a document's version rows with its active row on a hard
 :meth:`delete`.
-
-Postgres is reached through the app-pooled ``PostgresClient`` so it shares one pool
-per DSN with the other durable stores, closed centrally at shutdown.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import asynccontextmanager
 from typing import Any, LiteralString, cast
 
 from psycopg.errors import UniqueViolation
@@ -38,11 +35,10 @@ from tai42_contract.versioning.errors import (
     DocumentVersionNotFoundError,
 )
 from tai42_contract.versioning.models import ActiveVersion, DocumentRecord, DocumentVersion
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
-from tai42_kit.db import component_store_settings
+from tai42_kit.clients.impl.postgres import Json
 
-from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.reads import skeleton_reading
+from tai42_skeleton.db.transactions import skeleton_transaction
 from tai42_skeleton.versioning.transaction import PgTransaction, write_cursor
 
 # Name of the partial-unique index enforcing one ACTIVE row per ``(kind, name)``
@@ -53,10 +49,6 @@ _ACTIVE_NAME_UNIQUE_INDEX = "versioned_documents_active_name_unique"
 
 def _is_active_name_violation(exc: UniqueViolation) -> bool:
     return getattr(exc.diag, "constraint_name", None) == _ACTIVE_NAME_UNIQUE_INDEX
-
-
-def _pool() -> AbstractAsyncContextManager[Any]:
-    return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
 
 
 def _refuse_moved(
@@ -78,11 +70,7 @@ class PostgresVersionedStore(VersionedStore):
         change and its audit append commit or roll back together — never a live change without
         its audit.
         """
-        async with (
-            _pool() as pool,
-            pool.connection() as conn,
-            conn.transaction(),
-        ):
+        async with skeleton_transaction() as conn:
             yield PgTransaction(conn)
 
     @asynccontextmanager
@@ -98,11 +86,7 @@ class PostgresVersionedStore(VersionedStore):
             async with cast("PgTransaction", tx).conn.cursor() as cur:
                 yield cur
             return
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             yield cur
 
     async def create(
@@ -116,7 +100,7 @@ class PostgresVersionedStore(VersionedStore):
         ownership: dict[str, Any] | None = None,
     ) -> DocumentRecord:
         """Create a new document at version 1; a live duplicate ``(kind, name)`` raises :class:`DocumentExistsError`."""
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             # The claim is CONFLICT-FREE: ``ON CONFLICT ... DO NOTHING`` absorbs the live
             # duplicate, so a LOSING concurrent creator (two replicas seeding the same
             # document as they boot) reads an empty ``RETURNING`` instead of taking a
@@ -167,7 +151,7 @@ class PostgresVersionedStore(VersionedStore):
         Given ``checked``, raises :class:`DocumentActiveVersionMovedError` and writes nothing where that
         record's version is no longer the active one.
         """
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             # ``FOR UPDATE`` row-locks the active document so two concurrent
             # saves serialize: the second waits here, then reads the MAX the
             # first already appended and numbers MAX+1 — no duplicate
@@ -230,11 +214,7 @@ class PostgresVersionedStore(VersionedStore):
 
     async def _listed(self, query: LiteralString, params: tuple[object, ...]) -> list[DocumentRecord]:
         """Each document row ``query`` reads, as its record."""
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(query, params)
             rows = await cur.fetchall()
         return [
@@ -259,11 +239,7 @@ class PostgresVersionedStore(VersionedStore):
         can never pair a body with a version from a skewed second read. Concrete-only
         (not on the ``VersionedStore`` protocol).
         """
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT d.name, d.id, d.active_version, v.body FROM versioned_documents d "
                 "JOIN versioned_document_versions v ON v.document_id = d.id AND v.version = d.active_version "
@@ -282,11 +258,7 @@ class PostgresVersionedStore(VersionedStore):
         Counted in the database, one row per document whatever its versions. Concrete-only (not on
         the ``VersionedStore`` protocol).
         """
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT COUNT(*) FROM versioned_documents "
                 "WHERE kind = %s AND is_active AND ownership ->> 'owner' = ANY(%s)",
@@ -301,11 +273,7 @@ class PostgresVersionedStore(VersionedStore):
         reader that must see every version a rollback could re-activate. Concrete-only (not on the
         ``VersionedStore`` protocol).
         """
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT d.name, v.version, v.body FROM versioned_documents d "
                 "JOIN versioned_document_versions v ON v.document_id = d.id "
@@ -328,11 +296,7 @@ class PostgresVersionedStore(VersionedStore):
         document, matching :meth:`get_active_body`. Concrete-only (not on the
         ``VersionedStore`` protocol).
         """
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT d.id, d.active_version, v.body FROM versioned_documents d "
                 "JOIN versioned_document_versions v ON v.document_id = d.id AND v.version = d.active_version "
@@ -347,11 +311,7 @@ class PostgresVersionedStore(VersionedStore):
 
     async def get(self, kind: str, name: str) -> DocumentRecord:
         """Return the active document record for ``(kind, name)``; unknown raises :class:`DocumentNotFoundError`."""
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT id, active_version, created_at, ownership FROM versioned_documents "
                 "WHERE kind = %s AND name = %s AND is_active",
@@ -434,11 +394,7 @@ class PostgresVersionedStore(VersionedStore):
 
     async def list_versions(self, kind: str, name: str) -> list[DocumentVersion]:
         """List every version oldest first, flagging the current one; unknown raises :class:`DocumentNotFoundError`."""
-        async with (
-            _pool() as pool,
-            read_connection(pool) as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_reading(None) as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT id, active_version FROM versioned_documents WHERE kind = %s AND name = %s AND is_active",
                 (kind, name),
@@ -518,11 +474,7 @@ class PostgresVersionedStore(VersionedStore):
         :class:`DocumentVersionNotFoundError` for an unknown document or version,
         mirroring :meth:`get_version`'s error style.
         """
-        async with (
-            _pool() as pool,
-            pool.connection() as conn,
-            conn.cursor() as cur,
-        ):
+        async with skeleton_transaction() as conn, conn.cursor() as cur:
             await cur.execute(
                 "SELECT id FROM versioned_documents WHERE kind = %s AND name = %s AND is_active",
                 (kind, name),
@@ -552,7 +504,7 @@ class PostgresVersionedStore(VersionedStore):
         ``checked``, raises :class:`DocumentActiveVersionMovedError` and writes nothing where that
         record's version is no longer the active one.
         """
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             # ``FOR UPDATE`` row-locks the active document so a rollback never
             # races a concurrent save's pointer bump — the two serialize on the
             # same row rather than interleaving their ``active_version`` writes.
@@ -596,7 +548,7 @@ class PostgresVersionedStore(VersionedStore):
         tx: VersionedStoreTransaction | None = None,
     ) -> None:
         """Replace the active document's ownership fields; unknown raises :class:`DocumentNotFoundError`."""
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             await cur.execute(
                 "UPDATE versioned_documents SET ownership = %s WHERE kind = %s AND name = %s AND is_active",
                 (Json(ownership), kind, name),
@@ -606,7 +558,7 @@ class PostgresVersionedStore(VersionedStore):
 
     async def soft_delete(self, kind: str, name: str, *, tx: VersionedStoreTransaction | None = None) -> None:
         """Mark ``(kind, name)`` inactive, keeping its rows; unknown raises :class:`DocumentNotFoundError`."""
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             await cur.execute(
                 "UPDATE versioned_documents SET is_active = FALSE WHERE kind = %s AND name = %s AND is_active",
                 (kind, name),
@@ -619,7 +571,7 @@ class PostgresVersionedStore(VersionedStore):
 
         An unknown document raises :class:`DocumentNotFoundError`.
         """
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             # HARD delete of the ACTIVE row only (structurally at most one per
             # name); the FK cascade drops its version rows with it, while any
             # soft-deleted ghost of the same name is left untouched.
@@ -645,7 +597,7 @@ class PostgresVersionedStore(VersionedStore):
         :class:`DocumentActiveVersionMovedError` and writes nothing where that record's version is no
         longer the active one.
         """
-        async with write_cursor(tx, _pool) as cur:
+        async with write_cursor(tx) as cur:
             # One UPDATE re-keys the ACTIVE row. The version rows FK on ``document_id``, so the full history,
             # per-version tags, and the ``active_version`` pointer move with the row
             # untouched — nothing is copied. The partial-unique active index makes the
@@ -688,3 +640,14 @@ def _require_row(row: Any) -> Any:
     if row is None:
         raise RuntimeError("expected a row from the preceding statement, got none")
     return row
+
+
+def versioned_store() -> PostgresVersionedStore:
+    """Return the active generic versioned-document store.
+
+    Typed as the concrete :class:`PostgresVersionedStore` (not the
+    ``VersionedStore`` protocol) so its concrete-only methods resolve for a
+    caller; every protocol-typed surface accepts the concrete subtype. The contract
+    facet ``tai42_app.versioning.store`` forwards here, so this never calls it back.
+    """
+    return PostgresVersionedStore()

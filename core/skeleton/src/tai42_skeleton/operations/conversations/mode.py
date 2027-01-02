@@ -9,8 +9,8 @@ from typing import Any
 
 from tai42_contract.conversations import CONVERSATION_MODES
 
-from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
-from tai42_skeleton.operations.errors import NotSupportedError
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.conversations import ThreadModeSetResult, ThreadModeView
 

@@ -12,7 +12,7 @@ import logging
 from typing import Any, cast
 
 import pytest
-from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 from tai42_kit.settings import reset_all_settings
 from tests._fakes.rebuild import empty_manifest, no_rebuild

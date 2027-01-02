@@ -6,7 +6,7 @@ Every serving worker converges on the new binding state.
 from __future__ import annotations
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome
+from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult, OpOutcome
 from tai42_skeleton.app.bus.ops import ReloadTool, RemoveTool
 from tai42_skeleton.operations._broadcast import publish_and_log, self_entry, snapshot_membership
 
@@ -137,7 +137,7 @@ def _union_census(
     descending order of authority over the generation:
 
     * the pre-rename snapshot — the life that was owed the rename from the start,
-      and the one :meth:`~tai42_skeleton.app.bus.WorkerBus.publish` re-admits at;
+      and the one :meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.publish` re-admits at;
     * a census taken after the reload broadcast — a joiner still live, at its
       current generation;
     * every name the reload REPORT named, which is the only reading that cannot

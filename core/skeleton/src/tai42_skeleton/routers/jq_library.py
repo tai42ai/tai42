@@ -17,8 +17,8 @@ from tai42_contract.app import tai42_app
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, refuse_unknown_fields
+from tai42_skeleton.operations.adapter import read_json_object, refuse_unknown_fields, register_operation_route
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.jq_library import JqLibraryFilesPut
 from tai42_skeleton.operations.jq_library import list_jq_library_files as _list_jq_library_files_op
 from tai42_skeleton.operations.jq_library import put_jq_library_files as _put_jq_library_files_op

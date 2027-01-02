@@ -6,9 +6,8 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 from tai42_contract.conversations import ConversationTurnRef, reset_conversation_turn, set_conversation_turn
-from tai42_contract.interactions import DeliveryAddress
 from tai42_contract.states import StateContext
-from tai42_contract.tools import RunDelivery, run_delivery
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery
 
 from tai42_skeleton.conversations.completion_target import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.states.context import state_context

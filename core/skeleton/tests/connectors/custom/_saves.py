@@ -21,10 +21,8 @@ from tai42_contract.connectors.providers import (
     WayCredential,
 )
 from tai42_contract.connectors.types import ConnectorType, CredentialRule, CustomConnectorRecord, DefinitionField
-from tai42_kit.clients import client_ctx
 from tests._store_sql import execute_store_sql, fetch_store_value
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.connectors.custom import save
 from tai42_skeleton.connectors.custom.descriptor import SUB_SERVICE_ID
 from tai42_skeleton.connectors.oauth.discovery import DiscoveredAuthorization
@@ -158,10 +156,9 @@ async def connectors_named(name: str) -> object:
 
 
 @asynccontextmanager
-async def real_save_run(monkeypatch: pytest.MonkeyPatch, needs: str) -> AsyncIterator[SaveRun]:
+async def real_save_run(needs: str) -> AsyncIterator[SaveRun]:
     """A run over the migrated live Postgres and Redis, the versioned store among them, its rows deleted after it;
     ``needs`` is what only they prove."""
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     async with real_token_store_run("custom_save", needs=needs) as connections:
         run = SaveRun(connections)
         try:

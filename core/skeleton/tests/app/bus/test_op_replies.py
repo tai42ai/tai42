@@ -6,8 +6,7 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_skeleton.app.bus import ExitRefusal
-from tai42_skeleton.app.bus.exit_latch import ExitRefusalKind
+from tai42_skeleton.app.bus.exit_latch import ExitRefusal, ExitRefusalKind
 from tai42_skeleton.app.bus.ops import (
     CarryRollReply,
     CarryRollReplyKind,

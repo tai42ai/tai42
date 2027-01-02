@@ -58,17 +58,13 @@ from tai42_kit.db import component_store_configured
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
-from tai42_skeleton.operations import (
-    BadRequestError,
-    ConflictError,
-    NotFoundError,
-    NotSupportedError,
-    operation,
-)
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
+from tai42_skeleton.db.not_configured import not_configured_message
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations.owned_tools import record_behind, records_behind
 from tai42_skeleton.operations.response_models.tool_meta import FolderDeleted, ToolMetaDeleted, ToolMetaListView
-from tai42_skeleton.ownership import check_act, records_permitting
+from tai42_skeleton.ownership.check import check_act, records_permitting
 from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 from tai42_skeleton.tools.registered import registered_tools
 

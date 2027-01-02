@@ -35,7 +35,7 @@ from tai42_contract.ownership import (
     RecordOutOfReachError,
     RemovedRecords,
 )
-from tai42_contract.tools import RetryLevel, ToolRetry
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_kit.ownership import records_to_remove, whole_store_registration
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
@@ -54,11 +54,17 @@ from tai42_skeleton.conversations.target_validators import runs_model_call
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.conversations.turn.completion_delivery import asked_on_route
 from tai42_skeleton.media_formats.places import ConversionPlaceKind, ConversionPlaceRecord
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
 from tai42_skeleton.operations.adapter import validate_body
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.definition_door import definition_door
-from tai42_skeleton.operations.errors import NotSupportedError, ValidationRejectedError
+from tai42_skeleton.operations.errors import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    NotSupportedError,
+    ValidationRejectedError,
+)
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     USE_ERRORS,
@@ -76,7 +82,8 @@ from tai42_skeleton.operations.response_models.conversations import (
     ConversationRouteViewBody,
     RouteRemoveResult,
 )
-from tai42_skeleton.ownership import acting_owns, check_act, owners_write, records_in_reach
+from tai42_skeleton.ownership.check import acting_owns, check_act, records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_write
 
 from .backend import _record_not_found, _require_backend, _route_record
 from .record_reach import reads_route, record_view

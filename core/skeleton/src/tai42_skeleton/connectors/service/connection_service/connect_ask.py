@@ -20,8 +20,7 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest
 from tai42_skeleton.authz.execution import execution_identity_scope, rebuild_execution_identity
 from tai42_skeleton.connectors.connect_ask_steps import connect_ask_steps
 from tai42_skeleton.connectors.providers.registry import usable_connector
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError
-from tai42_skeleton.operations.errors import standing_changed_refusal
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotFoundError, standing_changed_refusal
 from tai42_skeleton.operations.interactions import answer_open_interaction, read_open_interaction
 from tai42_skeleton.plugins.settings import hosted_ui_settings
 from tai42_skeleton.settings.public_base_url import public_base_url_settings

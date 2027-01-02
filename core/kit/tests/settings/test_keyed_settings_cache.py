@@ -13,7 +13,7 @@ from typing import ClassVar
 import pytest
 from pydantic_settings import SettingsConfigDict
 
-from tai42_kit.clients import advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
 from tai42_kit.settings import (
     TaiBaseSettings,
     keyed_settings_cache,

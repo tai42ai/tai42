@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from tai42_contract.states.ownership import STATE_KIND, STATE_TEMPLATE_KIND
 
-from tai42_skeleton.operations import BadRequestError, NotSupportedError, operation
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, NotSupportedError
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     SharedRecordView,

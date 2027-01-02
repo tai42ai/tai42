@@ -22,9 +22,11 @@ from fastmcp.utilities.types import get_cached_typeadapter
 from pydantic import ValidationError
 from tai42_contract.interactions import ParkSignal, RunEnd
 from tai42_contract.presets import PresetOutputStage
-from tai42_contract.tools import FailureState, note_failure_state
+from tai42_contract.retry import FailureState, note_failure_state
 
+from tai42_skeleton.authz import execution
 from tai42_skeleton.exceptions.exceptions import ToolInputRefusedError
+from tai42_skeleton.presets.ownership import stored_ownership
 from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
 from tai42_skeleton.tools.binding.arguments import _validation_wrapper
 from tai42_skeleton.tools.binding.call_connection import (
@@ -93,20 +95,15 @@ def _preset_body(tool: PresetTool, base_body: InProcessBody) -> InProcessBody:
     A preset with conversions first converts its caller's files, as its caller, once in each attempt.
     The bound identity's call of the base is authorized on those arguments before anything runs on them.
     """
-    # Imported here: ``authz`` reaches back into this package.
-    from tai42_skeleton.authz.execution import authorize_bound_dispatch
 
     async def run_preset(arguments: Mapping[str, Any]) -> Any:
         owner: str | None = None
         converted: dict[str, Any] = {}
         if tool.conversions:
-            # Imported here: the presets reach back into this package.
-            from tai42_skeleton.presets.ownership import stored_ownership
-
             owner = (await stored_ownership(tool.name)).owner
             converted = await preset_file_converter()(tool, arguments, owner)
         base_arguments = await tool.base_arguments(arguments, converted, owner)
-        await authorize_bound_dispatch(tool.parent_tool.name, base_arguments)
+        await execution.authorize_bound_dispatch(tool.parent_tool.name, base_arguments)
         try:
             connection = await preset_connection_of(tool, base_arguments) or nullcontext()
         except Exception:

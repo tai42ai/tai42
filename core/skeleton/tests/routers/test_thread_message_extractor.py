@@ -12,7 +12,7 @@ import json
 import pytest
 from starlette.requests import Request
 
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.routers.conversations import _extract_thread_message
 
 from .._http_requests import http_request

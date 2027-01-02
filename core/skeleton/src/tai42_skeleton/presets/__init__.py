@@ -2,12 +2,12 @@
 
 The bind kernel is the seam every preset builds its live tool through.
 A *preset* is a base tool with a partial set of keyword arguments baked in,
-exposed as a new named tool. :func:`preset_bind` is the kernel that builds the
-live tool (a hidden/fixed transform of the base tool); :class:`PresetStoreView`
+exposed as a new named tool. ``bind.preset_bind`` is the kernel that builds the
+live tool (a hidden/fixed transform of the base tool); ``store.PresetStoreView``
 is the typed view over ``app.versioning.store`` with ``kind="preset"`` that
-persists and versions it; :func:`check_preset_body` runs the preset document's save rules without
-writing, and :func:`preset_body_save` holds them, with the binding's save region, around a write
-door's write (importing this package registers the preset kind's restore checker).
+persists and versions it; ``definition.check_preset_body`` runs the preset document's save rules
+without writing, and ``definition.preset_body_save`` holds them, with the binding's save region,
+around a write door's write (importing ``definition`` registers the preset kind's restore checker).
 tai42-contract owns the ``PresetStore`` Protocol + :class:`~tai42_contract.presets.PresetBody`
 model + the preset errors; this package holds the concrete view + the bind kernel.
 
@@ -25,23 +25,3 @@ name; connector tokens injected at runtime from the token store) — into
 run authorization as "may run" rather than "may read the baked config" and
 restrict which keys or routes a scoped caller may reach.
 """
-
-from __future__ import annotations
-
-from tai42_contract.presets import PresetSpec
-
-from tai42_skeleton.presets.bind import preset_bind
-from tai42_skeleton.presets.definition import PresetDefinitionError, check_preset_body, preset_body_save
-from tai42_skeleton.presets.manager import PresetManager
-from tai42_skeleton.presets.store import PresetStoreView, preset_store
-
-__all__ = [
-    "PresetDefinitionError",
-    "PresetManager",
-    "PresetSpec",
-    "PresetStoreView",
-    "check_preset_body",
-    "preset_bind",
-    "preset_body_save",
-    "preset_store",
-]

@@ -15,7 +15,7 @@ from tai42_contract.conversations import TurnSupersededError
 from tai42_contract.errors import ErrorKind, UnavailableError
 from tai42_contract.interactions.continuation import ParkRunTakenDownError
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
-from tai42_contract.tools import (
+from tai42_contract.retry import (
     FailureState,
     RetryLevel,
     caller_stop,

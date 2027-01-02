@@ -15,14 +15,11 @@ from tai42_contract.accounts import AccountsAdminServices
 from tai42_contract.errors import CompletionOwedError
 from tai42_contract.template import TemplatedText
 from tai42_kit.access_control import registry
-from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
-from tai42_kit.utils.data import run_jq_first
+from tai42_kit.utils.data.jq_util import run_jq_first
 from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
-import tai42_skeleton.db.transactions as transactions_module
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version, role_apply
 from tai42_skeleton.access_control.owed_completions import OwnedKeysNotRevokedError
 from tai42_skeleton.access_control.policy_store import ac_policy_store
@@ -35,7 +32,8 @@ from tai42_skeleton.access_control.role_apply import apply_role
 from tai42_skeleton.access_control.role_surface import EDITOR_JQ, VIEWER_JQ, grantable_feature_tags, seed_default_roles
 from tai42_skeleton.access_control.roles import role_store
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.operations import ConflictError
+from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.versioning import store as versioning_module
 from tai42_skeleton.versioning.backup import import_versioned_documents
 
 from .._fakes.configuration_race import Pause, lower_to_private, lowering_reads_the_configurations, race_lowering
@@ -48,7 +46,7 @@ from .._fakes.stored_file_ownership import (
     install_stored_file_ownership,
     recorded_holds,
 )
-from ..versioning._backup_pg import FakeVersioningBackupConn, FakeVersioningBackupPg
+from ..versioning._backup_pg import FakeVersioningBackupConn, FakeVersioningBackupPg, serve_versioning_backup
 from ._level_decision import level_decision
 from .conftest import FakeAccessControlPg, FakeRedis
 
@@ -688,10 +686,7 @@ def _share_acl(files: HeldStoredFiles, shared_with: list[str] | str | None) -> N
 
 @pytest.fixture
 def backup_pg(monkeypatch) -> FakeVersioningBackupPg:
-    fake = FakeVersioningBackupPg()
-
-    monkeypatch.setattr(transactions_module, "client_ctx", client_ctx_yielding(fake))
-    return fake
+    return serve_versioning_backup(monkeypatch, FakeVersioningBackupPg())
 
 
 def _role_row(doc_id: int, name: str, condition: dict) -> tuple[dict, dict]:
@@ -962,9 +957,7 @@ async def test_a_lowering_raced_against_a_restore_waits_for_its_commit_and_is_re
     monkeypatch: pytest.MonkeyPatch, held_files: HeldStoredFiles
 ) -> None:
     pause = Pause()
-    paused_pg = _CommitPausedPg(pause)
-
-    monkeypatch.setattr(transactions_module, "client_ctx", client_ctx_yielding(paused_pg))
+    paused_pg = serve_versioning_backup(monkeypatch, _CommitPausedPg(pause))
     _restored_roles_read(monkeypatch, paused_pg)
     _share_acl(held_files, "*")
     doc, version = _role_row(1, "gated", {"id": "jq/acl"})

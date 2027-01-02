@@ -11,7 +11,7 @@ import pytest
 from fastmcp.utilities.types import Image
 
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
-from tai42_skeleton.operations import NotSupportedError
+from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.template import ContentNotLoadableError
 from tai42_skeleton.tools.builtin import document_link_to_text as builtin_document_link_to_text
 

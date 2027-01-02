@@ -121,7 +121,7 @@ async def schedule_holders(states: frozenset[str]) -> _Held:
 async def template_attachment_holders(templates: frozenset[str]) -> _Held:
     """The states each of ``templates`` is attached on; none while the states feature is off."""
     from tai42_skeleton.states.db import states_store_configured
-    from tai42_skeleton.states.store import PostgresStatesStore
+    from tai42_skeleton.states.store.store import PostgresStatesStore
 
     if not states_store_configured():
         return {}

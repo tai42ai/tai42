@@ -1,16 +1,8 @@
 """Suite-wide test infrastructure.
 
-The provider-catalog listing serves the ``connector_category`` grouping rows when
-the connector store is configured, reading them through the catalog store's pooled
-``client_ctx``. A test that drives that read (the connectors suite sets
-``CONNECTOR_STORE_*`` env) would otherwise open a real Postgres pool and hang on
-the connection timeout. This suite is fully offline, so the autouse fixture below
-injects a fake pooled Postgres client at the catalog store's ``client_ctx`` seam:
-the real ``fetch_categories`` wiring runs, reads an empty category set, and returns
-instantly.
-
-Tests that exercise the category DB read itself patch their own client seam; this
-fixture only covers the otherwise-incidental categories read.
+The suite is offline but for its ``integration`` tests: the autouse fixtures below serve every store
+a test reaches by the way from memory, and a suite serves its own fake where it asserts a store's
+behaviour.
 """
 
 from __future__ import annotations
@@ -80,7 +72,7 @@ from tai42_contract.presets import PresetOwnership
 from tai42_contract.states import StateContext
 from tai42_contract.tools import tool_call_frame
 from tai42_kit.backend import stored_schedules
-from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
 from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.doors import register_door
 from tai42_kit.monitoring.otel import OtelWriter
@@ -94,15 +86,11 @@ from tai42_kit.utils.data.jq_library_provider import bind_library_provider, pinn
 import tai42_skeleton.access_control.policy_version as policy_version
 import tai42_skeleton.channels.notifications_sink as notifications_sink
 import tai42_skeleton.connectors.custom.store as custom_connector_store
-import tai42_skeleton.connectors.store.catalog_store as catalog_store
 import tai42_skeleton.db.boot_gate as boot_gate
 import tai42_skeleton.db.locks as db_locks
 import tai42_skeleton.marketplace.environments.boot_verification as boot_verification
 import tai42_skeleton.media_formats.store as media_conversions_store
-import tai42_skeleton.runs.store as runs_store
 import tai42_skeleton.states.db as states_db
-import tai42_skeleton.tool_meta.store as tool_meta_store
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import instance as app_instance
 from tai42_skeleton.app.build import build_app
 from tai42_skeleton.app.core_doors import declare_core_doors
@@ -114,7 +102,6 @@ from tai42_skeleton.authz.execution import execution_identity_scope
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
 from tai42_skeleton.config.deployment_env import capture_deployment_env, reset_deployment_env
-from tai42_skeleton.db import owned_rows
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.operations.model_call import thread_lease as model_call_thread_lease
@@ -139,9 +126,10 @@ from ._fakes.otel_monitoring import OtelSpanCapture, OtelWriterMonitoring
 from ._fakes.ownership_check import admit_every_use, every_registered_preset, held_by_no_record, set_ownership_gate
 from ._fakes.person_limits import MemoryPersonLimits, install_person_limits
 from ._fakes.preset_ownership import DEPLOYMENT_PRESET
-from ._fakes.publications_pg import FakePublicationsPg
+from ._fakes.publications_pg import FakePublicationsPg, serve_publications
 from ._fakes.recording_monitoring import RecordingMonitoring
 from ._fakes.schedule_store import FakeScheduleStore, register_fake_schedule_store
+from ._fakes.skeleton_pg import serve_skeleton_pg
 from ._identity_provider import DEFAULT_IDENTITY_PROVIDER, keep_identity_provider_registered
 from ._integration_loop_release import integration_test_releases_its_loop, loop_resources_released
 from ._interactions_store import configure_interactions_store
@@ -160,9 +148,9 @@ from .access_control.conftest import (
 from .access_control.conftest import FakeRedis as AccessControlRedis
 from .connectors.credential_path import owner_loop
 from .conversations.conftest import FakeRecordRedis, serve_conversations_from_fake_redis
-from .runs.conftest import FakeRunIndexPg
+from .runs.conftest import RUN_INDEX_TABLES, FakeRunIndexPg
 from .states.conftest import FakeStatesPg, serve_empty_states_store, serve_fake_states_pg
-from .tool_meta.conftest import FakeToolMetaPg, make_pg_ctx
+from .tool_meta.conftest import TOOL_META_TABLES, FakeToolMetaPg
 from .versioning.conftest import FakeVersioningPg, serve_fake_versioning_pg
 
 # The boot's declaring step, before any test module imports a router naming one of these doors,
@@ -266,11 +254,9 @@ def bound_app() -> Iterator[Any]:
 
 
 @pytest.fixture
-def versioning_pg(monkeypatch: pytest.MonkeyPatch, _offline_tool_meta_store: FakeToolMetaPg) -> FakeVersioningPg:
-    """The versioning store over a fresh in-memory Postgres, the tool overlay's tables in the same database."""
-    fake = serve_fake_versioning_pg(monkeypatch)
-    fake.tool_meta = _offline_tool_meta_store
-    return fake
+def versioning_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
+    """The versioned documents' tables, fresh in the in-memory database."""
+    return serve_fake_versioning_pg(monkeypatch)
 
 
 @pytest.fixture
@@ -985,8 +971,29 @@ def _reset_settings_caches_between_tests():
 
 
 @pytest.fixture(autouse=True)
-def _offline_connector_categories(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(catalog_store, "client_ctx", client_ctx_yielding(_FakePool()))
+def skeleton_pg(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The skeleton's stores on one in-memory database: no connector category, and each other table empty.
+
+    An offline test that turns the skeleton database on, for a boot or for a feature, would otherwise have every
+    store it reaches open a Postgres it never provided. A suite serves a fake of its own in the place of one of
+    these. Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this stands down."""
+    if real_pg_given():
+        return
+    serve_skeleton_pg(monkeypatch, _FakePool(), "connector_category")
+    serve_publications(monkeypatch, FakePublicationsPg())
+    serve_skeleton_pg(monkeypatch, FakeToolMetaPg(), *TOOL_META_TABLES)
+    serve_skeleton_pg(monkeypatch, FakeRunIndexPg(), *RUN_INDEX_TABLES)
+    install_access_control_pg(monkeypatch, FakeAccessControlPg())
+
+
+@pytest.fixture(autouse=True)
+def _offline_policy_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The policy version's Redis in memory: a boot with access control on seeds the deployment's own principal,
+    whose policy write bumps the version. Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this stands
+    down."""
+    if real_pg_given():
+        return
+    monkeypatch.setattr(policy_version, "client_ctx", client_ctx_yielding(AccessControlRedis(strings={})))
 
 
 @pytest.fixture(autouse=True)
@@ -1033,16 +1040,6 @@ def _offline_custom_connectors(request: pytest.FixtureRequest, monkeypatch: pyte
 
 
 @pytest.fixture(autouse=True)
-def _offline_publication_settings(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every rename, delete and unpick of a tool reads the publications' settings whenever the skeleton
-    database is configured. An offline test of one would otherwise have it reach a Postgres it never
-    provided. Serve the owned rows' ``client_ctx`` from an in-memory Postgres holding no publication; a
-    real-Postgres test keeps the genuine seam, and a test of a store of owned rows serves its own."""
-    if request.node.get_closest_marker("integration") is None:
-        monkeypatch.setattr(owned_rows, "client_ctx", client_ctx_yielding(FakePublicationsPg()))
-
-
-@pytest.fixture(autouse=True)
 def _offline_media_conversions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every rename and delete of a tool reads the media conversions that name it whenever the skeleton database
     is configured. An offline test that drives one with the database on would otherwise reach a Postgres it never
@@ -1051,20 +1048,6 @@ def _offline_media_conversions(monkeypatch: pytest.MonkeyPatch) -> None:
     if real_pg_given():
         return
     monkeypatch.setattr(media_conversions_store, "read_owned_rows", AsyncMock(return_value=[]))
-
-
-@pytest.fixture(autouse=True)
-def _offline_versioned_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The versioned-document store's boot handlers (role seeding, preset
-    rehydration) open Postgres through the store's own pooled ``client_ctx`` whenever
-    the skeleton database is configured. An offline app-boot test that configures the
-    database (to turn another feature ON) would otherwise have those handlers reach a
-    real Postgres. Fake the store's seam with the stateful in-memory ``FakeVersioningPg``
-    so the boot handlers run against it and return instantly. The versioning/preset
-    suites re-patch this seam with their own fresh fake to assert store behavior."""
-    fake = FakeVersioningPg()
-
-    monkeypatch.setattr(versioning_store, "client_ctx", client_ctx_yielding(fake))
 
 
 @pytest.fixture(autouse=True)
@@ -1084,20 +1067,6 @@ def _offline_advisory_locks(monkeypatch: pytest.MonkeyPatch) -> FakeAdvisoryLock
     locks = FakeAdvisoryLocks()
     monkeypatch.setattr(db_locks, "pinned_connection", locks.pinned_connection)
     return locks
-
-
-@pytest.fixture(autouse=True)
-def _offline_tool_meta_store(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
-    """The preset create/delete/rename ops each touch the tool-metadata overlay store
-    (a stale-row clear on create, a delete on delete, a re-key on rename) through the
-    store's own pooled ``client_ctx``, so an offline test that drives a preset op would
-    otherwise open a real Postgres for the overlay and hang on the connection timeout.
-    Fake the store's seam with the stateful in-memory ``FakeToolMetaPg`` so the real
-    overlay-store code runs against it and returns instantly. The tool-meta store's own
-    suite re-patches this seam with its own fresh fake to assert the overlay behavior."""
-    fake = FakeToolMetaPg()
-    monkeypatch.setattr(tool_meta_store, "client_ctx", make_pg_ctx(fake))
-    return fake
 
 
 @pytest.fixture(autouse=True)
@@ -1122,44 +1091,6 @@ def _offline_jq_library_files(monkeypatch: pytest.MonkeyPatch) -> None:
     if real_pg_given():
         return
     install_library_rows(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _offline_run_index_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The runs-index chokepoint writes a ``run_index`` row around every outermost
-    registered-preset dispatch through the store's own pooled ``client_ctx`` whenever
-    the skeleton database is configured, so an offline app-boot test that runs a preset
-    tool with the database configured would otherwise open a real Postgres for the index
-    and block on the connection timeout. Fake the store's seam with the stateful
-    in-memory ``FakeRunIndexPg`` so the real chokepoint code runs against it and returns
-    instantly. The runs-index store's own suite re-patches this seam with its own fresh
-    fake to assert the index behavior.
-
-    Under the live Postgres ``TAI42_SKELETON_REAL_PG`` gives this stands
-    down: the ``integration`` suite drives the genuine store against the operator-provided
-    TAI_DATABASE_DEFAULT_PG_*, where the ``run_index`` CHECK constraint and COALESCE
-    write rules must fire — a fake would mask them."""
-    if real_pg_given():
-        return
-    fake = FakeRunIndexPg()
-
-    monkeypatch.setattr(runs_store, "client_ctx", client_ctx_yielding(fake))
-
-
-@pytest.fixture(autouse=True)
-def _offline_access_control_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An access-control-enabled boot with the skeleton database configured audits the route table
-    (``check_route_rows_canonical``) through the access-control store and seeds the deployment's own
-    principal, whose policy write bumps the policy version on the access-control Redis; an offline
-    app-boot test would otherwise open a real Postgres and Redis. Serve the store from an empty
-    in-memory ``FakeAccessControlPg``, by :func:`install_access_control_pg`, and the policy-version
-    counter's seam with an in-memory Redis so the real audit and seed run against them; the
-    access-control suites re-patch these seams with their own fakes. Stands down under the live
-    Postgres ``TAI42_SKELETON_REAL_PG`` gives."""
-    if real_pg_given():
-        return
-    install_access_control_pg(monkeypatch, FakeAccessControlPg())
-    monkeypatch.setattr(policy_version, "client_ctx", client_ctx_yielding(AccessControlRedis(strings={})))
 
 
 class _ProbeRedis:

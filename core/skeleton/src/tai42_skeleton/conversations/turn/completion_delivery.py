@@ -16,9 +16,9 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_FAILED,
     PARK_COMPLETION_SUCCEEDED,
     PARK_COMPLETION_WITHDRAWN,
-    DeliveryAddress,
     validate_reply_text,
 )
+from tai42_contract.tools import DeliveryAddress
 from tai42_kit.utils.error_text import named_error_text
 
 from tai42_skeleton.access_control.deployment import PLATFORM_PROVENANCE_PREFIX

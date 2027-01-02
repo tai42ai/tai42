@@ -14,8 +14,9 @@ from tai42_contract.variables import VARIABLE_KIND, Variable, VariableView, lawf
 
 from tai42_skeleton.access_control.management import principal_display_names, shown_principal_name
 from tai42_skeleton.connectors.oauth.crypto import encrypt
-from tai42_skeleton.operations import BadRequestError, ConflictError, NotSupportedError, operation
 from tai42_skeleton.operations.connector_store_gate import connector_store_refusals
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, NotSupportedError
 from tai42_skeleton.operations.ownership_acts import (
     OWNER_ACT_ERRORS,
     USE_ERRORS,
@@ -25,7 +26,9 @@ from tai42_skeleton.operations.ownership_acts import (
     share_record,
 )
 from tai42_skeleton.operations.response_models.variables import VariableDeleted, VariableListView
-from tai42_skeleton.ownership import check_act, owned_create, owners_write, records_in_reach
+from tai42_skeleton.ownership.check import check_act, records_in_reach
+from tai42_skeleton.ownership.owner_write import owners_write
+from tai42_skeleton.ownership.standing import owned_create
 from tai42_skeleton.variables import store
 from tai42_skeleton.variables.ownership import rewrite_variable_ownership, stored_variable
 from tai42_skeleton.variables.store import StoredVariable

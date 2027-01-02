@@ -26,8 +26,8 @@ from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.states.db import STATES_COMPONENT
-from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import migration as migration_mod
+from tai42_skeleton.states.service.service import StatesService
 
 from .._env_gated_tiers import require_real_pg
 from .._fakes.states_gate import set_states_service_gate

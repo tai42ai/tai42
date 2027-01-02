@@ -6,28 +6,19 @@ The authoritative source of a route's authorization character.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Literal
+from typing import Literal, get_args
 
 from starlette.requests import Request
 from starlette.responses import Response
+from tai42_contract.app.facets.routing import RouteAction
 
 Handler = Callable[[Request], Awaitable[Response]]
 
 
-# The route action-class — the SINGLE authoritative source of a route's
-# authorization character:
-#
-# * ``read`` / ``write`` are the GRANTABLE classes: a role's per-tag level on the
-#   route's feature tag decides reach, and the class equals the method's derived
-#   action (:func:`method_to_action`).
-# * ``fenced`` is the admin-only MUTATION fence: no per-tag level opens it, admin
-#   only. It is DISTINCT from the ``RouteMetadata.destructive`` spec-surface bool
-#   (which every DELETE operation declares) — sourcing the fence from that
-#   bool would over-fence editor-reachable DELETEs, so the two never interact.
-# * ``secret`` is the admin-only bulk-secret READ fence: a GET whose payload is
-#   admin-equivalent, admin only and non-grantable like ``fenced``.
-RouteAction = Literal["read", "write", "fenced", "secret"]
-_VALID_ROUTE_ACTIONS: frozenset[str] = frozenset(("read", "write", "fenced", "secret"))
+# How enforcement classes the kinds: a grantable class equals the method's derived action (:func:`method_to_action`);
+# a fenced one is admin-only, and is never sourced from ``RouteMetadata.destructive``, which every DELETE operation
+# declares, the editor-reachable among them.
+_VALID_ROUTE_ACTIONS: frozenset[str] = frozenset(get_args(RouteAction))
 _GRANTABLE_ROUTE_ACTIONS: frozenset[str] = frozenset(("read", "write"))
 _FENCED_ROUTE_ACTIONS: frozenset[str] = frozenset(("fenced", "secret"))
 

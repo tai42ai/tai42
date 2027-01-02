@@ -26,7 +26,7 @@ from pydantic.fields import FieldInfo
 from pydantic_core import ValidationError
 from tai42_contract.secrets import SECRET_MARK
 
-from tai42_kit.utils.data.argument_schema import ArgumentSchema, secret_mark
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema, secret_mark
 from tai42_kit.utils.data.json_schema_util.constraints import (
     _constrained,
     _literal,

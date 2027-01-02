@@ -19,7 +19,7 @@ from tai42_contract.states.models import (
 )
 from tai42_kit.utils.keyset_paging import MalformedCursorError, pack_cursor
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 
 from .fake_service_store import _ORIGIN, _STATE, _subject, fake_store_of
 

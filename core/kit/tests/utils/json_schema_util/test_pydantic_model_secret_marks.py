@@ -5,8 +5,8 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from tai42_kit.utils.data.argument_schema import ArgumentSchema
 from tai42_kit.utils.data.json_schema_util import json_schema_to_pydantic_model as build
+from tai42_kit.utils.data.json_schema_util.argument_schema import ArgumentSchema
 
 _TEXT = {"type": "string"}
 _WRITE_ONLY = {**_TEXT, "writeOnly": True}

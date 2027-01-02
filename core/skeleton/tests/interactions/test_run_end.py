@@ -23,7 +23,6 @@ from tai42_contract.interactions import (
     AnswerFormat,
     ChainedResume,
     DeferredBinding,
-    DeliveryAddress,
     InteractionRequest,
     ResumeBuffered,
     RunEnd,
@@ -41,15 +40,16 @@ from tai42_contract.interactions import (
 from tai42_contract.presets import PresetParkStages, preset_output_failed_outcome
 from tai42_contract.states import ApplyResult, StateAttach, StateBinding, StateUpdate
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RunDelivery, run_delivery, tool_call_frame
+from tai42_contract.tools import DeliveryAddress, RunDelivery, run_delivery, tool_call_frame
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 
 from tai42_skeleton.app.facets.interactions import InteractionsFacet
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import ask, giveup_delivery, run_completion
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import giveup_delivery, run_completion
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.run_end import answering_run
 from tai42_skeleton.tools.stage_frames import run_stage_scope, stage_frame
 

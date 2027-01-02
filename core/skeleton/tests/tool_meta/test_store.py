@@ -19,11 +19,10 @@ from tai42_contract.tool_meta import (
     FolderNotFoundError,
 )
 
-import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
-from .conftest import FakeToolMetaPg, make_pg_ctx
+from .conftest import FakeToolMetaPg
 
 # -- folders: create / rename / move / delete / list -------------------------
 
@@ -339,9 +338,8 @@ async def test_rename_tool_missing_source_is_noop(pg: FakeToolMetaPg, store: Pos
 
 
 @pytest.fixture
-def documents(pg: FakeToolMetaPg, monkeypatch: pytest.MonkeyPatch) -> PostgresVersionedStore:
+def documents(pg: FakeToolMetaPg) -> PostgresVersionedStore:
     """The versioned-document store on the overlay's own database, for the transaction it opens."""
-    monkeypatch.setattr(versioning_store, "client_ctx", make_pg_ctx(pg))
     return PostgresVersionedStore()
 
 

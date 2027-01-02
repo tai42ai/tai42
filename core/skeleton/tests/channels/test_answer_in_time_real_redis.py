@@ -13,7 +13,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.interactions import ask
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.routers import interactions as router
 

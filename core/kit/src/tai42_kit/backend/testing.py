@@ -28,10 +28,10 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import HandedInput, RecordInputFire
 from tai42_contract.states import StateContext
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
-from tai42_contract.tools import RetryLevel
 
 from tai42_kit.backend import stored_schedules
 from tai42_kit.backend.settings import BackendDispatchSettings

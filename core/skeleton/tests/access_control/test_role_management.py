@@ -13,7 +13,6 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.template import TemplatedText
 
 import tai42_skeleton.operations.roles as roles_ops
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
@@ -30,6 +29,7 @@ from tai42_skeleton.access_control.role_surface import (
 from tai42_skeleton.access_control.roles import StoredRole, role_store
 from tai42_skeleton.app.route_registry.registry import route_registry
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._route_generations import ProbeRoute, commit_generation, record_route

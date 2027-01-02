@@ -25,6 +25,7 @@ import json
 import logging
 from typing import Any
 
+from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import MessageReactionIn
 from tai42_contract.conversations import InboundMediaKind, InboundRejectionReason, ReactionRateLimitedError
@@ -35,6 +36,7 @@ from tai42_contract.interactions import (
 from tai42_contract.interactions.models import LocationElement
 from tai42_kit.conversations.entry_params import put_entry_param
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
+from tai42_kit.model_refusals import refused_fields_text
 from tai42_kit.net import MediaFetchError
 from tai42_kit.net.media_faults import MEDIA_FETCH_AND_INGEST_FAULTS, media_fault_is_transient, media_rejection_reason
 
@@ -226,8 +228,10 @@ async def handle_location(
     if isinstance(latitude, int | float) and isinstance(longitude, int | float):
         try:
             location = LocationElement(latitude=float(latitude), longitude=float(longitude), name=name, address=address)
-        except ValueError as exc:
-            logger.warning("whatsapp inbound location %s rejected (%s); bridging as text only", wamid, exc)
+        except ValidationError as exc:
+            logger.warning(
+                "whatsapp inbound location %s rejected (%s); bridging as text only", wamid, refused_fields_text(exc)
+            )
 
     if name:
         text = name

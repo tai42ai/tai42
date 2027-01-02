@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from tai42_kit.doors import declared_doors
 
-from tai42_skeleton.operations import operation
+from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.doors import DoorListing
 
 

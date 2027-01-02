@@ -38,7 +38,8 @@ from tests._lifecycle_handlers import keep_lifecycle_handlers
 import tai42_skeleton.cli.backend as backend
 import tai42_skeleton.cli.backend_runtime as backend_runtime
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import WorkerBus, WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 
 from .conftest import record_handler
@@ -170,7 +171,7 @@ async def test_run_backend_refuses_an_in_memory_hooks_registry_before_the_contex
 async def test_run_backend_non_worker_enters_context_as_backend_origin(
     fake_app: _FakeApp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_skeleton.app.bus import WorkerKind
+    from tai42_skeleton.app.bus.models import WorkerKind
 
     settings = backend_runtime.base_backend_settings()
     monkeypatch.delenv(settings.manifest_key, raising=False)

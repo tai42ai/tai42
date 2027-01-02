@@ -16,10 +16,13 @@ from types import SimpleNamespace
 import pytest
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
 
-from tai42_skeleton.interactions import InteractionStore, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
+from tai42_skeleton.interactions import reaction_failed
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.operations import (
+from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.operations import interactions as ops
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
@@ -27,8 +30,6 @@ from tai42_skeleton.operations import (
     PayloadTooLargeError,
     UpstreamError,
 )
-from tai42_skeleton.operations import interactions as ops
-from tai42_skeleton.operations.decorator import operation_metadata_of
 
 from .._fakes.caller_identity import deployment_caller
 from .._interactions_store import configure_interactions_store

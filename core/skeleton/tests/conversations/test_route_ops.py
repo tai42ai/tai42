@@ -16,8 +16,8 @@ from tai42_contract.conversations import (
 )
 from tai42_contract.media_formats import ConversionLine
 from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.retry import RetryLevel
 from tai42_contract.template import TemplatedText
-from tai42_contract.tools import RetryLevel
 from tai42_kit.clients.testing import client_ctx_yielding
 from tests._fakes.reply_texts import reply_texts_in
 
@@ -1503,8 +1503,8 @@ async def test_bound_route_recheck_refuses_a_save_that_would_break_it(wired, mon
     The candidate (the unsaved new version) is what the owner's validator judges."""
     from tai42_contract.presets import PresetBody
 
-    import tai42_skeleton.conversations as conv_pkg
     from tai42_skeleton.app import instance
+    from tai42_skeleton.conversations import cache as conv_pkg
     from tai42_skeleton.operations.errors import ConflictError
     from tai42_skeleton.operations.presets.bound_route_gate import SaveWrite, assert_bound_routes_still_bind
 
@@ -1547,7 +1547,7 @@ async def test_bound_route_recheck_ignores_a_preset_no_route_binds(wired, monkey
     """A save of a preset no route targets is never refused by the re-check."""
     from tai42_contract.presets import PresetBody
 
-    import tai42_skeleton.conversations as conv_pkg
+    from tai42_skeleton.conversations import cache as conv_pkg
     from tai42_skeleton.operations.presets.bound_route_gate import SaveWrite, assert_bound_routes_still_bind
 
     monkeypatch.setattr(conv_pkg, "get_conversations_manager", lambda: wired)
@@ -1558,8 +1558,8 @@ async def test_bound_route_recheck_ignores_a_preset_no_route_binds(wired, monkey
 
 async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch):
     """A route bound to the preset is a ``conversation route`` holder of its delete, through the armed route referee."""
-    import tai42_skeleton.conversations as conv_pkg
     from tai42_skeleton.app import instance, tool_referees
+    from tai42_skeleton.conversations import cache as conv_pkg
     from tai42_skeleton.operations.holders import JudgedConfig, delete_holders
     from tai42_skeleton.operations.reference_graph import StoredPresets
 
@@ -1596,8 +1596,8 @@ async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch
 
 async def test_a_route_bound_to_a_branch_of_the_preset_is_a_delete_holder_naming_the_branch(wired, monkeypatch):
     """A delete removes the preset's extension branch tools too, so a route bound to a branch holds it."""
-    import tai42_skeleton.conversations as conv_pkg
     from tai42_skeleton.app import instance, tool_referees
+    from tai42_skeleton.conversations import cache as conv_pkg
     from tai42_skeleton.operations.holders import JudgedConfig, delete_holders
     from tai42_skeleton.operations.reference_graph import StoredPresets
 

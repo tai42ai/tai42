@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from tai42_kit.utils.error_text import named_error_text
 
-from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
+from tai42_skeleton.app.bus.models import LocalApplyResult, OpOutcome
 from tai42_skeleton.app.discarded_build import is_discarded_build_failure
 from tai42_skeleton.app.lifecycle.errors import start_failure_caller_text
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -23,7 +23,7 @@ from tai42_skeleton.config.service.validation import validated_manifest
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
 
-    from tai42_skeleton.app.bus import WorkerBus
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.service.exclusion import WriteSpan
     from tai42_skeleton.manifest import Manifest

@@ -21,7 +21,8 @@ from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.settings import TaiBaseSettings
 
 from tai42_skeleton.app import applied_env
-from tai42_skeleton.app.bus import WorkerBus, WorkerKind, WorkerRow, WorkerState
+from tai42_skeleton.app.bus.models import WorkerKind, WorkerRow, WorkerState
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.config.boundary import counting_diff_keys, refuse_deployment_owned
 from tai42_skeleton.config.deployment_env import (

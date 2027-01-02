@@ -25,16 +25,16 @@ from tai42_contract.versioning.models import ActiveVersion
 from tai42_kit.utils.unset import UNSET, without_unset
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.operations import (
+from tai42_skeleton.app.bus.models import FleetResult
+from tai42_skeleton.operations._broadcast import fleet_fanout
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
-    operation,
+    OperationFailedError,
 )
-from tai42_skeleton.operations._broadcast import fleet_fanout
-from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.holders import dropped_branch_holders
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout

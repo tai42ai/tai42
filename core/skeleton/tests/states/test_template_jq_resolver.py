@@ -35,8 +35,8 @@ from tai42_contract.states.models import (
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 from tai42_skeleton.tools.binding_save import validate_binding
 
 from .._fakes.states_gate import set_states_service_gate

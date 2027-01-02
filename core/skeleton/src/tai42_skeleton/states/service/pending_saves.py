@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 
-from tai42_skeleton.ownership import acts_as_every_owner, records_permitting
+from tai42_skeleton.ownership.check import acts_as_every_owner, records_permitting
 from tai42_skeleton.states.gone_state import gone_state
 from tai42_skeleton.states.outbox.apply import apply_row, run_calls
 from tai42_skeleton.states.outbox.loud import notify_failed_save

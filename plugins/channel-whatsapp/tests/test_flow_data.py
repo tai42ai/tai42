@@ -7,9 +7,11 @@ import base64
 import dataclasses
 import json
 import logging
+import traceback
 from collections.abc import Collection, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -319,6 +321,55 @@ async def test_no_log_line_holds_the_token_or_the_persons_number(
     assert token not in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("event", "named"),
+    [
+        ({"tai42_event": "field_changed", "tai42_field": "tier"}, "{'kind': 'field_changed', 'field': 'tier'}"),
+        ({"tai42_event": "submitted"}, "{'kind': 'submitted'}"),
+    ],
+    ids=["a changed field", "a submit"],
+)
+async def test_the_log_of_a_refused_reaction_names_the_event_and_the_kind_and_not_the_value(
+    flow_env,
+    flow_handler,
+    stub_app: _StubApp,
+    fake_redis: FakeRedis,
+    caplog: pytest.LogCaptureFixture,
+    event: dict[str, str],
+    named: str,
+):
+    caplog.set_level(logging.DEBUG)
+    reactions = {"field_changed": ["tier"], "submitted": True}
+    await cache_form(_QUESTION_ID, dataclasses.replace(_reacting_form(_SCHEMA, None), reactions=reactions))
+    refusal = FormReactionRequestError("reaction values do not fit: 'typed-by-a-person' is not of type 'integer'")
+    refusal.__cause__ = ValueError("typed-by-a-person")
+    stub_app.interactions.react_error = refusal
+    data = {**event, "tier": "g", "total": "typed-by-a-person"}
+    request, _, _ = _request(
+        {"action": "data_exchange", "flow_token": ask_token(_QUESTION_ID), "screen": "SCREEN_A", "data": data}
+    )
+    await flow_handler(request)
+    assert f"{_QUESTION_ID}: the reaction to {named} failed: FormReactionRequestError" in caplog.text
+    assert "typed-by-a-person" not in caplog.text
+
+
+async def test_a_failed_read_of_the_notice_does_not_carry_the_refusal(
+    flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    await _seed(fake_redis)
+    stub_app.interactions.react_error = FormReactionRequestError("'typed-by-a-person' is not of type 'integer'")
+    monkeypatch.setattr(stub_app.conversations, "reply_texts", AsyncMock(side_effect=RuntimeError("no store")))
+    data = {"tai42_event": "field_changed", "tai42_field": "tier", "tier": "g"}
+    request, _, _ = _request(
+        {"action": "data_exchange", "flow_token": ask_token(_QUESTION_ID), "screen": "SCREEN_A", "data": data}
+    )
+
+    with pytest.raises(RuntimeError, match="no store") as failed:
+        await flow_handler(request)
+
+    assert "typed-by-a-person" not in "".join(traceback.format_exception(failed.value))
+
+
 async def test_a_handler_failure_is_told_and_left_to_the_platform_s_log(
     flow_env, flow_handler, stub_app: _StubApp, fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
 ):
@@ -494,6 +545,50 @@ async def test_reaction_option_description_over_cap_surfaces_the_vendor_error(
     assert out["screen"] == "SCREEN_A"
     assert "could not be updated" in out["data"]["error_message"]
     assert any(record.exc_info and _QUESTION_ID in record.getMessage() for record in caplog.records)
+
+
+_GIVEN = "typed-by-a-person"
+
+
+@pytest.mark.parametrize(
+    ("due", "update", "rule"),
+    [
+        (
+            {"enum": ["a", "b"]},
+            {"options": {"due": [{"value": _GIVEN, "label": _GIVEN, "description": _GIVEN * 18}]}},
+            "option description is 306 characters",
+        ),
+        ({"format": "date"}, {"values": {"due": _GIVEN}}, "must be a 'YYYY-MM-DD' string"),
+        ({"format": "date-time"}, {"values": {"due": _GIVEN}}, "is not a date and time"),
+    ],
+    ids=["an option's second line", "a date", "a date and time"],
+)
+async def test_the_log_of_an_update_names_the_field_and_the_rule_and_not_the_value(
+    flow_env,
+    flow_handler,
+    stub_app: _StubApp,
+    fake_redis: FakeRedis,
+    caplog: pytest.LogCaptureFixture,
+    due: dict[str, Any],
+    update: dict[str, Any],
+    rule: str,
+):
+    schema = {"type": "object", "properties": {"note": {"type": "string"}, "due": {"type": "string", **due}}}
+    await cache_form(_QUESTION_ID, _reacting_form(split_schema(schema, (), "Asia/Jerusalem"), None, choices=["due"]))
+    stub_app.interactions.react_result = update
+    request, aes_key, iv = _request(
+        {
+            "action": "data_exchange",
+            "flow_token": ask_token(_QUESTION_ID),
+            "screen": "SCREEN_A",
+            "data": {"tai42_event": "field_changed", "tai42_field": "note", "note": "hi"},
+        }
+    )
+    out = _decrypt_response(await flow_handler(request), aes_key, iv)
+    assert "could not be updated" in out["data"]["error_message"]
+    assert "'due'" in caplog.text
+    assert rule in caplog.text
+    assert _GIVEN not in caplog.text
 
 
 async def test_reaction_chips_option_list_past_meta_max_surfaces_the_vendor_error(

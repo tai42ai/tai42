@@ -19,7 +19,7 @@ from tai42_skeleton.app.boot_rules import (
     require_hooks_store_for_backend,
 )
 from tai42_skeleton.app.build import build_app, register_cli_process_state
-from tai42_skeleton.app.bus import WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
 from tai42_skeleton.backend.settings import base_backend_settings
 from tai42_skeleton.config.config_mode import ConfigMode, config_mode
 from tai42_skeleton.config.deployment_env import captured_deployment_env

@@ -17,11 +17,11 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
     from fastmcp.tools.base import Tool
-    from tai42_contract.app.responses import AwaitingWorker
     from tai42_contract.manifest import ApiToolsConfig, ExtensionElement, TaiMCPConfig
+    from tai42_contract.responses import AwaitingWorker
     from tai42_kit.settings import EnvReader
 
-    from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, WorkerIdentity, WorkerKind, WorkerRow
+    from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult, WorkerIdentity, WorkerKind, WorkerRow
     from tai42_skeleton.app.recycle import RecycleReport
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
     from tai42_skeleton.config.recycle_policy import RecycleDecision

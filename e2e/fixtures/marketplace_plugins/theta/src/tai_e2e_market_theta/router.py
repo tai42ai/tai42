@@ -17,8 +17,8 @@ import os
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
-from tai42_contract.app.responses import OpaqueJson
 from tai42_contract.doors import DoorDeclaration
+from tai42_contract.responses import OpaqueJson
 from tai42_kit.doors import register_door
 
 #: The plugin's door: its one public route.

@@ -6,11 +6,11 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel
 from pydantic.config import JsonDict
-from tai42_contract.app.responses import AwaitingWorker, RecycleRoll
+from tai42_contract.responses import AwaitingWorker, RecycleRoll
 from tai42_contract.settings_profiles import SettingsProfileBody
 from tai42_kit.settings import SettingsFieldInfo
 
-from tai42_skeleton.app.bus import FleetResult
+from tai42_skeleton.app.bus.models import FleetResult
 
 
 class EnvView(BaseModel):

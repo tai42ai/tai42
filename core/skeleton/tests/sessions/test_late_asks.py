@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.agent_kinds import BackgroundFinishedEvent, RuntimeRefused, WorkFinished
 from tai42_contract.interactions.models.formats import AnswerFormat
-from tai42_contract.tools import RetryLevel
+from tai42_contract.retry import RetryLevel
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY

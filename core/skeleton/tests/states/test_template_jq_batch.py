@@ -13,7 +13,7 @@ from tai42_contract.states.errors import StateNotFoundError, ValueValidationErro
 from tai42_contract.states.models import AttachBody, StateTemplateDocument, TemplateJqCall, WriteOrigin
 from tai42_contract.template import TemplatedText
 
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.template.stored_uses import TextHolder
 
 from .._fakes.states_gate import set_states_service_gate

@@ -44,7 +44,7 @@ from tai42_kit.states.templates import (
 )
 from tai42_kit.utils.data.jq_library_provider import bound_view
 
-from tai42_skeleton.ownership import check_act, check_principal_act
+from tai42_skeleton.ownership.check import check_act, check_principal_act
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
 from tai42_skeleton.states.service.base import _StatesServiceBase

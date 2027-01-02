@@ -263,8 +263,8 @@ async def test_no_sign_in_is_discovered_where_none_is_declared(monkeypatch: pyte
 
 
 @pytest.fixture
-async def run(process_app_bound: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[SaveRun]:
-    async with real_save_run(monkeypatch, "one transaction over the tables a create fills") as run:
+async def run(process_app_bound: Any) -> AsyncIterator[SaveRun]:
+    async with real_save_run("one transaction over the tables a create fills") as run:
         yield run
 
 

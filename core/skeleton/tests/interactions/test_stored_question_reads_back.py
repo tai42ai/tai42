@@ -19,8 +19,9 @@ from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.interactions import InteractionStore, ask
+from tai42_skeleton.interactions.helper import ask
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 from .._interactions_store import configure_interactions_store, wire_ask_client, wire_ask_settings

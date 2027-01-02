@@ -21,8 +21,8 @@ from tai42_contract.presets.errors import PresetNotFoundError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.operations import tool_meta as ops
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.presets.store import PresetStoreView
 from tai42_skeleton.routers import tool_meta as router
 

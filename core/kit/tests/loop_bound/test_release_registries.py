@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.client_epoch import advance_client_epoch
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
 from tai42_kit.loop_bound.registry import _release_registries
 

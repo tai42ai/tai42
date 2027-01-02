@@ -43,8 +43,8 @@ from tai42_skeleton.access_control.policy_store import AcPolicyStore
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.api_keys import capabilities, keys, me, ownership, policy_history
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.routers import api_keys
 
 from .._fakes.access_control_gate import set_access_control

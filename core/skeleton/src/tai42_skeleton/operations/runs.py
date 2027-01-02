@@ -28,11 +28,12 @@ from tai42_contract.access_control import acting_principal
 from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.access_control.user import restricted_identity
-from tai42_skeleton.db import SKELETON_COMPONENT
-from tai42_skeleton.operations import BadRequestError, PayloadTooLargeError, operation
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.operations._paging import page_limit, read_cursor
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, PayloadTooLargeError
 from tai42_skeleton.operations.response_models.runs import RunsPage, RunsPruneResult
-from tai42_skeleton.ownership import acts_as_every_owner
+from tai42_skeleton.ownership.check import acts_as_every_owner
 from tai42_skeleton.runs.models import (
     RunIndexCursor,
     RunIndexFilter,

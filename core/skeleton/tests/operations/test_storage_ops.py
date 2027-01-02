@@ -18,19 +18,19 @@ from tai42_contract.template import TemplateEviction
 from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import OpOutcome
+from tai42_skeleton.app.bus.models import OpOutcome
 from tai42_skeleton.app.template_delete_referees import agent_holders_of
-from tai42_skeleton.operations import (
+from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.operations.decorator import operation_metadata_of
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     OperationFailedError,
-    OperationRegistry,
-    operation_metadata_of,
 )
-from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.registry import OperationRegistry
 from tai42_skeleton.operations.storage import (
     delete_dir,
     delete_resource,
@@ -192,7 +192,7 @@ async def test_stat_resource_of_a_stored_file_whose_object_is_missing_is_not_fou
 
 async def test_upload_resource_requires_exactly_one_content(install) -> None:
     install(InMemoryBytesStorage())
-    from tai42_skeleton.operations import BadRequestError
+    from tai42_skeleton.operations.errors import BadRequestError
 
     with pytest.raises(BadRequestError, match="exactly one"):
         await upload_resource("a", content_text="t", content_base64="eA==")
@@ -244,7 +244,7 @@ async def test_upload_resource_rejects_non_string_content(install) -> None:
     # The HTTP extractor passes the raw body through; the op guards non-string
     # content that the MCP tool schema (str | None) would already reject.
     install(InMemoryBytesStorage())
-    from tai42_skeleton.operations import BadRequestError
+    from tai42_skeleton.operations.errors import BadRequestError
 
     with pytest.raises(BadRequestError, match="'content_text' must be a string"):
         await upload_resource("a", content_text=123)  # pyright: ignore[reportArgumentType] - the number a body can hold is what the upload refuses as a text
@@ -564,7 +564,7 @@ def test_projection_destructive_hints() -> None:
 async def test_upload_resource_path_conflict_maps_to_409(install, files) -> None:
     from tai42_contract.storage import StoragePathConflictError
 
-    from tai42_skeleton.operations import ConflictError
+    from tai42_skeleton.operations.errors import ConflictError
 
     class _ConflictingStorage(InMemoryBytesStorage):
         async def upload(self, path: str, content: str) -> None:

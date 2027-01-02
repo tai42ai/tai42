@@ -13,8 +13,8 @@ import pytest
 from tai42_contract.states.errors import TemplateInUseError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument
 
-from tai42_skeleton.states.service import StatesService
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service.service import StatesService
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 from .guarded_writes import guarded, redeclare

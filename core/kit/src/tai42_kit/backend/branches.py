@@ -35,7 +35,8 @@ from tai42_contract.backend.scheduling import (
     ScheduleRecord,
 )
 from tai42_contract.extensions import ExtensionKind
-from tai42_contract.tools import ComposedToolRef, FailureState, note_failure_state, note_person_waited
+from tai42_contract.retry import FailureState, note_failure_state
+from tai42_contract.tools import ComposedToolRef, note_person_waited
 
 from tai42_kit.backend.callback import prepare_backend_kwargs
 from tai42_kit.backend.callback_run import CALLBACK_OPTION, CallbackSchema

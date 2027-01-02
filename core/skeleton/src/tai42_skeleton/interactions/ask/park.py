@@ -14,7 +14,6 @@ from tai42_contract.interactions import (
     CallerAskLanding,
     CallerAskNoLanding,
     DeferredBinding,
-    DeliveryAddress,
     RunFollowUp,
     current_caller_ask_landing,
     current_run_door,
@@ -23,6 +22,7 @@ from tai42_contract.interactions import (
 from tai42_contract.ownership import RecordFrame
 from tai42_contract.presets import PresetParkStages
 from tai42_contract.states import StateContext
+from tai42_contract.tools import DeliveryAddress
 
 from tai42_skeleton.authz import execution_identity
 from tai42_skeleton.interactions.park_lineage import park_chain_keys

@@ -23,9 +23,9 @@ from tai42_skeleton.connectors.oauth import authorization, crypto
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError
 from tai42_skeleton.connectors.providers.registry import get_connector
-from tai42_skeleton.connectors.store import token_store
 from tai42_skeleton.connectors.store.client_store import StoredClientRow
 from tai42_skeleton.connectors.store.persistence import open_record
+from tai42_skeleton.connectors.store.redis_pg import token_store
 
 logger = logging.getLogger(__name__)
 

@@ -16,7 +16,7 @@ from tai42_contract.interactions import (
 from tai42_kit.interactions import park_drivers
 
 from tai42_skeleton.app.build import build_app
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore
 
 from .._fakes.preset_ownership import deployment_presets
 

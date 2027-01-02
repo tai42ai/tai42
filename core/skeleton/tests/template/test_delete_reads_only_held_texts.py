@@ -11,8 +11,8 @@ import pytest
 
 import tai42_skeleton.operations.storage as storage_ops
 import tai42_skeleton.operations.templates as templates_ops
-from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import state_templates as state_templates_ops
+from tai42_skeleton.operations.errors import ConflictError
 
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of

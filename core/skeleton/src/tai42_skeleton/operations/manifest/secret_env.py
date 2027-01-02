@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, cast
 
-from tai42_contract.app.responses import ApplyResponse
 from tai42_contract.errors import UnavailableError
+from tai42_contract.responses import ApplyResponse
 from tai42_contract.secrets import SecretText
 from tai42_kit.settings import fold_env_name, unknown_owned_env_keys
 from tai42_kit.utils.data.env_markers import format_env_marker
@@ -15,9 +15,9 @@ from tai42_skeleton.app.boot_rules import translate_config_invariants
 from tai42_skeleton.config.boundary import ENV_KEY_RE, EnvKeyClasses
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, known_fleet_env
 from tai42_skeleton.config.service.service import ConfigService
-from tai42_skeleton.operations import BadRequestError, ConflictError, UpstreamError, operation
 from tai42_skeleton.operations._broadcast import apply_response
-from tai42_skeleton.operations.errors import translate_orphan_env_write
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import BadRequestError, ConflictError, UpstreamError, translate_orphan_env_write
 from tai42_skeleton.operations.reload_notes import unpicking_a_used_tool_is_refused
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, merge_secret_marks
 from tai42_skeleton.settings.owned_settings import register_owned_settings_groups

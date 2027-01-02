@@ -25,8 +25,9 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.app.lifecycle.bus_subscription as bus_subscription_module
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, WorkerBus, WorkerIdentity, WorkerKind
+from tai42_skeleton.app.bus.models import FleetResult, LocalApplyResult, WorkerIdentity, WorkerKind
 from tai42_skeleton.app.bus.ops import FleetOp
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.recycle import RecycleReport
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, writer_exit_scope
 

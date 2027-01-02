@@ -27,17 +27,18 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.db import SKELETON_COMPONENT, advisory_names_lock
+from tai42_skeleton.app.bus.models import FleetResult
+from tai42_skeleton.db.discovery import SKELETON_COMPONENT
 from tai42_skeleton.db.lock_keys import PRESET_LOCK_NAMESPACE
-from tai42_skeleton.operations import (
+from tai42_skeleton.db.locks import advisory_names_lock
+from tai42_skeleton.operations.decorator import operation
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
-    operation,
+    OperationFailedError,
 )
-from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import (

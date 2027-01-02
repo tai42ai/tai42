@@ -17,9 +17,9 @@ from pydantic import BaseModel, ConfigDict
 from tai42_contract.access_control import acting_principal
 from tai42_contract.interactions import CallerAskNoLanding, binds_caller_ask, current_caller_ask_landing
 from tai42_contract.presets import PresetSpec
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, input_is_empty
 from tai42_contract.template import TemplatedText, TemplateRenderError
-from tai42_contract.tools import RetryLevel
 from tai42_kit.llm.call_model import chat_model_for_call
 from tai42_kit.llm.checkpoint import (
     UnknownCheckpointProviderError,

@@ -20,10 +20,12 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.hooks import manager_reach
-from tai42_skeleton.interactions import InteractionStore, continuation_frame, reaction_failed
+from tai42_skeleton.interactions import continuation_frame, reaction_failed
 from tai42_skeleton.interactions import reaction as reaction_module
-from tai42_skeleton.interactions.reaction import SubmittedCheckRejectedError, enforce_submitted_check, react
+from tai42_skeleton.interactions.declined_submit import SubmittedCheckRejectedError
+from tai42_skeleton.interactions.reaction import enforce_submitted_check, react
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.interactions.store import InteractionStore
 
 from .._fakes.hooks_manager import FailingHooksManager, RecordingHooksManager
 from .._interactions_store import configure_interactions_store

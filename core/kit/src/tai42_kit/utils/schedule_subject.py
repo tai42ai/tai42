@@ -26,9 +26,9 @@ from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.interactions import RunFollowUp
 from tai42_contract.interactions.door_contract import ParkableDoorMixin
 from tai42_contract.ownership import RecordFrame
+from tai42_contract.retry import RetryLevel
 from tai42_contract.sessions import SessionInput
 from tai42_contract.states import StateBinding, StateContext, StateSubject
-from tai42_contract.tools import RetryLevel
 
 from tai42_kit.utils.state_context import state_context, subject_candidates
 

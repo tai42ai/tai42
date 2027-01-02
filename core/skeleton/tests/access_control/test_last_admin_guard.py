@@ -20,7 +20,6 @@ from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.accounts.errors import LastAdminError
 from tai42_contract.template import TemplatedText
 
-import tai42_skeleton.versioning as versioning_module
 from tai42_skeleton.access_control import api_key_lifecycle, management, principal_lifecycle, roles
 from tai42_skeleton.access_control.policy_rows import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.role_apply import apply_role
@@ -29,6 +28,7 @@ from tai42_skeleton.access_control.roles import RESERVED_ADMIN_ROLE
 from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.api_keys import keys, policy_history
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError
+from tai42_skeleton.versioning import store as versioning_module
 
 from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .conftest import FakeAccessControlPg, SpyApiKeyProvider

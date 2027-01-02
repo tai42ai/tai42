@@ -18,8 +18,8 @@ from tai42_contract.app import tai42_app
 from tai42_contract.sandbox_profiles import SANDBOX_PROFILE_KIND
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.operations import operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object, validate_body
+from tai42_skeleton.operations.adapter import read_json_object, register_operation_route, validate_body
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.response_models.sandbox import SandboxProfileCreate, SandboxProfileEdit
 from tai42_skeleton.operations.sandbox import API_SANDBOX_DOOR
 from tai42_skeleton.operations.sandbox_profiles import create_sandbox_profile as _create_sandbox_profile_op

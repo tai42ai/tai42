@@ -18,17 +18,17 @@ from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors import connect_ask_steps
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.service.connection_service import connect_ask as completion
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions import withdrawal as withdrawal_module
 from tai42_skeleton.interactions.session_ask import SESSION_ANSWER_TOOL
-from tai42_skeleton.operations import (
+from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.operations import interactions as ops
+from tai42_skeleton.operations.errors import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
     NotFoundError,
     PermissionDeniedError,
 )
-from tai42_skeleton.operations import interactions as ops
 
 from ..._fakes.caller_identity import caller_identity
 from ...connectors.conftest import CID, install, make_form_record, make_form_stdio_descriptor

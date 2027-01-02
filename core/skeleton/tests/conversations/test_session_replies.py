@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, cast
 import pytest
 from tai42_contract.conversations import Person, PersonAddress, ReplyTexts, channel_door
 from tai42_contract.template import TemplatedText
-from tai42_kit.utils.data import current_user_of_record
+from tai42_kit.utils.data.jq_util import current_user_of_record
 from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import delivery_api as delivery_api_module

@@ -5,17 +5,3 @@ stacking, FastMCP registration, lookup, and direct invocation. State that the
 lifecycle swaps on every ``start()`` (manifest, registries, the FastMCP server)
 is read through the owning app so a reload is always visible here.
 """
-
-from fastmcp.tools.function_tool import FunctionTool
-
-from tai42_skeleton.tools.binding.errors import UnknownToolError
-from tai42_skeleton.tools.binding.facet import ToolBinding
-
-# ``FunctionTool`` is the concrete tool type the dispatch and registration seams
-# resolve against; it is re-exported so ``app.tools``'s public module surface
-# names the type its callers check bound tools against.
-__all__ = [
-    "FunctionTool",
-    "ToolBinding",
-    "UnknownToolError",
-]

@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from tai42_contract.access_control import AccessPolicy, RoleDefinition
 from tai42_contract.backend import CallbackSchema
 from tai42_contract.hooks import HookParams, HookRegister
+from tai42_contract.retry import RetryLevel, ToolRetry
 from tai42_contract.template import (
     EXPRESSION_ANNOTATION_KEY,
     ConditionMixin,
@@ -28,7 +29,6 @@ from tai42_contract.template import (
     TemplatedText,
     expression_annotation,
 )
-from tai42_contract.tools import RetryLevel, ToolRetry
 
 # The generic mixin payloads, pinned VERBATIM: this is the wire contract schema
 # consumers read, so a wording change here is a deliberate contract change.

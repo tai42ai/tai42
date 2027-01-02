@@ -17,7 +17,7 @@ from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
 
-    from tai42_skeleton.app.bus import WorkerBus
+    from tai42_skeleton.app.bus.worker_bus import WorkerBus
 
 #: The change a stand-in edge admits.
 ADMITTED_CHANGE = "the admitted change"

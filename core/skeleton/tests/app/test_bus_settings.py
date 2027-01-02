@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.app.bus import WorkerBus, WorkerKind
+from tai42_skeleton.app.bus.models import WorkerKind
+from tai42_skeleton.app.bus.worker_bus import WorkerBus
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings, fleet_env_names
 
 from .._deployment_settings import turn_env_file_reading_on

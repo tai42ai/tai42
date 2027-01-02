@@ -25,7 +25,7 @@ from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 from tai42_skeleton.access_control import feature_reach
 from tai42_skeleton.app import attach_validators
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
-from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.service.service import StatesService
 from tai42_skeleton.tools import binding_save, programs_attach_guard
 from tai42_skeleton.tools.programs_attach_guard import (
     conversation_config_holder,

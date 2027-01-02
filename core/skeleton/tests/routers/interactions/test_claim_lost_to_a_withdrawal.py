@@ -8,7 +8,7 @@ from typing import Any
 
 from tai42_contract.interactions import AnswerFormat, InteractionResponse
 
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.routers import interactions as router
 
 from ..._http_responses import response_error

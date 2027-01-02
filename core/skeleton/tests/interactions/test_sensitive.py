@@ -18,8 +18,8 @@ from tai42_contract.interactions import (
     InteractionResponse,
 )
 
-from tai42_skeleton.interactions import InteractionStore
 from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, EXPIRY_ANSWERED_BY
+from tai42_skeleton.interactions.store import InteractionStore
 
 
 def _request(iid: str, gid: str, store: InteractionStore, *, sensitive: bool) -> InteractionRequest:

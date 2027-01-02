@@ -2,7 +2,7 @@
 
 On a bus with Redis the lock is a :class:`~tai42_skeleton.utils.redis_lease.RedisLease` under the bus's key
 root (``{key_root}:bus:lock:{name}``), heartbeat-refreshed while its holder runs, so a hold may span a fleet
-broadcast. On :meth:`~tai42_skeleton.app.bus.WorkerBus.local` — one process, the whole fleet — it is a
+broadcast. On :meth:`~tai42_skeleton.app.bus.worker_bus.WorkerBus.local` — one process, the whole fleet — it is a
 process-wide ``threading.Lock`` per name, taken off the event loop so holders on different event loops (one per
 thread) exclude each other too. Either way a wait longer than ``TAI_BUS_LOCK_WAIT_SECONDS`` raises
 :class:`~tai42_skeleton.utils.redis_lease.LeaseWaitExpiredError`, and a Redis lease lost mid-hold cancels the
@@ -73,7 +73,7 @@ def _release_if_taken(lock: threading.Lock) -> Callable[[asyncio.Future[bool]], 
 
 
 class WorkerBusExclusiveMixin:
-    """The fleet mutex surface of :class:`~tai42_skeleton.app.bus.WorkerBus`: :meth:`exclusive`."""
+    """The fleet mutex surface of :class:`~tai42_skeleton.app.bus.worker_bus.WorkerBus`: :meth:`exclusive`."""
 
     if TYPE_CHECKING:
         # Supplied by the composed WorkerBus (set in WorkerBus.__init__).

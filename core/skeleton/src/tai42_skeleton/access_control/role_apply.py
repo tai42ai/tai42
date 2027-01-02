@@ -86,7 +86,7 @@ async def role_write_transaction(
     committed and the policy version is bumped, or the bump raised: a hold the body enters on it
     spans the commit and its invalidation and nothing after them.
     """
-    from tai42_skeleton.versioning import versioned_store
+    from tai42_skeleton.versioning.store import versioned_store
 
     async with versioned_store().transaction() as tx:
         yield tx

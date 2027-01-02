@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.states.errors import StateNotFoundError
 
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 from .guarded_writes import guarded
